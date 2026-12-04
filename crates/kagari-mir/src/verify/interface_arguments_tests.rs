@@ -28,7 +28,7 @@ fn symbolic_bridge_arguments_require_the_exact_table_binder() {
         })
         .collect();
     let mut application = InterfaceTableApplication {
-        declaration,
+        key: declaration.into(),
         arguments: generic_params.iter().map(GenericParam::as_type).collect(),
     };
     let bridge_parameters = Some(generic_params.as_slice());
@@ -38,7 +38,7 @@ fn symbolic_bridge_arguments_require_the_exact_table_binder() {
     assert!(!interface_arguments_valid(&application, bridge_parameters));
     application.arguments.swap(0, 1);
     for owner in [
-        (&application.declaration).into(),
+        application.key.authored().unwrap().into(),
         binder(TupleBinderRole::Helper),
     ] {
         application.arguments[0] = Ty::Parameter { owner, position: 0 };

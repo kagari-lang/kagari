@@ -44,7 +44,6 @@ fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Implementation(ImplementationContract {
-            bridge: None,
             generic_params,
             bounds,
             receiver,
@@ -124,6 +123,7 @@ fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
         }),
     };
     let identity = ConcreteFunctionIdentity {
+        generated: None,
         declaration: function,
         arguments: vec![],
     };
@@ -279,6 +279,7 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
             })
             .collect::<Vec<_>>();
         let identity = ConcreteFunctionIdentity {
+            generated: None,
             declaration: method.clone(),
             arguments: concrete[..specialized].to_vec(),
         };

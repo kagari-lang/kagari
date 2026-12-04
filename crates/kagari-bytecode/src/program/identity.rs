@@ -57,7 +57,10 @@ pub(super) fn collect(
     };
     for function in &module.functions {
         check_cancel(cancel).map_err(verification_error)?;
-        if let Some(identity) = &function.identity {
+        if let Some(identity) = &function.identity
+            && identity.generated.is_none()
+            && identity.declaration.kind() != Some(DefinitionKind::Static)
+        {
             add(&identity.declaration)?;
         }
     }
@@ -70,6 +73,7 @@ pub(super) fn collect(
     for function in &module.functions {
         check_cancel(cancel).map_err(verification_error)?;
         if let Some(identity) = &function.identity
+            && identity.generated.is_none()
             && !identity.declaration.parent().is_some_and(|parent| {
                 declarations.contains(parent)
                     && (identity.declaration.kind() != Some(DefinitionKind::Method)

@@ -13,7 +13,7 @@ pub const MAX_INSTRUCTIONS: usize = 1_000_000;
 pub const MAX_TABLE_RECORDS: usize = 1_000_000;
 pub const MAX_NESTED_RECORDS: usize = 4_096;
 
-fn bounded<'de, D, T>(
+pub(crate) fn bounded<'de, D, T>(
     deserializer: D,
     limit: usize,
     label: &'static str,

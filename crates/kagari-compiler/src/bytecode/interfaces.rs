@@ -11,7 +11,9 @@ use kagari_common::identity::{
 use kagari_contract::{
     ids::FunctionRef,
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem},
+    types::{
+        ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, bridges::InterfaceTableKey,
+    },
 };
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
@@ -36,7 +38,7 @@ pub(super) fn interface_instances(
                 return None;
             };
             Some(InterfaceTableApplication {
-                declaration: table.declaration.clone(),
+                key: table.key.clone(),
                 arguments: vec![],
             })
         })
@@ -59,7 +61,7 @@ pub(super) fn interface_instances(
                     },
                 ..
             } => Some(InterfaceTableApplication {
-                declaration: implementation.clone(),
+                key: implementation.clone(),
                 arguments: arguments.clone(),
             }),
             _ => None,
@@ -68,10 +70,10 @@ pub(super) fn interface_instances(
         .iter()
         .flat_map(|owner| owner.interface_instances.iter().cloned());
     for mut instance in allocations.chain(demands) {
-        if instance.declaration.module() != &ir.identity {
+        if instance.key.module() != &ir.identity {
             continue;
         }
-        instance.arguments = table_arguments(ir, &instance.declaration, &instance.arguments);
+        instance.arguments = table_arguments(ir, &instance.key, &instance.arguments);
         if !instances.contains(&instance) {
             instances.push(instance);
         }
@@ -81,7 +83,7 @@ pub(super) fn interface_instances(
 
 pub(super) fn table_arguments(
     ir: &VerifiedMirModule,
-    declaration: &DefinitionId,
+    key: &InterfaceTableKey,
     arguments: &[Ty],
 ) -> Vec<Ty> {
     if arguments.iter().all(Ty::is_concrete) {
@@ -91,7 +93,7 @@ pub(super) fn table_arguments(
         .public_items
         .iter()
         .find_map(|item| match item {
-            PublicItem::InterfaceTable(table) if table.declaration == *declaration => {
+            PublicItem::InterfaceTable(table) if table.key == *key => {
                 Some(table.generic_params.iter().map(|p| p.as_type()).collect())
             }
             _ => None,
@@ -112,9 +114,7 @@ pub(super) fn collect_interface_tables(
                 .public_items
                 .iter()
                 .find_map(|item| match item {
-                    PublicItem::InterfaceTable(table)
-                        if table.declaration == instance.declaration =>
-                    {
+                    PublicItem::InterfaceTable(table) if table.key == instance.key => {
                         Some(table.as_ref())
                     }
                     _ => None,
@@ -125,7 +125,7 @@ pub(super) fn collect_interface_tables(
             };
             let mut methods = vec![];
             let shared_receiver = instance.arguments.iter().any(|ty| !ty.is_concrete())
-                || abi.bridge.is_some() && !abi.generic_params.is_empty();
+                || abi.key.is_bridge() && !abi.generic_params.is_empty();
             for method in &abi.methods {
                 if instance.arguments.is_empty() && !abi.generic_params.is_empty() {
                     continue;
@@ -147,8 +147,12 @@ pub(super) fn collect_interface_tables(
                     name: &method.name,
                     occurrence: 0,
                 };
-                let declaration = child(&abi.declaration, segment)?;
                 let member = child(&interface.declaration, segment)?;
+                let declaration = abi
+                    .key
+                    .authored()
+                    .map(|id| child(id, segment))
+                    .transpose()?;
                 let entry_arguments: Vec<_> = if shared_receiver {
                     instance
                         .arguments
@@ -168,7 +172,10 @@ pub(super) fn collect_interface_tables(
                     {
                         continue;
                     }
+                    let declaration =
+                        declaration.ok_or(BytecodeLoweringError::InvalidNativeInterface)?;
                     let target = ConcreteFunctionIdentity {
+                        generated: None,
                         arguments: if shared_receiver {
                             entry_arguments
                                 .iter()
@@ -216,15 +223,23 @@ pub(super) fn collect_interface_tables(
                         arguments: entry_arguments,
                     });
                 } else {
+                    let identity = if let Some(declaration) = declaration {
+                        ConcreteFunctionIdentity {
+                            generated: None,
+                            declaration,
+                            arguments: if shared_receiver {
+                                vec![]
+                            } else {
+                                instance.arguments.clone()
+                            },
+                        }
+                    } else {
+                        abi.key
+                            .wrapper(&member)
+                            .ok_or(BytecodeLoweringError::InvalidNativeInterface)?
+                    };
                     for function in &ir.functions {
-                        if function.instance.declaration == declaration
-                            && function.instance.arguments
-                                == if shared_receiver {
-                                    vec![]
-                                } else {
-                                    instance.arguments.clone()
-                                }
-                        {
+                        if function.instance == identity {
                             methods.push(InterfaceMethodSlot {
                                 method: member.clone(),
                                 target: CallableTarget::Script(FunctionRef::new(
@@ -239,7 +254,7 @@ pub(super) fn collect_interface_tables(
             Ok(InterfaceTableRecord {
                 parents: vec![],
                 view: None,
-                declaration: instance.declaration,
+                key: instance.key,
                 arguments: instance.arguments,
                 methods,
             })

@@ -59,7 +59,7 @@ fn scalar() -> Ty {
 fn table(name: &str, interface: NominalTy, receiver: Ty) -> InterfaceTable {
     InterfaceTable {
         method_origins: Vec::new(),
-        declaration: id(DefinitionKind::Impl, name),
+        key: id(DefinitionKind::Impl, name).into(),
         name: name.into(),
         generic_params: vec![],
         bounds: vec![],
@@ -68,7 +68,6 @@ fn table(name: &str, interface: NominalTy, receiver: Ty) -> InterfaceTable {
         methods: vec![],
         associated_consts: vec![],
         associated_type_families: vec![],
-        bridge: None,
     }
 }
 
@@ -176,7 +175,7 @@ fn linked_proofs_discharge_generic_bounds_and_reject_ambiguity_and_cycles() {
     let marker = nominal(id(DefinitionKind::Trait, "Marker"), vec![]);
     let mut generic = table("generic", marker.clone(), scalar());
     let parameter = GenericParam {
-        owner: (&generic.declaration).into(),
+        owner: generic.key.authored().unwrap().into(),
         position: 0,
     };
     generic.for_type = Ty::Array(Box::new(parameter.as_type()));
@@ -244,8 +243,8 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
         position,
     };
     let mut blanket = table("reverse", nominal(reverse.clone(), vec![]), scalar());
-    blanket.declaration = root.child(DefinitionKind::Impl, "", 0).unwrap();
-    let [s, d] = [0, 1].map(|pos| parameter(blanket.declaration.clone(), pos));
+    blanket.key = root.child(DefinitionKind::Impl, "", 0).unwrap().into();
+    let [s, d] = [0, 1].map(|pos| parameter(blanket.key.authored().unwrap().clone(), pos));
     let required = nominal(forward.clone(), vec![s.as_type()]);
     let mut implemented = nominal(reverse.clone(), vec![d.as_type()]);
     implemented.associated_types.insert(
@@ -258,7 +257,9 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
         },
     );
     blanket
-        .declaration
+        .key
+        .authored()
+        .unwrap()
         .child(DefinitionKind::Method, "try_into", 0)
         .unwrap();
     blanket.methods.push(FnDecl {
@@ -300,7 +301,7 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
     // Only the trait argument binds T in `impl<T> TryFrom<T> for bool`.
     let dest = Ty::Builtin(BuiltinType::Bool);
     let mut leaf = table("forward", nominal(forward.clone(), vec![]), dest.clone());
-    let t = parameter(leaf.declaration.clone(), 0);
+    let t = parameter(leaf.key.authored().unwrap().clone(), 0);
     let mut provided = nominal(forward.clone(), vec![t.as_type()]);
     provided.associated_types.insert(item.clone(), t.as_type());
     leaf.trait_type = Ty::Trait(provided);
@@ -494,10 +495,11 @@ fn nominal_equality_overrides_disable_defaults_and_require_owned_explicit_prereq
     .unwrap();
     assert!(catalog.overrides_valid(&cancel).unwrap());
     let mut foreign = partial.clone();
-    foreign.declaration = DefinitionId::root(ModuleIdentity::single_file("foreign.kgr"))
+    foreign.key = DefinitionId::root(ModuleIdentity::single_file("foreign.kgr"))
         .unwrap()
         .child(DefinitionKind::Impl, "partial", 0)
-        .unwrap();
+        .unwrap()
+        .into();
     assert!(
         !ProofCatalog::new(vec![(&foreign).into()], [], [], [], &cancel)
             .unwrap()
@@ -526,7 +528,7 @@ fn family_projection_normalization_applies_both_binders_and_rejects_cycles() {
         .unwrap();
     let mut implementation = table("family", interface.clone(), scalar());
     let parameter = GenericParam {
-        owner: (&implementation.declaration).into(),
+        owner: implementation.key.authored().unwrap().into(),
         position: 0,
     };
     implementation.generic_params.push(parameter.clone());
@@ -606,7 +608,7 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
     let marker = nominal(id(DefinitionKind::Trait, "Marker"), vec![]);
     let mut growing = table("growing", marker.clone(), scalar());
     let parameter = GenericParam {
-        owner: (&growing.declaration).into(),
+        owner: growing.key.authored().unwrap().into(),
         position: 0,
     };
     growing.for_type = parameter.as_type();
@@ -693,7 +695,7 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
         scalar(),
     );
     let item = GenericParam {
-        owner: (&set.declaration).into(),
+        owner: set.key.authored().unwrap().into(),
         position: 0,
     };
     set.generic_params.push(item.clone());
@@ -714,11 +716,11 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
         scalar(),
     );
     let element = GenericParam {
-        owner: (&lifted.declaration).into(),
+        owner: lifted.key.authored().unwrap().into(),
         position: 0,
     };
     let output = GenericParam {
-        owner: (&lifted.declaration).into(),
+        owner: lifted.key.authored().unwrap().into(),
         position: 1,
     };
     lifted.generic_params = vec![element.clone(), output.clone()];

@@ -3,9 +3,7 @@ use std::slice;
 
 use super::*;
 use crate::source::lower::{
-    ModuleLowering, ModuleLoweringInputs,
-    instances::{MirLoweringOptions, bridge_identities::BridgeIdentities},
-    module_contract,
+    ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions, module_contract,
 };
 use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
@@ -82,16 +80,18 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
     let interface = nominal(named(&checked, "Read"), vec![]);
     let implementation = inventory(&checked).into_iter().find(|item| matches!(&item.contract, NamedContract::Implementation(contract) if contract.trait_type == Some(Ty::Trait(interface.clone())))).unwrap().declaration;
     let function = ConcreteFunctionIdentity {
+        generated: None,
         declaration: named(&checked, "retained"),
         arguments: vec![i32_ty.clone()],
     };
     let shared_id = named(&checked, "shared");
     let shared = ConcreteFunctionIdentity {
+        generated: None,
         declaration: shared_id.clone(),
         arguments: vec![],
     };
     let construction = InterfaceTableApplication {
-        declaration: implementation,
+        key: implementation.into(),
         arguments: vec![i32_ty.clone()],
     };
     let evidence = UpdateEvidence {
@@ -178,15 +178,9 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
     );
     let options = MirLoweringOptions::default();
     let inputs = ModuleLoweringInputs::new(&input);
-    let mut bridges = BridgeIdentities::default();
-    let mut state = ModuleLowering::initialize(module, &inputs, &options, &mut bridges).unwrap();
+    let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
     state
-        .process(
-            queue.module(owner).unwrap(),
-            &inputs,
-            &options,
-            &mut bridges,
-        )
+        .process(queue.module(owner).unwrap(), &inputs, &options)
         .unwrap();
     let result = state.snapshot(&inputs, &options).unwrap();
     assert!(
@@ -249,16 +243,10 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
         max_generic_instances: 0,
         ..Default::default()
     };
-    let mut limited_bridges = BridgeIdentities::default();
     assert!(
-        ModuleLowering::initialize(module, &inputs, &limited, &mut limited_bridges)
+        ModuleLowering::initialize(module, &inputs, &limited)
             .and_then(|mut state| {
-                state.process(
-                    queue.module(owner).unwrap(),
-                    &inputs,
-                    &limited,
-                    &mut limited_bridges,
-                )?;
+                state.process(queue.module(owner).unwrap(), &inputs, &limited)?;
                 state.snapshot(&inputs, &limited)
             })
             .is_err()
@@ -276,6 +264,7 @@ fn requests_route_exact_names_only_to_admitted_modules() {
     };
     let outside = ModuleIdentity::new("outside", ["not_admitted"]).unwrap();
     let request = |declaration| ConcreteFunctionIdentity {
+        generated: None,
         declaration,
         arguments: vec![],
     };
@@ -313,6 +302,7 @@ fn shared_receiver_and_method_binder_identity_remains_exact() {
         .unwrap()
         .declaration;
     let identity = ConcreteFunctionIdentity {
+        generated: None,
         declaration: method.clone(),
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
     };
@@ -327,11 +317,8 @@ fn shared_receiver_and_method_binder_identity_remains_exact() {
     let module = input.module(input.root()).unwrap();
     let options = MirLoweringOptions::default();
     let inputs = ModuleLoweringInputs::new(&input);
-    let mut bridges = BridgeIdentities::default();
-    let mut state = ModuleLowering::initialize(module, &inputs, &options, &mut bridges).unwrap();
-    state
-        .process(&requests, &inputs, &options, &mut bridges)
-        .unwrap();
+    let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
+    state.process(&requests, &inputs, &options).unwrap();
     let lowered = state.snapshot(&inputs, &options).unwrap();
     let method = lowered
         .module
@@ -363,6 +350,7 @@ fn retained_impl_members_follow_semantic_headers_after_reordering() {
     assert_ne!(old.clone(), new.clone());
     let history = DemandEnvelope {
         requirements: vec![CallRequirement::Direct(ConcreteFunctionIdentity {
+            generated: None,
             declaration: old,
             arguments: vec![Ty::Builtin(BuiltinType::I32)],
         })],

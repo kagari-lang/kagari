@@ -107,6 +107,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         result_adapter: None,
         generic: None,
         instance: ConcreteFunctionIdentity {
+            generated: None,
             declaration: limit.declaration.clone(),
             arguments: vec![],
         },

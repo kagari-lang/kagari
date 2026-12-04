@@ -410,7 +410,7 @@ fn source_inherent_header_matches(
         &record.declaration == id
             && matches!(&record.contract,
                 NamedContract::Implementation(header)
-                    if header.bridge.is_none() && header.trait_type.is_none()
+                    if header.trait_type.is_none()
                         && header.receiver == expected.for_type
                         && header.generic_params == expected.generic_params
                         && header.bounds == expected.bounds
@@ -426,8 +426,7 @@ pub(super) fn implementation_matches(
     // The compiler materializes omitted defaults on its real executable table.
     // Match the registered header and every explicit native method; defaults are
     // independently checked against the exact carried trait/template contracts.
-    actual.declaration == *id
-        && actual.bridge.is_none()
+    actual.key.authored() == Some(id)
         && actual.generic_params == expected.generic_params
         && actual.bounds == expected.bounds
         && actual.for_type == expected.for_type

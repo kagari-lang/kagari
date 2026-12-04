@@ -23,7 +23,7 @@ use crate::{
     ids::FunctionRef,
     native_import::NativeImport,
     source::manifest::SourceManifest,
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+    types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication},
 };
 use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{
@@ -83,6 +83,46 @@ pub enum BodyClassification {
     IntrinsicAdapter(ConcreteFunctionIdentity),
 }
 
+impl BodyClassification {
+    /// Reconcile independent provenance with the structural entry role and its
+    /// complete enclosing instance. Named placement authority is checked separately.
+    pub fn matches_key(&self, identity: &ConcreteFunctionIdentity) -> bool {
+        identity.valid_placement(identity.declaration.module())
+            && match (self, identity.generated.as_deref()) {
+                (
+                    Self::Closure(parent),
+                    Some(GeneratedEntry::Closure {
+                        kind: ClosureKind::Sync,
+                        ..
+                    }),
+                )
+                | (
+                    Self::Async(parent),
+                    Some(GeneratedEntry::Closure {
+                        kind: ClosureKind::AsyncFactory | ClosureKind::AsyncBlock,
+                        ..
+                    }),
+                )
+                | (Self::Resume(parent), Some(GeneratedEntry::AsyncResume { .. }))
+                | (Self::Adapter(parent), Some(GeneratedEntry::CallableAdapter(_))) => {
+                    identity.enclosing() == Some(parent)
+                }
+                (Self::StaticInitializer(declaration), None) => {
+                    identity.initializes_static(declaration)
+                }
+                (Self::Named(id), Some(GeneratedEntry::RelocatedLocal { authored })) => {
+                    id == authored
+                }
+                (Self::Named(_), None) => identity.named_declaration().is_some(),
+                (
+                    Self::IntrinsicAdapter(key),
+                    Some(GeneratedEntry::ProtocolHelper(_) | GeneratedEntry::BridgeWrapper(_)),
+                ) => key == identity,
+                _ => false,
+            }
+    }
+}
+
 /// Exact body-origin application plus a shared body's binder arguments. Generated
 /// origins belong to their enclosing computation, not a signature-based match.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -138,6 +178,7 @@ pub enum CanonicalOperand {
     Type(Ty),
     Application(ConcreteFunctionIdentity),
     Call(u32),
+    Table(InterfaceTableApplication),
 }
 
 /// Existing semantic contracts are the sole authority for application/witness types.

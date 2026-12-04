@@ -57,6 +57,7 @@ fn module(name: &str) -> MirModule {
             semantic: Default::default(),
             id: InstanceId::new(0),
             instance: ConcreteFunctionIdentity {
+                generated: None,
                 declaration,
                 arguments: vec![],
             },
@@ -411,6 +412,7 @@ fn codec_preserves_static_identity_supplier_and_hidden_initializer_contract() {
         mutable: false,
         visibility: Visibility::Public,
     };
+    owner.functions[0].instance.declaration = contract.declaration.clone();
     owner.functions[0].semantic.result = Some(contract.ty.clone());
     owner.module_slots.push(StaticDescriptor {
         contract: contract.clone(),
@@ -432,6 +434,12 @@ fn codec_preserves_static_identity_supplier_and_hidden_initializer_contract() {
         modules[0].module_slots[0].contract.declaration
     );
     assert_eq!(descriptor, &records.modules[1].module_slots[0]);
+    assert_eq!(
+        records.modules[0].functions[descriptor.initializer.index()]
+            .instance
+            .declaration,
+        descriptor.contract.declaration
+    );
     for mutation in 0..4 {
         let mut invalid = modules.clone();
         match mutation {

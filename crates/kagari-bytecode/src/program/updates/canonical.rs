@@ -23,7 +23,7 @@ use kagari_contract::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
     ids::FunctionRef,
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+    types::{ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication},
     updates::{
         BodyApplication, BodyClassification, BodyRecord, BodyRequirement, CallRequirement,
         CanonicalInstruction, CanonicalOperand, UnknownReason,
@@ -172,7 +172,10 @@ pub(super) fn extract(
                             .ok_or(UpdateError::InvalidEvidence)?;
                         let application = match target {
                             CallableTarget::Script(target) => {
-                                target_identity(context, owner, *target)?
+                                let identity = target_identity(owner, *target)?;
+                                context
+                                    .named_application(identity)
+                                    .unwrap_or_else(|| identity.clone())
                             }
                             CallableTarget::Native(target) => owner
                                 .native_imports
@@ -203,27 +206,27 @@ pub(super) fn extract(
                     .functions
                     .get(target.index())
                     .ok_or(UpdateError::InvalidEvidence)?;
-                let application = target_identity(context, module, *target)?;
-                let named = context.named.contains(&application.declaration);
-                let requirement =
-                    if named && matches!(instruction, BytecodeInstruction::MakeClosure { .. }) {
-                        CallRequirement::Direct(application)
-                    } else {
-                        CallRequirement::RetainedBody(BodyApplication {
-                            body: target_function
-                                .identity
-                                .clone()
-                                .ok_or(UpdateError::InvalidEvidence)?,
-                            arguments: target_function
-                                .metadata
-                                .semantic
-                                .generic
-                                .as_ref()
-                                .map_or_else(Vec::new, |body| {
-                                    body.parameters.iter().map(|p| p.as_type()).collect()
-                                }),
-                        })
-                    };
+                let identity = target_identity(module, *target)?;
+                let requirement = if matches!(instruction, BytecodeInstruction::MakeClosure { .. })
+                    && let Some(application) = context.named_application(identity)
+                {
+                    CallRequirement::Direct(application)
+                } else {
+                    CallRequirement::RetainedBody(BodyApplication {
+                        body: target_function
+                            .identity
+                            .clone()
+                            .ok_or(UpdateError::InvalidEvidence)?,
+                        arguments: target_function
+                            .metadata
+                            .semantic
+                            .generic
+                            .as_ref()
+                            .map_or_else(Vec::new, |body| {
+                                body.parameters.iter().map(|p| p.as_type()).collect()
+                            }),
+                    })
+                };
                 add_call(&mut body, &mut operands, requirement, budget)?;
                 *target = FunctionRef::new(0);
             }
@@ -313,7 +316,10 @@ pub(super) fn extract(
                     .get(owner.index())
                     .and_then(|module| module.interface_tables.get(implementation.index()))
                     .ok_or(UpdateError::InvalidEvidence)?;
-                operands.push(CanonicalOperand::Declaration(table.declaration.clone()));
+                operands.push(CanonicalOperand::Table(InterfaceTableApplication {
+                    key: table.key.clone(),
+                    arguments: table.arguments.clone(),
+                }));
                 *owner = ModuleRef::new(0);
                 *implementation = InterfaceTableRef::new(0);
             }
@@ -373,11 +379,11 @@ pub(super) fn extract(
                     let owner = modules
                         .get(owner.index())
                         .ok_or(UpdateError::InvalidEvidence)?;
-                    let declaration = owner
+                    let key = owner
                         .interface_tables
                         .get(implementation.index())
                         .ok_or(UpdateError::InvalidEvidence)?
-                        .declaration
+                        .key
                         .clone();
                     let semantic = &function.metadata.semantic;
                     let receiver = semantic
@@ -394,7 +400,7 @@ pub(super) fn extract(
                         },
                         selection: ConstructionSelection::Declared {
                             implementation: InterfaceTableApplication {
-                                declaration,
+                                key,
                                 arguments: arguments.clone(),
                             },
                             operations: operations.clone(),
@@ -523,17 +529,14 @@ fn references(
 }
 
 fn target_identity(
-    context: &Context<'_>,
     module: &BytecodeModule,
     target: FunctionRef,
-) -> Result<ConcreteFunctionIdentity, UpdateError> {
-    let mut application = module
+) -> Result<&ConcreteFunctionIdentity, UpdateError> {
+    module
         .functions
         .get(target.index())
-        .and_then(|function| function.identity.clone())
-        .ok_or(UpdateError::InvalidEvidence)?;
-    application.declaration = context.authored(application.declaration);
-    Ok(application)
+        .and_then(|function| function.identity.as_ref())
+        .ok_or(UpdateError::InvalidEvidence)
 }
 
 fn function_call(
@@ -541,8 +544,8 @@ fn function_call(
     module: &BytecodeModule,
     target: FunctionRef,
 ) -> Result<CallRequirement, UpdateError> {
-    let application = target_identity(context, module, target)?;
-    if context.named.contains(&application.declaration) {
+    let identity = target_identity(module, target)?;
+    if let Some(application) = context.named_application(identity) {
         return Ok(CallRequirement::Direct(application));
     }
     let function = module
@@ -585,41 +588,29 @@ fn classification_contract(
     classification: &BodyClassification,
     budget: &mut Budget<'_>,
 ) -> Result<Vec<Ty>, UpdateError> {
-    let authored = target_identity(context, module, function.id)?.declaration;
-    let named = context.named.contains(&authored);
-    if let BodyClassification::Named(id) = classification {
-        if !named || *id != authored {
+    let identity = function
+        .identity
+        .as_ref()
+        .ok_or(UpdateError::InvalidEvidence)?;
+    if !classification.matches_key(identity) {
+        return Err(UpdateError::InvalidEvidence);
+    }
+
+    let named = identity
+        .named_declaration()
+        .filter(|id| context.named.contains(*id));
+    match (classification, named) {
+        (BodyClassification::Named(id), Some(expected)) if id == expected => {}
+        (BodyClassification::Named(_), _) | (_, Some(_)) => {
             return Err(UpdateError::InvalidEvidence);
         }
-    } else if named {
-        return Err(UpdateError::InvalidEvidence);
+        _ => {}
     }
-    if module
-        .module_slots
-        .iter()
-        .any(|slot| slot.contract.supplier == module.identity && slot.initializer == function.id)
-        && !matches!(classification, BodyClassification::StaticInitializer(_))
-    {
-        return Err(UpdateError::InvalidEvidence);
-    }
-    if let BodyClassification::Closure(parent)
-    | BodyClassification::Async(parent)
-    | BodyClassification::Resume(parent)
-    | BodyClassification::Adapter(parent) = classification
-    {
+
+    // Creation instructions may be folded away, but their owner must still exist.
+    if let Some(parent) = identity.enclosing() {
         budget.visit()?;
-        let identity = function
-            .identity
-            .as_ref()
-            .ok_or(UpdateError::InvalidEvidence)?;
-        // Creation instructions may be folded away. Lexical ownership comes from
-        // the executable identity, not a retained call or certificate association.
-        // Callable adapters use receiver/interface arguments, not inherited ones.
-        if !context.bodies.contains(parent)
-            || identity.declaration.parent() != Some(&parent.declaration)
-            || (!matches!(classification, BodyClassification::Adapter(_))
-                && identity.arguments != parent.arguments)
-        {
+        if !context.bodies.contains(parent) {
             return Err(UpdateError::InvalidEvidence);
         }
     }
@@ -628,29 +619,19 @@ fn classification_contract(
             slot.contract.supplier == module.identity
                 && slot.contract.declaration == *id
                 && slot.initializer == function.id
-                && function.identity.as_ref().is_some_and(|identity| {
-                    slot.contract
-                        .accepts_initializer_identity(identity.declaration.clone())
-                })
         })
     {
         return Err(UpdateError::InvalidEvidence);
     }
     if let BodyClassification::IntrinsicAdapter(identity) = classification
-        && (Some(identity) != function.identity.as_ref()
-            || (function.metadata.semantic.protocol_adapter.is_none()
-                && !context.bridges.contains(identity)))
-    {
-        return Err(UpdateError::InvalidEvidence);
-    }
-    // A source-local adapter cannot erase its authored owner by claiming to be
-    // intrinsic. Only module-owned protocol recipes or verified bridge methods qualify.
-    if let BodyClassification::IntrinsicAdapter(identity) = classification
         && !context.bridges.contains(identity)
-        && !identity
-            .declaration
-            .parent()
-            .is_some_and(|parent| parent.is_root() && parent.module() == &module.identity)
+        && !(matches!(
+            identity.generated.as_deref(),
+            Some(GeneratedEntry::ProtocolHelper(_))
+        ) && function
+            .metadata
+            .semantic
+            .protocol_adapter_valid(Some(identity)))
     {
         return Err(UpdateError::InvalidEvidence);
     }
@@ -667,28 +648,11 @@ fn classification_contract(
         .flatten()
     {
         budget.visit()?;
-        if (creation.future
-            && !matches!(
-                classification,
-                BodyClassification::Resume(_) | BodyClassification::Async(_)
-            ))
-            || (!creation.future && matches!(classification, BodyClassification::Resume(_)))
+        if !identity.matches_creation(Some(&creation.parent), creation.future)
+            || matches!(classification, BodyClassification::Named(_))
+                && !creation.captures.is_empty()
         {
             return Err(UpdateError::InvalidEvidence);
-        }
-        match classification {
-            BodyClassification::Closure(parent)
-            | BodyClassification::Async(parent)
-            | BodyClassification::Resume(parent)
-            | BodyClassification::Adapter(parent)
-                if parent != &creation.parent =>
-            {
-                return Err(UpdateError::InvalidEvidence);
-            }
-            BodyClassification::Named(_) if !creation.captures.is_empty() => {
-                return Err(UpdateError::InvalidEvidence);
-            }
-            _ => {}
         }
         if captures
             .as_ref()

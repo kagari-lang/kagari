@@ -6,7 +6,7 @@ use crate::{
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_contract::{
     callable::adapter::SharedAdapterWitness,
-    types::{InterfaceBridge, PublicItem},
+    types::{GeneratedEntry, PublicItem},
 };
 use kagari_types::{
     declaration::requirement::NativeCallableRequirement,
@@ -28,22 +28,27 @@ pub(crate) fn valid(
         let PublicItem::InterfaceTable(table) = item else {
             continue;
         };
-        if table.bridge != Some(InterfaceBridge::Intrinsic) {
+        if !table.key.is_bridge() {
             continue;
         }
         let Ty::Trait(interface) = &table.trait_type else {
             return Ok(false);
         };
         for method in &table.methods {
-            let Ok(id) = table
+            let Ok(member) = interface
                 .declaration
                 .child(DefinitionKind::Method, &method.name, 0)
             else {
                 return Ok(false);
             };
-            let Some(function) = module.functions.iter().find(|function| {
-                function.instance.declaration == id && function.instance.arguments.is_empty()
-            }) else {
+            let Some(identity) = table.key.wrapper(&member) else {
+                return Ok(false);
+            };
+            let Some(function) = module
+                .functions
+                .iter()
+                .find(|function| function.instance == identity)
+            else {
                 return Ok(false);
             };
             let [block] = function.blocks.as_slice() else {
@@ -66,12 +71,6 @@ pub(crate) fn valid(
                     matches!(instruction, Instruction::LoadLocal { dst, local } if dst == arg && local.index() == index)
                 })
                 && matches!(&block.terminator, Some(Terminator::Return(Some(value))) if value == result);
-            let member = interface
-                .declaration
-                .child(DefinitionKind::Method, &method.name, 0);
-            let Ok(member) = member else {
-                return Ok(false);
-            };
             let target_matches = match (callee, &function.semantic.generic) {
                 (CallTarget::Function(target), None) if table.generic_params.is_empty() => module
                     .functions
@@ -129,14 +128,19 @@ pub(crate) fn valid(
             if !forwarded || !target_matches {
                 return Ok(false);
             }
-            if function.semantic.generic.is_some() {
-                wrappers.insert(function.id);
-            }
+            wrappers.insert(function.id);
         }
     }
     // A well-formed binder key does not declare a generated body on its own.
     for function in &module.functions {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        if matches!(
+            function.instance.generated.as_deref(),
+            Some(GeneratedEntry::BridgeWrapper(_))
+        ) && !wrappers.contains(&function.id)
+        {
+            return Ok(false);
+        }
         let semantic = &function.semantic;
         if let Some(BinderOwner::Tuple(tuple)) = semantic
             .generic

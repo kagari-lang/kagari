@@ -5,7 +5,7 @@ use crate::{
     program::BytecodeProgram,
     verifier::BytecodeVerificationError,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_contract::{representation::semantic_representation, types::PublicItem};
 use kagari_types::visibility::Visibility;
 use std::collections::HashSet;
@@ -47,9 +47,14 @@ pub(super) fn verify(
             .functions
             .get(slot.initializer.index())
             .ok_or_else(invalid)?;
-        if initializer.identity.as_ref().is_some_and(|identity| {
-            !contract.accepts_initializer_identity(identity.declaration.clone())
-        }) || !initializer.metadata.params.is_empty()
+        // Only standalone verification can check a slot without a portable body key.
+        if initializer
+            .identity
+            .as_ref()
+            .map_or(program.is_some(), |identity| {
+                !contract.accepts_initializer_identity(identity)
+            })
+            || !initializer.metadata.params.is_empty()
             || initializer.parameter_count != 0
             || initializer.metadata.semantic.generic.is_some()
             || initializer.metadata.semantic.protocol_adapter.is_some()
@@ -121,6 +126,19 @@ pub(super) fn verify(
             .is_some_and(|owner| hidden(owner, function))
     };
     for function in &module.functions {
+        cancel
+            .check()
+            .map_err(|_| BytecodeVerificationError::Cancelled)?;
+        if function
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.declaration.kind() == Some(DefinitionKind::Static))
+            && !initializers.contains(&function.id)
+        {
+            return Err(BytecodeVerificationError::InvalidFunctionIdentity {
+                function: function.id,
+            });
+        }
         for instruction in &function.instructions {
             cancel
                 .check()

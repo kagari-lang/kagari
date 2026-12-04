@@ -133,7 +133,7 @@ pub fn closed_constructions(
                 }
                 ConstructionStep::Interface(instance) => {
                     let instance = InterfaceTableApplication {
-                        declaration: instance.declaration.clone(),
+                        key: instance.key.clone(),
                         arguments: apply(&bindings, &instance.arguments, cancel)?,
                     };
                     if instance.arguments.iter().all(Ty::is_concrete)
@@ -254,7 +254,7 @@ fn selected_constructions(
         };
         if let Some(selected) = selected {
             results.push(InterfaceTableApplication {
-                declaration: selected.declaration.clone(),
+                key: selected.key.clone(),
                 arguments: apply(bindings, &selected.arguments, cancel)?,
             });
         }

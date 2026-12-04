@@ -7,7 +7,9 @@ use crate::{
         witness::{OperationWitness, required_operations},
     },
     native_import::callables::normalize_requirement,
-    types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
+    types::{
+        ConcreteFunctionIdentity, GeneratedEntry, bridges::ProtocolHelper, proofs::ProofCatalog,
+    },
 };
 use kagari_common::cancellation::CancellationToken;
 use kagari_types::{
@@ -42,7 +44,16 @@ impl SharedCall {
         access_valid(self.receiver_access, &self.signature.params)
             && (self.receiver_access.is_none()
                 || matches!(self.implementation, CallableImplementation::Native(_)))
-            && !(self.instance.declaration).is_root()
+            && match self.instance.generated.as_deref() {
+                None => !self.instance.declaration.is_root(),
+                Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::SharedTuple { .. })) => {
+                    self.implementation == CallableImplementation::Script
+                        && self
+                            .instance
+                            .valid_placement(self.instance.declaration.module())
+                }
+                _ => false,
+            }
             && self.instance.arguments.len() <= 4096
             && self.instance.arguments.iter().all(Ty::within_wire_limits)
             && !self.arguments.is_empty()

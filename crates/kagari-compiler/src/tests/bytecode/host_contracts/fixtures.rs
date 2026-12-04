@@ -224,7 +224,7 @@ pub(super) fn replace_readable_result(program: &mut BytecodeProgram, result: Ty)
     trait_type.arguments = vec![result.clone()];
     table.methods[0].return_type = result.clone();
     for record in &mut provider.named_declarations {
-        if record.declaration == table.declaration {
+        if Some(&record.declaration) == table.key.authored() {
             let NamedContract::Implementation(header) = &mut record.contract else {
                 panic!("implementation header")
             };

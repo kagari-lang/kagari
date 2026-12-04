@@ -7,7 +7,6 @@ pub mod verify;
 #[doc(hidden)]
 pub mod wire;
 
-use crate::types::InterfaceBridge;
 use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{
     declaration::{ConstDef, FnDecl},
@@ -30,11 +29,11 @@ pub struct NamedDeclaration {
 }
 
 /// An executable placement linked to its canonical authored declaration.
-/// Both IDs are explicit portable references. Named-local origins and inherited
-/// method materializations are validated by their respective semantic owners.
+/// Inherited methods record a method declaration placement; relocated locals record
+/// an exact executable application. Each is validated by its own semantic owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FunctionOrigin {
-    pub placement: DefinitionId,
+pub struct FunctionOrigin<P = DefinitionId> {
+    pub placement: P,
     pub authored: DefinitionId,
 }
 
@@ -64,9 +63,6 @@ pub struct AliasContract {
 /// binder identity, never the source-order occurrence assigned during analysis.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplementationContract {
-    /// Synthesized checked bridges use a distinct correspondence domain. Authored
-    /// inventory entries must use None; bridge records come from verified tables.
-    pub bridge: Option<InterfaceBridge>,
     pub generic_params: Vec<GenericParam>,
     pub bounds: Vec<GenericBound>,
     pub receiver: Ty,

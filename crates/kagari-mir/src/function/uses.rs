@@ -55,6 +55,7 @@ impl MirFunction {
                     ..
                 } => {
                     uses.functions.push(ConcreteFunctionIdentity {
+                        generated: None,
                         declaration: call.declaration.clone(),
                         arguments: call.arguments.clone(),
                     });
@@ -74,7 +75,7 @@ impl MirFunction {
                         },
                     ..
                 } => uses.interfaces.push(InterfaceTableApplication {
-                    declaration: implementation.clone(),
+                    key: implementation.clone(),
                     arguments: arguments.clone(),
                 }),
                 _ => {}

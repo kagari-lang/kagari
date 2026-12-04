@@ -94,10 +94,12 @@ fn project(
         match item {
             PublicItem::Type(ty) => checked.types.push(ty.clone()),
             PublicItem::Trait(tr) => checked.traits.push(tr.clone()),
-            PublicItem::InterfaceTable(table) if table.bridge.is_none() => {
-                checked
-                    .implementations
-                    .push((table.declaration.clone(), interface_impl(table)?));
+            PublicItem::InterfaceTable(table) => {
+                if let Some(id) = table.key.authored() {
+                    checked
+                        .implementations
+                        .push((id.clone(), interface_impl(table)?));
+                }
             }
             _ => {}
         }

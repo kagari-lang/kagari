@@ -93,6 +93,7 @@ fn prepare(
         let identity = function
             .identity
             .get_or_insert_with(|| ConcreteFunctionIdentity {
+                generated: None,
                 declaration: root
                     .child(DefinitionKind::Function, &function.name, 0)
                     .unwrap(),

@@ -18,12 +18,9 @@ use kagari_bytecode::{
     program::{BytecodeProgram, ModuleRef, updates, verified::VerifiedBytecodeProgram},
     verifier::{BytecodeVerificationError, verify_module},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, definition::DefinitionId},
-    span::Span,
-};
+use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
 
+use kagari_contract::types::bridges::InterfaceTableKey;
 use kagari_contract::{
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout},
@@ -230,7 +227,7 @@ impl BytecodeLoweringContext<'_> {
 
     fn interface_ref(
         &mut self,
-        implementation: &DefinitionId,
+        implementation: &InterfaceTableKey,
         arguments: &[Ty],
     ) -> (ModuleRef, InterfaceTableRef) {
         let (module, owner) = if let Some(program) = self.program {
@@ -251,7 +248,7 @@ impl BytecodeLoweringContext<'_> {
         let table = tables
             .iter()
             .position(|table| {
-                table.declaration == *implementation
+                table.key == *implementation
                     && table.arguments
                         == interfaces::table_arguments(owner, implementation, arguments)
             })
@@ -591,6 +588,7 @@ fn lower_instruction(
                         .program
                         .expect("linked source program")
                         .function(&ConcreteFunctionIdentity {
+                            generated: None,
                             declaration: contract.declaration.clone(),
                             arguments: contract.arguments.clone(),
                         })

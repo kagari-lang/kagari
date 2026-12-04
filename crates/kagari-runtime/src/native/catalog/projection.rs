@@ -79,11 +79,13 @@ pub(super) fn source_impl(
     table: &InterfaceTable,
     public: &HashSet<DefinitionId>,
 ) -> Result<bool, DefinitionReferenceError> {
-    if table.bridge.is_some()
-        || !table
-            .methods
-            .iter()
-            .all(|m| script_signature(m) && m.implementation == CallableImplementation::Script)
+    let Some(declaration) = table.key.authored() else {
+        return Ok(false);
+    };
+    if !table
+        .methods
+        .iter()
+        .all(|m| script_signature(m) && m.implementation == CallableImplementation::Script)
     {
         return Ok(false);
     }
@@ -97,7 +99,7 @@ pub(super) fn source_impl(
                 }
                 owner = parent;
             }
-            visible &= owner == &table.declaration || public.contains(owner);
+            visible &= owner == declaration || public.contains(owner);
             Ok(())
         },
         &CancellationToken::default(),

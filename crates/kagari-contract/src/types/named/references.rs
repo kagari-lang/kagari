@@ -1,8 +1,9 @@
-use crate::types::named::correspondence::normalization::{
-    DefinitionNormalization, NormalizeDefinitions,
-};
-use crate::types::named::{
-    AliasContract, FunctionOrigin, ImplementationContract, NamedContract, NamedDeclaration,
+use crate::types::{
+    ConcreteFunctionIdentity,
+    named::{
+        AliasContract, FunctionOrigin, ImplementationContract, NamedContract, NamedDeclaration,
+        correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
+    },
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -12,13 +13,13 @@ use kagari_common::{
     },
 };
 
-impl NormalizeDefinitions for FunctionOrigin {
+impl<P: NormalizeDefinitions> NormalizeDefinitions for FunctionOrigin<P> {
     fn normalize_definitions(
         &self,
         mapper: &mut DefinitionNormalization<'_>,
     ) -> Result<Self, DefinitionReferenceError> {
         Ok(Self {
-            placement: mapper.reference(&self.placement)?,
+            placement: self.placement.normalize_definitions(mapper)?,
             authored: mapper.reference(&self.authored)?,
         })
     }
@@ -50,6 +51,17 @@ impl NormalizeDefinitions for NamedDeclaration {
     }
 }
 
+impl DefinitionReferences for FunctionOrigin<ConcreteFunctionIdentity> {
+    fn visit_definition_ids(
+        &self,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        self.placement.visit_definition_ids(visit, cancel)?;
+        visit(&self.authored)
+    }
+}
+
 impl DefinitionReferences for NamedDeclaration {
     fn visit_definition_ids(
         &self,
@@ -78,7 +90,6 @@ impl NormalizeDefinitions for NamedContract {
                 target: value.target.normalize_definitions(mapper)?,
             }),
             Self::Implementation(value) => Self::Implementation(ImplementationContract {
-                bridge: value.bridge,
                 generic_params: value.generic_params.normalize_definitions(mapper)?,
                 bounds: value.bounds.normalize_definitions(mapper)?,
                 receiver: value.receiver.normalize_definitions(mapper)?,

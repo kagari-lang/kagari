@@ -491,7 +491,11 @@ pub fn greet(player: Player) -> String {
     let PublicItem::InterfaceTable(other) = &mut same_label else {
         unreachable!()
     };
-    common::edit_definition(&mut other.declaration, |module, _| {
+    let kagari_contract::types::bridges::InterfaceTableKey::Authored(declaration) = &mut other.key
+    else {
+        unreachable!()
+    };
+    common::edit_definition(declaration, |module, _| {
         *module = ModuleIdentity::new("other-package", module.segments()).unwrap()
     });
     assert_eq!(table.name(), same_label.name());

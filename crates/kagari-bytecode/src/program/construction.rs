@@ -75,7 +75,7 @@ pub(super) fn verify(
                             constructions: constructions.clone(),
                         });
                         steps.push(ConstructionStep::Interface(InterfaceTableApplication {
-                            declaration: table.declaration.clone(),
+                            key: table.key.clone(),
                             arguments: arguments.clone(),
                         }));
                     }
@@ -165,9 +165,7 @@ pub(super) fn verify(
                 continue;
             }
             let Some(template) = module.public_items.iter().find_map(|item| match item {
-                PublicItem::InterfaceTable(table) if table.declaration == linked.declaration => {
-                    Some(table)
-                }
+                PublicItem::InterfaceTable(table) if table.key == linked.key => Some(table),
                 _ => None,
             }) else {
                 continue;
@@ -242,19 +240,19 @@ pub(super) fn verify(
     for demand in demands {
         let Some((owner, _)) = program.modules.iter().find_map(|module| {
             module.public_items.iter().find_map(|item| match item {
-                PublicItem::InterfaceTable(table) if table.declaration == demand.declaration => {
-                    table
-                        .instantiate(&demand.arguments, &[])
-                        .map(|table| (module, table))
-                }
+                PublicItem::InterfaceTable(table) if table.key == demand.key => table
+                    .instantiate(&demand.arguments, &[])
+                    .map(|table| (module, table)),
                 _ => None,
             })
         }) else {
             return Err(invalid());
         };
-        if !owner.interface_tables.iter().any(|table| {
-            table.declaration == demand.declaration && table.arguments == demand.arguments
-        }) {
+        if !owner
+            .interface_tables
+            .iter()
+            .any(|table| table.key == demand.key && table.arguments == demand.arguments)
+        {
             return Err(invalid());
         }
     }
@@ -267,7 +265,7 @@ pub(super) fn verify(
                 .map_err(|_| BytecodeVerificationError::Cancelled)?;
             if table.arguments.iter().all(Ty::is_concrete) {
                 constructions.push(InterfaceTableApplication {
-                    declaration: table.declaration.clone(),
+                    key: table.key.clone(),
                     arguments: table.arguments.clone(),
                 });
             }

@@ -9,7 +9,7 @@ use crate::{
         witness::OperationWitness,
     },
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+    types::{ConcreteFunctionIdentity, InterfaceTableApplication, key_limits::KeyResource},
     updates::{
         admission::nested,
         limits::{Budget, UpdateError},
@@ -21,7 +21,7 @@ use kagari_types::{
     ty::{GenericBound, NominalTy, Ty},
 };
 
-pub(super) trait LeafShape {
+pub(in crate::updates) trait LeafShape {
     fn check_leaf(&self, budget: &mut Budget<'_>) -> Result<(), UpdateError>;
 }
 
@@ -119,13 +119,23 @@ impl LeafShape for Signature {
 
 impl LeafShape for ConcreteFunctionIdentity {
     fn check_leaf(&self, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
-        types(&self.arguments, budget)
+        self.visit_key_resources(|resource| charge_key_resource(resource, budget))
     }
 }
 
 impl LeafShape for InterfaceTableApplication {
     fn check_leaf(&self, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
-        types(&self.arguments, budget)
+        self.visit_key_resources(|resource| charge_key_resource(resource, budget))
+    }
+}
+
+fn charge_key_resource(
+    resource: KeyResource<'_>,
+    budget: &mut Budget<'_>,
+) -> Result<(), UpdateError> {
+    match resource {
+        KeyResource::Record => budget.records(1),
+        KeyResource::Type(ty) => budget.records(ty.wire_node_count(Some(budget.cancel))?),
     }
 }
 

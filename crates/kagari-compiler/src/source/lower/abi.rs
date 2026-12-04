@@ -220,8 +220,7 @@ fn implementation_table(module: &CheckedModule<'_>, header: &Impl) -> InterfaceT
                 }
             })
             .collect(),
-        bridge: None,
-        declaration: input.declaration.clone(),
+        key: input.declaration.clone().into(),
         name: format!(
             "{} as {}",
             input.receiver.display_name(),

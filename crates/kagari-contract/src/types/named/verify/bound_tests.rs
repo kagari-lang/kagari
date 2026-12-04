@@ -3,7 +3,7 @@ use crate::{
     layout::LayoutValidationError,
     slots::SemanticSlots,
     types::{
-        ConcreteFunctionIdentity,
+        ConcreteFunctionIdentity, GeneratedEntry,
         named::{
             FunctionOrigin, ImplementationContract, NamedContract, NamedDeclaration, origins,
             verify::{SignatureScope, signature_matches, validate},
@@ -131,7 +131,6 @@ fn fixture(nested: bool) -> Fixture {
             visibility: Visibility::Private,
             ambiguous_local_body: None,
             contract: NamedContract::Implementation(ImplementationContract {
-                bridge: None,
                 generic_params: vec![receiver_parameter.clone()],
                 receiver: Ty::Tuple(vec![receiver_parameter.as_type()]),
                 trait_type: None,
@@ -146,6 +145,7 @@ fn fixture(nested: bool) -> Fixture {
         ),
     ];
     let mut identity = ConcreteFunctionIdentity {
+        generated: None,
         declaration: method,
         arguments: vec![Ty::Builtin(BuiltinType::I64)],
     };
@@ -167,6 +167,7 @@ fn fixture(nested: bool) -> Fixture {
             vec![bound(local_parameter.as_type(), read.clone())],
         ));
         identity = ConcreteFunctionIdentity {
+            generated: None,
             declaration: local,
             arguments: vec![
                 Ty::Builtin(BuiltinType::I64),
@@ -268,43 +269,41 @@ fn executable_bounds_use_exact_ancestor_contracts_and_specialized_binders() {
 
 #[test]
 fn imported_local_signature_resolves_authored_ancestors_not_placement_scope() {
-    let fixture = fixture(true);
+    let mut fixture = fixture(true);
+    let authored = fixture.identity.declaration;
     let module = ModuleIdentity::single_file("placement");
-    let root = DefinitionId::root(module.clone()).unwrap();
-    let placement = root.child(DefinitionKind::Function, "local", 0).unwrap();
     let identity = ConcreteFunctionIdentity {
-        declaration: placement.clone(),
-        arguments: fixture.identity.arguments.clone(),
-    };
-    let parameter = GenericParam {
-        owner: (&placement).into(),
-        position: 0,
+        generated: Some(
+            GeneratedEntry::RelocatedLocal {
+                authored: authored.clone(),
+            }
+            .into(),
+        ),
+        declaration: DefinitionId::root(module.clone()).unwrap(),
+        arguments: vec![],
     };
     let mut semantic = fixture.semantic;
-    let authored_parameter = semantic.generic.as_ref().unwrap().parameters[0].as_type();
-    semantic.generic.as_mut().unwrap().parameters = vec![parameter.clone()];
-    semantic
-        .generic
-        .as_mut()
-        .unwrap()
-        .bounds
-        .iter_mut()
-        .find(|bound| bound.ty == authored_parameter)
-        .unwrap()
-        .ty = parameter.as_type();
-    let Ty::Tuple(arguments) = semantic.params.get_mut(&0).unwrap() else {
+    let body = semantic.generic.as_mut().unwrap();
+    let parameter = body.parameters[0].as_type();
+    let concrete = Ty::Builtin(BuiltinType::I64);
+    // Keep an independent concrete ancestor bound, but import no ancestor arguments.
+    let NamedContract::Implementation(implementation) = &mut fixture.records[0].contract else {
         unreachable!()
     };
-    *arguments.last_mut().unwrap() = parameter.as_type();
-    let body = semantic.generic.as_mut().unwrap();
-    // Relocation changes binder identity, so restore the executable bound ordering.
-    body.bounds =
-        GenericBound::normalize(std::mem::take(&mut body.bounds), &Default::default()).unwrap();
-    assert_eq!(body.bounds.len(), 3);
+    implementation.bounds[0].ty = concrete.clone();
+    let NamedContract::Function(local) = &mut fixture.records[2].contract else {
+        unreachable!()
+    };
+    local.generic_params = body.parameters.clone();
+    local.params[0].ty = Ty::Tuple(vec![parameter.clone()]);
+    semantic.params.insert(0, local.params[0].ty.clone());
+    body.bounds
+        .retain(|bound| bound.ty == concrete || bound.ty == parameter);
+    assert_eq!(body.bounds.len(), 2);
     assert!(semantic.types_valid(Some(&identity), &Default::default()));
     let origin = FunctionOrigin {
-        placement,
-        authored: fixture.identity.declaration,
+        placement: identity.clone(),
+        authored,
     };
     let catalog = ProofCatalog::new(vec![], [], [], [], &Default::default()).unwrap();
     let validate = |records: &[NamedDeclaration]| {

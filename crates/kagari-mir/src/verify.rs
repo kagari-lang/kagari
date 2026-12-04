@@ -7,7 +7,7 @@ use crate::{
     verify::analysis::Budget,
 };
 use kagari_abi::representation::ValueType;
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
+use kagari_common::{cancellation::CancellationToken, span::Span};
 use kagari_contract::{
     contracts,
     contracts::ContractError,
@@ -227,8 +227,8 @@ pub(crate) fn verify_with_budget(
         .public_items
         .iter()
         .filter_map(|item| match item {
-            PublicItem::InterfaceTable(table) if table.bridge.is_some() => {
-                Some((&table.declaration, table.generic_params.as_slice()))
+            PublicItem::InterfaceTable(table) if table.key.is_bridge() => {
+                Some((&table.key, table.generic_params.as_slice()))
             }
             _ => None,
         })
@@ -237,8 +237,8 @@ pub(crate) fn verify_with_budget(
     for instance in &module.interface_instances {
         context.check_cancel()?;
         if !interfaces.insert(instance.clone())
-            || !interface_arguments_valid(instance, bridges.get(&instance.declaration).copied())
-            || instance.declaration.kind() != Some(DefinitionKind::Impl)
+            || !interface_arguments_valid(instance, bridges.get(&instance.key).copied())
+            || !instance.key.valid()
         {
             return Err(context.error(MirVerificationErrorKind::InvalidInterfaceTable));
         }
@@ -272,7 +272,10 @@ pub(crate) fn verify_with_budget(
         };
         context.check_cancel()?;
         if function.id.index() != index
-            || function.instance.declaration.module() != &module.identity
+            || !function.instance.valid_placement(&module.identity)
+            || !function
+                .instance
+                .matches_suspension(function.effects.may_suspend)
             || !function
                 .instance
                 .arguments
@@ -281,6 +284,20 @@ pub(crate) fn verify_with_budget(
             || !keys.insert(&function.instance)
         {
             return Err(context.error(MirVerificationErrorKind::InvalidInstance));
+        }
+    }
+    for function in &module.functions {
+        context.check_cancel()?;
+        if function
+            .instance
+            .enclosing()
+            .is_some_and(|parent| !keys.contains(parent))
+        {
+            return Err(Context {
+                function: Some(function.id),
+                ..context
+            }
+            .error(MirVerificationErrorKind::InvalidInstance));
         }
     }
     if !statics::valid_module(&module, None, context.cancel) {
@@ -399,7 +416,7 @@ fn interface_arguments_valid(
     instance.arguments.iter().enumerate().all(|(position, ty)| {
         ty.is_concrete()
             || matches!(ty, Ty::Parameter { owner, position: index }
-                if owner.authored() == Some(&instance.declaration) && *index == position)
+                if owner.authored().is_some_and(|id| Some(id) == instance.key.authored()) && *index == position)
     })
 }
 

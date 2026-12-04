@@ -44,7 +44,6 @@ fn declarations(
 ) -> Result<HashSet<DefinitionId>, DefinitionReferenceError> {
     let mut ids = AbiDeclarations::from(&module.abi).collect(&module.identity, cancel)?;
     let mut add = |id: &DefinitionId| {
-        check_cancel(cancel)?;
         if id.module() != &module.identity {
             return Err(DefinitionReferenceError::InvalidContract);
         }
@@ -54,17 +53,22 @@ fn declarations(
         }
         Ok(())
     };
-    // MIR owns private/generated body declarations and the supplier's static slots.
-    // Layouts, Native applications, and copied slots do not declare identities.
+    // Locally declared bodies and the supplier's static slots contribute identities.
+    // Generated placements, layouts, Native applications and copied slots do not.
     for function in &module.functions {
+        check_cancel(cancel)?;
         let id = &function.instance.declaration;
-        if !matches!(
-            id.kind(),
-            Some(DefinitionKind::Function | DefinitionKind::Method)
-        ) {
-            return Err(DefinitionReferenceError::InvalidContract);
+        if function.instance.generated.is_some() {
+            if !id.is_root() || id.module() != &module.identity {
+                return Err(DefinitionReferenceError::InvalidContract);
+            }
+            continue;
         }
-        add(id)?;
+        match id.kind() {
+            Some(DefinitionKind::Function | DefinitionKind::Method) => add(id)?,
+            Some(DefinitionKind::Static) => {} // Declared by the supplier's slot, not by the body.
+            _ => return Err(DefinitionReferenceError::InvalidContract),
+        }
     }
     for slot in &module.module_slots {
         check_cancel(cancel)?;
@@ -75,9 +79,12 @@ fn declarations(
     for function in &module.functions {
         check_cancel(cancel)?;
         let id = &function.instance.declaration;
-        if !id.parent().is_some_and(|parent| {
-            ids.contains(parent) && (id.kind() != Some(DefinitionKind::Method) || !parent.is_root())
-        }) {
+        if function.instance.generated.is_none()
+            && !id.parent().is_some_and(|parent| {
+                ids.contains(parent)
+                    && (id.kind() != Some(DefinitionKind::Method) || !parent.is_root())
+            })
+        {
             return Err(DefinitionReferenceError::InvalidContract);
         }
     }

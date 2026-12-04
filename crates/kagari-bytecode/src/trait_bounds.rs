@@ -299,14 +299,11 @@ fn linked_bounds_match(
                 };
                 let body = function.metadata.semantic.generic.as_ref();
                 let Some(table) = target.public_items.iter().find_map(|item| match item {
-                    PublicItem::InterfaceTable(table)
-                        if table.declaration == linked.declaration =>
-                    {
-                        table.instantiate(
+                    PublicItem::InterfaceTable(table) if table.key == linked.key => table
+                        .instantiate(
                             arguments,
                             body.map_or(&[], |body| body.parameters.as_slice()),
-                        )
-                    }
+                        ),
                     _ => None,
                 }) else {
                     return Ok(false);
@@ -497,7 +494,7 @@ fn linked_bounds_match(
         {
             return Ok(false);
         }
-        if table.bridge.is_none()
+        if !table.key.is_bridge()
             && matches!(table.for_type, Ty::Host(_))
             && catalog.implementation_count(interface, &table.for_type, &table.bounds, cancel)? != 1
         {
@@ -515,7 +512,7 @@ fn linked_bounds_match(
             continue;
         }
         let Some(table) = module.public_items.iter().find_map(|item| match item {
-            PublicItem::InterfaceTable(table) if table.declaration == linked.declaration => {
+            PublicItem::InterfaceTable(table) if table.key == linked.key => {
                 table.instantiate(&linked.arguments, &table.generic_params)
             }
             _ => None,
@@ -609,17 +606,15 @@ fn instruction_contracts_match(
                 return false;
             };
             let Some(table) = target.public_items.iter().find_map(|item| match item {
-                PublicItem::InterfaceTable(table) if table.declaration == linked.declaration => {
-                    table.instantiate(
-                        arguments,
-                        function
-                            .metadata
-                            .semantic
-                            .generic
-                            .as_ref()
-                            .map_or(&[][..], |body| body.parameters.as_slice()),
-                    )
-                }
+                PublicItem::InterfaceTable(table) if table.key == linked.key => table.instantiate(
+                    arguments,
+                    function
+                        .metadata
+                        .semantic
+                        .generic
+                        .as_ref()
+                        .map_or(&[][..], |body| body.parameters.as_slice()),
+                ),
                 _ => None,
             }) else {
                 return false;

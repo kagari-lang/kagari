@@ -8,12 +8,15 @@ use crate::source::{
     },
 };
 use kagari_abi::representation::ValueType;
-use kagari_contract::standard::RuntimePrimitive;
+use kagari_contract::{
+    standard::RuntimePrimitive,
+    types::{GeneratedEntry, bridges::ProtocolHelper},
+};
 use kagari_hir::{
     compile_input::body::{BodyRoot, bindings::BindingId},
     hir::{ids::ExprId, item::function::Function},
     language::semantics::{ProtocolSemantics, callable_signature, ordering_type},
-    types::TypeId,
+    types::{TypeId, semantic::raise_nominal_type},
 };
 use kagari_mir::{
     debug::MirCapturedBindingDebugInfo,
@@ -145,8 +148,11 @@ pub(crate) fn lower_protocol<'a>(
     ) || (arithmetic && protocol.binary_operator());
     // Arithmetic markers must retain the selected application, including an
     // omitted Output binding, rather than reconstruct a stronger intrinsic view.
-    let interface = match instance.key.arguments.get(1) {
-        Some(TypeId::Trait(interface)) => interface.clone(),
+    let interface = match instance.key.generated.as_deref() {
+        Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+            interface: Some(interface),
+            ..
+        })) => raise_nominal_type(interface),
         _ if arithmetic => {
             return Err(MirLoweringError::MissingBinding(
                 "primitive arithmetic adapter interface",
@@ -226,7 +232,7 @@ pub(crate) fn lower_protocol<'a>(
     let member = lowerer
         .planner
         .catalog
-        .trait_(&protocol.definition())
+        .trait_(&interface.declaration)
         .and_then(|signature| {
             signature
                 .methods
@@ -361,13 +367,15 @@ pub(crate) fn lower_function<'a>(
         .find(|typed| typed.id == function.id)
         .ok_or(MirLoweringError::MissingTypedFunction(function.id))?;
     let mut typed = typed.clone();
-    if instance.resume {
+    if instance.is_future_body() {
         typed.return_type = completed_output(&typed.return_type)?;
     }
-    let input = module
-        .body_for(instance.body.owner())
+    let input = instance
+        .body
+        .owner()
+        .and_then(|owner| module.body_for(owner))
         .ok_or(MirLoweringError::MissingBinding("admitted function body"))?;
-    let is_factory = function.is_async && !instance.resume;
+    let is_factory = function.is_async && !instance.is_future_body();
     let body = if is_factory {
         None
     } else {
@@ -407,8 +415,10 @@ pub(crate) fn lower_closure<'a>(
     instance: Instance,
     planner: &mut InstancePlanner<'a>,
 ) -> Result<MirFunction, MirLoweringError> {
-    let input = module
-        .body_for(instance.body.owner())
+    let input = instance
+        .body
+        .owner()
+        .and_then(|owner| module.body_for(owner))
         .and_then(|body| body.closure(closure))
         .ok_or(MirLoweringError::MissingBinding("admitted nested callable"))?;
     let builder = Builder::new(input, &planner.options.cancel)?;
@@ -435,7 +445,7 @@ pub(crate) fn lower_closure<'a>(
             closure.index()
         ),
         params: Default::default(),
-        return_type: if instance.resume {
+        return_type: if instance.is_future_body() {
             completed_output(&result)?
         } else {
             result
@@ -447,7 +457,7 @@ pub(crate) fn lower_closure<'a>(
             "nested callable expression root",
         ));
     };
-    let is_factory = callable.is_async && !instance.resume;
+    let is_factory = callable.is_async && !instance.is_future_body();
     let expanded = if is_factory {
         None
     } else {

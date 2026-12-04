@@ -187,7 +187,7 @@ impl InstancePlanner<'_> {
             self.record_interface(&declaration, &arguments, span)?;
             ConstructionSelection::Declared {
                 implementation: InterfaceTableApplication {
-                    declaration,
+                    key: declaration.into(),
                     arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
                 },
                 operations: evidence.operations,
@@ -197,10 +197,10 @@ impl InstancePlanner<'_> {
             .catalog
             .intrinsic_implementation(&interface, &receiver, &Default::default())
         {
-            let declaration = self.intrinsic_interface_bridge(&receiver, &interface, span)?;
+            let key = self.intrinsic_interface_bridge(&receiver, &interface, span)?;
             ConstructionSelection::Declared {
                 implementation: InterfaceTableApplication {
-                    declaration,
+                    key,
                     arguments: vec![],
                 },
                 operations: vec![],

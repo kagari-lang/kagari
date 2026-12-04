@@ -81,6 +81,7 @@ fn preserved_direct_edges_require_exact_callable_declarations_without_live_targe
     preserved.instructions[0].operands = vec![CanonicalOperand::Call(0)];
     let direct = |declaration| {
         CallRequirement::Direct(ConcreteFunctionIdentity {
+            generated: None,
             declaration,
             arguments: vec![],
         })
@@ -120,10 +121,11 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     let function = f.identity("requested");
     let shared = f.identity("shared");
     let implementation = InterfaceTableApplication {
-        declaration: f
+        key: (f
             .root
             .child(DefinitionKind::Impl, "implementation", 0)
-            .unwrap(),
+            .unwrap())
+        .into(),
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
     };
     let interface = NominalTy {
@@ -204,15 +206,14 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
         Err(UpdateError::MissingTarget(function.clone()))
     );
     let parameter = GenericParam {
-        owner: (&implementation.declaration).into(),
+        owner: implementation.key.authored().unwrap().into(),
         position: 0,
     };
     let header = NamedDeclaration {
-        declaration: implementation.declaration.clone(),
+        declaration: implementation.key.authored().unwrap().clone(),
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Implementation(ImplementationContract {
-            bridge: None,
             receiver: parameter.as_type(),
             generic_params: vec![parameter],
             bounds: vec![],
@@ -227,7 +228,7 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     assert_eq!(
         imported.constructions,
         [InterfaceTableApplication {
-            declaration: f.root.child(DefinitionKind::Impl, "", 0).unwrap(),
+            key: f.root.child(DefinitionKind::Impl, "", 0).unwrap().into(),
             arguments: implementation.arguments.clone(),
         }]
     );
@@ -355,6 +356,7 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
             bounds: vec![],
         }),
         instance: ConcreteFunctionIdentity {
+            generated: None,
             declaration: identity.declaration.clone(),
             arguments: vec![parameter.as_type()],
         },

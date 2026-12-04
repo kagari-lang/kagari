@@ -84,19 +84,16 @@ pub(super) fn collect(
                 .ok_or(UpdateError::InvalidEvidence)?;
             budget.visit()?;
             index.bodies.push(identity.clone());
-            let authored = extraction.authored(identity.declaration.clone());
-            if extraction.named.contains(&authored) {
+            if let Some(application) = extraction.named_application(identity) {
                 let body = body_index
                     .get(&identity)
                     .ok_or(UpdateError::InvalidEvidence)?;
-                if body.classification != BodyClassification::Named(authored.clone()) {
+                if body.classification != BodyClassification::Named(application.declaration.clone())
+                {
                     return Err(UpdateError::InvalidEvidence);
                 }
                 index.targets.push(CurrentTarget {
-                    application: ConcreteFunctionIdentity {
-                        declaration: authored,
-                        arguments: identity.arguments.clone(),
-                    },
+                    application,
                     body: identity.clone(),
                     module: u32::try_from(module_index).map_err(|_| UpdateError::LimitExceeded)?,
                     function: FunctionRef::new(function.id.index()),

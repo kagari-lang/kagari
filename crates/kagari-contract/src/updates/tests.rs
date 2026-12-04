@@ -12,8 +12,8 @@ use crate::{
     ids::FunctionRef,
     native_import::NativeImport,
     types::{
-        ConcreteFunctionIdentity, named::correspondence::DeclarationCorrespondence,
-        proofs::ProofCatalog,
+        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, MAX_EXECUTABLE_NESTING,
+        named::correspondence::DeclarationCorrespondence, proofs::ProofCatalog,
     },
     updates::{
         admission::{Inventory, validate_executable_edges, validate_inventory},
@@ -40,7 +40,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 struct Fixture {
     root: DefinitionId,
@@ -58,6 +58,7 @@ impl Fixture {
 
     fn identity(&self, name: &str) -> ConcreteFunctionIdentity {
         ConcreteFunctionIdentity {
+            generated: None,
             declaration: self.root.child(DefinitionKind::Function, name, 0).unwrap(),
             arguments: vec![],
         }
@@ -131,7 +132,10 @@ impl Fixture {
 
     fn initializer_evidence(&self) -> UpdateEvidence {
         let mut evidence = self.evidence();
-        let declaration = evidence.sources[0].declaration.clone();
+        let declaration = self.root.child(DefinitionKind::Static, "hash", 0).unwrap();
+        evidence.bodies[0].requirement.origin.declaration = declaration.clone();
+        evidence.sources[0].declaration = declaration.clone();
+        evidence.sources[0].bodies = vec![evidence.bodies[0].requirement.origin.clone()];
         evidence.initializers.push(StaticInitializer {
             declaration: declaration.clone(),
         });
@@ -170,6 +174,77 @@ fn coverage(evidence: &UpdateEvidence) -> Coverage<'_> {
         layouts: &[],
         natives: &[],
     }
+}
+
+#[test]
+fn retained_keys_are_bounded_before_application_and_coverage_hashes() {
+    let f = Fixture::new();
+    let mut body = f.identity("base");
+    let wrap = |owner, site| ConcreteFunctionIdentity {
+        declaration: f.root.clone(),
+        arguments: vec![],
+        generated: Some(Arc::new(GeneratedEntry::Closure {
+            owner: Arc::new(owner),
+            site,
+            kind: ClosureKind::Sync,
+        })),
+    };
+    for site in 1..MAX_EXECUTABLE_NESTING {
+        body = wrap(body, site as u32);
+    }
+    let mut application = BodyApplication {
+        body,
+        arguments: vec![],
+    };
+    f.budget().application(&application).unwrap();
+    let mut short = Budget::new(
+        Limits {
+            records: MAX_EXECUTABLE_NESTING - 1,
+            ..Limits::default()
+        },
+        &f.cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        short.application(&application),
+        Err(UpdateError::LimitExceeded)
+    );
+
+    application.body = wrap(application.body, MAX_EXECUTABLE_NESTING as u32);
+    assert_eq!(
+        f.budget().application(&application),
+        Err(UpdateError::LimitExceeded)
+    );
+
+    let mut envelope = DemandEnvelope {
+        applications: vec![application.clone()],
+        ..Default::default()
+    };
+    let empty = UpdateEvidence {
+        source_manifest: None,
+        sources: vec![],
+        bodies: vec![],
+        initializers: vec![],
+        targets: vec![],
+        selections: vec![],
+    };
+    let coverage = coverage(&empty);
+    let catalog = f.catalog();
+    assert_eq!(
+        check_coverage(&envelope, &coverage, &catalog, &mut f.budget()),
+        Err(UpdateError::LimitExceeded)
+    );
+    // A historical summary is indexed even when no application reaches it.
+    envelope.applications.clear();
+    envelope.bodies.push(BodyRequirement {
+        origin: application.body,
+        generic: None,
+        calls: vec![],
+    });
+    assert_eq!(
+        check_coverage(&envelope, &coverage, &catalog, &mut f.budget()),
+        Err(UpdateError::LimitExceeded)
+    );
 }
 
 #[test]

@@ -48,9 +48,12 @@ fn main() {
     let executable = bytecode
         .interface_tables
         .iter()
-        .find(|executable| executable.declaration == table.declaration)
+        .find(|executable| executable.key == table.key)
         .expect("selected implementation table");
-    assert_eq!(executable.declaration, table.declaration);
+    assert_eq!(
+        executable.key.authored().unwrap(),
+        table.key.authored().unwrap()
+    );
     assert_eq!(executable.methods.len(), 1);
     let CallableTarget::Script(function) = executable.methods[0].target else {
         panic!("script implementation")

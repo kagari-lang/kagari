@@ -7,7 +7,7 @@ use crate::source::lower::{
     },
     statics::static_contract,
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::statics::StaticDescriptor;
 use kagari_hir::{hir::item::Item, resolver::resolved::ResolvedName};
 use kagari_mir::ids::{InstanceId, ModuleSlotId};
@@ -15,7 +15,7 @@ use kagari_mir::ids::{InstanceId, ModuleSlotId};
 impl InstancePlanner<'_> {
     pub(crate) fn enqueue_statics(&mut self) -> Result<(), MirLoweringError> {
         let module = self.module;
-        let root = self.output_root();
+
         // This prefix is shared by all importing planners. No layout/adapter work
         // may enqueue a callable until every initializer has its reserved index.
         for item in module.headers().statics {
@@ -30,23 +30,20 @@ impl InstancePlanner<'_> {
                     span,
                 )));
             }
-            let declaration = root.child(
-                DefinitionKind::Function,
-                &format!("$static_init_{}", item.name),
-                0,
-            )?;
+            let contract = static_contract(module, item.id);
             let key = InstanceKey {
-                declaration,
+                generated: None,
+                declaration: contract.declaration.clone(),
                 arguments: Vec::new(),
             };
             let id = InstanceId::new(self.instances.len());
             self.keys.insert(key.clone(), id);
             self.instances.push(Instance {
                 classification: InstanceClassification::StaticInitializer(
-                    static_contract(module, item.id).declaration,
+                    contract.declaration.clone(),
                 ),
                 callable: None,
-                resume: false,
+
                 origin: self.owner_identity().clone(),
                 id,
                 body: InstanceBody::Static(item.id),
@@ -56,7 +53,7 @@ impl InstancePlanner<'_> {
                 protocol: None,
             });
             self.static_slots.push(StaticDescriptor {
-                contract: static_contract(module, item.id),
+                contract,
                 initializer: id,
             });
         }

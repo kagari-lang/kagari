@@ -83,11 +83,14 @@ impl ProofCatalog<'_> {
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<GenericBound>>, TypeTransformError> {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        let Some(table) = self
-            .implementations
+        let candidates = if implementation.key.is_bridge() {
+            &self.construction_bridges
+        } else {
+            &self.implementations
+        };
+        let Some(table) = candidates
             .iter()
-            .chain(self.construction_bridges.iter())
-            .find(|table| *table.declaration() == implementation.declaration)
+            .find(|table| table.matches_key(&implementation.key))
         else {
             return Ok(None);
         };

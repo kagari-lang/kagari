@@ -15,7 +15,7 @@ mod tests;
 
 use crate::{
     decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
-    types::ConcreteFunctionIdentity,
+    types::{ConcreteFunctionIdentity, key_limits::KeyResource},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -175,10 +175,14 @@ impl SourcePackage {
         let mut nodes = records;
         for executable in &self.executables {
             check_cancel(cancel)?;
-            if executable.target.arguments.len() > MAX_NESTED_RECORDS {
-                return Err(DefinitionReferenceError::LimitExceeded);
-            }
-            limits::charge_types(&executable.target.arguments, &mut bytes, &mut nodes, cancel)?;
+            executable
+                .target
+                .visit_key_resources(|resource| match resource {
+                    KeyResource::Record => limits::charge_records(1, &mut bytes, &mut nodes),
+                    KeyResource::Type(ty) => {
+                        limits::charge_type(ty, &mut bytes, &mut nodes, cancel)
+                    }
+                })?;
         }
         if bytes > MAX_SOURCE_BYTES {
             return Err(DefinitionReferenceError::LimitExceeded);

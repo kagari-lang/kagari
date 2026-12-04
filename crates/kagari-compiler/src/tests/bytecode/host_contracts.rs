@@ -168,7 +168,7 @@ fn public_host_trait_tables_are_rechecked_after_artifact_decode() {
             "method" => host.methods.clear(),
             _ => unreachable!(),
         }
-        let declaration = host.declaration.clone();
+        let declaration = host.key.authored().unwrap().clone();
         let trait_type = host.trait_type.clone();
         for record in &mut forged.program.modules[provider].named_declarations {
             if record.declaration == declaration {

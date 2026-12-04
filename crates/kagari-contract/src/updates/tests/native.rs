@@ -3,6 +3,7 @@ use crate::{
     callable::witness::OperationWitness,
     effects::EffectSet,
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
+    types::{GeneratedEntry, bridges::ProtocolHelper},
     updates::admission::validate_semantics,
 };
 use kagari_common::identity::definition::DefinitionId;
@@ -76,10 +77,16 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
     let mut adapters = Vec::new();
     for owner in [f.root.clone(), other] {
         let adapter = ConcreteFunctionIdentity {
-            declaration: owner
-                .child(DefinitionKind::Function, "$derived_Hash", 0)
-                .unwrap(),
-            arguments: vec![receiver.clone()],
+            generated: Some(
+                GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+                    protocol: Protocol::Hash,
+                    receiver: receiver.clone(),
+                    interface: None,
+                })
+                .into(),
+            ),
+            declaration: owner,
+            arguments: vec![],
         };
         let signature = Signature {
             params: vec![receiver.clone()],
@@ -196,7 +203,23 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
     let OperationWitness::Selected(call) = &mut forged.callables[0] else {
         panic!()
     };
-    call.instance.arguments[0] = Ty::Builtin(BuiltinType::I32);
+    call.instance.generated = Some(
+        GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+            protocol: Protocol::Hash,
+            receiver: Ty::Builtin(BuiltinType::I32),
+            interface: None,
+        })
+        .into(),
+    );
+    assert!(
+        call.instance
+            .valid_placement(call.instance.declaration.module())
+    );
+    assert!(
+        !catalog
+            .callable_matches(&required, call, &f.cancel)
+            .unwrap()
+    );
     let forged_natives = [
         NativeClosure {
             import: &imports[0],

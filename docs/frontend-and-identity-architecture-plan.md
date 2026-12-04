@@ -1,7 +1,7 @@
 # Frontend, Identity and Shared-Crate Architecture Plan
 
-Status: FA01 implementation and local acceptance complete; CI acceptance pending.
-FA02 is in progress; FA03–FA06 remain queued.
+Status: FA01 and FA02 implementation and local acceptance complete; CI acceptance
+pending. FA03–FA06 remain queued.
 Source findings: [review.md](review.md#hir-crate-boundaries-and-data-model-review),
 [hir-model-review.md](hir-model-review.md).
 Target audience: implementing agents executing **one phase per PR/branch**.
@@ -15,7 +15,7 @@ recorded in [review.md](review.md) in **six sequential, self-contained phases
 1. **Identity foundation first (`FA01`):** retiring table-scoped `DefinitionId`
    and 41 `mapping.rs` / 64 `RemapDefinitions` modules before touching HIR or
    crate boundaries avoids rewriting remapping boilerplate on every later phase.
-2. **Compiler/HIR boundary and `ExecutableItem` (`FA02`):** separates compiler
+2. **Compiler/HIR boundary and typed executable keys (`FA02`):** separates compiler
    admission, reload provenance and compiler-synthesized bodies from HIR so
    frontend crates have zero executable/contract dependencies.
 3. **Shared-crate consolidation (`FA03`):** locks compile-time crate boundaries
@@ -347,316 +347,53 @@ backend matrix was attempted locally; those remain CI-only. See the current
 
 ---
 
-## 3. Phase FA02 — Compiler/HIR Boundary Separation, Ghost-Field Removal & `ExecutableItem`
+## 3. Phase FA02 — Compiler/HIR Boundary and Executable Identity
 
-### Objective
+### FA02 completion
 
-Make `kagari-hir` a pure source-semantic crate with zero `kagari-contract` or
-`ExecutableModule` dependencies, strip retired-frontend ghost fields from
-lowered HIR, fix global impl-overlap repetition, and separate compiler-generated
-bodies from source `DefinitionId`.
+- **Source boundary:** HIR keeps checked declaration/body ownership and semantic
+  queries. Compiler admission matches independent Native/Host evidence and owns
+  packaging, authored-source and initializer evidence. HIR has no normal dependency
+  on `kagari-contract` or `kagari-abi`. Authored Native items carry only their
+  implementation kind; the canonical conversion role is derived in `TraitSignature`.
+- **Shared analysis:** reachable module views share immutable aggregate indexes.
+  Eligible impl pairs are checked once, with every conflict projected only to roots
+  reaching both definitions. Body queries continue constant prerequisite resolution
+  and build the published binding projection once. No speedup is claimed without
+  measurements.
+- **Executable keys:** the `ExecutableItem` sketch became
+  [`ConcreteFunctionIdentity` with `GeneratedEntry`](../crates/kagari-contract/src/types.rs).
+  Authored callables and statics use real declarations; generated roles use a
+  receiving module root and a typed payload. This follows the separation between
+  `DefId` and [`InstanceKind` in rustc (5f4effd5795)](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/ty/instance.rs#L60),
+  not its session ownership: Kagari keys cross source-free artifacts and Runtime
+  generations. A single instance key carries the complete lexical parent rather
+  than splitting item and application trees. `BodyClassification` and origin records
+  remain independent evidence; function/table keys do not authorize execution.
+  The lasting contract is in [architecture](architecture.md#executable-identity).
+- **Portable products:** MIR and KBC share bounded flat executable keys, typed
+  bridge table applications, and file-local declaration references. Verification
+  checks exact parents, roles, suppliers, table/member routes and binder scopes.
+  The standard image and binding map were regenerated without changing ABI/format
+  identifiers or replacing `bincode`. Rebuild older disposable MIR/KBC products.
 
-### Target Data Structures
+### Local acceptance
 
-#### 1. Clean HIR items (`crates/kagari-hir/src/hir/item/`)
+Focused tests sampled the HIR/compile boundary (reachable impl overlaps and constant
+prerequisites), portable contracts (depth/count/index checks, nested async roles,
+adapter sites/concrete parents and applications, exact initializer slots, relocated
+locals, and tuple table/wrapper/helper routes), and execution (source-free Native/Host,
+retained closures and bridge materialization in the supplying module). The standard
+image check, structure check, Rust and changed fixture formatting, workspace
+all-target Clippy, and `git diff --check` passed. Full-workspace tests and exhaustive
+platform/feature matrices remain CI-only.
 
-```rust
-// hir/item/function.rs — remove NativeContract completely
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FunctionImplementation {
-    Required,
-    Script(BlockId),
-    Native,
-}
-
-// hir/item/behavior.rs — remove `pub conversion_adapter: Option<ConversionAdapter>` from TraitDef
-// LoweredModule retains source and structural Module only.
-```
-
-#### 2. Compiler-owned `ExecutableItem` and instance keys (`kagari-contract` → later `kagari-exec`)
-
-Replace `declaration: DefinitionId` in both compiler `InstanceKey` and contract
-`ConcreteFunctionIdentity` with compiler-owned executable entry keys, without
-redesigning `DefinitionId`, artifact-local `InstanceId`, or Runtime version
-pinning.
-
-```rust
-/// Identifies a compiled executable entry without forging a source DefinitionId.
-/// Sketch of the settled core variants; cross-module local placements (`locals.rs`)
-/// and intrinsic protocol/tuple bridges are confirmed against existing placement
-/// and origin contracts before freezing their exact fields.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ExecutableItem {
-    /// Ordinary source-declared function, method, or same-module local `fn`.
-    Source(DefinitionId),
-    /// Lazy initializer body for a source-declared `static`.
-    StaticInitializer(DefinitionId),
-    /// Closure or `async` block lowered inside `owner` at an entry-local `LexicalSite`.
-    /// Distinguishes ordinary closures, `async` closure factories, and `async` blocks
-    /// (an `async` block lowers directly as a suspending body without a separate
-    /// factory + `AsyncResume` pair).
-    Closure {
-        owner: Box<ExecutableItem>,
-        site: LexicalSite,
-        kind: ClosureKind,
-    },
-    /// State-machine poll/resume body keyed directly by its Future-creating entry
-    /// (e.g., `AsyncResume { factory: Source(load) }` vs
-    /// `AsyncResume { factory: Closure { owner: Source(load), .. } }`).
-    /// Each creating entry derives at most one resume body; no synthetic index is needed.
-    AsyncResume {
-        factory: Box<ExecutableItem>,
-    },
-    /// Compiler-synthesized callable coercion at a site in an enclosing executable item.
-    CallableAdapter {
-        owner: Box<ExecutableItem>,
-        site: LexicalSite,
-        kind: AdapterKind,
-    },
-    // Cross-module relocated local `fn` (imported default bodies in `locals.rs`;
-    // same-module local `fn` already uses `Source(DefinitionId)`) and intrinsic
-    // protocol/tuple bridges remain in FA02 scope; confirm placement/origin fields
-    // against existing tests before freezing.
-}
-```
-
-Key invariants for `LexicalSite`, concrete instance keys, and `BodyClassification`:
-
-- **`LexicalSite` is an entry-local position key, not a source byte offset.**
-  Preserve the trivia-insensitive lexical coordinate for static initializers, and
-  replace the current non-static `body.span.start as u32` fallback in
-  `coercions.rs` with an entry-local site coordinate. Its stability contract is
-  explicitly split across two edit classes:
-  - **Trivia-only edits (adding/removing whitespace, blank lines, or comments):**
-    `LexicalSite` and the resulting complete instance key remain unchanged (both
-    in static initializers and in ordinary functions/adapters), while exact
-    debug/diagnostic spans update to the new source locations.
-  - **Code edits (inserting or reordering actual code):** no guarantee that an
-    existing `LexicalSite` still refers to the same construct.
-  Keep exact source spans separately as debug provenance.
-- **Concrete instance keys must distinguish enclosing parent instances for
-  parent-dependent generated bodies (no cross-parent adapter sharing in FA02).**
-  For ordinary functions, closures, and `AsyncResume`, inherited or declared type
-  arguments already identify the enclosing parent instance. For a
-  `CallableAdapter`, two distinct parent instantiations (such as `run<i32>` and
-  `run<bool>`) can coerce the same `(receiver, interface)` at the same site; an
-  adapter key of only `(ExecutableItem, [receiver, interface])` would collide and
-  mismatch the recorded parent instance in reload evidence. Therefore, represent
-  concrete instance keys (`ConcreteFunctionIdentity` and compiler `InstanceKey`)
-  so that adapter instances explicitly carry their complete enclosing parent
-  instance alongside `site`, `kind`, substituted `receiver: Ty`, and applied
-  target `interface: NominalTy` (as a structured variant/payload rather than
-  flattening parent arguments and `[receiver, interface]` into one untagged
-  `Vec<Ty>`).
-- **Retain `BodyClassification` and provenance records in FA02, and reject any
-  key/classification mismatch at verification.**
-  While an entry's kind is structural, reload evidence validation and independent
-  extractors still depend on explicit `BodyClassification` (including parent
-  instance verification, `Named` dispatch eligibility, and authored-source vs
-  cross-module placement facts in `FunctionOrigin` / debug metadata). Keep key
-  identity and provenance/classification records distinct rather than deleting
-  `BodyClassification` in FA02. The identity key is authoritative for the entry
-  kind and concrete enclosing parent instance; every kind or parent instance
-  repeated in `BodyClassification` must match the key **exactly**, and admission
-  / verification must reject any mismatch (even when both parent instances exist
-  and share the same source declaration, e.g., an adapter keyed under `run<i32>`
-  whose `BodyClassification` names `run<bool>`).
-- **Flat bounded wire encoding (enforce bounds before constructing recursive memory
-  trees).**
-  KBC/MIR decoding deserializes wire records with `bincode` before calling
-  `decode()`. Do **not** deserialize recursive `Box` trees directly in wire
-  records: while in-memory `ExecutableItem` and `ConcreteFunctionIdentity` may
-  use recursive `Box`, `PortableExecutableItem` and
-  `PortableConcreteFunctionIdentity` must use flat, count-bounded node tables
-  (following the existing `WireType` / `PortableDefinitionTable` pattern with
-  `decode_limits`), where child records only reference strictly earlier parent
-  indices. Reconstruction checks index bounds, strict acyclicity, and the
-  explicit nesting-depth limit without changing the underlying `bincode` codec.
-  Portable instance records and retained reload demands must preserve the
-  complete instance key; a key is not authority to replace an already pinned
-  body.
-
-### Execution Logic
-
-1. **Ghost-field cleanup in `kagari-hir`:**
-   - Replace `FunctionImplementation::Native(NativeContract)` with unit
-     `FunctionImplementation::Native`; remove `NativeContract` from `hir/item/function.rs`
-     and `semantic/signatures.rs` (`FunctionImplementation::Native`).
-   - Remove `TraitDef.conversion_adapter` from `hir/item/behavior.rs` (retain
-     derived `conversion_adapter` strictly on `aggregates::traits::TraitSignature`).
-2. **Relocate compiler-only code out of `kagari-hir` into `kagari-compiler`:**
-   - Split `compile_input`: keep exact source/body ownership, positive completion
-     and read-only semantic facts in HIR. Move the provider-evidence checks and
-     admitted executable records into `kagari-compiler::source::admission`.
-     HIR checks source-level visibility and trait obligations against the matching
-     checked environment; compiler admission owns the independent evidence and
-     must not expose raw HIR tables or repeat type checking.
-   - Move authored-source inspection and reload provenance into
-     `kagari-compiler::source::provenance`. Move initializer evidence collection
-     with admission so the compiler preserves one traversal budget for the entire
-     closure and still validates evidence against the executable inventory.
-   - Update `kagari-hir/Cargo.toml`: remove `kagari-contract` and dead `bincode`;
-     move `serde` to `[dev-dependencies]`.
-   - Migrate SDK, compiler and test consumers to the new owners. Do not add a
-     HIR-to-compiler dependency or a forwarding API.
-3. **Replace all compiler synthetic `DefinitionId::child(...)` calls with `ExecutableItem` and structured instance keys:**
-   - `source/lower/instances.rs` (`"$resume"` → `AsyncResume { factory }`, closures and `async` blocks)
-   - `source/lower/instances/locals.rs` (same-module local `fn` uses `Source(DefinitionId)`; cross-module relocated local placements keep explicit placement/origin records)
-   - `source/lower/instances/statics.rs` (static initializers)
-   - `source/lower/instances/coercions.rs` (callable adapters keyed with complete enclosing parent instance, entry-local `LexicalSite` without `body.span.start` fallback, receiver and applied interface)
-   - `source/lower/instances/tuple_bridges.rs`, `bridge_identities.rs`,
-     `interface_bridges.rs` (intrinsic bridges)
-   - `source/lower/function.rs` (use lookup/direct `DefinitionId` of protocol method)
-   - Update `InstanceKey`, `ConcreteFunctionIdentity`, MIR, bytecode, verification,
-     disassembly and reload demand matching to use `ExecutableItem` and structured
-     instance keys while keeping `BodyClassification`, source declarations
-     (`DefinitionId`), artifact-local `InstanceId`, and Runtime version pinning intact.
-4. **Eliminate confirmed duplicate frontend work early (low-risk efficiency wins):**
-   - **Reachability-preserving impl overlap deduplication:** do NOT collapse
-     impl overlap checking into a single whole-workspace error pass (mutually
-     unreachable roots must not report false conflicts, and truncating at the
-     first conflict per impl — e.g. recording only `A–C` when `C` overlaps both
-     `A` and `B` — would drop the `B–C` conflict for a root that only reaches
-     `{B, C}`). Instead, share one candidate index and pairwise overlap result
-     cache (`(min(a, b), max(a, b)) -> bool`, retaining all overlapping pairs),
-     and emit overlap diagnostics strictly over each module/entry's reachable
-     impl set with real defining impl spans.
-   - Share one workspace `Arc<AggregateCatalog>` queried through a lightweight
-     `ReachableModules` filter instead of cloning a filtered catalog per file in
-     `body_environments`, and eliminate duplicate full-workspace `resolve_bodies`
-     / `Declarations` cloning during constant prerequisite checking.
-
-### FA02 checkpoint — structural cleanup and authored-source inspection
-
-Lowered and checked Native declarations now represent implementation kind without
-an empty `NativeContract`. Independent provider records still carry Host policy,
-ordered Native operations and concrete results, checked by the existing admission
-path. The canonical `TryFrom` relationship is derived into `TraitSignature`;
-`TraitDef` no longer carries an unused copy. HIR drops its unused `bincode` edge
-and keeps `serde` only for development targets. `lower/identity.rs` was already
-absent at the start of this checkpoint.
-
-The compiler's [`source::provenance`](../crates/kagari-compiler/src/source/provenance.rs)
-now owns the exact authored-source index used for packaging and SDK update
-preparation. It still borrows the admitted HIR view and does not recheck source.
-The checked-source handoff and the initializer evidence collector were subsequently
-separated at the next checkpoint.
-
-Local validation passed 18 focused tests across HIR, compiler, analyzer and SDK:
-conversion role ownership/invalid shape, Native call/default checking and
-provider operations/paths, exact source-package anchors, and SDK source-update
-locators. Workspace Clippy, formatting, structure and diff checks passed. Full
-workspace tests and backend/platform matrices remain CI-only.
-
-### FA02 checkpoint — compiler admission, shared queries, and lexical sites
-
-[`CheckedSourceModule`](../crates/kagari-hir/src/compile_input/program.rs) retains
-source identities, checked body completion and name/type facts. The compiler's
-[`CheckedCompilation`](../crates/kagari-compiler/src/source/admission.rs) owns
-Native/Host record matching, independent reserved ABI checks and the closure-wide
-initializer provenance budget. HIR supplies read-only visibility and trait proof
-queries for the exact checked declaration. Its normal dependency tree contains
-neither `kagari-contract` nor `kagari-abi`.
-
-Aggregate views share immutable indexes while filtering candidates by their
-reachable modules. The snapshot compares each eligible impl pair once and reports
-all conflicts only in views that can reach both defining modules. Body queries
-continue the constant prerequisite resolver and build the published binding
-projection once. The compiler now derives generated lexical sites from the
-non-trivia token ordinal in the authored body, with one token index per authored
-body in the planner. Exact spans remain independent of the site key. The nested
-async regression distinguishes the async function and closure factories from
-an async block that already contains the suspending body.
-
-Local focused validation covers Native/Host admission and proofs, source and
-reload provenance, exact body ownership, reachability and overlap, constant
-prerequisites, lexical sites, and nested async entry roles. The SDK retained-old-
-closure update and Runtime Native storage regressions also passed. Two wider SDK
-failures reproduce on exact baseline `51df0d282`: `complete_package_batch_adds_modules_and_preserves_state_and_failed_baseline`
-asserts the error category for an incompatible result update;
-`async_failure_provenance_contract` uses a raw snapshot without task/prelude
-bindings. Reproduce with `cargo test -p kagari --features stdlib --lib --no-fail-fast -- complete_package_batch_adds_modules_and_preserves_state_and_failed_baseline async_failure_provenance_contract`.
-These are existing SDK regression follow-ups, not FA02 migration failures.
-
-### FA02 checkpoint — table applications and tuple binder scopes
-
-Interface table applications have a distinct contract and wire record. Their
-`(declaration, arguments)` payload is unchanged by that split, but a table can no
-longer be passed where a callable application is required.
-
-[`BinderOwner`](../crates/kagari-types/src/ty/binder.rs) separates authored
-parameters from generated tuple-template parameters. A generated owner records
-its receiving module, canonical tuple protocol, arity, and scope role. The
-canonical `PartialEq`, `Eq`, and `Hash` shapes have no type arguments or associated
-outputs; the exact authored protocol member distinguishes a wrapper. The table,
-wrapper, and helper each own a different `T0`. Emission substitutes the wrapper
-`T0` into the helper call, and substitutes the table `T0` into the table signature;
-none of those steps equates the owners. Empty tuples need no generic scope.
-
-HIR transports these owners through shared type conversion but admits authored
-parameters through the same source-declaration rules as before. The Contract
-checks canonical tuple table and helper shapes, MIR/KBC tie a wrapper binder to
-its exact table and member, and Runtime recognizes tuple slots only from verified
-records in the supplying generation. Portable binder records contain flat,
-file-local module-root and member references, not synthetic declaration paths.
-A well-formed reference is not evidence that the supplying program declared it.
-
-Local tests cover a cross-module table → wrapper → helper application, substituted
-parameter positions, rejection of structurally valid but wrong-role binders,
-MIR/KBC round trips, retained materialization, and Runtime interface/closure
-retention across generations. The bundled source-free `standard.kbc` and its
-binding map were regenerated after the binder codec changed, without changing
-the unpublished format identifiers. The image generator's `--check`, workspace
-Clippy, `cargo fmt --all -- --check`, the structure check, and `git diff --check`
-passed at this checkpoint. The full workspace test matrix remains CI-only.
-
-**Remaining FA02 cutover:** Tuple binders now have typed owners; the helper, table,
-and wrapper still use synthetic `DefinitionId`s for **placement and exact lookup**.
-Those IDs are no longer binder authorities. Replace them with typed placements
-alongside the remaining generated executable entries. Cut over producers,
-portable records, MIR/KBC verification and retained/Runtime lookup together;
-keep existing generation pins. The full-parent adapter identity, classification
-mismatch, typed nested async keys, and bounded executable-instance wire cases
-remain open. This checkpoint does not complete FA02.
-
-### Validation (`FA02`)
-
-- Verify `crates/kagari-hir/Cargo.toml` has **no direct `serde`, `bincode`, or
-  `kagari-contract` dependency** in `[dependencies]` (keeping `serde` only in
-  `[dev-dependencies]` for benches), and verify `cargo tree -p kagari-hir --edges normal`
-  contains neither `kagari-contract` nor `kagari-abi`. Transitive `serde` is expected
-  through the common identity codec, and transitive `bincode` through
-  `kagari-types`' declaration codecs is allowed until FA03.
-- Strengthen callable adapter coverage to distinguish two coercion sites in one
-  body, two concrete `(receiver, interface)` applications of one site, and two
-  distinct enclosing parent instantiations (e.g., `run<i32>` vs `run<bool>`)
-  coercing the same `(receiver, interface)` at the same site. Check their selected
-  signatures, `BodyClassification` parent instances and source locations; a
-  portable or retained-demand lookup must not merge them. Add a negative admission
-  case where both parent instances (`run<i32>` and `run<bool>`) are valid and
-  present, but the adapter's `BodyClassification` parent is swapped to the other
-  parent instance; verification must reject it.
-- Verify `LexicalSite` stability on ordinary-function callable adapters (not only
-  static initializers): adding/removing whitespace, blank lines, or comments keeps
-  `LexicalSite` and the full instance key identical while updating diagnostic and
-  debug spans; inserting or reordering code is not required to preserve the old
-  site key.
-- Cover nested async creation entries (`async fn` containing an `async` closure
-  and an `async` block) to assert explicitly that `async fn` and the `async`
-  closure each have their own distinct `AsyncResume` entry while the `async` block
-  emits no extra factory/resume pair, with matching `BodyClassification`
-  verification.
-- Test flat wire decoding bounds on `PortableExecutableItem` /
-  `PortableConcreteFunctionIdentity`: reject oversized node tables during
-  `bincode` deserialization, forward/cyclic parent indices, and nesting depth
-  exceeding the limit during reconstruction.
-- Add a focused impl-overlap test where `C` overlaps both `A` and `B`: verify
-  a root reaching only `{B, C}` reports `B–C`, and a root reaching only `{A}`
-  reports no false overlap.
-- Local gates (`check_structure`, `fmt`, workspace `clippy`, `git diff --check`).
-- Focused tests: `kagari-hir`, `kagari-compiler`, `kagari-bytecode`,
-  `kagari-runtime` (`reload::`, `module::`, `native::`), `kagari` (`update`,
-  `authored_providers`).
+Two wider SDK regressions were independently reproduced at baseline `51df0d282`:
+`complete_package_batch_adds_modules_and_preserves_state_and_failed_baseline` asserts
+the error category for an incompatible result update, and
+`async_failure_provenance_contract` sets up a snapshot without task/prelude bindings.
+They are not FA02 migration failures. Reproduce with
+`cargo test -p kagari --features stdlib --lib --no-fail-fast -- complete_package_batch_adds_modules_and_preserves_state_and_failed_baseline async_failure_provenance_contract`.
 
 ---
 
@@ -1151,7 +888,7 @@ SourceSnapshot
                             ├──► Editor/LSP: ProjectView / ModuleView / BodyView (owner-checked BodyNode handles; active snapshot SourceMaps)
                             ├──► Lint:       ProjectView::package_modules(root_pkg)
                             └──► Compiler:   ProjectView::check_program(root) -> CheckedProgram
-                                               └─► kagari-compiler::admission (+ kagari-exec + ExecutableItem)
+                                               └─► kagari-compiler::admission (+ kagari-exec + executable keys)
                                                      -> elaborate -> instances/layouts -> mir_lower -> kagari-mir
 ```
 

@@ -99,6 +99,9 @@ pub(super) fn verify(
                 || !nominal.associated_types.is_empty()
                 || function.semantic.registers.get(&dst.temp.index()) != Some(future)
                 || !callee.effects.may_suspend
+                || !callee
+                    .instance
+                    .matches_creation(Some(&function.instance), true)
                 || callee.semantic.result.as_ref() != nominal.arguments.first()
                 || arguments.len() != callee.params.len()
                 || (callee.semantic.generic.is_some()
@@ -497,7 +500,11 @@ pub(super) fn verify(
                 .functions
                 .get(target.index())
                 .ok_or_else(|| context.error(Error::InvalidCall(*target)))?;
-            if callee.effects.may_suspend {
+            if callee.effects.may_suspend
+                || !callee
+                    .instance
+                    .matches_creation(Some(&function.instance), false)
+            {
                 return Err(context.error(Error::InvalidCall(*target)));
             }
             if captures.len() > callee.params.len() {
@@ -581,9 +588,7 @@ pub(super) fn verify(
         } => {
             context.expect(dst.ty, ValueType::HeapObject, "interface destination")?;
             let table = module.abi.public_items.iter().find_map(|item| match item {
-                PublicItem::InterfaceTable(table) if &table.declaration == implementation => {
-                    Some(table)
-                }
+                PublicItem::InterfaceTable(table) if &table.key == implementation => Some(table),
                 _ => None,
             });
             let Some(table) = table else {

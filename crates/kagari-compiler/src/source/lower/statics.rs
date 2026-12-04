@@ -45,13 +45,15 @@ pub(super) fn lower_initializer<'a>(
 ) -> Result<MirFunction, MirLoweringError> {
     let item = &module.headers().statics[id.index()];
     let signature = LoweringSignature {
-        name: format!("$static_init_{}", item.name),
+        name: format!("static {}", item.name),
         params: Vec::new(),
         return_type: module.environment().signatures().statics()[&id].clone(),
         bounds: Default::default(),
     };
-    let input = module
-        .body_for(instance.body.owner())
+    let input = instance
+        .body
+        .owner()
+        .and_then(|owner| module.body_for(owner))
         .ok_or(MirLoweringError::MissingBinding(
             "admitted initializer body",
         ))?;

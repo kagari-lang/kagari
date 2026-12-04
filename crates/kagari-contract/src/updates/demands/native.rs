@@ -20,6 +20,7 @@ impl Walker<'_> {
         binding: Option<&DefinitionId>,
         budget: &mut Budget<'_>,
     ) -> Result<Vec<usize>, UpdateError> {
+        budget.key(instance)?;
         let mut found: Vec<usize> = Vec::new();
         for &index in self.native_indices.get(instance).into_iter().flatten() {
             budget.visit()?;

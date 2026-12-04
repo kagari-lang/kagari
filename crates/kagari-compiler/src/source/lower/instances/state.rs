@@ -22,7 +22,7 @@ pub(in crate::source::lower) struct InstanceState {
     pub native_targets: Vec<NativeImport>,
     pub interface_instances: Vec<InterfaceTableApplication>,
     pub keys: HashMap<InstanceKey, InstanceId>,
-    pub local_function_placements: HashMap<DefinitionId, DefinitionId>,
+
     pub(super) lexical_sites: LexicalSites,
     pub generic_count: usize,
     pub closed_bridge_instances: HashSet<usize>,

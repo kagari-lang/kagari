@@ -4,11 +4,11 @@ use crate::{
     instruction::{BytecodeInstruction, CallTarget, ConstantId, ConstantOperand, Slot},
     module::{
         BytecodeFunction, BytecodeSemanticSlots, FunctionMetadata, FunctionRecord,
-        InstructionOrigin,
+        InstructionOrigin, indexed_comparison::IndexedEvidence,
     },
     program::{BytecodeProgram, ModuleRef, verified::VerifiedBytecodeProgram, verify_program},
     trait_bounds::preparation::VerificationResources,
-    verifier::BytecodeVerificationError,
+    verifier::{BytecodeVerificationError, verify_module},
 };
 use kagari_abi::representation::ValueType;
 use kagari_common::identity::definition::DefinitionId;
@@ -17,7 +17,7 @@ use kagari_contract::{
     ids::FunctionRef,
     statics::{StaticContract, StaticDescriptor},
     types::{
-        PublicItem,
+        ClosureKind, GeneratedEntry, PublicItem,
         named::{NamedContract, NamedDeclaration},
     },
     updates::{
@@ -38,6 +38,7 @@ fn fixture() -> BytecodeProgram {
     let root = DefinitionId::root(identity.clone()).unwrap();
     let declaration = root.child(DefinitionKind::Function, "answer", 0).unwrap();
     let instance = ConcreteFunctionIdentity {
+        generated: None,
         declaration: declaration.clone(),
         arguments: vec![],
     };
@@ -207,9 +208,8 @@ fn static_fixture() -> BytecodeProgram {
     initializer.id = FunctionRef::new(1);
     initializer.name = "initialize_state".into();
     initializer.identity = Some(ConcreteFunctionIdentity {
-        declaration: root
-            .child(DefinitionKind::Function, "initialize_state", 0)
-            .unwrap(),
+        generated: None,
+        declaration: declaration.clone(),
         arguments: vec![],
     });
     initializer.instructions[0] = BytecodeInstruction::Call {
@@ -235,6 +235,40 @@ fn static_fixture() -> BytecodeProgram {
     });
     module.functions.push(initializer);
     fixtures::certify(program)
+}
+
+#[test]
+fn static_initializer_keys_are_required_for_linked_products() {
+    let mut program = static_fixture();
+    let cancel = CancellationToken::default();
+    let module = &mut program.modules[0];
+    let initializer = module.module_slots[0].initializer;
+    let index = initializer.index();
+    verify_module(module, &cancel).unwrap();
+
+    let mut applied = module.clone();
+    let identity = applied.functions[index].identity.as_mut().unwrap();
+    identity.arguments.push(Ty::Builtin(BuiltinType::I32));
+    applied.function_table[index].identity = Some(identity.clone());
+    assert!(matches!(
+        verify_module(&applied, &cancel),
+        Err(BytecodeVerificationError::InvalidPublicAbi)
+    ));
+
+    let mut orphan = module.clone();
+    orphan.module_slots.clear();
+    assert!(matches!(
+        verify_module(&orphan, &cancel),
+        Err(BytecodeVerificationError::InvalidFunctionIdentity { function }) if function == initializer
+    ));
+
+    module.functions[index].identity = None;
+    module.function_table[index].identity = None;
+    verify_module(module, &cancel).unwrap();
+    assert!(matches!(
+        verify_program(&program, &cancel),
+        Err(BytecodeVerificationError::InvalidPublicAbi)
+    ));
 }
 
 #[test]
@@ -385,11 +419,16 @@ fn static_child_without_creation() -> BytecodeProgram {
     let module = &mut program.modules[0];
     let parent = module.functions[1].identity.clone().unwrap();
     let child = ConcreteFunctionIdentity {
-        declaration: parent
-            .declaration
-            .child(DefinitionKind::Function, "closure_0", 0)
-            .unwrap(),
-        arguments: parent.arguments.clone(),
+        declaration: DefinitionId::root(module.identity.clone()).unwrap(),
+        arguments: vec![],
+        generated: Some(
+            GeneratedEntry::Closure {
+                owner: parent.clone().into(),
+                site: 0,
+                kind: ClosureKind::Sync,
+            }
+            .into(),
+        ),
     };
     let mut function = module.functions[0].clone();
     function.id = FunctionRef::new(2);
@@ -404,22 +443,49 @@ fn static_child_without_creation() -> BytecodeProgram {
         callee: CallTarget::Function(function.id),
         args: vec![],
     };
-    module.functions.push(function);
-    module.function_table.push(record);
+    let grandchild = ConcreteFunctionIdentity {
+        declaration: child.declaration.clone(),
+        arguments: vec![],
+        generated: Some(
+            GeneratedEntry::Closure {
+                owner: child.clone().into(),
+                site: 0,
+                kind: ClosureKind::Sync,
+            }
+            .into(),
+        ),
+    };
+    let mut nested_function = function.clone();
+    nested_function.id = FunctionRef::new(3);
+    nested_function.identity = Some(grandchild.clone());
+    nested_function.name = "nested".into();
+    let mut nested_record = record.clone();
+    nested_record.id = nested_function.id;
+    nested_record.identity = nested_function.identity.clone();
+    nested_record.name = nested_function.name.clone();
+    function.instructions[0] = BytecodeInstruction::Call {
+        dst: Some(Slot::new(0)),
+        callee: CallTarget::Function(nested_function.id),
+        args: vec![],
+    };
+    module.functions.extend([function, nested_function]);
+    module.function_table.extend([record, nested_record]);
+    module.constants.push(ConstantOperand::I32(43));
     let mut sources = program.update_evidence.sources.clone();
     sources
         .iter_mut()
         .find(|source| source.declaration == module.module_slots[0].contract.declaration)
         .unwrap()
         .bodies
-        .push(child.clone());
+        .extend([child.clone(), grandchild.clone()]);
     let mut classifications = program
         .update_evidence
         .bodies
         .iter()
         .map(|body| (body.requirement.origin.clone(), body.classification.clone()))
         .collect::<HashMap<_, _>>();
-    classifications.insert(child, BodyClassification::Closure(parent));
+    classifications.insert(child.clone(), BodyClassification::Closure(parent));
+    classifications.insert(grandchild, BodyClassification::Closure(child));
     program.update_evidence = build(
         &program.modules,
         EvidenceInputs {
@@ -444,6 +510,7 @@ fn static_child_cannot_forge_lexical_owner_without_a_creation_instruction() {
         [CallRequirement::RetainedBody(application)] if application.body == child
     ));
     let unrelated = program.modules[0].functions[0].identity.clone().unwrap();
+    let nested = program.modules[0].functions[3].identity.as_ref().unwrap();
     for classification in [
         BodyClassification::Closure(unrelated.clone()),
         BodyClassification::Async(unrelated.clone()),
@@ -453,9 +520,11 @@ fn static_child_cannot_forge_lexical_owner_without_a_creation_instruction() {
         let mut forged = program.clone();
         forged.update_evidence.bodies[2].classification = classification;
         for source in &mut forged.update_evidence.sources {
-            source.bodies.retain(|body| body != &child);
+            source
+                .bodies
+                .retain(|body| body != &child && body != nested);
             if source.declaration == unrelated.declaration {
-                source.bodies.push(child.clone());
+                source.bodies.extend([child.clone(), nested.clone()]);
             }
         }
         assert!(verify_program(&forged, &Default::default()).is_err());
@@ -469,11 +538,18 @@ fn static_child_cannot_forge_lexical_owner_without_a_creation_instruction() {
         );
     }
     let mut changed = program.clone();
-    changed.modules[0].constants.push(ConstantOperand::I32(43));
-    changed.modules[0].functions[2].instructions[0] = BytecodeInstruction::LoadConst {
+    changed.modules[0].functions[3].instructions[0] = BytecodeInstruction::LoadConst {
         dst: Slot::new(0),
         constant: ConstantId::new(1),
     };
+    // The indexed fallback cannot rely on evidence or a changed operand table.
+    // It has to follow both generated keys back to the static declaration.
+    let owner = &program.modules[0].module_slots[0].contract.declaration;
+    let before = IndexedEvidence::from_module(&program.modules[0]);
+    let after = IndexedEvidence::from_module(&changed.modules[0]);
+    assert!(before.preserves(&before, owner));
+    assert!(!after.preserves(&before, owner));
+    assert!(after.preserves(&before, &unrelated.declaration));
     changed.update_evidence = project(
         &changed.modules,
         &program.update_evidence,
@@ -537,11 +613,16 @@ fn update_evidence_capture_free_closure_remains_body_owned_and_cannot_drop_its_e
     let mut program = fixture();
     let parent = program.modules[0].functions[0].identity.clone().unwrap();
     let child = ConcreteFunctionIdentity {
-        declaration: parent
-            .declaration
-            .child(DefinitionKind::Function, "closure", 0)
-            .unwrap(),
+        declaration: DefinitionId::root(program.modules[0].identity.clone()).unwrap(),
         arguments: vec![],
+        generated: Some(
+            GeneratedEntry::Closure {
+                owner: parent.clone().into(),
+                site: 0,
+                kind: ClosureKind::Sync,
+            }
+            .into(),
+        ),
     };
     let mut body = program.modules[0].functions[0].clone();
     body.id = FunctionRef::new(1);

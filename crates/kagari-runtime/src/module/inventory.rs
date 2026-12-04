@@ -84,7 +84,6 @@ fn identity_error(error: DefinitionReferenceError) -> RuntimeError {
 pub(super) struct LocalDefinitions {
     declarations: HashSet<DefinitionId>,
     tuple_binders: HashSet<TupleBinder>,
-    tuple_placements: HashSet<DefinitionId>,
 }
 
 impl LocalDefinitions {
@@ -100,12 +99,12 @@ impl LocalDefinitions {
             native_declarations: &module.native_declarations,
         }
         .collect(&module.identity, cancel)?;
-        // Compiler-generated body owners have executable records but no authored
-        // ABI declaration. Layout applications and imported statics are not owners.
+        // Generated entries are not authored declarations.
         ids.extend(module.functions.iter().filter_map(|function| {
             function
                 .identity
                 .as_ref()
+                .filter(|identity| identity.generated.is_none())
                 .map(|identity| identity.declaration.clone())
         }));
         ids.extend(
@@ -118,18 +117,15 @@ impl LocalDefinitions {
         // Only binder declarations in verified tables or bodies admit tuple slots;
         // references to a tuple binder elsewhere do not make it available.
         let table_parameters = module.public_items.iter().filter_map(|item| match item {
-            PublicItem::InterfaceTable(table) => Some((&table.declaration, &table.generic_params)),
+            PublicItem::InterfaceTable(table) => Some(&table.generic_params),
             _ => None,
         });
-        let body_parameters = module.functions.iter().filter_map(|function| {
-            Some((
-                &function.identity.as_ref()?.declaration,
-                &function.metadata.semantic.generic.as_ref()?.parameters,
-            ))
-        });
+        let body_parameters = module
+            .functions
+            .iter()
+            .filter_map(|function| Some(&function.metadata.semantic.generic.as_ref()?.parameters));
         let mut tuple_binders = HashSet::new();
-        let mut tuple_placements = HashSet::new();
-        for (placement, parameters) in table_parameters.chain(body_parameters) {
+        for parameters in table_parameters.chain(body_parameters) {
             cancel
                 .check()
                 .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -139,14 +135,12 @@ impl LocalDefinitions {
             };
             // Verified tuple declarations carry one exact owner and ordered slots.
             if binder.module == module.identity {
-                tuple_placements.insert(placement.clone());
                 tuple_binders.insert(binder.as_ref().clone());
             }
         }
         Ok(Self {
             declarations: ids,
             tuple_binders,
-            tuple_placements,
         })
     }
 }
@@ -178,11 +172,7 @@ impl<'a> LexicalDefinitions<'a> {
             BinderOwner::Authored(id) if id.kind() == Some(DefinitionKind::HostType) => {
                 self.contains(id)
             }
-            // An executable placement is still a reference target, but it is not
-            // an authored alias for the tuple binder declared by that record.
-            BinderOwner::Authored(id) => self.any_local(|member| {
-                member.declarations.contains(id) && !member.tuple_placements.contains(id)
-            }),
+            BinderOwner::Authored(id) => !id.is_root() && self.contains(id),
             BinderOwner::Tuple(binder) => self.any_local(|member| {
                 parameter.position < binder.arity as usize
                     && member.tuple_binders.contains(binder.as_ref())

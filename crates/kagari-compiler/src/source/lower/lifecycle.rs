@@ -5,14 +5,11 @@ use crate::source::{
     lower::{
         MirLoweringError, ModuleLowering, ModuleLoweringInputs, ModuleLoweringProducts,
         ModuleLoweringUsage, abi, function,
-        instances::{
-            InstanceBody, InstanceClassification, InstancePlanner, MirLoweringOptions,
-            bridge_identities::BridgeIdentities,
-        },
+        instances::{InstanceBody, InstancePlanner, MirLoweringOptions},
         statics,
     },
 };
-use kagari_contract::updates::DemandRequests;
+use kagari_contract::{types::named::FunctionOrigin, updates::DemandRequests};
 use kagari_hir::{
     hir::item::{Item, function::FunctionKind},
     resolver::resolved::ResolvedName,
@@ -30,18 +27,11 @@ impl<'a> ModuleLowering<'a> {
         module: &'a CheckedModule<'a>,
         inputs: &ModuleLoweringInputs<'_>,
         available: &MirLoweringOptions,
-        bridge_identities: &mut BridgeIdentities,
     ) -> Result<Self, MirLoweringError> {
         Self::check_owner(module, inputs)?;
         #[cfg(test)]
         crate::source::work_metrics::initialize();
-        let mut planner = InstancePlanner::new(
-            module,
-            available,
-            inputs,
-            bridge_identities,
-            Default::default(),
-        );
+        let mut planner = InstancePlanner::new(module, available, inputs, Default::default());
         planner.check()?;
         seed(module, &mut planner)?;
         Ok(Self {
@@ -60,7 +50,7 @@ impl<'a> ModuleLowering<'a> {
 
     /// Admit demand deltas and finish the local body/layout/bridge fixed point.
     ///
-    /// Shared mutable identities are borrowed only for this call. Completed bodies
+    /// Completed bodies
     /// and admission charges survive it, including when a later candidate needs
     /// additional products. Closed generated bridge applications may be delivered
     /// in `constructions`; they increase only the output debit. The parent must
@@ -71,18 +61,12 @@ impl<'a> ModuleLowering<'a> {
         requests: &DemandRequests,
         inputs: &ModuleLoweringInputs<'_>,
         available: &MirLoweringOptions,
-        bridge_identities: &mut BridgeIdentities,
     ) -> Result<ModuleLoweringUsage, MirLoweringError> {
         self.check_budget(available)?;
         let module = self.owner;
         Self::check_owner(module, inputs)?;
-        let mut planner = InstancePlanner::new(
-            module,
-            available,
-            inputs,
-            bridge_identities,
-            mem::take(&mut self.instances),
-        );
+        let mut planner =
+            InstancePlanner::new(module, available, inputs, mem::take(&mut self.instances));
         let result = self.process_pending(module, requests, &mut planner);
         self.instances = planner.into_state();
         if let Err(error) = result {
@@ -134,7 +118,7 @@ impl<'a> ModuleLowering<'a> {
                 bridge,
             )?;
         }
-        self.abi.function_origins = planner.function_origins();
+
         planner.check()
     }
 
@@ -149,17 +133,12 @@ impl<'a> ModuleLowering<'a> {
                 instance.body.diagnostic_span(origin),
             )?;
             let classification = instance.classification.lower(&identity);
-            // Intrinsic recipes borrow a source context, not its authored ownership.
-            let source = if matches!(
-                instance.classification,
-                InstanceClassification::IntrinsicAdapter { .. }
-            ) {
-                None
-            } else {
-                let authored = match instance.body {
-                    InstanceBody::Function(id) => ResolvedName::Function(id),
-                    InstanceBody::Static(id) => ResolvedName::Static(id),
-                };
+            let authored = match instance.body {
+                InstanceBody::Function(id) => Some(ResolvedName::Function(id)),
+                InstanceBody::Static(id) => Some(ResolvedName::Static(id)),
+                InstanceBody::Protocol(_) => None,
+            };
+            let source = if let Some(authored) = authored {
                 Some(
                     origin
                         .environment()
@@ -169,6 +148,8 @@ impl<'a> ModuleLowering<'a> {
                         ))?
                         .clone(),
                 )
+            } else {
+                None
             };
             let function = if instance.callable.is_some() {
                 function::lower_callable(origin, instance, planner)?
@@ -190,6 +171,9 @@ impl<'a> ModuleLowering<'a> {
                     InstanceBody::Static(id) => {
                         statics::lower_initializer(origin, id, instance, planner)?
                     }
+                    InstanceBody::Protocol(_) => {
+                        return Err(MirLoweringError::MissingBinding("protocol helper recipe"));
+                    }
                 }
             };
             planner.check()?;
@@ -198,6 +182,12 @@ impl<'a> ModuleLowering<'a> {
             self.classifications
                 .push((identity.clone(), classification));
             if let Some(source) = source {
+                if identity.relocated_local().is_some() {
+                    self.abi.function_origins.push(FunctionOrigin {
+                        authored: source.clone(),
+                        placement: identity.clone(),
+                    });
+                }
                 self.source_bodies.push((source, identity));
             }
             #[cfg(test)]

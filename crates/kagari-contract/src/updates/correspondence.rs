@@ -53,7 +53,7 @@ pub fn import_verified_evidence(
     for record in inventory {
         budget.visit()?;
         if let NamedContract::Implementation(header) = &record.contract {
-            let allowed = header.trait_type.is_none() && header.bridge.is_none();
+            let allowed = header.trait_type.is_none();
             if inherent.insert(&record.declaration, allowed).is_some() {
                 return Err(UpdateError::InvalidEvidence);
             }

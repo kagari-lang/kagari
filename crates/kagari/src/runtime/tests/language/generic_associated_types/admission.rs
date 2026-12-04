@@ -72,7 +72,7 @@ fn unused_family_metadata_is_verified_before_loading() {
                 .unwrap();
             let family = &mut table.associated_type_families[0];
             match mutation {
-                3 => family.generic_params[0].owner = (&table.declaration).into(),
+                3 => family.generic_params[0].owner = table.key.authored().unwrap().into(),
                 4 => family.generic_params[0].position = 1,
                 5 => family.generic_params.clear(),
                 6 => family.value = Ty::Builtin(BuiltinType::Unit),
@@ -132,7 +132,10 @@ fn complete_family_metadata_cannot_make_a_dynamic_interface() {
             let Ty::Trait(interface) = &table.trait_type else {
                 return None;
             };
-            Some((interface.declaration.clone(), table.declaration.clone()))
+            Some((
+                interface.declaration.clone(),
+                table.key.authored().unwrap().clone(),
+            ))
         })
         .unwrap();
     let member = interface

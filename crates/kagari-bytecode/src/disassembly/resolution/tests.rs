@@ -257,6 +257,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
         associated_types: Default::default(),
     };
     let instance = ConcreteFunctionIdentity {
+        generated: None,
         declaration: entry.clone(),
         arguments: vec![],
     };
@@ -299,8 +300,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
             method_origins: Vec::new(),
             associated_type_families: vec![],
             associated_consts: vec![],
-            bridge: None,
-            declaration: table.clone(),
+            key: table.clone().into(),
             name: "table".into(),
             generic_params: vec![parameter.clone()],
             bounds: vec![],
@@ -310,7 +310,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
         })));
     for arguments in [vec![], vec![integer()], vec![parameter.as_type()]] {
         owner.interface_tables.push(InterfaceTableRecord {
-            declaration: table.clone(),
+            key: table.clone().into(),
             arguments,
             methods: vec![],
             parents: vec![],
@@ -353,14 +353,14 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
     assert_eq!(resolution.script(&instance), (1, 0));
     assert_eq!(
         resolution.interface(&InterfaceTableApplication {
-            declaration: table.clone(),
+            key: table.clone().into(),
             arguments: vec![integer()]
         }),
         (1, 1)
     );
     assert_eq!(
         resolution.interface(&InterfaceTableApplication {
-            declaration: table,
+            key: table.into(),
             arguments: vec![Ty::Parameter {
                 owner: entry.into(),
                 position: 0

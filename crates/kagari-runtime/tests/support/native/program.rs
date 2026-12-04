@@ -143,18 +143,19 @@ fn prepare(
         let PublicItem::InterfaceTable(table) = item else {
             continue;
         };
-        if table.bridge.is_none()
-            && !module
-                .named_declarations
-                .iter()
-                .any(|record| record.declaration == table.declaration)
+        let Some(declaration) = table.key.authored() else {
+            continue;
+        };
+        if !module
+            .named_declarations
+            .iter()
+            .any(|record| &record.declaration == declaration)
         {
             module.named_declarations.push(NamedDeclaration {
-                declaration: table.declaration.clone(),
+                declaration: declaration.clone(),
                 visibility: Visibility::Private,
                 ambiguous_local_body: None,
                 contract: NamedContract::Implementation(ImplementationContract {
-                    bridge: None,
                     generic_params: table.generic_params.clone(),
                     bounds: table.bounds.clone(),
                     receiver: table.for_type.clone(),
@@ -192,12 +193,20 @@ fn prepare(
         }
     }
     for function in &mut module.functions {
+        let initializer = module.module_slots.iter().find(|slot| {
+            slot.contract.supplier == module.identity && slot.initializer == function.id
+        });
         let identity = function
             .identity
             .get_or_insert_with(|| ConcreteFunctionIdentity {
-                declaration: root
-                    .child(DefinitionKind::Function, &function.name, 0)
-                    .unwrap(),
+                generated: None,
+                declaration: initializer.map_or_else(
+                    || {
+                        root.child(DefinitionKind::Function, &function.name, 0)
+                            .unwrap()
+                    },
+                    |slot| slot.contract.declaration.clone(),
+                ),
                 arguments: vec![],
             })
             .clone();
@@ -214,9 +223,7 @@ fn prepare(
                     .expect("fixture must declare its non-scalar result type"),
             );
         }
-        if let Some(slot) = module.module_slots.iter().find(|slot| {
-            slot.contract.supplier == module.identity && slot.initializer == function.id
-        }) {
+        if let Some(slot) = initializer {
             classifications.insert(
                 identity,
                 BodyClassification::StaticInitializer(slot.contract.declaration.clone()),
@@ -303,6 +310,7 @@ pub fn free_function_program(module: &ModuleDecl) -> BytecodeProgram {
                 result_adapter: None,
                 generic: None,
                 instance: ConcreteFunctionIdentity {
+                    generated: None,
                     declaration: declaration.declaration.clone(),
                     arguments: vec![],
                 },

@@ -160,7 +160,7 @@ fn main() {
             _ => None,
         })
         .expect("checked interface declaration");
-    let identity = &interface.declaration;
+    let identity = &interface.key.authored().unwrap();
     assert_eq!(identity.module(), &bytecode.identity);
     assert_eq!(
         identity.segments().first().unwrap().kind,
@@ -169,7 +169,7 @@ fn main() {
     let executable_table = bytecode
         .interface_tables
         .iter()
-        .find(|table| table.declaration == interface.declaration)
+        .find(|table| table.key == interface.key)
         .expect("executable interface table");
     assert_eq!(executable_table.methods.len(), 1);
     let method = &executable_table.methods[0];
@@ -192,7 +192,7 @@ fn main() {
     let generic_table = bytecode
         .interface_tables
         .iter()
-        .find(|table| table.declaration != interface.declaration && table.arguments == [I32])
+        .find(|table| table.key != interface.key && table.arguments == [I32])
         .expect("specialized generic interface table");
     assert_eq!(generic_table.methods.len(), 1);
     let CallableTarget::Script(function) = generic_table.methods[0].target else {

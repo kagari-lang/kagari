@@ -205,6 +205,7 @@ impl InstancePlanner<'_> {
                 }
                 (
                     ConcreteFunctionIdentity {
+                        generated: None,
                         declaration: declaration.clone(),
                         arguments: vec![],
                     },

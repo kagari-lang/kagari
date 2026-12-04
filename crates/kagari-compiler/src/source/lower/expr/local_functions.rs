@@ -17,12 +17,9 @@ impl FunctionLowerer<'_, '_> {
         let arguments = self
             .planner
             .arguments(arguments, &self.instance.substitution, span)?;
-        let function = self.planner.enqueue_local_function_value(
-            &self.instance,
-            declaration,
-            arguments,
-            span,
-        )?;
+        let function = self
+            .planner
+            .enqueue_local_function_value(&declaration, arguments, span)?;
         let dst = self.alloc_temp(ValueType::HeapObject);
         self.emit(Instruction::MakeClosure {
             dst,

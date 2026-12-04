@@ -3,14 +3,24 @@
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_common::span::Span;
 use kagari_contract::{
-    types::InterfaceTableApplication,
+    types::{
+        ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
+        bridges::{InterfaceTableKey, ProtocolHelper},
+    },
     updates::{DemandRequests, InterfaceRequest},
 };
 use kagari_hir::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
+    language::semantics::ProtocolSemantics,
     types::semantic::{raise_nominal_type, raise_type},
 };
-use kagari_types::ty::{GenericParam, Ty};
+use kagari_types::{
+    language::Protocol,
+    ty::{
+        GenericParam, Ty,
+        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
+    },
+};
 
 impl InstancePlanner<'_> {
     pub(in crate::source::lower) fn request_products(
@@ -24,6 +34,9 @@ impl InstancePlanner<'_> {
         }
         for request in &requests.functions {
             self.check()?;
+            if self.request_protocol_helper(request, None, span)? {
+                continue;
+            }
             if !self.owns(&request.declaration) {
                 return Err(MirLoweringError::MissingBinding("requested instance owner"));
             }
@@ -38,6 +51,9 @@ impl InstancePlanner<'_> {
         for application in &requests.shared {
             self.check()?;
             let body = &application.body;
+            if self.request_protocol_helper(body, Some(application.arguments.len()), span)? {
+                continue;
+            }
             if !self.owns(&body.declaration) {
                 return Err(MirLoweringError::MissingBinding(
                     "requested shared body owner",
@@ -70,38 +86,125 @@ impl InstancePlanner<'_> {
         Ok(())
     }
 
+    fn request_protocol_helper(
+        &mut self,
+        request: &ConcreteFunctionIdentity,
+        shared_arity: Option<usize>,
+        span: Span,
+    ) -> Result<bool, MirLoweringError> {
+        let Some(GeneratedEntry::ProtocolHelper(helper)) = request.generated.as_deref() else {
+            return Ok(false);
+        };
+        let invalid = || MirLoweringError::MissingBinding("retained protocol helper placement");
+        let module = self.owner_identity();
+        if !request.valid_placement(module) {
+            return Err(invalid());
+        }
+        let (protocol, receiver, interface, shared) = match helper {
+            ProtocolHelper::Closed {
+                protocol,
+                receiver,
+                interface,
+            } if shared_arity.is_none() => (
+                *protocol,
+                raise_type(receiver),
+                interface.as_ref().map(raise_nominal_type),
+                false,
+            ),
+            ProtocolHelper::SharedTuple { protocol, arity }
+                if shared_arity == Some(arity.get() as usize) =>
+            {
+                let owner = BinderOwner::Tuple(Box::new(TupleBinder {
+                    module: module.clone(),
+                    protocol: *protocol,
+                    arity: arity.get(),
+                    role: TupleBinderRole::Helper,
+                }));
+                let receiver = Ty::Tuple(
+                    (0..arity.get() as usize)
+                        .map(|position| {
+                            GenericParam {
+                                owner: owner.clone(),
+                                position,
+                            }
+                            .as_type()
+                        })
+                        .collect(),
+                );
+                let protocol = match protocol {
+                    TupleProtocol::PartialEq => Protocol::PartialEq,
+                    TupleProtocol::Hash => Protocol::Hash,
+                    TupleProtocol::Eq => return Err(invalid()),
+                };
+                (protocol, raise_type(&receiver), None, true)
+            }
+            _ => return Err(invalid()),
+        };
+        let id = self.enqueue_protocol_body(
+            module.clone(),
+            protocol,
+            &receiver,
+            span,
+            interface.as_ref(),
+            shared,
+        )?;
+        if self.instances[id.index()].lower(self.catalog, self.options, span)? != *request {
+            return Err(invalid());
+        }
+        Ok(true)
+    }
+
     fn request_construction(
         &mut self,
         request: &InterfaceTableApplication,
         span: Span,
     ) -> Result<(), MirLoweringError> {
         self.check()?;
-        let declaration = &request.declaration;
-        if !self.owns(declaration) {
-            return Err(MirLoweringError::MissingBinding("requested instance owner"));
+        let invalid = || MirLoweringError::MissingBinding("requested interface table");
+        if request.key.module() != self.owner_identity() || !request.key.valid() {
+            return Err(invalid());
         }
-        if let Some(bridge) = self
-            .interface_bridges
-            .iter()
-            .find(|bridge| bridge.declaration == *declaration && !bridge.parameters.is_empty())
-        {
-            if request.arguments.len() != bridge.parameters.len()
-                || !request.arguments.iter().all(Ty::is_concrete)
+        let declaration = match &request.key {
+            InterfaceTableKey::Authored(id) => id,
+            InterfaceTableKey::Intrinsic(key) if request.arguments.is_empty() => {
+                let key = self.intrinsic_interface_bridge(
+                    &raise_type(&key.receiver),
+                    &raise_nominal_type(&key.interface),
+                    span,
+                )?;
+                return if key == request.key {
+                    Ok(())
+                } else {
+                    Err(invalid())
+                };
+            }
+            InterfaceTableKey::SharedTuple {
+                protocol, arity, ..
+            } if request.arguments.len() == arity.get() as usize
+                && request.arguments.iter().all(Ty::is_concrete) =>
             {
-                return Err(MirLoweringError::MissingBinding(
-                    "closed bridge application",
-                ));
+                let protocol = match protocol {
+                    TupleProtocol::PartialEq => Protocol::PartialEq,
+                    TupleProtocol::Eq => Protocol::Eq,
+                    TupleProtocol::Hash => Protocol::Hash,
+                };
+                let interface = protocol.nominal(self.catalog).ok_or_else(invalid)?;
+                let arguments = request.arguments.iter().map(raise_type).collect::<Vec<_>>();
+                if self.tuple_interface_bridge(&arguments, &interface, span)? != *request {
+                    return Err(invalid());
+                }
+                // The shared wrapper already exists. As in program closure, this
+                // concrete table adds an output debit, not a local admission charge
+                // or new layout roots in the provider of the shared body.
+                if !self.interface_instances.contains(request) {
+                    self.closed_bridge_instances
+                        .insert(self.interface_instances.len());
+                    self.interface_instances.push(request.clone());
+                }
+                return Ok(());
             }
-            // The shared wrapper already exists. As in program closure, this
-            // concrete table adds an output debit, not a local admission charge
-            // or new layout roots in the provider of the shared body.
-            if !self.interface_instances.contains(request) {
-                self.closed_bridge_instances
-                    .insert(self.interface_instances.len());
-                self.interface_instances.push(request.clone());
-            }
-            return Ok(());
-        }
+            _ => return Err(invalid()),
+        };
         if self.catalog.implementation_signature(declaration).is_none() {
             return Err(MirLoweringError::MissingBinding(
                 "requested interface table",

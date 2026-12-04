@@ -1,13 +1,13 @@
 //! Shared hard admission and fixed-point work limits. Requests may only tighten them.
 use crate::{
     types::{ConcreteFunctionIdentity, InterfaceTableApplication},
-    updates::BodyApplication,
+    updates::{BodyApplication, wire::shape::LeafShape},
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{definition::DefinitionId, references::DefinitionReferenceError},
 };
-use kagari_types::ty::substitution::TypeTransformError;
+use kagari_types::ty::{Ty, substitution::TypeTransformError};
 use std::{collections::HashSet, error::Error, fmt};
 
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -47,7 +47,7 @@ pub enum UpdateError {
     /// A symbolic direct target cannot be matched to a checked current shared route.
     UnresolvedSymbolicRoute(ConcreteFunctionIdentity),
     /// A table application still has open arguments outside a shared binder scope.
-    UnresolvedSymbolicConstruction(InterfaceTableApplication),
+    UnresolvedSymbolicConstruction(Box<InterfaceTableApplication>),
     MissingCoverage,
     InitializerChange {
         declaration: DefinitionId,
@@ -145,20 +145,17 @@ impl<'a> Budget<'a> {
         Ok(())
     }
 
+    /// Validate and charge a complete executable key before hashing or comparing it.
+    pub(crate) fn key(&mut self, key: &ConcreteFunctionIdentity) -> Result<(), UpdateError> {
+        key.check_leaf(self)
+    }
+
     /// Admit a distinct body application before enqueueing it. Repeated applications
     /// share the application allowance, but every invocation consumes a work visit.
     pub fn application(&mut self, application: &BodyApplication) -> Result<(), UpdateError> {
         self.visit()?;
-        if application.arguments.len() > MAX_NESTED
-            || application.body.arguments.len() > MAX_NESTED
-            || !application
-                .arguments
-                .iter()
-                .chain(&application.body.arguments)
-                .all(|ty| ty.within_wire_limits())
-        {
-            return Err(UpdateError::LimitExceeded);
-        }
+        check_application_arguments(&application.arguments)?;
+        self.key(&application.body)?;
         if !self.applications.contains(application) {
             self.remaining.applications = self
                 .remaining
@@ -169,4 +166,11 @@ impl<'a> Budget<'a> {
         }
         Ok(())
     }
+}
+
+pub(crate) fn check_application_arguments(arguments: &[Ty]) -> Result<(), UpdateError> {
+    if arguments.len() > MAX_NESTED || !arguments.iter().all(Ty::within_wire_limits) {
+        return Err(UpdateError::LimitExceeded);
+    }
+    Ok(())
 }

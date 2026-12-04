@@ -1,6 +1,6 @@
 use crate::types::identity::last_segment;
+use crate::types::named::correspondence::DeclarationCorrespondence;
 use crate::types::verify::*;
-use crate::types::{InterfaceBridge, named::correspondence::DeclarationCorrespondence};
 use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{
     callable::CallableImplementation,
@@ -50,8 +50,11 @@ fn tuple_table_requires_its_own_binder_and_derives_the_authored_wrapper_member()
             method_origins: vec![],
             associated_type_families: vec![],
             associated_consts: vec![],
-            bridge: Some(InterfaceBridge::Intrinsic),
-            declaration: declaration.clone(),
+            key: InterfaceTableKey::SharedTuple {
+                module: module.clone(),
+                protocol: TupleProtocol::Hash,
+                arity: 1.try_into().unwrap(),
+            },
             name: "tuple Hash bridge".into(),
             generic_params: vec![param.clone()],
             bounds: vec![GenericBound {
@@ -86,6 +89,17 @@ fn tuple_table_requires_its_own_binder_and_derives_the_authored_wrapper_member()
     };
     let canonical = table(BinderOwner::Tuple(Box::new(tuple.clone())));
     assert_eq!(validate_table(&canonical), Ok(()));
+    let mut wrong_key = canonical.clone();
+    wrong_key.key = InterfaceTableKey::SharedTuple {
+        module: module.clone(),
+        protocol: TupleProtocol::Hash,
+        arity: 2.try_into().unwrap(),
+    };
+    assert!(wrong_key.key.valid());
+    assert_eq!(
+        validate_table(&wrong_key),
+        Err(LayoutValidationError::Invalid)
+    );
     let wrapper = BinderOwner::Tuple(Box::new(TupleBinder {
         role: TupleBinderRole::Wrapper(member.clone()),
         ..tuple
@@ -419,13 +433,12 @@ fn interface_method_contract_substitutes_self_and_method_binders_inside_containe
         name: "Read".into(),
         associated_type_families: Vec::new(),
         associated_consts: Vec::new(),
-        declaration: impl_owner.clone(),
+        key: impl_owner.clone().into(),
         for_type: for_type.clone(),
         trait_type: Ty::Trait(trait_instance.clone()),
         generic_params: Vec::new(),
         bounds: Vec::new(),
         methods: Vec::new(),
-        bridge: None,
     };
     assert!(same_method_contract(
         &declared,
@@ -574,7 +587,7 @@ fn dependency_projection_deferral_requires_a_successful_linked_comparison() {
     let table = InterfaceTable {
         method_origins: Vec::new(),
         name: "Read".into(),
-        declaration: owner(&module, DefinitionKind::Impl, ""),
+        key: owner(&module, DefinitionKind::Impl, "").into(),
         generic_params: vec![],
         bounds: vec![],
         for_type: receiver.clone(),
@@ -582,7 +595,6 @@ fn dependency_projection_deferral_requires_a_successful_linked_comparison() {
         associated_consts: vec![],
         associated_type_families: vec![],
         methods: vec![],
-        bridge: None,
     };
     let dependency = InterfaceTable {
         method_origins: Vec::new(),

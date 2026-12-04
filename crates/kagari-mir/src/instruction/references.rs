@@ -137,7 +137,7 @@ impl DefinitionReferences for ConstructionTarget {
                 operations,
                 constructions,
             } => {
-                visit(implementation)?;
+                implementation.visit_definition_ids(visit, cancel)?;
                 for ty in arguments {
                     ty.visit_definition_ids(visit, cancel)?;
                 }

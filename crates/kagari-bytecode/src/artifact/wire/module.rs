@@ -23,7 +23,10 @@ use kagari_contract::{
     statics::wire::StaticDescriptorRecord,
     types::{
         named::wire::{FunctionOriginRecord, NamedDeclarationRecord},
-        wire::{PublicItemRecord, module::TraitContractRecord},
+        wire::{
+            PublicItemRecord,
+            module::{ConcreteFunctionIdentityRecord, TraitContractRecord},
+        },
     },
     updates::{
         limits::{Budget, Limits},
@@ -138,7 +141,7 @@ pub(in crate::artifact) struct BytecodeModuleRecord {
     #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
     named_declarations: Vec<NamedDeclarationRecord>,
     #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
-    function_origins: Vec<FunctionOriginRecord>,
+    function_origins: Vec<FunctionOriginRecord<ConcreteFunctionIdentityRecord>>,
     #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
     trait_references: Vec<TraitContractRecord>,
     #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
@@ -226,7 +229,7 @@ impl BytecodeModuleRecord {
             function_origins: value
                 .function_origins
                 .iter()
-                .map(|value| FunctionOriginRecord::encode(value, encoding, cancel))
+                .map(|value| FunctionOriginRecord::encode_local(value, encoding, cancel))
                 .collect::<Result<_, _>>()?,
             trait_references: value
                 .trait_references
@@ -324,7 +327,7 @@ impl BytecodeModuleRecord {
             function_origins: self
                 .function_origins
                 .into_iter()
-                .map(|value| value.decode(decoding, cancel))
+                .map(|value| value.decode_local(decoding, cancel))
                 .collect::<Result<_, _>>()?,
             trait_references: self
                 .trait_references

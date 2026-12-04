@@ -39,7 +39,7 @@ impl ProofCatalog<'_> {
         let Some(table) = self
             .implementations
             .iter()
-            .find(|table| table.declaration() == &selected.implementation.declaration)
+            .find(|table| table.matches_key(&selected.implementation.key))
         else {
             return Ok(false);
         };
@@ -91,7 +91,7 @@ impl ProofCatalog<'_> {
         let Some(table) = self
             .implementations
             .iter()
-            .find(|table| table.declaration() == &selected.implementation.declaration)
+            .find(|table| table.matches_key(&selected.implementation.key))
         else {
             return Ok(false);
         };
@@ -255,11 +255,13 @@ impl ProofCatalog<'_> {
         let (instance, implementation) = {
             let declaration = table
                 .declaration()
+                .ok_or(TypeTransformError::InvalidContract)?
                 .child(DefinitionKind::Method, member.name, 0)
                 .ok()
                 .ok_or(TypeTransformError::InvalidContract)?;
             (
                 ConcreteFunctionIdentity {
+                    generated: None,
                     declaration,
                     arguments: arguments
                         .into_iter()

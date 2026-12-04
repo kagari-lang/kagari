@@ -137,7 +137,11 @@ impl DeclarationCatalog {
                 PublicItem::InterfaceTable(table) => {
                     insert_contract(
                         &mut self.source_impls,
-                        table.declaration.clone(),
+                        table
+                            .key
+                            .authored()
+                            .expect("projected authored table")
+                            .clone(),
                         *table,
                         "conflicting authored implementation contracts",
                     )?;

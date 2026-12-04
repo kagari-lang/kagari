@@ -120,7 +120,16 @@ impl NominalTy {
 
 impl Ty {
     pub fn within_wire_limits(&self) -> bool {
-        shape::validate(self, None).is_ok()
+        self.wire_node_count(None).is_ok()
+    }
+
+    /// Count the nodes of the flat wire type without encoding or allocating it.
+    /// Returns a shape error if the type cannot be encoded within wire limits.
+    pub fn wire_node_count(
+        &self,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<usize, TypeTransformError> {
+        shape::validate(self, cancel)
     }
 
     fn wire_nodes(

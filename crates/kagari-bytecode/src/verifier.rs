@@ -27,7 +27,7 @@ use kagari_contract::{
     representation::semantic_representation,
     standard::RuntimePrimitive,
     types::{
-        InterfaceBridge, InterfaceTable, PublicItem,
+        GeneratedEntry, InterfaceTable, PublicItem,
         inherent::native_signatures_match,
         named::verify as named_verify,
         verify::{self, private_types},
@@ -426,7 +426,6 @@ pub(super) fn verify_module_with_program(
             unreachable!("function table length was already checked");
         };
         if record.id != function.id
-            || record.identity != function.identity
             || record.name != function.name
             || record.params != function.metadata.params
             || record.return_type != function.metadata.return_type
@@ -436,16 +435,28 @@ pub(super) fn verify_module_with_program(
                 function: function.id,
             });
         }
+        if record
+            .identity
+            .iter()
+            .chain(&function.identity)
+            .any(|identity| !identity.within_wire_limits())
+        {
+            return Err(BytecodeVerificationError::InvalidFunctionIdentity {
+                function: function.id,
+            });
+        }
+        if record.identity != function.identity {
+            return Err(BytecodeVerificationError::FunctionRecordMismatch {
+                function: function.id,
+            });
+        }
         if let Some(identity) = &function.identity
-            && (identity.declaration.module() != &module.identity
-                || !matches!(
-                    identity.declaration.kind(),
-                    Some(DefinitionKind::Function | DefinitionKind::Method)
-                )
+            && (!identity.valid_placement(&module.identity)
+                || !identity.matches_suspension(function.metadata.effects.may_suspend)
                 || identity
                     .arguments
                     .iter()
-                    .any(|ty| !ty.within_wire_limits() || !concrete_type_valid(ty, &cancel))
+                    .any(|ty| !concrete_type_valid(ty, &cancel))
                 || !identities.insert(identity))
         {
             return Err(BytecodeVerificationError::InvalidFunctionIdentity {
@@ -453,6 +464,21 @@ pub(super) fn verify_module_with_program(
             });
         }
         suspensions.push(verify_function(module, function, program, flow_budget)?);
+    }
+    for function in &module.functions {
+        cancel
+            .check()
+            .map_err(|_| BytecodeVerificationError::Cancelled)?;
+        if function
+            .identity
+            .as_ref()
+            .and_then(|identity| identity.enclosing())
+            .is_some_and(|parent| !identities.contains(parent))
+        {
+            return Err(BytecodeVerificationError::InvalidFunctionIdentity {
+                function: function.id,
+            });
+        }
     }
     tail::verify(module, program, &cancel)?;
     verify_interface_tables(module, &cancel)?;
@@ -475,7 +501,7 @@ fn verify_interface_tables(
         module
             .interface_tables
             .iter()
-            .filter(|table| table.declaration == abi.declaration && table.arguments.is_empty())
+            .filter(|table| table.key == abi.key && table.arguments.is_empty())
             .count()
             != 1
     }) {
@@ -487,14 +513,10 @@ fn verify_interface_tables(
         cancel
             .check()
             .map_err(|_| BytecodeVerificationError::Cancelled)?;
-        if !instances.insert((&table.declaration, &table.arguments)) {
+        if !instances.insert((&table.key, &table.arguments)) {
             return Err(BytecodeVerificationError::InvalidInterfaceTable);
         }
-        let Some(abi) = declared
-            .iter()
-            .copied()
-            .find(|abi| abi.declaration == table.declaration)
-        else {
+        let Some(abi) = declared.iter().copied().find(|abi| abi.key == table.key) else {
             return Err(BytecodeVerificationError::InvalidInterfaceTable);
         };
         if !table.arguments.is_empty()
@@ -517,9 +539,6 @@ fn verify_interface_tables(
         let Ty::Trait(trait_type) = &abi.trait_type else {
             return Err(BytecodeVerificationError::InvalidInterfaceTable);
         };
-        if table.declaration != abi.declaration {
-            return Err(BytecodeVerificationError::InvalidInterfaceTable);
-        }
         let mut used = HashSet::new();
         for slot in &table.methods {
             cancel
@@ -547,13 +566,11 @@ fn verify_interface_tables(
                     if matches!(method.implementation, CallableImplementation::Native(_)) {
                         return Err(BytecodeVerificationError::InvalidInterfaceTable);
                     }
-                    if abi.bridge.is_some() {
+                    if abi.key.is_bridge() {
                         if !bridge_method_matches(abi, slot, function, module) {
                             return Err(BytecodeVerificationError::InvalidInterfaceTable);
                         }
-                        if function.metadata.semantic.generic.is_some() {
-                            wrappers.insert(target);
-                        }
+                        wrappers.insert(target);
                     }
                     function
                         .identity
@@ -565,7 +582,7 @@ fn verify_interface_tables(
                         .native_imports
                         .get(target.index())
                         .ok_or(BytecodeVerificationError::InvalidInterfaceTable)?;
-                    if abi.bridge.is_some()
+                    if abi.key.is_bridge()
                         || match &method.implementation {
                             CallableImplementation::Native(binding) => binding != &import.binding,
                             _ => true,
@@ -576,11 +593,16 @@ fn verify_interface_tables(
                     &import.instance
                 }
             };
-            if identity.declaration.parent() != Some(&abi.declaration)
-                || identity.declaration.kind() != Some(DefinitionKind::Method)
-                || identity.declaration.occurrence() != Some(0)
-                || identity.declaration.name() != Some(name)
-            {
+            if !match abi.key.authored() {
+                Some(owner) => {
+                    identity.generated.is_none()
+                        && identity.declaration.parent() == Some(owner)
+                        && identity.declaration.kind() == Some(DefinitionKind::Method)
+                        && identity.declaration.occurrence() == Some(0)
+                        && identity.declaration.name() == Some(name)
+                }
+                None => abi.key.wrapper(&slot.method).as_ref() == Some(identity),
+            } {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
             let body = match slot.target {
@@ -633,6 +655,16 @@ fn verify_interface_tables(
         cancel
             .check()
             .map_err(|_| BytecodeVerificationError::Cancelled)?;
+        if matches!(
+            function
+                .identity
+                .as_ref()
+                .and_then(|id| id.generated.as_deref()),
+            Some(GeneratedEntry::BridgeWrapper(_))
+        ) && !wrappers.contains(&function.id)
+        {
+            return Err(BytecodeVerificationError::InvalidInterfaceTable);
+        }
         let semantic = &function.metadata.semantic;
         if let Some(BinderOwner::Tuple(tuple)) = semantic
             .generic
@@ -678,24 +710,19 @@ fn bridge_method_matches(
     {
         return false;
     }
-    let target_matches = match (table.bridge, callee, &function.metadata.semantic.generic) {
-        (Some(InterfaceBridge::Intrinsic), CallTarget::Function(target), None)
-            if table.generic_params.is_empty() =>
-        {
-            module
-                .functions
-                .get(target.index())
-                .filter(|target| target.metadata.semantic.generic.is_none())
-                .and_then(|target| target.metadata.semantic.protocol_adapter.as_ref())
-                .is_some_and(|required| {
-                    required.receiver == table.for_type
-                        && Ty::Trait(required.interface.clone()) == table.trait_type
-                        && required.member == slot.method
-                        && required.arguments.is_empty()
-                })
-        }
+    let target_matches = match (callee, &function.metadata.semantic.generic) {
+        (CallTarget::Function(target), None) if table.generic_params.is_empty() => module
+            .functions
+            .get(target.index())
+            .filter(|target| target.metadata.semantic.generic.is_none())
+            .and_then(|target| target.metadata.semantic.protocol_adapter.as_ref())
+            .is_some_and(|required| {
+                required.receiver == table.for_type
+                    && Ty::Trait(required.interface.clone()) == table.trait_type
+                    && required.member == slot.method
+                    && required.arguments.is_empty()
+            }),
         (
-            Some(InterfaceBridge::Intrinsic),
             CallTarget::Shared {
                 target: CallableTarget::Script(target),
                 contract,

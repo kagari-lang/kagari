@@ -178,8 +178,11 @@ Trait declarations no longer encode collection storage markers. Exact installed
 contracts, forward conversion metadata, host storage access and operation witnesses
 retain their independent validators. The unpublished schema replacement keeps
 existing format/ABI identifiers and regenerates disposable fixtures without an
-old-schema reader. Generated adapter identity arguments encode the applied
-protocol as declaration metadata, independently of any erased interface value view.
+old-schema reader. Generated entries use [typed executable keys](../architecture.md#executable-identity),
+not synthetic declaration paths. Callable adapters record the complete enclosing
+instance and the applied interface independently of its erased value view. The
+portable key chain has a 64-entry bound enforced before reconstruction; generated
+bridge tables and their wrappers are verified independently of authored impls.
 For `Into` and `TryInto`, a forward conversion alone is not reverse evidence:
 linked verification requires the canonical blanket impl and its substituted bound.
 These authored core bodies travel as compiled Script code: verification and

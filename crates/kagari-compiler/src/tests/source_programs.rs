@@ -16,11 +16,12 @@ use crate::{
 };
 use kagari_bytecode::{
     artifact::{ArtifactFingerprint, KbcArtifact, encode_program_facts},
+    instruction::BytecodeInstruction,
     program::{BytecodeProgram, verify_program as verify_bytecode_program},
     verifier::{BytecodeVerificationError, verify_module},
 };
 use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_contract::types::{ConcreteFunctionIdentity, PublicItem};
+use kagari_contract::types::{ConcreteFunctionIdentity, GeneratedEntry, PublicItem};
 use kagari_hir::{
     analysis::AnalysisDatabase,
     program::{CheckedProgram, ProgramCheckError},
@@ -31,6 +32,7 @@ use kagari_mir::{
     program::{ProgramErrorKind, VerifiedMirProgram, verify_program},
     verify::{MirVerificationError, MirVerificationErrorKind},
 };
+use kagari_runtime::module::{VerifiedProgram, entry::ProgramEntry};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,
@@ -561,6 +563,7 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
         assert!(call.declaration.module().path_eq(&["shared"]));
         let binding = program
             .function(&ConcreteFunctionIdentity {
+                generated: None,
                 declaration: call.declaration.clone(),
                 arguments: call.arguments.clone(),
             })
@@ -954,12 +957,12 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     insert(
         &mut db,
         "api",
-        "pub trait Make { fn make(self) -> fn(i32) -> i32 { fn identity<T>(x: T) -> T { val recursive: fn(T) -> T = identity; x } identity } }",
+        include_str!("../../tests/fixtures/source_package/imported-default-local-provider.kgr"),
     );
     let root = insert(
         &mut db,
         "root",
-        "use pkg::api::Make; impl Make for i32 {} fn main() -> i32 { val maker: Make = 0; val callback = maker.make(); callback(42) }",
+        include_str!("../../tests/fixtures/source_package/imported-default-local-user.kgr"),
     );
     let checked = checked(&db, root);
 
@@ -967,38 +970,126 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     let wire = encode_program(&ir, &Default::default()).unwrap();
     let decoded = decode_program(&wire, &Default::default()).unwrap();
     assert_eq!(wire, encode_program(&decoded, &Default::default()).unwrap());
-    let original = bytecode(&ir);
-    let restored = bytecode(&decoded);
-    verify_bytecode_program(&restored, &Default::default()).unwrap();
-    let origins = restored
-        .modules
-        .iter()
-        .flat_map(|module| &module.function_origins)
-        .collect::<Vec<_>>();
-    assert_eq!(origins.len(), 1);
-    let origin = origins[0];
-    assert_ne!(origin.placement, origin.authored);
-    assert!(origin.placement.module().path_eq(&["root"]));
-    assert!(origin.authored.module().path_eq(&["api"]));
+    let artifact =
+        KbcArtifact::from_program(bytecode(&decoded), Default::default(), &Default::default())
+            .unwrap();
+    let artifact = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+    let verified = artifact
+        .into_verified(&Default::default(), &Default::default())
+        .unwrap();
+    assert!(verified.source_package().is_none());
+    let restored = verified.bytecode().program();
+    assert_eq!(
+        encode_program_facts(&bytecode(&ir), &Default::default()).unwrap(),
+        encode_program_facts(restored, &Default::default()).unwrap()
+    );
+
+    let receiving = &restored.modules[restored.root.index()];
+    let [origin] = receiving.function_origins.as_slice() else {
+        panic!("expected one relocated application");
+    };
+    let identity = &origin.placement;
+    assert_eq!(identity.module(), &receiving.identity);
+    assert!(identity.declaration.is_root());
+    assert!(identity.enclosing().is_none());
+    assert_eq!(
+        identity.arguments,
+        [
+            Ty::Builtin(BuiltinType::I32),
+            Ty::Builtin(BuiltinType::Bool)
+        ]
+    );
     assert!(
-        restored
-            .modules
+        matches!(identity.generated.as_deref(), Some(GeneratedEntry::RelocatedLocal { authored }) if authored == &origin.authored)
+    );
+    assert!(origin.authored.module().path_eq(&["api"]));
+    assert_eq!(origin.authored.name(), Some("identity"));
+    assert!(
+        !receiving
+            .named_declarations
             .iter()
-            .flat_map(|module| &module.named_declarations)
             .any(|record| record.declaration == origin.authored)
     );
+
+    let local = receiving
+        .functions
+        .iter()
+        .find(|function| function.identity.as_ref() == Some(identity))
+        .unwrap();
+    assert_eq!(
+        local.metadata.debug.source_uri.as_deref(),
+        Some("mem://api")
+    );
+    let recursive = receiving
+        .functions
+        .iter()
+        .find(|function| {
+            function
+                .identity
+                .as_ref()
+                .and_then(ConcreteFunctionIdentity::enclosing)
+                == Some(identity)
+        })
+        .unwrap();
+    assert!(recursive.instructions.iter().any(|instruction| matches!(instruction,
+        BytecodeInstruction::MakeClosure { function, captures, .. } if *function == local.id && captures.is_empty()
+    )));
+    assert!(restored.update_evidence.targets.iter().any(|target| {
+        target.body == *identity
+            && target.application.generated.is_none()
+            && target.application.declaration == origin.authored
+            && target.application.arguments == identity.arguments
+    }));
+    assert!(restored.update_evidence.sources.iter().any(|source| {
+        source.declaration == origin.authored && source.bodies.contains(identity)
+    }));
+
+    // A reachable sibling with the same signature cannot stand in for this local.
+    let wrong = restored
+        .modules
+        .iter()
+        .flat_map(|module| &module.named_declarations)
+        .find(|record| {
+            record.declaration.parent() == origin.authored.parent()
+                && record.declaration.name() == Some("other")
+        })
+        .unwrap()
+        .declaration
+        .clone();
     let mut forged = restored.clone();
-    let entry = forged.exports.entry.clone().unwrap();
-    let record = forged
+    forged.modules[restored.root.index()].function_origins[0].authored = wrong.clone();
+    assert!(matches!(
+        verify_bytecode_program(&forged, &Default::default()),
+        Err(BytecodeVerificationError::InvalidHostInterface(_))
+    ));
+
+    let mut forged = decoded.into_unverified();
+    forged
         .modules
         .iter_mut()
-        .flat_map(|module| &mut module.function_origins)
-        .next()
+        .find(|module| module.identity == receiving.identity)
+        .unwrap()
+        .abi
+        .function_origins[0]
+        .authored = wrong;
+    assert!(matches!(
+        verify_program(forged, &Default::default())
+            .unwrap_err()
+            .kind,
+        ProgramErrorKind::InvalidGraph
+    ));
+
+    let mut runtime = kagari_stdlib::portable::installation(None, &Default::default())
+        .unwrap()
+        .runtime(Default::default());
+    let installed = runtime
+        .load_verified_program(
+            "relocated local",
+            VerifiedProgram::from_bytecode(verified.into_bytecode()),
+        )
         .unwrap();
-    record.authored = entry;
-    assert!(verify_bytecode_program(&forged, &Default::default()).is_err());
-    assert_eq!(
-        encode_program_facts(&original, &Default::default()).unwrap(),
-        encode_program_facts(&restored, &Default::default()).unwrap()
-    );
+    let result: i32 = runtime
+        .execute_typed(&installed, ProgramEntry::Main, (), &Default::default())
+        .unwrap();
+    assert_eq!(result, 42);
 }

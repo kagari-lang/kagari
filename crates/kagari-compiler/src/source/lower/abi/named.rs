@@ -89,7 +89,6 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
             visibility: Visibility::Private,
             ambiguous_local_body: None,
             contract: NamedContract::Implementation(ImplementationContract {
-                bridge: None,
                 generic_params: abi_parameters(&implementation.generic_params),
                 bounds: checked_bounds(catalog, &implementation.bounds),
                 receiver: abi_type(module, implementation.receiver),

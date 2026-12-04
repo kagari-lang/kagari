@@ -18,11 +18,14 @@ fn closure() -> fn(i32) -> i32 {
 }
 
 async fn asynchronous(x: i32) -> i32 {
-    val factory = async || x;
-    val block = async {
-        1
+    val factory = async || {
+        val block = async {
+            val read = || x;
+            read()
+        };
+        block.await
     };
-    factory().await + block.await
+    factory().await
 }
 
 static val VALUE: i32 = 7;

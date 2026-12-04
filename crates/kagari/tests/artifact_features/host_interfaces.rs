@@ -18,7 +18,7 @@ use kagari_bytecode::{
     program::{BytecodeProgram, verify_program},
 };
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_contract::types::{InterfaceBridge, PublicItem};
+use kagari_contract::types::{PublicItem, bridges::InterfaceTableKey};
 use kagari_runtime::{
     error::RuntimeErrorKind,
     execution::reentry::reenter,
@@ -186,7 +186,13 @@ fn invalid_host_associated_schemas_and_dispatch_targets_are_rejected() {
                 *applied.associated_types.values_mut().next().unwrap() =
                     Ty::Builtin(BuiltinType::I64)
             }
-            3 => interface.bridge = Some(InterfaceBridge::Intrinsic),
+            3 => {
+                interface.key = InterfaceTableKey::intrinsic(
+                    module.identity.clone(),
+                    interface.for_type.clone(),
+                    applied.clone(),
+                )
+            }
             4 => module.interface_tables[0].methods.clear(),
             5 => {
                 let target = NativeImportId::new(module.native_imports.len());
@@ -391,16 +397,15 @@ fn host_associated_outputs_are_checked_against_trait_bounds_without_calls() {
                 let Ty::Trait(trait_type) = &table.trait_type else {
                     unreachable!()
                 };
-                (trait_type.declaration.name() == Some("Describe"))
-                    .then(|| table.declaration.clone())
+                (trait_type.declaration.name() == Some("Describe")).then(|| table.key.clone())
             } else {
                 None
             }
         })
         .unwrap();
-    module.public_items.retain(
-        |item| !matches!(item, PublicItem::InterfaceTable(table) if table.declaration == removed),
-    );
+    module
+        .public_items
+        .retain(|item| !matches!(item, PublicItem::InterfaceTable(table) if table.key == removed));
     assert!(verify_program(&program, &Default::default()).is_err());
     assert!(
         BytecodeArtifact::from_program(program, Default::default(), &Default::default()).is_err()

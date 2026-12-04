@@ -63,12 +63,10 @@ pub(super) fn executable_sources(
             .ok_or(SourcePackageError::OriginMismatch)?;
         match &body.classification {
             BodyClassification::Named(id) => {
-                // Default implementations can be placed under a different named
-                // declaration without a named-local FunctionOrigin. Their existing
-                // checked source-body ownership, not placement-name equality, owns the tie.
-                if placements
-                    .get(id)
-                    .is_some_and(|expected| *expected != authored)
+                // Inherited method source ownership is checked against its table;
+                // a relocated local must match the exact executable origin record.
+                if target.relocated_local().is_some()
+                    && (id != authored || placements.get(target).copied() != Some(authored))
                 {
                     return Err(SourcePackageError::OriginMismatch);
                 }

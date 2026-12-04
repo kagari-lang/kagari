@@ -79,6 +79,7 @@ impl InstancePlanner<'_> {
         };
         let arguments = self.arguments(arguments, &Default::default(), span)?;
         let instance = ConcreteFunctionIdentity {
+            generated: None,
             declaration: declaration.clone(),
             arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
         };
@@ -261,12 +262,6 @@ impl InstancePlanner<'_> {
                 .len()
         } else if let Some(implementation) = self.catalog.implementation_signature(owner) {
             implementation.generic_params.len()
-        } else if let Some(bridge) = self
-            .interface_bridges
-            .iter()
-            .find(|bridge| &bridge.declaration == owner)
-        {
-            return Ok(bridge.parameters.clone());
         } else {
             return Err(invalid());
         };

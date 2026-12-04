@@ -23,7 +23,9 @@ impl ForeignInterfaces<'_> {
         requests: &mut RequestQueue,
     ) -> Result<(), SourceProgramError> {
         let root = self.root;
-        let implementation = &instance.declaration;
+        let Some(implementation) = instance.key.authored() else {
+            return Ok(());
+        };
         let arguments = &instance.arguments;
         if arguments.is_empty() || implementation.module() == caller {
             return Ok(());
@@ -101,6 +103,7 @@ impl ForeignInterfaces<'_> {
                         })
                 });
             let instance = ConcreteFunctionIdentity {
+                generated: None,
                 declaration: method.clone(),
                 arguments: if conditional {
                     arguments

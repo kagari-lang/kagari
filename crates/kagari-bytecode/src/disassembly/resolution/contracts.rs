@@ -52,6 +52,13 @@ pub(in crate::disassembly) fn instance(
     context: &DisplayContext,
     instance: &ConcreteFunctionIdentity,
 ) -> io::Result<()> {
+    if let Some(local) = context.relocated_local(instance) {
+        write!(writer, "{local} arguments=")?;
+        return types(writer, context, &instance.arguments);
+    }
+    if let Some(helper) = context.protocol_helper(instance) {
+        return write!(writer, "{helper}");
+    }
     application(writer, context, &instance.declaration, &instance.arguments)
 }
 
@@ -60,7 +67,8 @@ fn table_application(
     context: &DisplayContext,
     table: &InterfaceTableApplication,
 ) -> io::Result<()> {
-    application(writer, context, &table.declaration, &table.arguments)
+    write!(writer, "{} arguments=", context.table_key(&table.key))?;
+    types(writer, context, &table.arguments)
 }
 
 fn application(

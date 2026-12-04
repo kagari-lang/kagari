@@ -415,7 +415,11 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
             _ => None,
         })
         .unwrap();
-    common::edit_definition(implementation, |_, segments| {
+    let kagari_contract::types::bridges::InterfaceTableKey::Authored(declaration) = implementation
+    else {
+        unreachable!()
+    };
+    common::edit_definition(declaration, |_, segments| {
         segments.last_mut().unwrap().name = "forged"
     });
     let error = mir_program::verify_program(forged, &Default::default()).unwrap_err();

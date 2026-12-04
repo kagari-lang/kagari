@@ -1,10 +1,10 @@
 //! Shared intrinsic tuple tables carry explicit element capabilities.
 use crate::source::lower::{
     MirLoweringError,
-    instances::{InstancePlanner, InterfaceBridgeRequest, bridge_identities::BridgeKey},
+    instances::{InstancePlanner, InterfaceBridgeRequest},
 };
 use kagari_common::span::Span;
-use kagari_contract::types::InterfaceTableApplication;
+use kagari_contract::types::{InterfaceTableApplication, bridges::InterfaceTableKey};
 use kagari_hir::types::{GenericParameterType, NominalType, TypeId};
 use kagari_types::{
     language::Protocol,
@@ -13,6 +13,7 @@ use kagari_types::{
         binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
     },
 };
+use std::num::NonZeroU32;
 
 pub(super) fn tuple_protocol(protocol: Protocol) -> Option<TupleProtocol> {
     Some(match protocol {
@@ -40,43 +41,39 @@ impl InstancePlanner<'_> {
         interface: &NominalType,
         span: Span,
     ) -> Result<InterfaceTableApplication, MirLoweringError> {
-        let (protocol, tuple_protocol) = bare_tuple_protocol(interface)
+        let (_, tuple_protocol) = bare_tuple_protocol(interface)
             .ok_or(MirLoweringError::MissingBinding("tuple interface protocol"))?;
         if items.is_empty() {
             let declaration =
                 self.intrinsic_interface_bridge(&TypeId::Tuple(vec![]), interface, span)?;
             return Ok(InterfaceTableApplication {
-                declaration,
+                key: declaration,
                 arguments: vec![],
             });
         }
-        let root = self.output_root();
-        let owner = BinderOwner::Tuple(Box::new(TupleBinder {
-            module: root.module().clone(),
-            protocol: tuple_protocol,
-            arity: u32::try_from(items.len())
+        let module = self.owner_identity().clone();
+        let arity = NonZeroU32::try_from(
+            u32::try_from(items.len())
                 .map_err(|_| MirLoweringError::MissingBinding("tuple table arity"))?,
-            role: TupleBinderRole::Table,
-        }));
-        let existing = self
+        )
+        .map_err(|_| MirLoweringError::MissingBinding("tuple table arity"))?;
+        let key = InterfaceTableKey::SharedTuple {
+            module: module.clone(),
+            protocol: tuple_protocol,
+            arity,
+        };
+        if !self
             .interface_bridges
             .iter()
-            .find(|request| {
-                request
-                    .parameters
-                    .first()
-                    .is_some_and(|parameter| parameter.owner == owner)
-            })
-            .map(|request| request.declaration.clone());
-        let declaration = if let Some(declaration) = existing {
-            declaration
-        } else {
+            .any(|request| request.key == key)
+        {
             self.charge_layout_instance(span)?;
-            let declaration = self.bridge_identities.assign(
-                root,
-                self.module.headers().implementations.len(),
-                BridgeKey::Tuple(items.len(), interface.clone()),
-            )?;
+            let owner = BinderOwner::Tuple(Box::new(TupleBinder {
+                module,
+                protocol: tuple_protocol,
+                arity: arity.get(),
+                role: TupleBinderRole::Table,
+            }));
             let parameters: Vec<_> = (0..items.len())
                 .map(|position| GenericParam {
                     owner: owner.clone(),
@@ -95,25 +92,22 @@ impl InstancePlanner<'_> {
                     })
                     .collect(),
             );
-            if protocol != Protocol::Eq {
-                self.enqueue_selected_protocol(protocol, &receiver, interface, span, true)?;
-            }
+
             self.interface_instances.push(InterfaceTableApplication {
-                declaration: declaration.clone(),
+                key: key.clone(),
                 arguments: parameters.iter().map(GenericParam::as_type).collect(),
             });
             self.interface_bridges.push(InterfaceBridgeRequest {
                 origin: self.span_origin.clone(),
-                declaration: declaration.clone(),
+                key: key.clone(),
                 parameters,
                 receiver,
                 interface: interface.clone(),
                 span,
             });
-            declaration
-        };
+        }
         Ok(InterfaceTableApplication {
-            declaration,
+            key,
             arguments: items.iter().map(|item| self.encode_type(item)).collect(),
         })
     }

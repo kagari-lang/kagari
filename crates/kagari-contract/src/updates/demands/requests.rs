@@ -5,7 +5,7 @@ use crate::{
     types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
         BodyApplication, CallRequirement, DemandRequests, InterfaceRequest,
-        limits::{Budget, UpdateError},
+        limits::{Budget, UpdateError, check_application_arguments},
         wire::{account_construction_request, call_key},
     },
 };
@@ -103,6 +103,11 @@ impl Requests {
                 Request::Shared(application) => UpdateError::MissingBody(application.body),
                 _ => UpdateError::MissingCoverage,
             });
+        }
+        // The walker bounds executable keys before lookup. Shared requests also
+        // carry a separate application argument vector used by this hash.
+        if let Request::Shared(application) = &request {
+            check_application_arguments(&application.arguments)?;
         }
         if self.seen.contains(&request) {
             return Ok(());

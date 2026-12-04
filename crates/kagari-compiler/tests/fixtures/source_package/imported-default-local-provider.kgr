@@ -1,0 +1,12 @@
+pub trait Make {
+    fn make(self) -> fn(i32, bool) -> i32 {
+        fn identity<A, B>(x: A, y: B) -> A {
+            val recursive: fn() -> fn(A, B) -> A = || identity;
+            x
+        }
+        fn other<A, B>(x: A, y: B) -> A {
+            x
+        }
+        identity
+    }
+}

@@ -2,7 +2,7 @@
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 
 use {
-    crate::types::InterfaceTable,
+    crate::types::{InterfaceTable, bridges::InterfaceTableKey},
     kagari_types::{
         callable::CallableImplementation,
         declaration::{
@@ -40,10 +40,24 @@ impl<'a> Implementation<'a> {
         }
     }
 
-    pub(super) fn declaration(&self) -> &DefinitionId {
+    pub(super) fn declaration(&self) -> Option<&DefinitionId> {
         match self {
-            Self::Interface(table) => &table.declaration,
-            Self::Native { declaration, .. } => declaration,
+            Self::Interface(table) => table.key.authored(),
+            Self::Native { declaration, .. } => Some(declaration),
+        }
+    }
+
+    pub(super) fn key(&self) -> InterfaceTableKey {
+        match self {
+            Self::Interface(table) => table.key.clone(),
+            Self::Native { declaration, .. } => InterfaceTableKey::Authored((*declaration).clone()),
+        }
+    }
+
+    pub(super) fn matches_key(&self, key: &InterfaceTableKey) -> bool {
+        match self {
+            Self::Interface(table) => &table.key == key,
+            Self::Native { declaration, .. } => key.authored() == Some(*declaration),
         }
     }
 
@@ -94,7 +108,7 @@ impl<'a> Implementation<'a> {
     }
 
     pub(super) fn is_bridge(&self) -> bool {
-        matches!(self, Self::Interface(table) if table.bridge.is_some())
+        matches!(self, Self::Interface(table) if table.key.is_bridge())
     }
 
     pub(super) fn method(

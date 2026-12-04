@@ -151,7 +151,6 @@ pub fn validate(
             }
             NamedContract::Implementation(value) => {
                 part.kind == DefinitionKind::Impl
-                    && value.bridge.is_none()
                     && view.depth() == 1
                     && value.generic_params.len() <= MAX_NESTED_RECORDS
                     && value.bounds.len() <= MAX_NESTED_RECORDS
@@ -245,10 +244,10 @@ pub fn validate(
                 DefinitionKind::Const,
                 NamedContract::Constant(value.clone()),
             ),
-            PublicItem::InterfaceTable(table) if table.bridge.is_some() => continue,
+            PublicItem::InterfaceTable(table) if table.key.is_bridge() => continue,
             PublicItem::InterfaceTable(table) => {
                 let record = declarations
-                    .get(&table.declaration)
+                    .get(table.key.authored().ok_or_else(|| invalid.clone())?)
                     .ok_or_else(|| invalid.clone())?;
                 let NamedContract::Implementation(header) = &record.contract else {
                     return Err(invalid);

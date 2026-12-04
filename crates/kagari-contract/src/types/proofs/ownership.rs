@@ -58,8 +58,11 @@ impl ProofCatalog<'_> {
         let Some(interface) = table.interface() else {
             return Ok(false);
         };
+        let Some(declaration) = table.declaration() else {
+            return Ok(false);
+        };
         if trait_impl_orphan_error(
-            table.declaration().module(),
+            declaration.module(),
             &interface.declaration,
             table.receiver(),
             &interface.arguments,
@@ -80,7 +83,7 @@ impl ProofCatalog<'_> {
             return Ok(method.name == name
                 && method.implementation == CallableImplementation::Script
                 && library_forwarding_header_valid(
-                    table.declaration(),
+                    declaration,
                     table.parameters(),
                     table.receiver(),
                     interface,

@@ -1359,6 +1359,37 @@ Source references require the matching file, revision and HIR arena. Definition
 roots do not register lexical module prefixes; the namespace catalog owns the
 actual hierarchy. Module order and reachability use the exact logical identities.
 
+### Executable identity
+
+The compiler plans bodies independently of declaration collection. Its instance
+keys lower to [`ConcreteFunctionIdentity`](../crates/kagari-contract/src/types.rs).
+An authored callable uses its declaration and applied arguments; a static
+initializer uses the exact static declaration and has no callable dispatch entry.
+A generated entry uses the module root for placement, not as a function name.
+`GeneratedEntry` describes its role and carries the remaining identity:
+
+- Closures and async blocks record their exact enclosing instance and a non-trivia
+  token ordinal. Async resume bodies record the exact factory and need no site
+  index; an async block already is a Future body and has no separate factory.
+- A callable adapter records the enclosing instance, site, receiver and applied
+  interface. `run<i32>` and `run<bool>` therefore cannot share an adapter even
+  when both convert the same receiver at the same site. Trivia-only edits keep
+  the identity but update debug spans.
+- A relocated local function keys by receiving module, exact authored local and
+  its own arguments. Separate origin evidence checks its authored signature and
+  preserves source/debug ownership; it does not create a receiving declaration.
+- A generated interface table keys by receiving module and either its closed
+  receiver/interface application or its shared tuple protocol/arity. An authored
+  table keys by its impl declaration. Applications add ordered binder arguments;
+  wrappers add the exact trait member. Helpers, wrappers and tables each keep
+  their own binder scopes. Generated tables do not extend ordinary impl lookup.
+
+Compiled keys are not slot numbers or execution authority. MIR and bytecode
+reconcile `BodyClassification`, exact parent and creation roles against the body
+inventory independently of debug names. Reload compares complete keys, but
+retained closures, Futures and admitted frames still use the selected body and
+type environment; ordinary inner calls still select current implementations.
+
 ### Membership and authority
 
 - **Source:** HIR resolves against the current namespace and declaration records.
@@ -1410,7 +1441,12 @@ ancestors in canonical order. Decoding rejects out-of-range references, duplicat
 identities, invalid parent order, paths above 64 segments and dictionaries above
 one million records. It resolves references to shared names and drops the temporary
 index. Dictionary entries do not declare anything, and decoding is not verification.
-Existing envelope and type limits still apply.
+Existing envelope and type limits still apply. Executable keys use a separate
+[flat chain codec](../crates/kagari-contract/src/types/wire/module.rs): at most 64
+entries, each enclosing reference pointing to its immediate predecessor. Terminal
+entries have no parent. Type and node budgets account for the complete key,
+including enclosing instances and typed bridge payloads. Decoding reconstructs
+shared in-memory entries only after the count and parent order checks.
 
 The standalone type-set codec owns private flat node records containing file-local
 references. Encoding orders associated bindings by those references, including their

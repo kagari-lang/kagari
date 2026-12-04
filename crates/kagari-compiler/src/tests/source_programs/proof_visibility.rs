@@ -98,9 +98,9 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
         let PublicItem::InterfaceTable(table) = item else {
             continue;
         };
-        let original = table.declaration.clone();
+        let original = table.key.authored().unwrap().clone();
         let declaration = owner.child(DefinitionKind::Impl, "", 0).unwrap();
-        table.declaration = declaration.clone();
+        table.key = declaration.clone().into();
         for record in &mut competing.named_declarations {
             if record.declaration == original {
                 record.declaration = declaration.clone();
@@ -117,8 +117,8 @@ fn linked_proofs_use_each_modules_dependency_visibility() {
         program.update_evidence.sources.push(source);
 
         for linked in &mut competing.interface_tables {
-            if linked.declaration == original {
-                linked.declaration = declaration.clone();
+            if linked.key.authored() == Some(&original) {
+                linked.key = declaration.clone().into();
             }
         }
     }

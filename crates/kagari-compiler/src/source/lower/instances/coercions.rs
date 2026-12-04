@@ -1,9 +1,10 @@
 //! Plan source-local callable coercions with their actual enclosing computation.
 use crate::source::lower::{
     MirLoweringError,
-    instances::{CallableInstance, Instance, InstanceClassification, InstanceKey, InstancePlanner},
+    instances::{CallableInstance, Instance, InstanceClassification, InstancePlanner},
 };
-use kagari_common::identity::DefinitionKind;
+
+use kagari_contract::types::{CallableAdapterKey, GeneratedEntry};
 use kagari_hir::types::TypeId;
 use kagari_mir::ids::InstanceId;
 
@@ -29,15 +30,17 @@ impl InstancePlanner<'_> {
         };
         body.interface = interface;
         let position = self.lexical_position(parent, body.span)?;
-        let declaration =
-            parent
-                .key
-                .declaration
-                .child(DefinitionKind::Function, "$callable", position)?;
-        let key = InstanceKey {
-            declaration,
-            arguments: vec![body.receiver.clone(), TypeId::Trait(body.interface.clone())],
-        };
+        let owner = parent.lower(self.catalog, self.options, body.span)?;
+        let key = self.generated_key(
+            GeneratedEntry::CallableAdapter(CallableAdapterKey {
+                owner: owner.clone().into(),
+                site: position,
+                receiver: self.encode_type(&body.receiver),
+                interface: self.encode_nominal(&body.interface),
+            }),
+            Vec::new(),
+            body.span,
+        )?;
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
         }
@@ -46,12 +49,8 @@ impl InstancePlanner<'_> {
         let id = InstanceId::new(self.instances.len());
         self.keys.insert(key.clone(), id);
         self.instances.push(Instance {
-            classification: InstanceClassification::Adapter(parent.lower(
-                self.catalog,
-                self.options,
-                body.span,
-            )?),
-            resume: false,
+            classification: InstanceClassification::Adapter(owner),
+
             callable: Some(body),
             origin: parent.origin.clone(),
             id,

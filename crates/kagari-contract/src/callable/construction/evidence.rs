@@ -156,7 +156,7 @@ impl ConstructionWitness {
                     operations,
                     constructions,
                 } => {
-                    if (implementation.declaration).is_root()
+                    if !implementation.key.valid()
                         || implementation.arguments.len() > 4096
                         || operations.len() > 4096
                         || constructions.len() > 4096

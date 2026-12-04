@@ -50,12 +50,13 @@ fn main() -> i32 { val relay: Relay = 0; relay.relay(0) }
             match mutation {
                 0 => selected.requirement.member = renamed(&selected.requirement.member, "missing"),
                 1 => {
-                    let id = &selected.implementation.declaration;
+                    let id = selected.implementation.key.authored().unwrap();
                     let parent = id.parent().unwrap();
                     let segment = id.segments().pop().unwrap();
-                    selected.implementation.declaration = parent
+                    selected.implementation.key = parent
                         .child(segment.kind, segment.name, segment.occurrence + 1)
-                        .unwrap();
+                        .unwrap()
+                        .into();
                 }
                 2 => selected
                     .implementation
@@ -66,12 +67,12 @@ fn main() -> i32 { val relay: Relay = 0; relay.relay(0) }
                         module
                             .interface_tables
                             .iter()
-                            .any(|table| table.declaration == identity.declaration)
+                            .any(|table| table.key == identity.key)
                     }));
                     for module in &mut program.modules {
                         module
                             .interface_tables
-                            .retain(|table| table.declaration != identity.declaration);
+                            .retain(|table| table.key != identity.key);
                     }
                 }
             }

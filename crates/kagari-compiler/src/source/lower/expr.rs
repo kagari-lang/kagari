@@ -10,6 +10,7 @@ use crate::source::lower::{
 use kagari_abi::representation::ValueType;
 use kagari_contract::{
     operations::UnaryOp, representation::semantic_representation, standard::RuntimePrimitive,
+    types::ClosureKind,
 };
 use kagari_hir::{
     compile_input::body::BodyKey,
@@ -73,9 +74,16 @@ impl FunctionLowerer<'_, '_> {
             captures.push(value);
         }
         let span = self.expression_span(expr_id);
-        let function =
-            self.planner
-                .enqueue_closure(&self.instance, expr_id, is_async, is_block, span)?;
+        let kind = if is_block {
+            ClosureKind::AsyncBlock
+        } else if is_async {
+            ClosureKind::AsyncFactory
+        } else {
+            ClosureKind::Sync
+        };
+        let function = self
+            .planner
+            .enqueue_closure(&self.instance, expr_id, kind, span)?;
         if is_block {
             let ty = self
                 .expression_type(expr_id)

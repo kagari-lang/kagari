@@ -1204,9 +1204,10 @@ static initializers, executable validity and retained demands. The standard
 foundation does not impose a global `Unknown` body freeze. Hash/Eq bodies and
 ordinary helpers called by static initializers are eligible for normal body updates;
 their callers' user-level semantic obligations remain the application's responsibility.
-Retained compiler-generated tuple protocol bridges currently have a source-demand
-preparation limitation; see the [review finding](../review.md#generated-tuple-bridges-in-source-updates).
-A compatible body change may still fail preparation there without publishing anything.
+Retained compiler-generated tuple protocol applications are matched by
+[structural key](../architecture.md#executable-identity), not by compilation
+order. Source preparation can materialize a required bridge through the checked
+planner; a retained key is not evidence that the candidate supplies it.
 
 One batch is atomic and limited to 1,024 edits and 64 MiB of replacement UTF-8.
 Empty batches, duplicate targets (including aliases), overlapping edits, invalid

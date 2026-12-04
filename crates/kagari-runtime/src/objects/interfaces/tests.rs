@@ -736,7 +736,7 @@ fn cached_generic_description_requires_actual_environment_backing() {
         .position(|linked| {
             owner.bytecode.public_items.iter().any(|item| match item {
                 PublicItem::InterfaceTable(table) => {
-                    table.declaration == linked.declaration
+                    table.key == linked.key
                         && !table.generic_params.is_empty()
                         && !linked.arguments.is_empty()
                 }

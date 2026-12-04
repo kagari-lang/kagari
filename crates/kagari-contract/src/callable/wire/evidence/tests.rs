@@ -32,16 +32,17 @@ fn flat_operation_records_reject_invalid_tree_shapes_and_depth() {
     let member = declaration.child(DefinitionKind::Method, "eq", 0).unwrap();
     let function = root.child(DefinitionKind::Function, "adapter", 0).unwrap();
     let table = InterfaceTableApplication {
-        declaration: root
+        key: (root
             .child(DefinitionKind::Impl, "ProtocolForI32", 0)
-            .unwrap(),
+            .unwrap())
+        .into(),
         arguments: vec![],
     };
     let encoding = PortableDefinitionTable::encode(&[
         declaration.clone(),
         member.clone(),
         function.clone(),
-        table.declaration.clone(),
+        table.key.authored().unwrap().clone(),
     ])
     .unwrap();
     let decoding = encoding.table.decode().unwrap();
@@ -60,6 +61,7 @@ fn flat_operation_records_reject_invalid_tree_shapes_and_depth() {
         constructions: vec![],
         receiver_access: None,
         instance: ConcreteFunctionIdentity {
+            generated: None,
             declaration: function,
             arguments: vec![],
         },

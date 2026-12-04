@@ -119,7 +119,7 @@ impl DefinitionReferences for InterfaceTableRecord {
             (value0).visit_definition_ids(visit, cancel)?;
         }
         check_cancel(cancel)?;
-        visit(&self.declaration)?;
+        self.key.visit_definition_ids(visit, cancel)?;
         for value0 in &self.methods {
             (value0).visit_definition_ids(visit, cancel)?;
         }

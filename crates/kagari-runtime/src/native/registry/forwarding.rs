@@ -26,8 +26,8 @@ pub(super) fn source_member(table: &InterfaceTable) -> Option<DefinitionId> {
     } else {
         "try_into"
     };
-    if table.bridge.is_some()
-        || !table.associated_consts.is_empty()
+    let declaration = table.key.authored()?;
+    if !table.associated_consts.is_empty()
         || !table.associated_type_families.is_empty()
         || !table.method_origins.is_empty()
         || method.name != name
@@ -38,7 +38,7 @@ pub(super) fn source_member(table: &InterfaceTable) -> Option<DefinitionId> {
         || !method.bounds.is_empty()
         || !method.generic_params.is_empty()
         || !library_forwarding_header_valid(
-            &table.declaration,
+            declaration,
             &table.generic_params,
             &table.for_type,
             interface,
@@ -47,10 +47,7 @@ pub(super) fn source_member(table: &InterfaceTable) -> Option<DefinitionId> {
     {
         return None;
     }
-    table
-        .declaration
-        .child(DefinitionKind::Method, name, 0)
-        .ok()
+    declaration.child(DefinitionKind::Method, name, 0).ok()
 }
 
 impl NativeRegistry {
@@ -73,7 +70,8 @@ impl NativeRegistry {
             if !is_library_forwarding_trait(&interface.declaration) {
                 continue;
             }
-            if !tables.insert(table.declaration.clone())
+            let declaration = table.key.authored().ok_or_else(invalid)?;
+            if !tables.insert(declaration.clone())
                 || !interfaces.insert(interface.declaration.clone())
             {
                 return Err(invalid());
@@ -87,16 +85,15 @@ impl NativeRegistry {
             let expected = self
                 .catalog
                 .implementations
-                .get(&table.declaration)
+                .get(declaration)
                 .ok_or_else(invalid)?;
             let [method] = expected.methods.as_slice() else {
                 return Err(invalid());
             };
-            let member = table
-                .declaration
+            let member = declaration
                 .child(DefinitionKind::Method, &method.name, 0)
                 .map_err(|_| invalid())?;
-            if !implementation_matches(&table.declaration, expected, table)
+            if !implementation_matches(declaration, expected, table)
                 || !self.owned_traits.contains(&interface.declaration)
                 || table.methods.len() != 1
                 || !table.method_origins.is_empty()

@@ -166,6 +166,7 @@ fn host_path_artifact(
         result_adapter: None,
         generic: None,
         instance: ConcreteFunctionIdentity {
+            generated: None,
             declaration: make.declaration.clone(),
             arguments: vec![],
         },
@@ -193,6 +194,7 @@ fn host_path_artifact(
     let root = DefinitionId::root(identity.clone()).unwrap();
     let main = root.child(DefinitionKind::Function, "main", 0).unwrap();
     let instance = ConcreteFunctionIdentity {
+        generated: None,
         declaration: main.clone(),
         arguments: vec![],
     };

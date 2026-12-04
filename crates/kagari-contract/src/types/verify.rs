@@ -1,5 +1,6 @@
 //! Validate serialized semantic types independently of display strings.
 
+use crate::types::bridges::InterfaceTableKey;
 use crate::types::identity::last_segment;
 pub mod private_types;
 mod tuple_bridge;
@@ -50,6 +51,7 @@ pub fn validate(
     let mut aggregate_names = HashSet::new();
     let mut trait_names = HashSet::new();
     let mut interface_identities = HashSet::new();
+    let mut bridge_keys = HashSet::new();
     let receivers = ReceiverOwners::from_types(items.iter().filter_map(|item| match item {
         PublicItem::Type(ty) => Some((module, ty)),
         _ => None,
@@ -133,14 +135,20 @@ pub fn validate(
                 })
             }
             PublicItem::InterfaceTable(table) => {
-                let owner = &table.declaration;
-                interface_identities.insert(owner)
-                    && owner.module() == module
-                    && interface_placement_valid(owner)
-                    && if table.bridge.is_some() && !table.generic_params.is_empty() {
-                        tuple_bridge::valid(table, cancel)
-                    } else {
-                        authored_interface_valid(table, cancel)
+                table.key.module() == module
+                    && match &table.key {
+                        InterfaceTableKey::Authored(owner) => {
+                            interface_identities.insert(owner)
+                                && interface_placement_valid(owner)
+                                && authored_interface_valid(table, owner, cancel)
+                        }
+                        InterfaceTableKey::Intrinsic(key) => {
+                            bridge_keys.insert(&table.key)
+                                && closed_bridge_valid(table, &key.receiver, &key.interface, cancel)
+                        }
+                        InterfaceTableKey::SharedTuple { .. } => {
+                            bridge_keys.insert(&table.key) && tuple_bridge::valid(table, cancel)
+                        }
                     }
             }
         };
@@ -197,8 +205,40 @@ fn interface_placement_valid(owner: &DefinitionId) -> bool {
             .is_some_and(|part| part.kind == DefinitionKind::Impl && part.name.is_empty())
 }
 
-fn authored_interface_valid(table: &InterfaceTable, cancel: &CancellationToken) -> bool {
-    let owner = &table.declaration;
+fn closed_bridge_valid(
+    table: &InterfaceTable,
+    receiver: &Ty,
+    interface: &NominalTy,
+    cancel: &CancellationToken,
+) -> bool {
+    let params = Parameters::new();
+    table.for_type == *receiver
+        && matches!(&table.trait_type, Ty::Trait(actual) if actual == interface)
+        && table.generic_params.is_empty()
+        && table.bounds.is_empty()
+        && table.method_origins.is_empty()
+        && table.associated_type_families.is_empty()
+        && table.associated_consts.is_empty()
+        && receiver.is_concrete()
+        && table.trait_type.is_concrete()
+        && type_valid(receiver, &params, None, cancel)
+        && type_valid(&table.trait_type, &params, None, cancel)
+        && table.methods.iter().all(|method| {
+            method.implementation == CallableImplementation::Script
+                && method.generic_params.is_empty()
+                && interface
+                    .declaration
+                    .child(DefinitionKind::Method, &method.name, 0)
+                    .ok()
+                    .is_some_and(|id| function_valid(method, &id, &params, None, cancel))
+        })
+}
+
+fn authored_interface_valid(
+    table: &InterfaceTable,
+    owner: &DefinitionId,
+    cancel: &CancellationToken,
+) -> bool {
     let Some(params) = parameters(&table.generic_params, owner, &Parameters::new()) else {
         return false;
     };
@@ -211,10 +251,6 @@ fn authored_interface_valid(table: &InterfaceTable, cancel: &CancellationToken) 
     }) && table.method_origins.len() <= table.methods.len()
         && bounds_valid(&table.bounds, &params, cancel)
         && families_valid(table, &params, cancel)
-        && (table.bridge.is_none()
-            || table.bounds.is_empty()
-                && table.for_type.is_concrete()
-                && table.trait_type.is_concrete())
         && matches!(table.trait_type, Ty::Trait(_))
         && type_valid(&table.trait_type, &params, None, cancel)
         && type_valid(&table.for_type, &params, None, cancel)
@@ -398,9 +434,10 @@ fn families_valid(table: &InterfaceTable, outer: &Parameters, cancel: &Cancellat
     let mut seen = HashSet::new();
     table.associated_type_families.iter().all(|family| {
         let name = last_segment(&family.declaration).map_or("", |part| part.name);
-        let Some(owner) = (table.declaration)
-            .child(DefinitionKind::AssociatedType, name, 0)
-            .ok()
+        let Some(owner) = table
+            .key
+            .authored()
+            .and_then(|id| id.child(DefinitionKind::AssociatedType, name, 0).ok())
         else {
             return false;
         };
@@ -485,7 +522,10 @@ fn method_origins_valid(table: &InterfaceTable, interface: &TraitDef) -> bool {
         seen.insert(origin.placement.clone())
             && name.kind == DefinitionKind::Method
             && name.occurrence == 0
-            && (origin.placement).parent() == Some(&table.declaration)
+            && table
+                .key
+                .authored()
+                .is_some_and(|id| origin.placement.parent() == Some(id))
             && (instance.declaration)
                 .child(DefinitionKind::Method, name.name, 0)
                 .ok()

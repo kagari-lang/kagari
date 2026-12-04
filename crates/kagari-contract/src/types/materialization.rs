@@ -34,7 +34,10 @@ pub fn native(
     if source.path_operation.is_some()
         || source.declaration != origin.authored
         || (origin.authored).parent() != Some(&interface.declaration)
-        || (origin.placement).parent() != Some(&table.declaration)
+        || table
+            .key
+            .authored()
+            .is_none_or(|id| origin.placement.parent() != Some(id))
         || !matches!(
             source.function.implementation,
             CallableImplementation::Native(_)

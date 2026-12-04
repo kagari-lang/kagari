@@ -1,5 +1,4 @@
 //! MIR instruction wire tags and operands; decoding grants no execution proof.
-use crate::codec::wire::wire_error;
 use crate::instruction::ConstructionTarget;
 use crate::{
     codec::wire::calls::{AggregateFieldRefRecord, CallTargetRecord, PathRefRecord},
@@ -10,12 +9,13 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
-        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
+        wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
 use kagari_contract::callable::{
     construction::wire::ConstructionRequirementRecord, wire::evidence::EvidenceRecord,
 };
+use kagari_contract::types::wire::bridge::InterfaceTableKeyRecord;
 use kagari_contract::{
     numeric::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
@@ -733,7 +733,7 @@ impl InstructionRecord {
 #[derive(Serialize, Deserialize)]
 pub(crate) enum ConstructionTargetRecord {
     Declared {
-        implementation: PortableDefinitionRef,
+        implementation: InterfaceTableKeyRecord,
         #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
         arguments: Vec<WireType>,
         #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
@@ -758,7 +758,7 @@ impl ConstructionTargetRecord {
                 operations,
                 constructions,
             } => Self::Declared {
-                implementation: encoding.reference(implementation).map_err(wire_error)?,
+                implementation: InterfaceTableKeyRecord::encode(implementation, encoding, cancel)?,
                 arguments: arguments
                     .iter()
                     .map(|ty| WireType::encode(ty, encoding, cancel))
@@ -791,7 +791,7 @@ impl ConstructionTargetRecord {
                 operations,
                 constructions,
             } => ConstructionTarget::Declared {
-                implementation: decoding.resolve(implementation).map_err(wire_error)?,
+                implementation: implementation.decode(decoding, cancel)?,
                 arguments: arguments
                     .into_iter()
                     .map(|ty| ty.decode(decoding, cancel))

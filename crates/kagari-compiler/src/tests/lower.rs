@@ -4,8 +4,7 @@ mod struct_updates;
 use crate::{
     source::{
         lower::{
-            MirLoweringError, ModuleLowering, ModuleLoweringInputs,
-            instances::{MirLoweringOptions, bridge_identities::BridgeIdentities},
+            MirLoweringError, ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions,
             optimize_module,
         },
         program::lower_program_to_mir,
@@ -37,14 +36,9 @@ fn lower_budgeted_root(
         .map_err(|_| MirLoweringError::Cancelled)?;
     let input = compilation(program);
     let inputs = ModuleLoweringInputs::new(&input);
-    let mut bridges = BridgeIdentities::default();
-    let mut state = ModuleLowering::initialize(
-        input.module(input.root()).unwrap(),
-        &inputs,
-        options,
-        &mut bridges,
-    )?;
-    state.process(&Default::default(), &inputs, options, &mut bridges)?;
+    let mut state =
+        ModuleLowering::initialize(input.module(input.root()).unwrap(), &inputs, options)?;
+    state.process(&Default::default(), &inputs, options)?;
     let module = state.snapshot(&inputs, options)?.module;
     optimize_module(verify_mir(module, &options.cancel)?, options)
 }
@@ -1077,7 +1071,11 @@ fn verified_interface_instruction_lowers_to_a_linked_table_slot() {
     else {
         unreachable!()
     };
-    common::edit_definition(implementation, |_, segments| {
+    let kagari_contract::types::bridges::InterfaceTableKey::Authored(declaration) = implementation
+    else {
+        unreachable!()
+    };
+    common::edit_definition(declaration, |_, segments| {
         segments.last_mut().unwrap().name = "missing"
     });
     assert!(

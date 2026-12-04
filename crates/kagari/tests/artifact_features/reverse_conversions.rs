@@ -115,13 +115,7 @@ fn callee<'a>(
                 _ => return None,
             };
             let f = &program.modules[owner.index()].functions[function.index()];
-            let id = &f.identity.as_ref()?.declaration;
-            let origin = program.modules[owner.index()]
-                .function_origins
-                .iter()
-                .find(|o| &o.placement == id)
-                .map_or(id, |o| &o.authored);
-            (origin == &expected).then_some((owner, f))
+            (f.identity.as_ref()?.named_declaration()? == &expected).then_some((owner, f))
         })
         .unwrap_or_else(|| {
             panic!(
@@ -155,7 +149,9 @@ fn reverse_calls_select_the_core_blanket_then_the_user_method() {
         let user = implementation(root, interface(forward));
         let method = |table: &InterfaceTable, name| {
             table
-                .declaration
+                .key
+                .authored()
+                .unwrap()
                 .child(DefinitionKind::Method, name, 0)
                 .unwrap()
         };
@@ -180,7 +176,9 @@ fn missing_or_replaced_try_into_evidence_is_not_supplied_by_try_from() {
         .position(|m| m.identity == Protocol::From.module())
         .unwrap();
     let id = implementation(&program.modules[core], interface("TryInto"))
-        .declaration
+        .key
+        .authored()
+        .unwrap()
         .clone();
     for missing in [true, false] {
         let mut changed = program.clone();
@@ -200,7 +198,7 @@ fn missing_or_replaced_try_into_evidence_is_not_supplied_by_try_from() {
         };
         owner.public_items.retain_mut(|item| {
             if let PublicItem::InterfaceTable(t) = item
-                && t.declaration == id
+                && t.key.authored() == Some(&id)
             {
                 if missing {
                     return false;

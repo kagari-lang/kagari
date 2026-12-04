@@ -101,7 +101,9 @@ pub(super) fn validate(
     for (id, expected) in required.source_impls.iter() {
         let owner = resolve(id)?;
         let actual = owner.public_items.iter().find_map(|item| match item {
-            PublicItem::InterfaceTable(table) if table.declaration == *id => Some(table.as_ref()),
+            PublicItem::InterfaceTable(table) if table.key.authored() == Some(id) => {
+                Some(table.as_ref())
+            }
             _ => None,
         });
         if actual != Some(expected) {

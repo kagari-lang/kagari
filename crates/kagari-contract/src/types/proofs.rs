@@ -177,15 +177,14 @@ impl<'a> ProofCatalog<'a> {
                     validate_reference_shape(*implementation, cancel)?
                 }
             }
-            for method in implementation.methods() {
-                (implementation.declaration())
-                    .child(DefinitionKind::Method, &method.name, 0)
-                    .ok()
-                    .ok_or(TypeTransformError::InvalidContract)?;
+            if let Some(declaration) = implementation.declaration() {
+                for method in implementation.methods() {
+                    declaration
+                        .child(DefinitionKind::Method, &method.name, 0)
+                        .map_err(|_| TypeTransformError::InvalidContract)?;
+                }
             }
-            if !ids.insert(implementation.declaration().clone())
-                || implementation.interface().is_none()
-            {
+            if !ids.insert(implementation.key()) || implementation.interface().is_none() {
                 return Err(TypeTransformError::InvalidContract);
             }
             count += 1;

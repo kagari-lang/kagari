@@ -1,5 +1,23 @@
 use super::*;
-use crate::updates::admission::validate_shape;
+use crate::{
+    types::{CallableAdapterKey, ClosureKind, GeneratedEntry},
+    updates::admission::validate_shape,
+};
+
+fn generated_body(
+    f: &Fixture,
+    entry: GeneratedEntry,
+    classification: BodyClassification,
+) -> BodyRecord {
+    let mut body = f.body("generated", vec![]);
+    body.requirement.origin = ConcreteFunctionIdentity {
+        declaration: f.root.clone(),
+        arguments: vec![],
+        generated: Some(entry.into()),
+    };
+    body.classification = classification;
+    body
+}
 
 #[test]
 fn lexical_generated_bodies_are_local_but_retained_calls_do_not_establish_ownership() {
@@ -7,24 +25,59 @@ fn lexical_generated_bodies_are_local_but_retained_calls_do_not_establish_owners
     let mut old = f.initializer_evidence();
     let mut parent = old.bodies[0].requirement.origin.clone();
     let first_owned = old.bodies.len();
-    for (index, name) in ["closure", "async", "resume", "adapter"]
-        .into_iter()
-        .enumerate()
-    {
-        let mut body = f.body(name, vec![]);
-        body.classification = match index {
-            0 => BodyClassification::Closure(parent),
-            1 => BodyClassification::Async(parent),
-            2 => BodyClassification::Resume(parent),
-            3 => BodyClassification::Adapter(parent),
+    for index in 0..4 {
+        let owner = parent.clone().into();
+        let (entry, classification) = match index {
+            0 => (
+                GeneratedEntry::Closure {
+                    owner,
+                    site: 0,
+                    kind: ClosureKind::Sync,
+                },
+                BodyClassification::Closure(parent),
+            ),
+            1 => (
+                GeneratedEntry::Closure {
+                    owner,
+                    site: 0,
+                    kind: ClosureKind::AsyncFactory,
+                },
+                BodyClassification::Async(parent),
+            ),
+            2 => (
+                GeneratedEntry::AsyncResume { factory: owner },
+                BodyClassification::Resume(parent),
+            ),
+            3 => (
+                GeneratedEntry::CallableAdapter(CallableAdapterKey {
+                    owner,
+                    site: 0,
+                    receiver: Ty::Builtin(BuiltinType::I32),
+                    interface: NominalTy {
+                        declaration: f.root.child(DefinitionKind::Trait, "Target", 0).unwrap(),
+                        arguments: vec![],
+                        associated_types: Default::default(),
+                    },
+                }),
+                BodyClassification::Adapter(parent),
+            ),
             _ => unreachable!(),
         };
+        let body = generated_body(&f, entry, classification);
         parent = body.requirement.origin.clone();
         old.sources[0].bodies.push(parent.clone());
         old.bodies.push(body);
     }
-    let mut helper_closure = f.body("helper_closure", vec![]);
-    helper_closure.classification = BodyClassification::Closure(f.identity("helper"));
+    let helper = f.identity("helper");
+    let helper_closure = generated_body(
+        &f,
+        GeneratedEntry::Closure {
+            owner: helper.clone().into(),
+            site: 0,
+            kind: ClosureKind::Sync,
+        },
+        BodyClassification::Closure(helper),
+    );
     old.bodies[0]
         .requirement
         .calls
@@ -103,7 +156,11 @@ fn new_statics_are_allowed_without_replacing_existing_recipes() {
     let old = f.initializer_evidence();
     let mut candidate = old.clone();
     let mut body = f.body("new_static", vec![]);
-    let declaration = body.requirement.origin.declaration.clone();
+    let declaration = f
+        .root
+        .child(DefinitionKind::Static, "new_static", 0)
+        .unwrap();
+    body.requirement.origin.declaration = declaration.clone();
     body.classification = BodyClassification::StaticInitializer(declaration.clone());
     candidate.initializers.push(StaticInitializer {
         declaration: declaration.clone(),
@@ -126,6 +183,21 @@ fn new_statics_are_allowed_without_replacing_existing_recipes() {
         compare_initializers(&candidate, &old, &mut f.budget()),
         Err(UpdateError::InitializerChange { declaration: missing }) if missing == declaration
     ));
+
+    // Swapping both recipe labels and source-owner edges still leaves two complete
+    // recipes. The body keys, not agreement between those records, reject the swap.
+    let first = candidate.sources[0].declaration.clone();
+    candidate.bodies[0].classification = BodyClassification::StaticInitializer(declaration);
+    candidate.bodies.last_mut().unwrap().classification =
+        BodyClassification::StaticInitializer(first);
+    let [first, second] = candidate.sources.as_mut_slice() else {
+        unreachable!();
+    };
+    std::mem::swap(&mut first.bodies, &mut second.bodies);
+    assert_eq!(
+        validate_shape(&candidate, &mut f.budget()),
+        Err(UpdateError::InvalidEvidence)
+    );
 }
 
 #[test]
@@ -148,8 +220,16 @@ fn checked_calls_preserved_instructions_and_owned_provenance_are_expression_iden
             2 => candidate.bodies[0].instructions[0].opcode = 99,
             3 => candidate.bodies[0].format += 1,
             4 => {
-                let mut closure = f.body("added_closure", vec![]);
-                closure.classification = BodyClassification::Closure(f.identity("hash"));
+                let parent = old.bodies[0].requirement.origin.clone();
+                let closure = generated_body(
+                    &f,
+                    GeneratedEntry::Closure {
+                        owner: parent.clone().into(),
+                        site: 0,
+                        kind: ClosureKind::Sync,
+                    },
+                    BodyClassification::Closure(parent),
+                );
                 candidate.sources[0]
                     .bodies
                     .push(closure.requirement.origin.clone());

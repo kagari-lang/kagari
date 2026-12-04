@@ -282,21 +282,18 @@ fn forged_native_result_conversions_are_rejected() {
                 .arguments
                 .clear(),
             3 => {
-                let id = &mut import
-                    .result_adapter
-                    .as_mut()
-                    .unwrap()
-                    .implementation
-                    .declaration;
+                let key = &mut import.result_adapter.as_mut().unwrap().implementation.key;
+                let id = key.authored().unwrap();
                 let parent = id.parent().unwrap();
                 let segment = id.segments().pop().unwrap();
-                *id = parent
+                *key = parent
                     .child(
                         segment.kind,
                         &format!("{}_missing", segment.name),
                         segment.occurrence,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .into();
             }
             _ => {
                 let selected = import
@@ -307,8 +304,7 @@ fn forged_native_result_conversions_are_rejected() {
                     .clone();
                 for module in &mut program.modules {
                     module.interface_tables.retain(|table| {
-                        table.declaration != selected.declaration
-                            || table.arguments != selected.arguments
+                        table.key != selected.key || table.arguments != selected.arguments
                     });
                 }
             }

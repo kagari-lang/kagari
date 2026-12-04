@@ -11,7 +11,9 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_contract::types::wire::module::InterfaceTableApplicationRecord;
+use kagari_contract::types::wire::{
+    bridge::InterfaceTableKeyRecord, module::InterfaceTableApplicationRecord,
+};
 use kagari_types::{declaration::wire::leaf::NominalTyRecord, ty::wire::WireType};
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +23,7 @@ pub(in crate::artifact) struct InterfaceTableRecordWire {
     view: Option<InterfaceViewRecordWire>,
     #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
     arguments: Vec<WireType>,
-    declaration: PortableDefinitionRef,
+    key: InterfaceTableKeyRecord,
     #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
     methods: Vec<InterfaceMethodSlotRecord>,
     #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
@@ -50,9 +52,7 @@ impl InterfaceTableRecordWire {
                     Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
                 })
                 .collect::<Result<_, _>>()?,
-            declaration: encoding
-                .reference(&value.declaration)
-                .map_err(definition_error)?,
+            key: InterfaceTableKeyRecord::encode(&value.key, encoding, cancel)?,
             methods: value
                 .methods
                 .iter()
@@ -84,9 +84,7 @@ impl InterfaceTableRecordWire {
                 .into_iter()
                 .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
                 .collect::<Result<_, _>>()?,
-            declaration: decoding
-                .resolve(self.declaration)
-                .map_err(definition_error)?,
+            key: self.key.decode(decoding, cancel)?,
             methods: self
                 .methods
                 .into_iter()

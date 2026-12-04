@@ -37,6 +37,7 @@ fn call(target: CallTarget) -> BytecodeInstruction {
 impl Fixture {
     fn instance(&self) -> ConcreteFunctionIdentity {
         ConcreteFunctionIdentity {
+            generated: None,
             declaration: self.declaration.clone(),
             arguments: vec![t()],
         }
@@ -228,7 +229,7 @@ fn shared_witness_tree_prints_every_nested_contract_fact_and_propagates_io_error
         constructions: vec![],
         requirement: fixture.requirement(),
         implementation: InterfaceTableApplication {
-            declaration: fixture.table.clone(),
+            key: fixture.table.clone().into(),
             arguments: vec![t()],
         },
         operations: vec![

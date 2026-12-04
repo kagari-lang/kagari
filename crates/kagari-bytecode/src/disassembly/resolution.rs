@@ -4,7 +4,10 @@ use crate::program::BytecodeProgram;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     native_import::callables::NativeCallableApplication,
-    types::{ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem},
+    types::{
+        ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem,
+        bridges::InterfaceTableKey,
+    },
 };
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -19,7 +22,7 @@ pub(super) mod contracts;
 mod tests;
 
 type Slot = (usize, usize);
-type InterfaceKey<'a> = (DefinitionId, &'a [Ty]);
+type InterfaceKey<'a> = (InterfaceTableKey, &'a [Ty]);
 type LayoutKey<'a> = (DefinitionId, &'a [Ty]);
 type NativeKey<'a> = (&'a ConcreteFunctionIdentity, DefinitionId, &'a Signature);
 
@@ -92,8 +95,8 @@ pub(crate) struct Resolution<'a> {
     natives: HashMap<NativeKey<'a>, Slot>,
     native_declarations: HashMap<DefinitionId, (usize, &'a NativeDeclaration)>,
     interfaces: HashMap<InterfaceKey<'a>, Slot>,
-    symbolic_interfaces: HashMap<DefinitionId, Slot>,
-    interface_declarations: HashMap<DefinitionId, &'a InterfaceTable>,
+    symbolic_interfaces: HashMap<InterfaceTableKey, Slot>,
+    interface_declarations: HashMap<InterfaceTableKey, &'a InterfaceTable>,
     traits: HashMap<(usize, DefinitionId), TraitReference>,
     structures: LayoutIndex<'a>,
     enumerations: LayoutIndex<'a>,
@@ -137,7 +140,7 @@ impl<'a> Resolution<'a> {
                     PublicItem::InterfaceTable(table) => {
                         result
                             .interface_declarations
-                            .insert(table.declaration.clone(), table);
+                            .insert(table.key.clone(), table);
                     }
                     PublicItem::Trait(record) => {
                         let root = DefinitionId::root(module.identity.clone())
@@ -179,9 +182,9 @@ impl<'a> Resolution<'a> {
             for (slot, table) in module.interface_tables.iter().enumerate() {
                 result
                     .interfaces
-                    .entry((table.declaration.clone(), table.arguments.as_slice()))
+                    .entry((table.key.clone(), table.arguments.as_slice()))
                     .or_insert((owner, slot));
-                let template = result.interface_declaration(table.declaration.clone());
+                let template = result.interface_declaration(&table.key);
                 if template.generic_params.len() == table.arguments.len()
                     && template
                         .generic_params
@@ -191,7 +194,7 @@ impl<'a> Resolution<'a> {
                 {
                     result
                         .symbolic_interfaces
-                        .entry(table.declaration.clone())
+                        .entry(table.key.clone())
                         .or_insert((owner, slot));
                 }
             }
@@ -246,22 +249,18 @@ impl<'a> Resolution<'a> {
     }
 
     pub(super) fn interface(&self, application: &InterfaceTableApplication) -> Slot {
-        let InterfaceTableApplication {
-            declaration,
-            arguments,
-        } = application;
+        let InterfaceTableApplication { key, arguments } = application;
         if arguments.iter().all(Ty::is_concrete) {
-            self.interfaces
-                .get(&(declaration.clone(), arguments.as_slice()))
+            self.interfaces.get(&(key.clone(), arguments.as_slice()))
         } else {
-            self.symbolic_interfaces.get(declaration)
+            self.symbolic_interfaces.get(key)
         }
         .copied()
         .expect("verified preselected interface table")
     }
 
-    pub(super) fn interface_declaration(&self, declaration: DefinitionId) -> &'a InterfaceTable {
-        self.interface_declarations[&declaration]
+    pub(super) fn interface_declaration(&self, key: &InterfaceTableKey) -> &'a InterfaceTable {
+        self.interface_declarations[key]
     }
 
     pub(super) fn trait_reference(

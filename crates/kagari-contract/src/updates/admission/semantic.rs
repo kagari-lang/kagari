@@ -121,10 +121,12 @@ impl Validator<'_, '_> {
                 scope.types(&instance.arguments, budget)?;
                 // Optimization can erase the call and its target application.
                 // The preserved edge must still name a checked callable declaration.
-                matches!(
-                    instance.declaration.kind(),
-                    Some(DefinitionKind::Function | DefinitionKind::Method)
-                ) && self.direct_declarations.contains(&instance.declaration)
+                instance.generated.is_none()
+                    && matches!(
+                        instance.declaration.kind(),
+                        Some(DefinitionKind::Function | DefinitionKind::Method)
+                    )
+                    && self.direct_declarations.contains(&instance.declaration)
             }
             CallRequirement::RetainedBody(application) => {
                 scope.types(&application.arguments, budget)?;

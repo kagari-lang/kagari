@@ -18,7 +18,9 @@ use kagari_contract::{
         witness::OperationWitness,
     },
     types::{
-        InterfaceBridge, InterfaceTable, InterfaceTableApplication, ModuleContract, PublicItem,
+        ClosureKind, GeneratedEntry, InterfaceTable, InterfaceTableApplication, ModuleContract,
+        PublicItem,
+        bridges::InterfaceTableKey,
         named::{ImplementationContract, NamedContract, NamedDeclaration},
         proofs::{ProofCatalog, implementation::Implementation},
     },
@@ -27,6 +29,7 @@ use kagari_contract::{
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{FnDecl, Param, TraitDef, requirement::NativeCallableRequirement},
+    language::Protocol,
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
     visibility::Visibility,
@@ -37,6 +40,7 @@ fn fixture() -> MirProgram {
     let root = DefinitionId::root(identity.clone()).unwrap();
     let declaration = root.child(DefinitionKind::Function, "answer", 0).unwrap();
     let instance = ConcreteFunctionIdentity {
+        generated: None,
         declaration: declaration.clone(),
         arguments: vec![],
     };
@@ -201,7 +205,7 @@ fn update_evidence_mir_is_mandatory_and_checks_the_complete_body() {
 }
 
 #[test]
-fn generated_parent_requires_immediate_identity_and_inherited_arguments() {
+fn generated_parent_requires_exact_role_and_immediate_concrete_key() {
     let mut program = fixture();
     let module = &mut program.modules[0];
     let declaration = module.functions[0].instance.declaration.clone();
@@ -220,17 +224,33 @@ fn generated_parent_requires_immediate_identity_and_inherited_arguments() {
     let other_parent = other.instance.clone();
     let mut child = module.functions[0].clone();
     child.id = InstanceId::new(2);
-    child.instance.declaration = declaration
-        .child(DefinitionKind::Function, "closure_0", 0)
-        .unwrap();
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    child.instance = ConcreteFunctionIdentity {
+        declaration: root.clone(),
+        arguments: vec![],
+        generated: Some(
+            GeneratedEntry::Closure {
+                owner: parent.clone().into(),
+                site: 0,
+                kind: ClosureKind::AsyncFactory,
+            }
+            .into(),
+        ),
+    };
     let child_identity = child.instance.clone();
     let mut nested = child.clone();
     nested.id = InstanceId::new(3);
-    nested.instance.declaration = child
-        .instance
-        .declaration
-        .child(DefinitionKind::Function, "$resume", 0)
-        .unwrap();
+    nested.instance = ConcreteFunctionIdentity {
+        declaration: root,
+        arguments: vec![],
+        generated: Some(
+            GeneratedEntry::AsyncResume {
+                factory: child_identity.clone().into(),
+            }
+            .into(),
+        ),
+    };
+    nested.effects.may_suspend = true;
     let nested_identity = nested.instance.clone();
     module.functions.extend([other, child, nested]);
     let mut sources = program.update_evidence.sources.clone();
@@ -249,7 +269,7 @@ fn generated_parent_requires_immediate_identity_and_inherited_arguments() {
                 (other_parent.clone(), BodyClassification::Named(declaration)),
                 (
                     child_identity.clone(),
-                    BodyClassification::Closure(parent.clone()),
+                    BodyClassification::Async(parent.clone()),
                 ),
                 (nested_identity, BodyClassification::Resume(child_identity)),
             ]
@@ -262,7 +282,7 @@ fn generated_parent_requires_immediate_identity_and_inherited_arguments() {
     // No creation survives. An existing specialization of the same declaration
     // still cannot become the owner of a child with different concrete arguments.
     for classification in [
-        BodyClassification::Closure(other_parent.clone()),
+        BodyClassification::Closure(parent.clone()),
         BodyClassification::Async(other_parent.clone()),
         BodyClassification::Resume(other_parent),
     ] {
@@ -308,7 +328,7 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
     });
     let module = &mut program.modules[0];
     let table_application = InterfaceTableApplication {
-        declaration: implementation.clone(),
+        key: implementation.clone().into(),
         arguments: vec![],
     };
     module.interface_instances.push(table_application.clone());
@@ -323,7 +343,6 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Implementation(ImplementationContract {
-            bridge: None,
             generic_params: vec![],
             bounds: vec![],
             receiver: Ty::Builtin(BuiltinType::I32),
@@ -332,9 +351,8 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
     });
     module.abi.public_items = vec![PublicItem::InterfaceTable(Box::new(InterfaceTable {
         method_origins: Vec::new(),
-        declaration: implementation.clone(),
+        key: implementation.clone().into(),
         name: "Answer for i32".into(),
-        bridge: None,
         associated_type_families: vec![],
         associated_consts: vec![],
         generic_params: vec![],
@@ -469,34 +487,40 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
 fn bridge_classification_requires_its_local_table_method_and_exact_body() {
     let mut program = fixture();
     let root = DefinitionId::root(program.root.clone()).unwrap();
-    let interface = root.child(DefinitionKind::Trait, "Answer", 0).unwrap();
-    let implementation = root.child(DefinitionKind::Impl, "", 0).unwrap();
-    let declaration = implementation
-        .child(DefinitionKind::Method, "answer", 0)
+    let interface = NominalTy {
+        declaration: Protocol::Hash.definition(),
+        arguments: vec![],
+        associated_types: Default::default(),
+    };
+    let key = InterfaceTableKey::intrinsic(
+        root.module().clone(),
+        Ty::Builtin(BuiltinType::I32),
+        interface.clone(),
+    );
+    let declaration = interface
+        .declaration
+        .child(DefinitionKind::Method, "hash", 0)
         .unwrap();
     let module = &mut program.modules[0];
-    let NamedContract::Function(method) = module.abi.named_declarations.remove(0).contract else {
+    let NamedContract::Function(mut method) = module.abi.named_declarations.remove(0).contract
+    else {
         unreachable!()
     };
-    module.functions[0].instance.declaration = declaration.clone();
-    let instance = module.functions[0].instance.clone();
+    method.name = "hash".into();
+    let instance = key.wrapper(&declaration).unwrap();
+    module.functions[0].instance = instance.clone();
     module
         .abi
         .public_items
         .push(PublicItem::InterfaceTable(Box::new(InterfaceTable {
             method_origins: Vec::new(),
-            declaration: implementation.clone(),
+            key,
             name: "bridge".into(),
-            bridge: Some(InterfaceBridge::Intrinsic),
             associated_type_families: vec![],
             associated_consts: vec![],
             generic_params: vec![],
             bounds: vec![],
-            trait_type: Ty::Trait(NominalTy {
-                declaration: interface,
-                arguments: vec![],
-                associated_types: Default::default(),
-            }),
+            trait_type: Ty::Trait(interface),
             for_type: Ty::Builtin(BuiltinType::I32),
             methods: vec![method],
         })));
@@ -608,9 +632,8 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         PublicItem::Trait(contract("View")),
         PublicItem::InterfaceTable(Box::new(InterfaceTable {
             method_origins: Vec::new(),
-            declaration: selected.clone(),
+            key: selected.clone().into(),
             name: "View for tuple".into(),
-            bridge: None,
             generic_params: vec![applied.clone()],
             bounds: vec![GenericBound {
                 ty: applied.as_type(),
@@ -640,7 +663,7 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         interface: nominal(view.clone()),
     };
     let application = InterfaceTableApplication {
-        declaration: selected.clone(),
+        key: selected.clone().into(),
         arguments: vec![parameter.as_type()],
     };
     function.semantic.generic = Some(generic.clone());
@@ -662,7 +685,7 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
             ty: ValueType::HeapObject,
         },
         target: ConstructionTarget::Declared {
-            implementation: selected.clone(),
+            implementation: selected.clone().into(),
             arguments: application.arguments.clone(),
             operations: vec![OperationWitness::Forward(Box::new(
                 NativeCallableRequirement {

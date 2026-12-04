@@ -12,7 +12,10 @@ use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::Defini
 use kagari_contract::{
     callable::{adapter::SharedAdapterWitness, generic::GenericBody, shared::SharedCall},
     ids::FunctionRef,
-    types::{ConcreteFunctionIdentity, InterfaceBridge, InterfaceTable, PublicItem},
+    types::{
+        ConcreteFunctionIdentity, GeneratedEntry, InterfaceTable, PublicItem,
+        bridges::{InterfaceTableKey, ProtocolHelper},
+    },
 };
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -72,8 +75,11 @@ fn tuple_wrapper_requires_the_exact_table_route() {
         method_origins: vec![],
         associated_type_families: vec![],
         associated_consts: vec![],
-        bridge: Some(InterfaceBridge::Intrinsic),
-        declaration: declaration.clone(),
+        key: InterfaceTableKey::SharedTuple {
+            module: placement.clone(),
+            protocol: TupleProtocol::Hash,
+            arity: 2.try_into().unwrap(),
+        },
         name: "tuple hash".into(),
         generic_params: table_params,
         bounds: bounds(&table_args),
@@ -101,9 +107,14 @@ fn tuple_wrapper_requires_the_exact_table_route() {
         let arguments: Vec<_> = parameters.iter().map(GenericParam::as_type).collect();
         let receiver = Ty::Tuple(arguments.clone());
         let instance = ConcreteFunctionIdentity {
-            declaration: root
-                .child(DefinitionKind::Function, "$derived_tuple_Hash", 2)
-                .unwrap(),
+            generated: Some(
+                GeneratedEntry::ProtocolHelper(ProtocolHelper::SharedTuple {
+                    protocol: TupleProtocol::Hash,
+                    arity: 2.try_into().unwrap(),
+                })
+                .into(),
+            ),
+            declaration: root.clone(),
             arguments: vec![],
         };
         let call = SharedCall {
@@ -131,12 +142,7 @@ fn tuple_wrapper_requires_the_exact_table_route() {
         .expect("the shared helper matches the wrapper's symbolic receiver");
         let mut shim = BytecodeFunction {
             id: wrapper,
-            identity: Some(ConcreteFunctionIdentity {
-                declaration: declaration
-                    .child(DefinitionKind::Method, "hash", 0)
-                    .unwrap(),
-                arguments: vec![],
-            }),
+            identity: table.key.wrapper(&member),
             metadata: FunctionMetadata {
                 params: vec![ValueType::HeapObject],
                 parameter_slots: vec![Slot::new(0)],
@@ -169,7 +175,7 @@ fn tuple_wrapper_requires_the_exact_table_route() {
         adapter.metadata.semantic.protocol_adapter = Some(helper_required);
         let template = InterfaceTableRecord {
             view: None,
-            declaration: declaration.clone(),
+            key: table.key.clone(),
             arguments: vec![],
             methods: vec![],
             parents: vec![],
@@ -205,6 +211,40 @@ fn tuple_wrapper_requires_the_exact_table_route() {
         .into();
     assert_eq!(check(&fixture(&authored, [0, 1])), rejected);
     assert_eq!(check(&fixture(&expected, [1, 0])), rejected);
+
+    let mut wrong_wrapper = valid.clone();
+    let key = InterfaceTableKey::SharedTuple {
+        module: placement.clone(),
+        protocol: TupleProtocol::Hash,
+        arity: 3.try_into().unwrap(),
+    };
+    let wrong_identity = key.wrapper(&member).unwrap();
+    assert!(wrong_identity.valid_placement(&placement));
+    wrong_wrapper.functions[0].identity = Some(wrong_identity);
+    assert_eq!(check(&wrong_wrapper), rejected);
+
+    // The operand and body still agree on an existing helper identity, but its
+    // keyed arity does not match the wrapper's independently derived requirement.
+    let mut wrong_helper = valid.clone();
+    let mut identity = wrong_helper.functions[1].identity.clone().unwrap();
+    identity.generated = Some(
+        GeneratedEntry::ProtocolHelper(ProtocolHelper::SharedTuple {
+            protocol: TupleProtocol::Hash,
+            arity: 3.try_into().unwrap(),
+        })
+        .into(),
+    );
+    assert!(identity.valid_placement(&placement));
+    wrong_helper.functions[1].identity = Some(identity.clone());
+    let BytecodeInstruction::Call {
+        callee: CallTarget::Shared { contract, .. },
+        ..
+    } = &mut wrong_helper.functions[0].instructions[0]
+    else {
+        unreachable!()
+    };
+    contract.instance = identity;
+    assert_eq!(check(&wrong_helper), rejected);
 
     let mut closed = valid.clone();
     let BytecodeInstruction::Call { callee, .. } = &mut closed.functions[0].instructions[0] else {

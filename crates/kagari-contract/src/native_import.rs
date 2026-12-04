@@ -25,7 +25,7 @@ use kagari_types::{
 pub mod callables;
 pub mod foundation;
 mod linked;
-pub mod protocol;
+
 pub mod result;
 
 /// An installed declaration names an entry within its module's binding namespace.
@@ -86,6 +86,7 @@ impl NativeImport {
                             )
                     })
             }
+            && self.instance.generated.is_none()
             && !(self.instance.declaration).is_root()
             && self.instance.arguments.len() <= 4096
             && self.signature.params.len() <= 4096

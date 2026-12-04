@@ -24,8 +24,13 @@ fn witness_target_valid(operation: &OperationWitness, closure: &[&BytecodeModule
             };
             closure
                 .iter()
-                .flat_map(|owner| &owner.functions)
-                .find(|function| function.identity.as_ref() == Some(&adapter.call.instance))
+                .find(|owner| adapter.call.instance.module() == &owner.identity)
+                .and_then(|owner| {
+                    owner
+                        .functions
+                        .iter()
+                        .find(|function| function.identity.as_ref() == Some(&adapter.call.instance))
+                })
                 .is_some_and(|function| {
                     let semantic = &function.metadata.semantic;
                     semantic.generic.as_ref() == Some(&body)
@@ -43,10 +48,10 @@ fn witness_target_valid(operation: &OperationWitness, closure: &[&BytecodeModule
         OperationWitness::Selected(call) => target_valid(call, closure),
         OperationWitness::SharedMethod(selected) => closure
             .iter()
-            .find(|owner| selected.implementation.declaration.module() == &owner.identity)
+            .find(|owner| selected.implementation.key.module() == &owner.identity)
             .is_some_and(|owner| {
                 owner.interface_tables.iter().any(|table| {
-                    table.declaration == selected.implementation.declaration
+                    table.key == selected.implementation.key
                         && if selected
                             .implementation
                             .arguments
@@ -69,7 +74,7 @@ fn witness_target_valid(operation: &OperationWitness, closure: &[&BytecodeModule
 pub(super) fn target_valid(call: &NativeCallableApplication, closure: &[&BytecodeModule]) -> bool {
     let Some(owner) = closure
         .iter()
-        .find(|owner| call.instance.declaration.module() == &owner.identity)
+        .find(|owner| call.instance.module() == &owner.identity)
     else {
         return false;
     };

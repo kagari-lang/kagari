@@ -117,7 +117,7 @@ impl Discovery {
                     .cancel
                     .check()
                     .map_err(|_| error(MirLoweringError::Cancelled))?;
-                if instance.declaration.module() == owner {
+                if instance.key.module() == owner {
                     self.interfaces.insert(instance.clone());
                 }
             }

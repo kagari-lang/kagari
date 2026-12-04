@@ -136,8 +136,10 @@ fn check_cancel(cancel: Option<&CancellationToken>) -> Result<(), TypeTransformE
 pub(super) fn validate(
     ty: &Ty,
     cancel: Option<&CancellationToken>,
-) -> Result<(), TypeTransformError> {
-    ShapeBudget::new().visit(ty, 1, cancel)
+) -> Result<usize, TypeTransformError> {
+    let mut budget = ShapeBudget::new();
+    budget.visit(ty, 1, cancel)?;
+    Ok(budget.visited)
 }
 
 /// Validate a nominal as a complete trait-type tree, without cloning its fields.

@@ -26,17 +26,17 @@ pub(super) fn write(
     let InterfaceTableRecord {
         view,
         arguments: types,
-        declaration,
+        key,
         methods,
         parents,
     } = &resolution.program.modules[owner].interface_tables[slot];
     writeln!(
         writer,
         "  @{owner}:interface#{slot} {} arguments={}",
-        context.definition(declaration),
+        context.table_key(key),
         arguments(context, types)
     )?;
-    let template = resolution.interface_declaration(declaration.clone());
+    let template = resolution.interface_declaration(key);
     writeln!(
         writer,
         "    template trait_type={} for_type={}",

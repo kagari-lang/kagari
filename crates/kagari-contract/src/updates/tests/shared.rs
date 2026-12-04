@@ -1,4 +1,5 @@
 use super::*;
+use crate::types::{ClosureKind, GeneratedEntry};
 use crate::{
     callable::{
         construction::evidence::{
@@ -66,9 +67,8 @@ impl SharedFixture {
             .unwrap();
         let implementation = InterfaceTable {
             method_origins: Vec::new(),
-            declaration: implementation_id,
+            key: implementation_id.into(),
             name: "ReadForI32".into(),
-            bridge: None,
             generic_params: vec![],
             bounds: vec![],
             for_type: Ty::Builtin(BuiltinType::I32),
@@ -147,9 +147,22 @@ impl SharedFixture {
 
     fn caller(&self, callee: &BodyRecord, forwarded: bool) -> BodyRecord {
         let mut body = self.f.body("removed_closure", vec![]);
-        body.classification = BodyClassification::Closure(self.f.identity("owner"));
+        let owner = self.f.identity("owner");
+        body.classification = BodyClassification::Closure(owner.clone());
+        body.requirement.origin = ConcreteFunctionIdentity {
+            declaration: self.f.root.clone(),
+            arguments: vec![],
+            generated: Some(
+                GeneratedEntry::Closure {
+                    owner: owner.clone().into(),
+                    site: 0,
+                    kind: ClosureKind::Sync,
+                }
+                .into(),
+            ),
+        };
         let parameter = GenericParam {
-            owner: (&body.requirement.origin.declaration).into(),
+            owner: (&owner.declaration).into(),
             position: 0,
         };
         let argument = if forwarded {

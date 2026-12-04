@@ -1,14 +1,11 @@
 //! Validate generated protocol functions against carried declarations and bounds.
 use crate::types::identity::last_segment;
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_common::cancellation::CancellationToken;
 use {
     crate::{
         effects::EffectSet,
-        native_import::{
-            callables::{NativeCallableApplication, NativeCallableOrigin},
-            protocol::adapter_arguments,
-        },
-        types::proofs::ProofCatalog,
+        native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
+        types::{GeneratedEntry, proofs::ProofCatalog},
     },
     kagari_types::{
         callable::{CallableImplementation, Signature},
@@ -90,20 +87,12 @@ impl ProofCatalog<'_> {
         let Some((kind, _)) = adapter_contract(required) else {
             return Ok(false);
         };
-        let declaration = &selected.instance.declaration;
+        let instance = &selected.instance;
         Ok(selected.requirement == *required
             && selected.implementation == CallableImplementation::Script
             && selected.effects == EffectSet::native_call()
-            && selected.instance.arguments == adapter_arguments(required)
-            && {
-                let view = &declaration;
-                view.depth() == 1
-                    && last_segment(view).is_some_and(|part| {
-                        part.kind == DefinitionKind::Function
-                            && part.occurrence == 0
-                            && part.name == format!("$derived_{}", kind.name())
-                    })
-            }
+            && instance.valid_placement(instance.declaration.module())
+            && matches!(instance.generated.as_deref(), Some(GeneratedEntry::ProtocolHelper(helper)) if helper.matches_closed(kind, required))
             && self
                 .implicit_callable_signature(required, &[], cancel)?
                 .as_ref()

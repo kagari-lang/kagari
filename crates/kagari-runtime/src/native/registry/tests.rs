@@ -332,6 +332,7 @@ fn demanded_binding_matches_the_checked_declaration_after_detached_loading() {
         .iter()
         .map(|declaration| NativeImport {
             instance: ConcreteFunctionIdentity {
+                generated: None,
                 declaration: declaration.declaration.clone(),
                 arguments: vec![],
             },

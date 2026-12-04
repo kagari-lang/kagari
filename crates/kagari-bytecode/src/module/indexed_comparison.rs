@@ -94,7 +94,11 @@ impl IndexedEvidence {
             let Some(identity) = &body.identity else {
                 return true;
             };
-            if !owner.contains(&identity.declaration) && initializer != Some(body.id) {
+            if !identity
+                .enclosing_declaration()
+                .is_some_and(|id| owner.contains(id))
+                && initializer != Some(body.id)
+            {
                 return true;
             }
             self.bodies
@@ -226,7 +230,7 @@ fn normalize_interface(
     map: &mut DefinitionNormalization<'_>,
 ) -> Result<InterfaceTableRecord, DefinitionReferenceError> {
     Ok(InterfaceTableRecord {
-        declaration: map.reference(&table.declaration)?,
+        key: table.key.normalize_definitions(map)?,
         arguments: table.arguments.normalize_definitions(map)?,
         methods: map_records(&table.methods, |method| {
             Ok(InterfaceMethodSlot {

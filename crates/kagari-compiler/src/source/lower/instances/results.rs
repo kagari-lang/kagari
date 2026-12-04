@@ -79,7 +79,7 @@ impl InstancePlanner<'_> {
         Ok(Some(NativeResultAdapter {
             receiver: self.encode_type(&receiver),
             implementation: InterfaceTableApplication {
-                declaration: implementation,
+                key: implementation.into(),
                 arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
             },
         }))

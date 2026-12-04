@@ -1,11 +1,12 @@
 //! Portable named contracts; decoding grants no declaration or executable authority.
 
-use crate::types::identity::wire_error;
 use crate::types::{
-    InterfaceBridge,
+    ConcreteFunctionIdentity,
+    identity::wire_error,
     named::{
         AliasContract, FunctionOrigin, ImplementationContract, NamedContract, NamedDeclaration,
     },
+    wire::module::ConcreteFunctionIdentityRecord,
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -25,8 +26,8 @@ use kagari_types::{
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
-pub struct FunctionOriginRecord {
-    placement: PortableDefinitionRef,
+pub struct FunctionOriginRecord<P = PortableDefinitionRef> {
+    placement: P,
     authored: PortableDefinitionRef,
 }
 
@@ -56,6 +57,30 @@ impl FunctionOriginRecord {
     }
 }
 
+impl FunctionOriginRecord<ConcreteFunctionIdentityRecord> {
+    pub fn encode_local(
+        value: &FunctionOrigin<ConcreteFunctionIdentity>,
+        encoding: &DefinitionEncoding,
+        cancel: &CancellationToken,
+    ) -> Result<Self, DefinitionReferenceError> {
+        Ok(Self {
+            placement: ConcreteFunctionIdentityRecord::encode(&value.placement, encoding, cancel)?,
+            authored: encoding.reference(&value.authored).map_err(wire_error)?,
+        })
+    }
+
+    pub fn decode_local(
+        self,
+        decoding: &DefinitionDecoding,
+        cancel: &CancellationToken,
+    ) -> Result<FunctionOrigin<ConcreteFunctionIdentity>, DefinitionReferenceError> {
+        Ok(FunctionOrigin {
+            placement: self.placement.decode(decoding, cancel)?,
+            authored: decoding.resolve(self.authored).map_err(wire_error)?,
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct NamedDeclarationRecord {
     declaration: PortableDefinitionRef,
@@ -74,7 +99,6 @@ enum ContractRecord {
         target: WireType,
     },
     Implementation {
-        bridge: Option<InterfaceBridge>,
         binders: Binders,
         receiver: WireType,
         trait_type: Option<WireType>,
@@ -121,7 +145,6 @@ impl NamedDeclarationRecord {
                 target: WireType::encode(&value.target, encoding, cancel)?,
             },
             NamedContract::Implementation(value) => ContractRecord::Implementation {
-                bridge: value.bridge,
                 binders: Binders {
                     parameters: value
                         .generic_params
@@ -183,12 +206,10 @@ impl NamedDeclarationRecord {
                 target: target.decode(decoding, cancel)?,
             }),
             ContractRecord::Implementation {
-                bridge,
                 binders,
                 receiver,
                 trait_type,
             } => NamedContract::Implementation(ImplementationContract {
-                bridge,
                 generic_params: binders
                     .parameters
                     .into_iter()

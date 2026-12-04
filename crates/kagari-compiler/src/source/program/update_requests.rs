@@ -247,7 +247,7 @@ impl RequestQueue {
         &mut self,
         instance: ConcreteFunctionIdentity,
     ) -> Result<bool, MirLoweringError> {
-        let requests = self.declaration_requests(&instance.declaration)?;
+        let requests = &mut self.module_mut(instance.module())?.requests;
         Ok(insert(&mut requests.functions, instance))
     }
 
@@ -255,12 +255,12 @@ impl RequestQueue {
         &mut self,
         instance: InterfaceTableApplication,
     ) -> Result<bool, MirLoweringError> {
-        let requests = self.declaration_requests(&instance.declaration)?;
+        let requests = &mut self.module_mut(instance.key.module())?.requests;
         Ok(insert(&mut requests.constructions, instance))
     }
 
     pub fn shared(&mut self, application: BodyApplication) -> Result<bool, MirLoweringError> {
-        let requests = self.declaration_requests(&application.body.declaration)?;
+        let requests = &mut self.module_mut(application.body.module())?.requests;
         Ok(insert(&mut requests.shared, application))
     }
 
@@ -330,8 +330,10 @@ impl RequestQueue {
                 .flat_map(|module| &module.requests.constructions)
             {
                 check_cancel(cancel)?;
-                if let Some(implementation) =
-                    catalog.implementation_signature(&instance.declaration)
+                if let Some(implementation) = instance
+                    .key
+                    .authored()
+                    .and_then(|id| catalog.implementation_signature(id))
                 {
                     let bindings: TypeSubstitution = implementation
                         .generic_params

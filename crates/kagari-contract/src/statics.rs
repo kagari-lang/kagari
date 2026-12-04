@@ -1,7 +1,8 @@
 //! Persistent storage contracts, independent of executable generation and live state.
-use crate::types::identity::last_segment;
-use crate::types::named::correspondence::normalization::{
-    DefinitionNormalization, NormalizeDefinitions,
+use crate::types::{
+    ConcreteFunctionIdentity,
+    identity::last_segment,
+    named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
 };
 pub mod wire;
 
@@ -44,16 +45,9 @@ impl StaticContract {
             && types_in_scope(slice::from_ref(&self.ty), &[], cancel)
     }
 
-    /// Initializers have dedicated module-level function identities, never method
-    /// identities selectable through inherent/trait tables or trait defaults.
-    /// Export and executable operand checks additionally keep these functions hidden.
-    pub fn accepts_initializer_identity(&self, id: DefinitionId) -> bool {
-        {
-            let view = &id;
-            view.module() == &self.supplier
-                && view.depth() == 1
-                && last_segment(view).is_some_and(|part| part.kind == DefinitionKind::Function)
-        }
+    /// Match the complete body key to this checked storage declaration.
+    pub fn accepts_initializer_identity(&self, identity: &ConcreteFunctionIdentity) -> bool {
+        identity.initializes_static(&self.declaration)
     }
 
     pub fn accessible_from(&self, module: &ModuleIdentity) -> bool {

@@ -268,6 +268,7 @@ impl Fixture {
                 .map(|entry| NativeImport {
                     receiver_access: entry.function.method_policy.receiver_access,
                     instance: ConcreteFunctionIdentity {
+                        generated: None,
                         declaration: entry.declaration.clone(),
                         arguments: vec![],
                     },

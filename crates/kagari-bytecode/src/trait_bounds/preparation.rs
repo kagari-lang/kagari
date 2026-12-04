@@ -54,7 +54,7 @@ impl<'a> VerificationResources<'a> {
                 .public_items
                 .iter()
                 .filter_map(|item| match item {
-                    PublicItem::InterfaceTable(table) if table.bridge.is_none() => {
+                    PublicItem::InterfaceTable(table) if !table.key.is_bridge() => {
                         Some(table.as_ref())
                     }
                     _ => None,

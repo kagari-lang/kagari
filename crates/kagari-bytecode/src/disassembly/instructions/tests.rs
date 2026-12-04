@@ -100,8 +100,7 @@ impl Fixture {
                         method_origins: Vec::new(),
                         associated_type_families: vec![],
                         associated_consts: vec![],
-                        bridge: None,
-                        declaration: table.clone(),
+                        key: table.clone().into(),
                         name: "table".into(),
                         generic_params: vec![],
                         bounds: vec![],
@@ -115,7 +114,7 @@ impl Fixture {
                     }))],
                     interface_tables: vec![InterfaceTableRecord {
                         view: None,
-                        declaration: table.clone(),
+                        key: table.clone().into(),
                         arguments: vec![t()],
                         methods: vec![],
                         parents: vec![],
@@ -141,6 +140,7 @@ impl Fixture {
                         result_adapter: None,
                         generic: None,
                         instance: ConcreteFunctionIdentity {
+                            generated: None,
                             declaration: declaration.clone(),
                             arguments: vec![t()],
                         },
@@ -151,6 +151,7 @@ impl Fixture {
                     }],
                     functions: vec![BytecodeFunction {
                         identity: Some(ConcreteFunctionIdentity {
+                            generated: None,
                             declaration: declaration.clone(),
                             arguments: vec![t()],
                         }),

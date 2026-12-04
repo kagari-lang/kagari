@@ -6,7 +6,7 @@ use kagari_bytecode::{
     program::verify_program,
     verifier::BytecodeVerificationError,
 };
-use kagari_contract::types::{InterfaceBridge, PublicItem};
+use kagari_contract::types::{GeneratedEntry, PublicItem};
 use kagari_source::source::SourceFile;
 use kagari_types::ty::Ty;
 
@@ -232,7 +232,15 @@ fn main() -> String { val view: Debug = 42; view.debug() }
         )
         .unwrap();
     let mut program = artifact.program;
-    let module = program.modules.iter_mut().find(|module| module.public_items.iter().any(|item| matches!(item, PublicItem::InterfaceTable(table) if table.bridge == Some(InterfaceBridge::Intrinsic)))).unwrap();
+    let module = program
+        .modules
+        .iter_mut()
+        .find(|module| {
+            module.public_items.iter().any(
+                |item| matches!(item, PublicItem::InterfaceTable(table) if table.key.is_bridge()),
+            )
+        })
+        .unwrap();
     let forged = module
         .functions
         .iter()
@@ -243,11 +251,7 @@ fn main() -> String { val view: Debug = 42; view.debug() }
         .public_items
         .iter()
         .find_map(|item| match item {
-            PublicItem::InterfaceTable(table)
-                if table.bridge == Some(InterfaceBridge::Intrinsic) =>
-            {
-                Some(table.declaration.clone())
-            }
+            PublicItem::InterfaceTable(table) if table.key.is_bridge() => Some(table.key.clone()),
             _ => None,
         })
         .unwrap();
@@ -258,7 +262,7 @@ fn main() -> String { val view: Debug = 42; view.debug() }
             function
                 .identity
                 .as_ref()
-                .is_some_and(|identity| identity.declaration.parent() == Some(&bridge))
+                .is_some_and(|identity| matches!(identity.generated.as_deref(), Some(GeneratedEntry::BridgeWrapper(wrapper)) if wrapper.table == bridge))
         })
         .unwrap();
     let instruction = function

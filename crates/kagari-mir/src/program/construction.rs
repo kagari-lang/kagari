@@ -63,7 +63,7 @@ pub fn function_construction(
                     constructions: constructions.clone(),
                 });
                 steps.push(ConstructionStep::Interface(InterfaceTableApplication {
-                    declaration: implementation.clone(),
+                    key: implementation.clone(),
                     arguments: arguments.clone(),
                 }));
             }
@@ -160,11 +160,9 @@ pub(super) fn verify_closed_interfaces(
     for demand in closed_constructions(&bodies, &methods, MAX_TABLE_RECORDS, cancel)? {
         let Some((owner, _)) = modules.iter().find_map(|module| {
             module.abi.public_items.iter().find_map(|item| match item {
-                PublicItem::InterfaceTable(table) if table.declaration == demand.declaration => {
-                    table
-                        .instantiate(&demand.arguments, &[])
-                        .map(|table| (module, table))
-                }
+                PublicItem::InterfaceTable(table) if table.key == demand.key => table
+                    .instantiate(&demand.arguments, &[])
+                    .map(|table| (module, table)),
                 _ => None,
             })
         }) else {

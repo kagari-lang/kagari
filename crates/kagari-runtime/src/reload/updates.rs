@@ -239,6 +239,7 @@ fn admission_error(error: UpdateError) -> ReloadValidationError {
         UpdateError::InitializerChange { declaration } => format!(
             "static initializer {} changed",
             display(&ConcreteFunctionIdentity {
+                generated: None,
                 declaration,
                 arguments: vec![],
             },),

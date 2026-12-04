@@ -38,7 +38,7 @@ impl Runtime {
         protected: &mut Vec<MetadataSource<'_>>,
     ) -> Result<AdmittedOperationGroup, RuntimeError> {
         let invalid = || RuntimeError::module_validation("shared structural operation application");
-        let module = adapter.call.instance.declaration.module();
+        let module = adapter.call.instance.module();
         let owner = caller
             .members()
             .find(|owner| &owner.bytecode.identity == module)

@@ -8,7 +8,8 @@ use crate::{
         witness::required_operations,
     },
     types::{
-        ConcreteFunctionIdentity, InterfaceBridge, InterfaceTable, InterfaceTableApplication,
+        ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication,
+        bridges::InterfaceTableKey,
         proofs::{ProofCatalog, implementation::Implementation},
     },
 };
@@ -19,6 +20,7 @@ use kagari_common::{
 use kagari_types::{
     callable::{CallableImplementation, MethodPolicy},
     declaration::{AssociatedTypeDef, FnDecl, Param, TraitDef},
+    language::Protocol,
     scalar::BuiltinType,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
@@ -128,7 +130,7 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
     let declaration = root.child(DefinitionKind::Impl, "MarkerForI32", 0).unwrap();
     let table = InterfaceTable {
         method_origins: Vec::new(),
-        declaration: declaration.clone(),
+        key: declaration.clone().into(),
         name: "MarkerForI32".into(),
         generic_params: vec![],
         bounds: vec![],
@@ -137,7 +139,6 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
         methods: vec![],
         associated_consts: vec![],
         associated_type_families: vec![],
-        bridge: None,
     };
     let catalog = ProofCatalog::new(
         vec![Implementation::Interface(&table)],
@@ -153,7 +154,7 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
         requirement: forwarded.requirement.apply(&substitution, &cancel).unwrap(),
         selection: ConstructionSelection::Declared {
             implementation: InterfaceTableApplication {
-                declaration,
+                key: declaration.into(),
                 arguments: vec![],
             },
             operations: vec![],
@@ -161,28 +162,66 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
         },
     };
     assert!(selected.valid(&catalog, &[], &[], &cancel).unwrap());
-    let mut forged_bridge = table.clone();
-    forged_bridge.bridge = Some(InterfaceBridge::Intrinsic);
-    let bridge_catalog = ProofCatalog::new(
-        vec![Implementation::Interface(&forged_bridge)],
-        [],
-        [(fixture.marker.clone(), &fixture.contract)],
-        [],
-        &cancel,
-    )
-    .unwrap();
-    // Retaining a bridge cannot invent conformance or authorize its construction.
-    assert!(
-        !bridge_catalog
-            .constraints_hold(&table.for_type, &[fixture.interface()], &[], &cancel)
-            .unwrap()
-    );
-    assert!(!selected.valid(&bridge_catalog, &[], &[], &cancel).unwrap());
+    // Verify the exact bridge route with and without independent Hash evidence.
+    // A structurally valid bridge for f64 must not be its own evidence.
+    let mut hash = fixture.interface();
+    hash.declaration = Protocol::Hash.definition();
+    let contract = TraitDef {
+        name: "Hash".into(),
+        ..fixture.contract.clone()
+    };
+    for (builtin, expected) in [(BuiltinType::I32, true), (BuiltinType::F64, false)] {
+        let receiver = Ty::Builtin(builtin);
+        let key =
+            InterfaceTableKey::intrinsic(root.module().clone(), receiver.clone(), hash.clone());
+        assert!(key.valid());
+        let bridge = InterfaceTable {
+            key: key.clone(),
+            for_type: receiver.clone(),
+            trait_type: Ty::Trait(hash.clone()),
+            ..table.clone()
+        };
+        let bridge_catalog = ProofCatalog::new(
+            vec![Implementation::Interface(&bridge)],
+            [],
+            [(hash.declaration.clone(), &contract)],
+            [],
+            &cancel,
+        )
+        .unwrap();
+        let witness = ConstructionWitness {
+            requirement: ConstructionRequirement {
+                receiver: receiver.clone(),
+                interface: hash.clone(),
+            },
+            selection: ConstructionSelection::Declared {
+                implementation: InterfaceTableApplication {
+                    key,
+                    arguments: vec![],
+                },
+                operations: vec![],
+                constructions: vec![],
+            },
+        };
+        assert_eq!(
+            bridge_catalog
+                .constraints_hold(&receiver, slice::from_ref(&hash), &[], &cancel)
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            witness.valid(&bridge_catalog, &[], &[], &cancel).unwrap(),
+            expected
+        );
+    }
     selected.requirement.receiver = Ty::Builtin(BuiltinType::Bool);
     assert!(!selected.valid(&catalog, &[], &[], &cancel).unwrap());
     selected.requirement.receiver = table.for_type.clone();
     if let ConstructionSelection::Declared { implementation, .. } = &mut selected.selection {
-        implementation.declaration = fixture.marker;
+        implementation.key = root
+            .child(DefinitionKind::Impl, "Missing", 0)
+            .unwrap()
+            .into();
     }
     assert!(!selected.valid(&catalog, &[], &[], &cancel).unwrap());
 }
@@ -380,6 +419,7 @@ fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
         .child(DefinitionKind::Impl, "MarkerForSlice", 0)
         .unwrap();
     let callee = ConcreteFunctionIdentity {
+        generated: None,
         declaration: fixture.parameter.owner.authored().unwrap().clone(),
         arguments: vec![],
     };
@@ -387,6 +427,7 @@ fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
     let bodies = [
         ConstructionBody {
             identity: ConcreteFunctionIdentity {
+                generated: None,
                 declaration: entry,
                 arguments: vec![],
             },
@@ -401,7 +442,7 @@ fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
             parameters: vec![fixture.parameter.clone()],
             steps: vec![
                 ConstructionStep::Interface(InterfaceTableApplication {
-                    declaration: direct.clone(),
+                    key: direct.clone().into(),
                     arguments: vec![fixture.parameter.as_type()],
                 }),
                 ConstructionStep::Evidence {
@@ -413,7 +454,7 @@ fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
                         },
                         selection: ConstructionSelection::Declared {
                             implementation: InterfaceTableApplication {
-                                declaration: implementation.clone(),
+                                key: implementation.clone().into(),
                                 arguments: vec![fixture.parameter.as_type()],
                             },
                             operations: vec![],
@@ -428,11 +469,11 @@ fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
         closed_constructions(&bodies, &[], 16, &Default::default()).unwrap(),
         [
             InterfaceTableApplication {
-                declaration: direct,
+                key: direct.into(),
                 arguments: vec![scalar.clone()],
             },
             InterfaceTableApplication {
-                declaration: implementation,
+                key: implementation.into(),
                 arguments: vec![scalar],
             },
         ]

@@ -1,6 +1,7 @@
 use crate::ids::{BlockId, InstanceId, LocalId, ModuleSlotId, TempId};
 use kagari_abi::representation::ValueType;
 use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::types::bridges::InterfaceTableKey;
 use kagari_contract::{
     callable::{
         construction::evidence::{ConstructionRequirement, ConstructionWitness},
@@ -30,7 +31,7 @@ mod rewrite;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConstructionTarget {
     Declared {
-        implementation: DefinitionId,
+        implementation: InterfaceTableKey,
         arguments: Vec<Ty>,
         operations: Vec<OperationWitness>,
         constructions: Vec<ConstructionWitness>,

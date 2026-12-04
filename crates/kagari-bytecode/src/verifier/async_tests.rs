@@ -20,7 +20,10 @@ use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_contract::{
     ids::FunctionRef,
-    types::{ConcreteFunctionIdentity, PublicItem, named::NamedContract},
+    types::{
+        ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, MAX_EXECUTABLE_NESTING, PublicItem,
+        named::NamedContract,
+    },
     updates::BodyClassification,
 };
 use kagari_types::{
@@ -133,6 +136,42 @@ fn program() -> BytecodeProgram {
             ..Default::default()
         }],
     })
+}
+
+#[test]
+fn record_comparison_rejects_overdeep_keys_on_either_side() {
+    let mut module = program().modules.remove(0);
+    let cancel = Default::default();
+    verify_module(&module, &cancel).unwrap();
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let mut key = ConcreteFunctionIdentity {
+        declaration: root.child(DefinitionKind::Function, "wait", 0).unwrap(),
+        arguments: vec![],
+        generated: None,
+    };
+    for site in 0..MAX_EXECUTABLE_NESTING {
+        key = ConcreteFunctionIdentity {
+            declaration: root.clone(),
+            arguments: vec![],
+            generated: Some(
+                GeneratedEntry::Closure {
+                    owner: key.into(),
+                    site: site as u32,
+                    kind: ClosureKind::AsyncBlock,
+                }
+                .into(),
+            ),
+        };
+    }
+    for in_record in [true, false] {
+        module.function_table[0].identity = in_record.then(|| key.clone());
+        module.functions[0].identity = (!in_record).then(|| key.clone());
+        assert!(matches!(
+            verify_module(&module, &cancel),
+            Err(BytecodeVerificationError::InvalidFunctionIdentity { function })
+                if function == FunctionRef::new(0)
+        ));
+    }
 }
 
 fn loop_program() -> BytecodeProgram {
@@ -497,10 +536,29 @@ fn source_free_retention_checks_only_the_projected_tuple_member() {
 
     // Exercise the same joined projection at publication rather than parking.
     let mut module = valid.modules.into_iter().next().unwrap();
+    let mut cold_body = module.functions[0].clone();
+    cold_body.id = FunctionRef::new(1);
+    cold_body.identity = Some(ConcreteFunctionIdentity {
+        declaration: DefinitionId::root(module.identity.clone()).unwrap(),
+        arguments: vec![],
+        generated: Some(
+            GeneratedEntry::Closure {
+                owner: module.functions[0].identity.clone().unwrap().into(),
+                site: 0,
+                kind: ClosureKind::AsyncBlock,
+            }
+            .into(),
+        ),
+    });
+    let mut record = module.function_table[0].clone();
+    record.id = cold_body.id;
+    record.identity = cold_body.identity.clone();
+    module.function_table.push(record);
+    module.functions.push(cold_body);
     let f = &mut module.functions[0];
     f.instructions[10] = I::MakeFuture {
         dst: slot(0),
-        function: FunctionRef::new(0),
+        function: FunctionRef::new(1),
         arguments: [6, 7, 8, 4].map(slot).to_vec(),
         future: f.metadata.semantic.params[&0].clone(),
     };
@@ -633,6 +691,7 @@ fn async_factory_artifact_contract() {
     factory.id = FunctionRef::new(1);
     factory.name = "factory".into();
     let factory_identity = ConcreteFunctionIdentity {
+        generated: None,
         declaration: DefinitionId::root(module.identity.clone())
             .unwrap()
             .child(DefinitionKind::Function, "factory", 0)
@@ -640,11 +699,14 @@ fn async_factory_artifact_contract() {
         arguments: vec![],
     };
     let resume_identity = ConcreteFunctionIdentity {
-        declaration: factory_identity
-            .declaration
-            .child(DefinitionKind::Function, "$resume", 0)
-            .unwrap(),
-        arguments: factory_identity.arguments.clone(),
+        declaration: DefinitionId::root(module.identity.clone()).unwrap(),
+        arguments: vec![],
+        generated: Some(
+            GeneratedEntry::AsyncResume {
+                factory: factory_identity.clone().into(),
+            }
+            .into(),
+        ),
     };
     module.functions[0].identity = Some(resume_identity.clone());
     module.function_table[0].identity = Some(resume_identity.clone());
@@ -712,6 +774,30 @@ fn async_factory_artifact_contract() {
         .unwrap()
         .validate_for_loader(&Default::default(), &Default::default())
         .unwrap();
+    // An equally typed named function cannot construct the original factory's
+    // resume body, even with all local identity and operand tables in place.
+    let mut wrong_factory = valid.modules[0].clone();
+    let mut other = wrong_factory.functions[1].clone();
+    other.id = FunctionRef::new(2);
+    other.name = "other_factory".into();
+    other.identity.as_mut().unwrap().declaration =
+        DefinitionId::root(wrong_factory.identity.clone())
+            .unwrap()
+            .child(DefinitionKind::Function, &other.name, 0)
+            .unwrap();
+    let mut record = wrong_factory.function_table[1].clone();
+    record.id = other.id;
+    record.name = other.name.clone();
+    record.identity = other.identity.clone();
+    wrong_factory.function_table.push(record);
+    wrong_factory.functions.push(other);
+    assert_eq!(
+        verify_module(&wrong_factory, &Default::default()),
+        Err(BytecodeVerificationError::InvalidOperation {
+            function: FunctionRef::new(2),
+            reason: "invalid cold script Future contract",
+        })
+    );
     let mut view_capture = valid.clone();
     let factory = &mut view_capture.modules[0].functions[1];
     factory.instructions[0] = I::MakePathView {

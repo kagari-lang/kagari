@@ -83,6 +83,7 @@ fn child(owner: &DefinitionId, kind: DefinitionKind, name: &str) -> DefinitionId
 
 fn identity(declaration: DefinitionId) -> ConcreteFunctionIdentity {
     ConcreteFunctionIdentity {
+        generated: None,
         declaration,
         arguments: vec![],
     }
@@ -90,7 +91,7 @@ fn identity(declaration: DefinitionId) -> ConcreteFunctionIdentity {
 
 fn table_application(declaration: DefinitionId) -> InterfaceTableApplication {
     InterfaceTableApplication {
-        declaration,
+        key: declaration.into(),
         arguments: vec![],
     }
 }
@@ -298,7 +299,7 @@ fn interface_closure_crosses_modules_but_does_not_follow_callee_bodies() {
     };
     owner.interface_tables = vec![
         InterfaceTableRecord {
-            declaration: first.clone(),
+            key: first.clone().into(),
             arguments: vec![],
             methods: vec![InterfaceMethodSlot {
                 method: method.clone(),
@@ -315,7 +316,7 @@ fn interface_closure_crosses_modules_but_does_not_follow_callee_bodies() {
             }),
         },
         InterfaceTableRecord {
-            declaration: second,
+            key: second.into(),
             arguments: vec![],
             methods: vec![],
             parents: vec![parent(first)],
@@ -367,8 +368,7 @@ fn interface_declaration(declaration: DefinitionId, interface: DefinitionId) -> 
         method_origins: Vec::new(),
         associated_type_families: vec![],
         associated_consts: vec![],
-        bridge: None,
-        declaration,
+        key: declaration.into(),
         name: "table".into(),
         generic_params: vec![],
         bounds: vec![],
@@ -477,7 +477,7 @@ fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
         .public_items
         .push(interface_declaration(table.clone(), interface));
     owner.interface_tables.push(InterfaceTableRecord {
-        declaration: table,
+        key: table.into(),
         arguments: vec![],
         methods: vec![InterfaceMethodSlot {
             method,
@@ -801,7 +801,7 @@ fn symbolic_result_adapters_select_the_canonical_generic_table() {
     import.result_adapter = Some(NativeResultAdapter {
         receiver: symbolic.clone(),
         implementation: InterfaceTableApplication {
-            declaration: table_id.clone(),
+            key: table_id.clone().into(),
             arguments: vec![symbolic],
         },
     });
@@ -815,8 +815,7 @@ fn symbolic_result_adapters_select_the_canonical_generic_table() {
             method_origins: Vec::new(),
             associated_type_families: vec![],
             associated_consts: vec![],
-            bridge: None,
-            declaration: table_id.clone(),
+            key: table_id.clone().into(),
             name: "table".into(),
             generic_params: vec![parameter.clone()],
             bounds: vec![],
@@ -828,7 +827,7 @@ fn symbolic_result_adapters_select_the_canonical_generic_table() {
         owner.interface_tables.push(InterfaceTableRecord {
             view: None,
             arguments: vec![argument],
-            declaration: table_id.clone(),
+            key: table_id.clone().into(),
             methods: vec![],
             parents: vec![],
         });

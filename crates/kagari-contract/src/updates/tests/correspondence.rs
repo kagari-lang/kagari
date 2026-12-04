@@ -4,10 +4,7 @@ use crate::{
         AuthoredDeclaration, AuthoredKind,
         manifest::{SourceDocumentAnchor, SourceManifest},
     },
-    types::{
-        InterfaceBridge,
-        named::{ImplementationContract, NamedContract, NamedDeclaration},
-    },
+    types::named::{ImplementationContract, NamedContract, NamedDeclaration},
     updates::correspondence::import_verified_evidence,
 };
 use kagari_common::{identity::references::DefinitionReferenceError, span::Span};
@@ -41,7 +38,11 @@ impl SplitHeaders {
                     .unwrap()
             })
             .collect();
-        let source_inventory = [fixture.identity("hash").declaration]
+        let static_declaration = fixture
+            .root
+            .child(DefinitionKind::Static, "hash", 0)
+            .unwrap();
+        let source_inventory = [static_declaration]
             .into_iter()
             .chain(owners.iter().cloned())
             .chain(members.iter().cloned())
@@ -58,7 +59,6 @@ impl SplitHeaders {
                 visibility: Visibility::Private,
                 ambiguous_local_body: None,
                 contract: NamedContract::Implementation(ImplementationContract {
-                    bridge: None,
                     generic_params: vec![parameter],
                     bounds: vec![],
                     receiver,
@@ -117,7 +117,11 @@ impl SplitHeaders {
                 .enumerate()
                 .map(|(index, source)| AuthoredDeclaration {
                     declaration: source.declaration.clone(),
-                    kind: AuthoredKind::Declaration,
+                    kind: if source.declaration.kind() == Some(DefinitionKind::Static) {
+                        AuthoredKind::StaticInitializer
+                    } else {
+                        AuthoredKind::Declaration
+                    },
                     document: 0,
                     range: Span::new(index * 10, index * 10 + 5),
                     fingerprint: index as u64,
@@ -359,22 +363,6 @@ fn only_distinct_original_authored_inherent_headers_can_coalesce() {
         UpdateError::InvalidEvidence
     );
     let mut split = SplitHeaders::new(true);
-    for record in &mut split.headers {
-        let NamedContract::Implementation(header) = &mut record.contract else {
-            panic!()
-        };
-        header.bridge = Some(InterfaceBridge::Intrinsic);
-    }
-    assert_eq!(
-        import_verified_evidence(
-            &mut DeclarationCorrespondence::new(),
-            &split.evidence,
-            &split.headers,
-            &mut split.fixture.budget()
-        )
-        .unwrap_err(),
-        UpdateError::InvalidEvidence
-    );
     let trait_id = split
         .fixture
         .root
@@ -384,7 +372,6 @@ fn only_distinct_original_authored_inherent_headers_can_coalesce() {
         let NamedContract::Implementation(header) = &mut record.contract else {
             panic!()
         };
-        header.bridge = None;
         header.trait_type = Some(Ty::Trait(NominalTy {
             declaration: trait_id.clone(),
             arguments: vec![],

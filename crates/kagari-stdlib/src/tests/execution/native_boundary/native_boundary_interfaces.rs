@@ -211,7 +211,7 @@ fn dynamic_iterator_adapters_round_trip_and_reject_forged_tables() {
         let mut forged = program.clone();
         let table = &mut forged.modules[owner].interface_tables[table];
         let application = InterfaceTableApplication {
-            declaration: table.declaration.clone(),
+            key: table.key.clone(),
             arguments: table.arguments.clone(),
         };
         let view = table.view.as_mut().unwrap();

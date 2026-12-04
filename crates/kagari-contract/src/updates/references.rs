@@ -333,5 +333,5 @@ record!(DemandEnvelope { applications, bodies, requirements; });
 record!(DemandRequests { functions, shared, interfaces, constructions, layouts; });
 record!(InterfaceRequest { interface, receiver, arguments; method_slot });
 variants!(BodyClassification { Named, Closure, Async, Resume, Adapter, StaticInitializer, IntrinsicAdapter; });
-variants!(CanonicalOperand { Declaration, Type, Application; Local, Block, Unsigned, Signed, Bytes, Call });
+variants!(CanonicalOperand { Declaration, Type, Application, Table; Local, Block, Unsigned, Signed, Bytes, Call });
 variants!(CallRequirement { Direct, Shared, Interface, RetainedBody, Native, Operation, Construction, Layout; Unknown });

@@ -1,0 +1,46 @@
+use core::ops::Fn;
+
+struct Number {
+    val value: i32
+}
+
+impl Fn<(i32,)> for Number {
+    type Output = i32;
+
+    fn call(self, args: (i32,)) -> i32 {
+        self.value + args[0]
+    }
+}
+
+fn run<T>(value: T) ->(i32, T) {
+    val callback: fn(i32) -> i32 = Number { value: 2 };
+    (callback(40), value)
+}
+
+struct OtherNumber {
+    val value: i32
+}
+
+impl Fn<(i32,)> for OtherNumber {
+    type Output = i32;
+
+    fn call(self, args: (i32,)) -> i32 {
+        self.value - args[0]
+    }
+}
+
+fn adapt<F: Fn<(i32,), Output = i32>>(value: F) -> i32 {
+    val callback: fn(i32) -> i32 = (value);
+    callback(1)
+}
+
+fn main() -> i32 {
+    val number = run::<i32>(1);
+    val boolean = run::<bool>(true);
+    if boolean[1] {
+        number[0] + number[1] + boolean[0] + adapt(Number { value: 6 }) +
+            adapt(OtherNumber { value: 9 })
+    } else {
+        0
+    }
+}

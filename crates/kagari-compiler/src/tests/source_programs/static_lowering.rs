@@ -5,6 +5,7 @@ use crate::{
     source::{lower::module_contract, program::lower_program_to_mir},
 };
 use kagari_abi::representation::ValueType;
+use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
 use kagari_common::identity::DefinitionKind;
 use kagari_contract::{standard::RuntimePrimitive, types::PublicItem};
 use kagari_mir::{
@@ -12,6 +13,7 @@ use kagari_mir::{
     function::MirModule,
     instruction::{CallTarget, Instruction, Terminator},
     program::VerifiedMirProgram,
+    verify::{MirVerificationErrorKind, verify_mir},
 };
 use kagari_source::source_database::SourceDatabase;
 
@@ -222,19 +224,32 @@ fn static_descriptors_preserve_suppliers_hidden_initializers_and_source_free_pro
             assert!(!initializer.effects.may_suspend);
             let identity = &initializer.instance.declaration;
             assert_eq!(identity.depth(), 1);
-            assert_eq!(identity.kind().unwrap(), DefinitionKind::Function);
-            assert!(slot.contract.accepts_initializer_identity(identity.clone()));
+            assert_eq!(identity.kind(), Some(DefinitionKind::Static));
+            assert_eq!(identity, &slot.contract.declaration);
+            assert!(initializer.instance.arguments.is_empty());
+            assert!(initializer.instance.generated.is_none());
             assert!(!owner.abi.public_items.iter().any(|item| matches!(item, PublicItem::Function(function) if function.name == initializer.name)));
         }
     }
+    // Same supplier and result type, but neither initializer may initialize the other static.
+    let mut swapped = supplier.clone();
+    let first = swapped.module_slots[0].initializer;
+    swapped.module_slots[0].initializer = swapped.module_slots[1].initializer;
+    swapped.module_slots[1].initializer = first;
+    assert!(matches!(
+        verify_mir(swapped, &Default::default()),
+        Err(error) if error.kind == MirVerificationErrorKind::InvalidModuleSlot
+    ));
+
     let bytes = encode_program(&mir, &Default::default()).unwrap();
     let decoded = decode_program(&bytes, &Default::default()).unwrap();
     assert_eq!(
         bytes,
         encode_program(&decoded, &Default::default()).unwrap()
     );
-    for input in [&mir, &decoded] {
-        let bytecode = lower_program_to_bytecode(input, &Default::default()).unwrap();
+    let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
+    let decoded_bytecode = lower_program_to_bytecode(&decoded, &Default::default()).unwrap();
+    for bytecode in [&bytecode, &decoded_bytecode] {
         let supplier = bytecode
             .program()
             .modules
@@ -251,8 +266,30 @@ fn static_descriptors_preserve_suppliers_hidden_initializers_and_source_free_pro
         for slot in &supplier.module_slots {
             let initializer = &supplier.functions[slot.initializer.index()];
             assert!(initializer.metadata.params.is_empty());
+            let identity = initializer.identity.as_ref().unwrap();
+            assert_eq!(identity.declaration, slot.contract.declaration);
+            assert!(identity.arguments.is_empty());
+            assert!(identity.generated.is_none());
         }
     }
+    let mut swapped = bytecode.program().clone();
+    let supplier = swapped
+        .modules
+        .iter_mut()
+        .find(|module| module.identity.path_eq(&["dep"]))
+        .unwrap();
+    let first = supplier.module_slots[0].initializer.index();
+    let second = supplier.module_slots[1].initializer.index();
+    let first_key = supplier.functions[first].identity.clone();
+    supplier.functions[first].identity = supplier.functions[second].identity.clone();
+    supplier.functions[second].identity = first_key;
+    for index in [first, second] {
+        supplier.function_table[index].identity = supplier.functions[index].identity.clone();
+    }
+    assert!(matches!(
+        verify_program(&swapped, &Default::default()),
+        Err(BytecodeVerificationError::InvalidPublicAbi)
+    ));
 }
 
 #[test]

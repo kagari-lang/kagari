@@ -438,14 +438,14 @@ pub fn verify_program(
         })?;
         for request in &module.interface_instances {
             let valid = indices
-                .get(request.declaration.module())
+                .get(request.key.module())
                 .filter(|owner| **owner == index || dependencies.contains(owner))
                 .is_some_and(|owner| {
                     modules[*owner].abi.public_items.iter().any(|item| {
                         let PublicItem::InterfaceTable(table) = item else {
                             return false;
                         };
-                        table.declaration == request.declaration
+                        table.key == request.key
                             && table
                                 .instantiate(&request.arguments, &table.generic_params)
                                 .is_some()
@@ -454,7 +454,10 @@ pub fn verify_program(
             if !valid {
                 return Err(error(
                     &module.identity,
-                    ProgramErrorKind::InterfaceContract(request.declaration.clone()),
+                    request.key.authored().cloned().map_or(
+                        ProgramErrorKind::InvalidGraph,
+                        ProgramErrorKind::InterfaceContract,
+                    ),
                 ));
             }
         }
@@ -565,7 +568,7 @@ pub fn verify_program(
                     .and_then(|target| {
                         modules[*target].abi.public_items.iter().find_map(|item| {
                             if let PublicItem::InterfaceTable(table) = item
-                                && table.declaration == *implementation
+                                && table.key == *implementation
                             {
                                 table.instantiate(
                                     arguments,
@@ -588,7 +591,10 @@ pub fn verify_program(
                 if !valid {
                     return Err(error(
                         &module.identity,
-                        ProgramErrorKind::InterfaceContract(implementation.clone()),
+                        implementation.authored().cloned().map_or(
+                            ProgramErrorKind::InvalidGraph,
+                            ProgramErrorKind::InterfaceContract,
+                        ),
                     ));
                 }
                 continue;
@@ -601,6 +607,7 @@ pub fn verify_program(
                 continue;
             };
             let key = ConcreteFunctionIdentity {
+                generated: None,
                 declaration: contract.declaration.clone(),
                 arguments: contract.arguments.clone(),
             };
@@ -749,6 +756,7 @@ pub fn verify_program(
                     return true;
                 }
                 let instance = ConcreteFunctionIdentity {
+                    generated: None,
                     declaration: id.clone(),
                     arguments: vec![],
                 };

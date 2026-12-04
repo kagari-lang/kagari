@@ -29,14 +29,20 @@ pub(super) fn arguments(context: &DisplayContext, types: &[Ty]) -> String {
 }
 
 pub(super) fn instance(context: &DisplayContext, identity: &ConcreteFunctionIdentity) -> String {
-    application(context, &identity.declaration, &identity.arguments)
+    context
+        .protocol_helper(identity)
+        .unwrap_or_else(|| application(context, &identity.declaration, &identity.arguments))
 }
 
 pub(super) fn table_application(
     context: &DisplayContext,
     table: &InterfaceTableApplication,
 ) -> String {
-    application(context, &table.declaration, &table.arguments)
+    format!(
+        "{} arguments={}",
+        context.table_key(&table.key),
+        arguments(context, &table.arguments)
+    )
 }
 
 fn application(context: &DisplayContext, declaration: &DefinitionId, types: &[Ty]) -> String {

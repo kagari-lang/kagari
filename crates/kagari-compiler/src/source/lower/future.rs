@@ -10,7 +10,7 @@ use kagari_types::ty::Ty;
 
 impl FunctionLowerer<'_, '_> {
     pub(super) fn mark_resume(&mut self) {
-        if self.instance.resume {
+        if self.instance.is_future_body() {
             self.effects.may_suspend = true;
             self.function.name.push_str("$resume");
         }
@@ -76,7 +76,7 @@ impl FunctionLowerer<'_, '_> {
         site: ExprId,
         operand: ExprId,
     ) -> Result<MirValue, MirLoweringError> {
-        if !self.instance.resume {
+        if !self.instance.is_future_body() {
             return Err(MirLoweringError::MissingBinding("await resume body"));
         }
         let value = self.lower_expr(operand)?;

@@ -138,6 +138,7 @@ impl InstancePlanner<'_> {
                 generic: None,
                 callables: vec![],
                 instance: ConcreteFunctionIdentity {
+                    generated: None,
                     declaration: method.clone(),
                     arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
                 },

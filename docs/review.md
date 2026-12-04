@@ -35,7 +35,7 @@ lifetime safety remain required.
 - [Context-free DefinitionId and DefinitionContext retirement review](#context-free-definitionid-and-definitioncontext-retirement-review):
   historical rationale for the shared declaration ID (implemented in FA01).
   The [post-implementation review](#fa01-post-implementation-review) records remaining
-  correctness and duplicated-work findings. Compiler-owned `ExecutableItem` remains queued in FA02.
+  correctness and duplicated-work findings. FA02 implemented [typed executable keys](architecture.md#executable-identity).
 - [Target frontend data model, analysis flow and API consolidation](#target-frontend-data-model-analysis-flow-and-api-consolidation):
   additional layout/flow/API findings at `d4f43d292` and the consolidated 5-wave target architecture
   (`Body`/`IdRange`, unified `Ty`, `BodyCheckResult`, `SemanticDb`/`ProjectView`, unactivated).
@@ -63,8 +63,6 @@ lifetime safety remain required.
   the remaining lifecycle finding. Scalar storage, transition-owned parking and
   payload-independent version identity are implemented; bounded retention decisions
   and evidence are recorded below.
-- [Generated tuple bridges in source updates](#generated-tuple-bridges-in-source-updates):
-  retained-demand identity mapping runs before candidate generated implementations exist.
 - [Temporary scripts](#temporary-scripts-referencing-existing-installations):
   compile newly supplied code against versioned public contracts and explicitly
   link existing installations without duplicating game objects or statics.
@@ -590,21 +588,9 @@ polluting lowered HIR:
     for core protocol-shape validation.
   - `ty::{Ty, NominalTy, GenericParam, GenericBound, matching::impl_headers_overlap, substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES}}`
     and `declaration::ownership::trait_impl_orphan_error`.
-- **Retired-frontend ghost fields to remove from `hir/`:**
-  - [`FunctionImplementation::Native(NativeContract)`](../crates/kagari-hir/src/hir/item/function.rs)
-    is always lowered as `NativeContract::default()` in
-    [lower/item.rs](../crates/kagari-hir/src/lower/item.rs); authored `.kgr`
-    never populates `host_policy`, `callable_requirements` or `concrete_result`.
-    Reducing it to a unit variant `FunctionImplementation::Native` removes
-    `Ty`, `HostCallPolicy` and `NativeCallableRequirement` from `hir/`.
-  - [`TraitDef.conversion_adapter`](../crates/kagari-hir/src/hir/item/behavior.rs)
-    is always lowered as `None` and only derived later in
-    [aggregates/traits.rs](../crates/kagari-hir/src/aggregates/traits.rs).
-  - Removing both ghost fields eliminates
-    the [former identity adapter](https://github.com/kagari-lang/kagari/blob/2c6e22dfd/crates/kagari-hir/src/lower/identity.rs).
-    The remaining target is a `LoweredModule` with zero `DefinitionId`s and zero `Ty`s, depending
-    only on `Span`, `DefinitionKind`, `BuiltinType`, `Visibility` and
-    `VariantShape`.
+- **HIR ghost fields (removed in FA02):** `FunctionImplementation::Native` is
+  a unit variant, and the conversion role is derived only in the trait signature.
+  Compact `LoweredModule` ownership and representation remain FA04 work.
 - **Relocate out of HIR with `compile_input`:** all remaining
   `kagari-types::declaration::{executable, host, native, path, verify, requirement}`
   imports, `typeck/native_contracts.rs`, and the crate's single
@@ -2238,77 +2224,6 @@ with the former implementation's stored-receiver ordering. An asymmetric or
 effectful equality case must distinguish results and completed effects under
 current-call reload selection. This retains the semantic decision without treating
 retired files as a live Runtime defect or activating new collection work.
-
-## Generated tuple bridges in source updates
-
-**Status:** unresolved compiler preparation defect, observed during the body-update
-policy adjustment committed in `47161be3`. Owner: compiler retained-demand planning
-and implementation correspondence. This entry records follow-up work; it does not
-activate implementation or introduce a language restriction on tuple hot updates.
-
-**Scenario and impact.** Passing a tuple to a generic `T: PartialEq` operation can
-require a compiler-generated protocol implementation that delegates comparison to
-its elements. For example, `same((local1, item1), (local2, item2))` needs tuple
-comparison without a user-authored tuple `impl`. Old execution demands can retain
-references to that generated implementation. Even changing only an element's `eq`
-body can then fail source-update preparation with `Identity(InvalidContract)`.
-
-The [SDK source-update path](../crates/kagari/src/program/update.rs) uses
-`Compilation::lower_with_demands`, so this gap affects `Compilation::prepare_update(...)` when
-its retained demands contain the affected generated identities. Failure occurs
-before publication; the installed program remains unchanged. This is not the
-removed Hash/Eq protection graph or an intentional compatibility rejection.
-
-**Root cause.** The current sequence has an ordering and inventory mismatch:
-
-1. [Tuple bridge lowering](../crates/kagari-compiler/src/source/lower/instances/tuple_bridges.rs)
-   synthesizes implementation owners after authored implementations, using local
-   occurrence numbers. The observed old demand referenced `Impl(4)::eq`.
-2. [Runtime contract inventory](../crates/kagari-runtime/src/reload/contracts.rs)
-   includes generated bridge headers in retained metadata.
-3. [Program preparation](../crates/kagari-compiler/src/source/program.rs) calls
-   `import_retained` with the candidate's authored source declarations **before**
-   lowering creates its generated bridge owners.
-4. [Retained identity import](../crates/kagari-compiler/src/source/program/update_requests.rs)
-   cannot find the candidate implementation corresponding to that old generated
-   owner and rejects it. The missing owner need not have been removed by the user;
-   it may simply not have been generated yet.
-
-**Reproduction and evidence.** The original
-`shared_tuple_adapter_uses_current_operations_for_each_argument` scenarios now live
-in the named `tuple_local_element`, `tuple_new_argument` and `tuple_same_nominal`
-rows of `shared_collection_comparison_selects_current_operations` in the existing
-[generic reload tests](../crates/kagari/src/runtime/tests/embedding/generic_reload.rs).
-For a focused diagnostic reproduction, change only the `tuple_local_element`
-row's preparation mode from `ReloadPreparation::BodyOnlyArtifact` to
-`ReloadPreparation::ExpandRetainedApplications`, keeping its versioned source
-fixtures and assertions unchanged, then run:
-
-```text
-cargo test -p kagari --lib shared_collection_comparison_selects_current_operations::case_6_tuple_local_element -- --nocapture
-```
-
-That experiment failed in `update_requests::import_retained` during replacement
-preparation. The checked-in test retains its original independent artifact mode;
-it passes and is **not** a regression test proving demand-aware preparation works.
-Initial compilation/loading and complete-artifact body updates passed for the
-fixture, which combines tuple comparisons, generic trait methods, generic calls
-and collection comparisons. No claim is made that every tuple use fails or that
-independent compilation can omit historically required applications: strict
-runtime demand coverage remains mandatory. This documentation consolidation did
-not rerun the experiment.
-
-**Repair direction and acceptance.** Identify generated bridges by their semantic
-protocol/receiver contract, and reconcile old demands only when the corresponding
-candidate generated owners are available. When current source no longer reaches
-an old required bridge, materialize it through the normal checked planner before
-final coverage validation. Merely delaying lookup covers only the still-generated
-case. Do not copy old occurrence numbers, accept historical headers as candidate
-proof, drop demands or weaken executable/signature checks. Reuse the fixture to
-cover successful demand-aware body updates, changed generation order and bridges
-required only by retained execution; retain rejection of incompatible contracts
-and no-publication-on-failure assertions. Ordinary calls must still select current
-implementations. This is an engine responsibility, not a host-side workaround.
 
 ## Temporary scripts referencing existing installations
 

@@ -1,16 +1,17 @@
 //! Structural protocol operations supplied through ordinary shared call contracts.
-use crate::types::identity::last_segment;
+
 use crate::types::named::correspondence::normalization::{
     DefinitionNormalization, NormalizeDefinitions,
 };
 use crate::{
     callable::{generic::GenericBody, shared::SharedCall},
-    types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
+    types::{
+        ConcreteFunctionIdentity, GeneratedEntry, bridges::ProtocolHelper, proofs::ProofCatalog,
+    },
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind,
         definition::DefinitionId,
         references::{DefinitionReferenceError, DefinitionReferences},
     },
@@ -89,7 +90,7 @@ impl SharedAdapterWitness {
     }
 }
 
-/// Derive the helper binder without treating its legacy placement as a binder.
+/// Derive the helper binder from the exact terminal executable placement.
 pub(crate) fn tuple_helper_binder(
     identity: &ConcreteFunctionIdentity,
     protocol: Protocol,
@@ -100,22 +101,24 @@ pub(crate) fn tuple_helper_binder(
         Protocol::Hash => TupleProtocol::Hash,
         _ => return None,
     };
-    let arity = u32::try_from(arity).ok()?;
-    let declaration = &identity.declaration;
-    if !identity.arguments.is_empty()
-        || declaration.depth() != 1
-        || !last_segment(declaration).is_some_and(|part| {
-            part.kind == DefinitionKind::Function
-                && part.name == format!("$derived_tuple_{}", protocol.name())
-                && part.occurrence == arity
-        })
+    let module = identity.declaration.module();
+    let Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::SharedTuple {
+        protocol,
+        arity: keyed_arity,
+    })) = identity.generated.as_deref()
+    else {
+        return None;
+    };
+    if !identity.valid_placement(module)
+        || *protocol != tuple_protocol
+        || keyed_arity.get() as usize != arity
     {
         return None;
     }
     let owner = BinderOwner::Tuple(Box::new(TupleBinder {
-        module: declaration.module().clone(),
+        module: module.clone(),
         protocol: tuple_protocol,
-        arity,
+        arity: keyed_arity.get(),
         role: TupleBinderRole::Helper,
     }));
     owner.within_limits().then_some(owner)
@@ -149,16 +152,13 @@ impl DefinitionReferences for SharedAdapterWitness {
 mod tests {
     use super::*;
     use crate::slots::protocol_adapter_valid;
-    use kagari_common::identity::ModuleIdentity;
+    use kagari_common::identity::{DefinitionKind, ModuleIdentity};
     use kagari_types::{scalar::BuiltinType, ty::NominalTy};
 
     #[test]
     fn shared_tuple_helper_rejects_a_structurally_valid_wrapper_binder() {
         let module = ModuleIdentity::single_file("tuple-helper.kgr");
-        let placement = DefinitionId::root(module.clone())
-            .unwrap()
-            .child(DefinitionKind::Function, "$derived_tuple_Hash", 1)
-            .unwrap();
+        let placement = DefinitionId::root(module.clone()).unwrap();
         let hash = Protocol::Hash.definition();
         let member = hash.child(DefinitionKind::Method, "hash", 0).unwrap();
         let receiver = Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32)]);
@@ -178,6 +178,13 @@ mod tests {
                 constructions: vec![],
                 receiver_access: None,
                 instance: ConcreteFunctionIdentity {
+                    generated: Some(
+                        GeneratedEntry::ProtocolHelper(ProtocolHelper::SharedTuple {
+                            protocol: TupleProtocol::Hash,
+                            arity: 1.try_into().unwrap(),
+                        })
+                        .into(),
+                    ),
                     declaration: placement,
                     arguments: vec![],
                 },

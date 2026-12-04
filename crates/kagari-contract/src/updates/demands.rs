@@ -16,8 +16,8 @@ use crate::{
         DemandRequests, InterfaceRequest, UpdateEvidence,
         admission::nested,
         demands::requests::{Request, Requests},
-        limits::{Budget, UpdateError},
-        wire::{application_key, body_key, call_key},
+        limits::{Budget, UpdateError, check_application_arguments},
+        wire::{application_key, body_key, call_key, shape::LeafShape},
     },
 };
 use kagari_common::identity::{
@@ -187,6 +187,7 @@ fn walk(
     for (index, native) in coverage.natives.iter().enumerate() {
         budget.visit()?;
         budget.records(1)?;
+        budget.key(&native.import.instance)?;
         native_indices
             .entry(native.import.instance.clone())
             .or_default()
@@ -208,10 +209,12 @@ fn walk(
     };
     for (index, body) in envelope.bodies.iter().enumerate() {
         budget.visit()?;
+        budget.key(&body.origin)?;
         walker.bodies.entry(&body.origin).or_default().push(index);
     }
     for body in &coverage.evidence.bodies {
         budget.visit()?;
+        budget.key(&body.requirement.origin)?;
         if walker
             .current_bodies
             .insert(&body.requirement.origin, body)
@@ -237,6 +240,8 @@ fn walk(
     }
     for target in &coverage.evidence.targets {
         budget.visit()?;
+        budget.key(&target.application)?;
+        budget.key(&target.body)?;
         if walker
             .targets
             .insert(&target.application, &target.body)
@@ -308,7 +313,17 @@ impl Walker<'_> {
         envelope: &DemandEnvelope,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
-        nested(application.arguments.len())?;
+        budget.key(&application.body)?;
+        self.enqueue_bounded_body(application, envelope, budget)
+    }
+
+    fn enqueue_bounded_body(
+        &mut self,
+        application: BodyApplication,
+        envelope: &DemandEnvelope,
+        budget: &mut Budget<'_>,
+    ) -> Result<(), UpdateError> {
+        check_application_arguments(&application.arguments)?;
         let indices = self
             .bodies
             .get(&application.body)
@@ -332,6 +347,7 @@ impl Walker<'_> {
                     application.body.clone(),
                 ));
             };
+            check_application_arguments(&arguments)?;
             let key = (*index, arguments);
             if !self.seen.contains(&key) {
                 budget.application(&BodyApplication {
@@ -351,8 +367,9 @@ impl Walker<'_> {
         envelope: &DemandEnvelope,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
+        budget.key(&application.body)?;
         if self.current_bodies.contains_key(&application.body) {
-            return self.enqueue(application, envelope, budget);
+            return self.enqueue_bounded_body(application, envelope, budget);
         }
         let natives = self.find_natives(&application.body, None, budget)?;
         if !natives.is_empty() {
@@ -371,6 +388,7 @@ impl Walker<'_> {
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
         budget.visit()?;
+        budget.key(&instance)?;
         if let Some(target) = self.targets.get(&instance) {
             if let Some(body) = self.current_bodies.get(target) {
                 // Concrete environments come from SharedCall, not identity
@@ -540,6 +558,7 @@ impl Walker<'_> {
     ) -> Result<(), UpdateError> {
         // Check in the historical caller's binder scope: substituting only type
         // arguments would detach forwarded witnesses from their declared authority.
+        budget.key(&call.instance)?;
         let natives = if let CallableImplementation::Native(ref binding) = call.implementation {
             let natives = self.find_natives(&call.instance, Some(binding), budget)?;
             if natives.is_empty() {
@@ -709,16 +728,19 @@ impl Walker<'_> {
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
         let applied = InterfaceTableApplication {
-            declaration: application.declaration.clone(),
+            key: application.key.clone(),
             arguments: apply(&application.arguments, bindings, budget)?,
         };
         if !applied.arguments.iter().all(Ty::is_concrete) {
             return if symbolic_scope.is_some() {
                 Ok(())
             } else {
-                Err(UpdateError::UnresolvedSymbolicConstruction(applied))
+                Err(UpdateError::UnresolvedSymbolicConstruction(Box::new(
+                    applied,
+                )))
             };
         }
+        applied.check_leaf(budget)?;
         for available in self.coverage.constructions {
             budget.visit()?;
             if *available == applied {
@@ -759,6 +781,7 @@ fn apply_instance(
     budget: &mut Budget<'_>,
 ) -> Result<ConcreteFunctionIdentity, UpdateError> {
     Ok(ConcreteFunctionIdentity {
+        generated: instance.generated.clone(),
         declaration: instance.declaration.clone(),
         arguments: apply(&instance.arguments, bindings, budget)?,
     })

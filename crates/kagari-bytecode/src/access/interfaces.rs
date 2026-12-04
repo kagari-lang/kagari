@@ -33,17 +33,15 @@ pub(super) fn construction_types<'a>(
             let owner = owner(*module)?;
             let linked = owner.interface_tables.get(implementation.index())?;
             let table = owner.public_items.iter().find_map(|item| match item {
-                PublicItem::InterfaceTable(table) if table.declaration == linked.declaration => {
-                    table.instantiate(
-                        arguments,
-                        function
-                            .metadata
-                            .semantic
-                            .generic
-                            .as_ref()
-                            .map_or(&[], |body| body.parameters.as_slice()),
-                    )
-                }
+                PublicItem::InterfaceTable(table) if table.key == linked.key => table.instantiate(
+                    arguments,
+                    function
+                        .metadata
+                        .semantic
+                        .generic
+                        .as_ref()
+                        .map_or(&[], |body| body.parameters.as_slice()),
+                ),
                 _ => None,
             })?;
             Some(ConstructionTypes {

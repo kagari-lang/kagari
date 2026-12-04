@@ -19,6 +19,7 @@ use crate::{
         work_metrics::{self, Snapshot},
     },
 };
+use kagari_contract::types::GeneratedEntry;
 use kagari_contract::{types::PublicItem, updates::BodyClassification};
 use kagari_mir::{codec::encode_program, program::VerifiedMirProgram};
 use kagari_source::{identity::FileId, source_database::SourceDatabase};
@@ -203,18 +204,12 @@ fn wrapper_count(program: &VerifiedMirProgram, owner: &str) -> usize {
         .public_items
         .iter()
         .filter_map(|item| match item {
-            PublicItem::InterfaceTable(table) if table.bridge.is_some() => {
-                Some(table.declaration.clone())
-            }
+            PublicItem::InterfaceTable(table) if table.key.is_bridge() => Some(table.key.clone()),
             _ => None,
         })
         .collect::<HashSet<_>>();
     let wrappers = module.functions.iter().filter(|function| {
-        function
-            .instance
-            .declaration
-            .parent()
-            .is_some_and(|parent| tables.contains(parent))
+        matches!(function.instance.generated.as_deref(), Some(GeneratedEntry::BridgeWrapper(wrapper)) if tables.contains(&wrapper.table))
     });
     let mut count = 0;
     for function in wrappers {

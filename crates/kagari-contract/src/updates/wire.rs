@@ -1,7 +1,7 @@
 //! File-local identity codecs. Decode with a byte-limited outer artifact codec;
 //! these records additionally bound every vector and all conversion work. No
 //! completeness, native trust or successful verification flag is serialized.
-mod shape;
+pub(super) mod shape;
 mod values;
 use crate::{
     callable::{
@@ -207,7 +207,7 @@ variants!(CanonicalOperand => CanonicalOperandWire {
     Local: u32, Block: u32, Unsigned: u64, Signed: i64,
         #[serde(deserialize_with = "crate::decode_limits::nested")]
         Bytes: Vec<u8> => MAX_NESTED,
-    Declaration: DefinitionId, Type: Ty, Application: ConcreteFunctionIdentity, Call: u32,
+    Declaration: DefinitionId, Type: Ty, Application: ConcreteFunctionIdentity, Call: u32, Table: InterfaceTableApplication,
 });
 variants!(CallRequirement => CallRequirementWire {
     Direct: ConcreteFunctionIdentity, Shared: Box<SharedCall>, Interface: Box<InterfaceCallContract>,

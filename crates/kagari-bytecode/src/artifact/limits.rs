@@ -9,6 +9,7 @@ use crate::{
     module::BytecodeModule,
     program::BytecodeProgram,
 };
+use kagari_common::identity::references::DefinitionReferenceError;
 use kagari_contract::{
     callable::{
         construction::evidence::{
@@ -17,7 +18,10 @@ use kagari_contract::{
         evidence::EvidenceRef,
         witness::OperationWitness,
     },
-    types::{PublicItem, named::NamedContract},
+    types::{
+        ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, key_limits::KeyResource,
+        named::NamedContract,
+    },
 };
 use kagari_types::{
     declaration::{
@@ -26,6 +30,9 @@ use kagari_types::{
     },
     ty::{GenericBound, Ty},
 };
+
+#[cfg(test)]
+mod tests;
 
 pub(super) fn within_table_limit(lengths: impl IntoIterator<Item = usize>) -> bool {
     lengths
@@ -66,14 +73,14 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
         return false;
     }
     for import in &module.native_imports {
-        if !add(import.instance.arguments.len())
+        if !add_identity(&import.instance, &mut add)
             || !add(import.signature.params.len())
             || !add(import.requirements.len())
             || !add_abi_bounds(&import.requirements, &mut add)
-            || !import
+            || import
                 .result_adapter
                 .as_ref()
-                .is_none_or(|adapter| add(adapter.implementation.arguments.len()))
+                .is_some_and(|adapter| !add_table_application(&adapter.implementation, &mut add))
             || !add_evidence(&import.callables, &[], &mut add)
         {
             return false;
@@ -114,7 +121,7 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
                 ..
             } = instruction
                 && (!add(contract.arguments.len())
-                    || !add(contract.instance.arguments.len())
+                    || !add_identity(&contract.instance, &mut add)
                     || !add(contract.signature.params.len())
                     || !add_evidence(&contract.operations, &contract.constructions, &mut add))
             {
@@ -162,22 +169,26 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
         {
             return false;
         }
-        if function
-            .identity
-            .as_ref()
-            .is_some_and(|identity| !add(identity.arguments.len()))
-        {
-            return false;
-        }
     }
-    for record in &module.function_table {
-        if record
-            .identity
-            .as_ref()
-            .is_some_and(|identity| !add(identity.arguments.len()))
-        {
-            return false;
-        }
+    if !module
+        .functions
+        .iter()
+        .filter_map(|body| body.identity.as_ref())
+        .chain(
+            module
+                .function_table
+                .iter()
+                .filter_map(|record| record.identity.as_ref()),
+        )
+        .chain(
+            module
+                .function_origins
+                .iter()
+                .map(|origin| &origin.placement),
+        )
+        .all(|identity| add_identity(identity, &mut add))
+    {
+        return false;
     }
     for table in &module.interface_tables {
         if let Some(view) = &table.view
@@ -187,17 +198,21 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
                 || view
                     .results
                     .iter()
-                    .any(|adapter| !add(adapter.implementation.arguments.len())))
+                    .any(|adapter| !add_table_application(&adapter.implementation, &mut add)))
         {
             return false;
         }
-        if !add(table.arguments.len())
+        if table
+            .key
+            .visit_key_resources(key_counter(&mut add))
+            .is_err()
+            || !add(table.arguments.len())
             || !add(table.methods.len())
             || !add(table.parents.len())
             || table.parents.iter().any(|parent| {
                 !add(parent.interface.arguments.len())
                     || !add(parent.interface.associated_types.len())
-                    || !add(parent.implementation.arguments.len())
+                    || !add_table_application(&parent.implementation, &mut add)
             })
             || table.methods.iter().any(|slot| !add(slot.arguments.len()))
         {
@@ -285,7 +300,8 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
                     })
             }
             PublicItem::InterfaceTable(item) => {
-                if !add(item.method_origins.len())
+                if item.key.visit_key_resources(key_counter(&mut add)).is_err()
+                    || !add(item.method_origins.len())
                     || !add(item.associated_type_families.len())
                     || !item.associated_type_families.iter().all(|family| {
                         add(family.generic_params.len())
@@ -345,6 +361,34 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
         }
     }
     true
+}
+
+fn key_counter(
+    add: &mut impl FnMut(usize) -> bool,
+) -> impl FnMut(KeyResource<'_>) -> Result<(), DefinitionReferenceError> {
+    |resource| {
+        let count = match resource {
+            KeyResource::Record => 1,
+            KeyResource::Type(ty) => ty
+                .wire_node_count(None)
+                .map_err(|_| DefinitionReferenceError::LimitExceeded)?,
+        };
+        if !add(count) {
+            return Err(DefinitionReferenceError::LimitExceeded);
+        }
+        Ok(())
+    }
+}
+
+fn add_identity(identity: &ConcreteFunctionIdentity, add: &mut impl FnMut(usize) -> bool) -> bool {
+    identity.visit_key_resources(key_counter(add)).is_ok()
+}
+
+fn add_table_application(
+    application: &InterfaceTableApplication,
+    add: &mut impl FnMut(usize) -> bool,
+) -> bool {
+    application.visit_key_resources(key_counter(add)).is_ok()
 }
 
 fn add_callable_requirement(
@@ -475,33 +519,19 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
                 })
         })
         && module.interface_tables.iter().all(|table| {
-            table.view.as_ref().is_none_or(|view| {
-                valid(&Ty::Trait(view.interface.clone()))
-                    && view
-                        .results
-                        .iter()
-                        .all(|adapter| adapter.implementation.arguments.iter().all(&valid))
-            }) && table.arguments.iter().all(&valid)
-                && table.parents.iter().all(|parent| {
-                    valid(&Ty::Trait(parent.interface.clone()))
-                        && parent.implementation.arguments.iter().all(&valid)
-                })
+            table
+                .view
+                .as_ref()
+                .is_none_or(|view| valid(&Ty::Trait(view.interface.clone())))
+                && table.arguments.iter().all(&valid)
+                && table
+                    .parents
+                    .iter()
+                    .all(|parent| valid(&Ty::Trait(parent.interface.clone())))
                 && table
                     .methods
                     .iter()
                     .all(|slot| slot.arguments.iter().all(&valid))
-        })
-        && module.functions.iter().all(|function| {
-            function
-                .identity
-                .as_ref()
-                .is_none_or(|identity| identity.arguments.iter().all(&valid))
-        })
-        && module.function_table.iter().all(|record| {
-            record
-                .identity
-                .as_ref()
-                .is_none_or(|identity| identity.arguments.iter().all(&valid))
         })
         && module.structures.iter().all(|layout| {
             layout.arguments.iter().all(&valid)
@@ -817,16 +847,17 @@ fn add_evidence(
                 add_callable_requirement(operation.requirement(), add)
                     && match operation {
                         OperationWitness::Selected(selected) => {
-                            add(selected.instance.arguments.len())
+                            add_identity(&selected.instance, add)
                                 && add(selected.signature.params.len())
                         }
                         OperationWitness::SharedAdapter(adapter) => {
                             add(adapter.call.arguments.len())
+                                && add_identity(&adapter.call.instance, add)
                                 && add(adapter.call.signature.params.len())
                         }
                         OperationWitness::Forward(_) => true,
                         OperationWitness::SharedMethod(selected) => {
-                            add(selected.implementation.arguments.len())
+                            add_table_application(&selected.implementation, add)
                         }
                     }
             }
@@ -834,7 +865,7 @@ fn add_evidence(
                 add_construction_requirement(&witness.requirement, add)
                     && match &witness.selection {
                         ConstructionSelection::Declared { implementation, .. } => {
-                            add(implementation.arguments.len())
+                            add_table_application(implementation, add)
                         }
                         ConstructionSelection::Interface | ConstructionSelection::Forward => true,
                     }

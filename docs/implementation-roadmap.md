@@ -1985,9 +1985,7 @@ Remaining host scope stays here or with existing owners, not a replacement HM qu
   preparation already avoids mandatory encode/decode; do not reimplement it.
   Immutable Send + Sync Program products and per-Runtime bindings are implemented;
   their [bounded sharing measurements](performance-baseline.md#shared-program-and-prepared-reload-acceptance-windows-2026-11-09) do not establish production capacity.
-- [Generated tuple bridges in source updates](review.md#generated-tuple-bridges-in-source-updates)
-  remain an unresolved compiler planner/correspondence defect. Review owns the cause,
-  reproduction, affected API and repair acceptance; implementation remains deferred.
+
 - Host generic expansion: open-alias application, broader host type reflection and
   missing executable application preparation are outside the finite
   [object-binding contract](spec/embedding-api.md#public-object-types-and-binding-errors).
@@ -2170,8 +2168,9 @@ records the original direction. The [current identity model](architecture.md#def
 shares declaration names without sharing Runtime object, installation or host-binding
 authority. [FA01](frontend-and-identity-architecture-plan.md#fa01-checkpoint--complete-cutover-and-local-acceptance)
 passed local acceptance; the full test and platform/feature matrices remain in CI.
-[FA02](frontend-and-identity-architecture-plan.md#fa02-checkpoint--structural-cleanup-and-authored-source-inspection)
-is in progress; FA03 and later frontend changes remain queued.
+[FA02](frontend-and-identity-architecture-plan.md#fa02-completion) completed the
+HIR/compiler boundary and typed executable identity cutover with local acceptance.
+FA03 and later frontend changes remain queued; the full matrices remain CI-only.
 
 The 2026-11-09 post-migration repair resolves the 24 reported SDK language
 failures. Executable recipes retain product-local IDs; operation/associated-output

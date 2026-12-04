@@ -2,6 +2,7 @@
 //! Recognition uses nominal identity; an application trait with the same name
 //! never acquires syntax or implicit-value semantics.
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use serde::{Deserialize, Serialize};
 
 pub mod adapter;
 pub mod binding;
@@ -11,7 +12,7 @@ pub mod requirements;
 pub mod role;
 pub mod schema;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Protocol {
     Iterator,
     Iterable,

@@ -532,6 +532,7 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
         result_adapter: None,
         generic: None,
         instance: ConcreteFunctionIdentity {
+            generated: None,
             declaration: declaration.clone(),
             arguments: vec![],
         },

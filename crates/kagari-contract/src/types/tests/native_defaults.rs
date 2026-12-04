@@ -117,7 +117,7 @@ impl Fixture {
                         .unwrap(),
                     authored: owner.child(DefinitionKind::Method, "echo", 0).ok().unwrap(),
                 }],
-                declaration: implementation,
+                key: implementation.into(),
                 name: "script_default".into(),
                 generic_params: vec![],
                 bounds: vec![],
@@ -126,7 +126,6 @@ impl Fixture {
                 methods: vec![derived],
                 associated_consts: vec![],
                 associated_type_families: vec![],
-                bridge: None,
             },
         }
     }
@@ -181,7 +180,9 @@ fn native_defaults_preserve_inherited_binding_and_signature() {
         .unwrap();
     let method = fixture
         .table
-        .declaration
+        .key
+        .authored()
+        .unwrap()
         .child(DefinitionKind::Method, "echo", 0)
         .ok()
         .unwrap();
@@ -246,6 +247,7 @@ fn inherited_script_defaults_require_the_canonical_ordinary_materialization() {
     };
     assert!(valid(&fixture.table));
     let identity = crate::types::ConcreteFunctionIdentity {
+        generated: None,
         declaration: fixture.table.method_origins[0].placement.clone(),
         arguments: vec![],
     };

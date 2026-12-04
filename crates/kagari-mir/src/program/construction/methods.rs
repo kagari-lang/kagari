@@ -65,9 +65,7 @@ pub fn construction_methods(
             }
             let Some((module, table)) = modules.iter().find_map(|module| {
                 module.abi.public_items.iter().find_map(|item| match item {
-                    PublicItem::InterfaceTable(table)
-                        if table.declaration == instance.declaration =>
-                    {
+                    PublicItem::InterfaceTable(table) if table.key == instance.key => {
                         Some((module, table))
                     }
                     _ => None,
@@ -100,15 +98,20 @@ pub fn construction_methods(
                 else {
                     continue;
                 };
-                let Ok(declaration) =
-                    instance
-                        .declaration
-                        .child(DefinitionKind::Method, &method.name, 0)
-                else {
-                    continue;
-                };
+                let authored = instance
+                    .key
+                    .authored()
+                    .and_then(|id| id.child(DefinitionKind::Method, &method.name, 0).ok());
+                let wrapper = interface
+                    .declaration
+                    .child(DefinitionKind::Method, &method.name, 0)
+                    .ok()
+                    .and_then(|member| instance.key.wrapper(&member));
                 let selected = match &method.implementation {
                     CallableImplementation::Native(_) => {
+                        let Some(declaration) = authored else {
+                            return Err(TypeTransformError::InvalidContract);
+                        };
                         let shared_receiver = !instance.arguments.is_empty()
                             && method.bounds.iter().any(|bound| {
                                 bound.constraints.iter().any(|constraint| {
@@ -125,6 +128,7 @@ pub fn construction_methods(
                             .chain(method.generic_params.iter().map(|p| p.as_type()))
                             .collect();
                         let identity = ConcreteFunctionIdentity {
+                            generated: None,
                             declaration: declaration.clone(),
                             arguments: if shared_receiver {
                                 (0..arguments.len())
@@ -154,18 +158,28 @@ pub fn construction_methods(
                             })
                     }
                     _ => {
-                        let target = module
-                            .functions()
-                            .find(|function| {
-                                function.instance.declaration == declaration
-                                    && function.instance.arguments == instance.arguments
-                            })
-                            .or_else(|| {
-                                module.functions().find(|function| {
-                                    function.instance.declaration == declaration
-                                        && function.instance.arguments.is_empty()
+                        let target = if let Some(wrapper) = wrapper {
+                            module
+                                .functions()
+                                .find(|function| function.instance == wrapper)
+                        } else if let Some(declaration) = authored {
+                            module
+                                .functions()
+                                .find(|function| {
+                                    function.instance.generated.is_none()
+                                        && function.instance.declaration == declaration
+                                        && function.instance.arguments == instance.arguments
                                 })
-                            });
+                                .or_else(|| {
+                                    module.functions().find(|function| {
+                                        function.instance.generated.is_none()
+                                            && function.instance.declaration == declaration
+                                            && function.instance.arguments.is_empty()
+                                    })
+                                })
+                        } else {
+                            None
+                        };
                         target.and_then(|target| {
                             let parameter_count = target
                                 .semantic

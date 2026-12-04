@@ -9,7 +9,10 @@ use {
         },
         effects::EffectSet,
         native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
-        types::{InterfaceTableApplication, proofs::ProofCatalog},
+        types::{
+            GeneratedEntry, InterfaceTableApplication, bridges::ProtocolHelper,
+            proofs::ProofCatalog,
+        },
     },
     kagari_types::{
         callable::{CallableImplementation, Signature},
@@ -90,7 +93,11 @@ impl OperationWitness {
                     .operations
                     .iter()
                     .all(|operation| operation.structurally_valid(parameters))
-                    && !(selected.implementation.declaration).is_root()
+                    && selected
+                        .implementation
+                        .key
+                        .authored()
+                        .is_some_and(|id| !id.is_root())
                     && selected.implementation.arguments.len() <= 4096
                     && !(selected.requirement.member).is_root()
                     && selected.requirement.arguments.is_empty()
@@ -122,9 +129,21 @@ impl OperationWitness {
                         && types_in_scope([ty], &[], &CancellationToken::default())
                 };
                 call.effects == EffectSet::native_call()
-                    && (call.origin != NativeCallableOrigin::ProtocolAdapter
-                        || call.implementation == CallableImplementation::Script)
-                    && !(call.instance.declaration).is_root()
+                    && match (&call.origin, call.instance.generated.as_deref()) {
+                        (NativeCallableOrigin::Implementation, None) => {
+                            !call.instance.declaration.is_root()
+                        }
+                        (
+                            NativeCallableOrigin::ProtocolAdapter,
+                            Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed { .. })),
+                        ) => {
+                            call.implementation == CallableImplementation::Script
+                                && call
+                                    .instance
+                                    .valid_placement(call.instance.declaration.module())
+                        }
+                        _ => false,
+                    }
                     && call.instance.arguments.len() <= 4096
                     && call.instance.arguments.iter().all(valid)
                     && !(call.requirement.member).is_root()

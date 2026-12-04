@@ -8,14 +8,12 @@ use crate::source::{
         instances::{InstancePlanner, InterfaceBridgeRequest, tuple_bridges::bare_tuple_protocol},
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
     callable::generic::GenericBody,
     representation::semantic_representation,
     slots::SemanticSlots,
-    types::{
-        ConcreteFunctionIdentity, InterfaceBridge, InterfaceTable, ModuleContract, PublicItem,
-    },
+    types::{ConcreteFunctionIdentity, InterfaceTable, ModuleContract, PublicItem},
     updates::BodyClassification,
 };
 use kagari_hir::types::semantic::raise_type;
@@ -49,7 +47,7 @@ pub(super) struct PreparedBridge {
 }
 
 struct PreparedMethod {
-    declaration: DefinitionId,
+    member: DefinitionId,
     name: String,
     target: PreparedTarget,
 }
@@ -85,11 +83,8 @@ impl InterfaceBridges {
         planner.span_origin = request.origin.clone();
         for method in &contract.methods {
             planner.check()?;
-            let declaration = request
-                .declaration
-                .child(DefinitionKind::Method, &method.name, 0)?;
             methods.push(PreparedMethod {
-                declaration: declaration.clone(),
+                member: method.id.clone(),
                 name: method.name.clone(),
                 target: prepare_target(planner, &request, &method.id)?,
             });
@@ -114,7 +109,7 @@ impl InterfaceBridges {
         } = prepared;
         let InterfaceBridgeRequest {
             origin,
-            declaration,
+            key,
             ref parameters,
             ref receiver,
             ref interface,
@@ -128,7 +123,9 @@ impl InterfaceBridges {
         let mut methods = Vec::new();
         for method in prepared_methods {
             planner.check()?;
-            let method_id = method.declaration;
+            let instance = key
+                .wrapper(&method.member)
+                .ok_or(MirLoweringError::MissingBinding("bridge wrapper placement"))?;
             let MethodTarget {
                 params,
                 result_type,
@@ -219,15 +216,10 @@ impl InterfaceBridges {
                     registers: Default::default(),
                 },
                 id: InstanceId::new(self.functions.len()),
-                instance: ConcreteFunctionIdentity {
-                    declaration: method_id,
-                    arguments: Vec::new(),
-                },
+                instance,
                 name: format!(
                     "$intrinsic-interface#{}::{}",
-                    declaration
-                        .occurrence()
-                        .expect("intrinsic bridge occurrence"),
+                    self.functions.len(),
                     method.name
                 ),
                 params: params
@@ -298,8 +290,7 @@ impl InterfaceBridges {
                 method_origins: Vec::new(),
                 associated_type_families: Vec::new(),
                 associated_consts: Vec::new(),
-                bridge: Some(InterfaceBridge::Intrinsic),
-                declaration,
+                key,
                 name: format!(
                     "{} as {}",
                     receiver.display_name(),

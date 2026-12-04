@@ -1,18 +1,19 @@
-use crate::types::identity::last_segment;
 use crate::{
     callable::{
         adapter::tuple_helper_binder,
         generic::{GenericBody, tuple_parameters_match},
     },
-    native_import::protocol::adapter_arguments,
     representation::semantic_representation,
-    types::ConcreteFunctionIdentity,
+    types::{
+        CallableAdapterKey, ConcreteFunctionIdentity, GeneratedEntry, bridges::ProtocolHelper,
+    },
 };
 use kagari_abi::representation::ValueType;
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_types::{
     declaration::{requirement::NativeCallableRequirement, verify::types_in_scope},
-    language::adapter::adapter_contract,
+    language::{Protocol, adapter::adapter_contract},
+    scalar::BuiltinType,
     ty::Ty,
 };
 use std::collections::BTreeMap;
@@ -89,6 +90,12 @@ pub fn types_valid(
     identity: Option<&ConcreteFunctionIdentity>,
     cancel: &CancellationToken,
 ) -> bool {
+    if let Some(GeneratedEntry::CallableAdapter(key)) =
+        identity.and_then(|identity| identity.generated.as_deref())
+        && !matches_callable_adapter(key, signature)
+    {
+        return false;
+    }
     let types = signature
         .params()
         .values()
@@ -103,6 +110,37 @@ pub fn types_valid(
     }
 }
 
+fn matches_callable_adapter(adapter: &CallableAdapterKey, facts: &impl FunctionTypeFacts) -> bool {
+    let interface = &adapter.interface;
+    if facts.generic().is_some()
+        || facts.protocol_adapter().is_some()
+        || Protocol::from_definition(&interface.declaration) != Some(Protocol::Fn)
+    {
+        return false;
+    }
+    let arguments = match interface.arguments.as_slice() {
+        [Ty::Tuple(arguments)] => arguments.as_slice(),
+        [Ty::Builtin(BuiltinType::Unit)] => &[],
+        _ => return false,
+    };
+    let mut outputs = interface.associated_types.iter();
+    let Some((member, result)) = outputs.next() else {
+        return false;
+    };
+    outputs.next().is_none()
+        && member.parent() == Some(&interface.declaration)
+        && member.kind() == Some(DefinitionKind::AssociatedType)
+        && member.name() == Some("Output")
+        && member.occurrence() == Some(0)
+        && facts.result() == Some(result)
+        && facts.params().len() == arguments.len() + 1
+        && facts.params().get(&0) == Some(&adapter.receiver)
+        && arguments
+            .iter()
+            .enumerate()
+            .all(|(index, ty)| facts.params().get(&(index + 1)) == Some(ty))
+}
+
 /// Check a protocol adapter against its callable facts, without a slot layout.
 pub fn protocol_adapter_valid(
     adapter: Option<&NativeCallableRequirement>,
@@ -112,7 +150,15 @@ pub fn protocol_adapter_valid(
     identity: Option<&ConcreteFunctionIdentity>,
 ) -> bool {
     let Some(required) = adapter else {
-        return true;
+        let Some(GeneratedEntry::ProtocolHelper(helper)) =
+            identity.and_then(|identity| identity.generated.as_deref())
+        else {
+            return true;
+        };
+        // Direct derived equality does not require a registered callable contract.
+        return matches!(helper, ProtocolHelper::Closed { protocol: Protocol::PartialEq, receiver, interface: None }
+            if generic.is_none() && params.len() == 2 && params.get(&0) == Some(receiver)
+                && params.get(&1) == Some(receiver) && result == Some(&Ty::Builtin(BuiltinType::Bool)));
     };
     let Some(identity) = identity else {
         return false;
@@ -135,15 +181,8 @@ pub fn protocol_adapter_valid(
         ),
         None => (
             &[][..],
-            identity.arguments == adapter_arguments(required) && {
-                let view = &identity.declaration;
-                view.depth() == 1
-                    && last_segment(view).is_some_and(|part| {
-                        part.kind == DefinitionKind::Function
-                            && part.name == format!("$derived_{}", kind.name())
-                            && part.occurrence == 0
-                    })
-            },
+            identity.valid_placement(identity.declaration.module())
+                && matches!(identity.generated.as_deref(), Some(GeneratedEntry::ProtocolHelper(helper)) if helper.matches_closed(kind, required)),
         ),
     };
     !(required.member).is_root()

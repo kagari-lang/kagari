@@ -4,8 +4,7 @@ use crate::source::{
     admission::{CheckedCompilation, CheckedModule},
     lower::{
         MirLoweringError, ModuleLowering, ModuleLoweringInputs, ModuleLoweringUsage,
-        ModuleSnapshot,
-        instances::{MirLoweringOptions, bridge_identities::BridgeIdentities},
+        ModuleSnapshot, instances::MirLoweringOptions,
     },
     program::{SourceProgramError, discovery::Discovery, update_requests::RequestQueue},
 };
@@ -43,7 +42,6 @@ pub(super) struct Scheduler<'a> {
     inputs: ModuleLoweringInputs<'a>,
     states: Vec<ScheduledModule<'a>>,
     requests: RequestQueue,
-    bridges: BridgeIdentities,
     discovery: Discovery,
 }
 
@@ -68,7 +66,6 @@ impl<'a> Scheduler<'a> {
             inputs: ModuleLoweringInputs::new(compilation),
             states: Vec::new(),
             requests,
-            bridges: BridgeIdentities::default(),
             discovery: Discovery::default(),
         }
     }
@@ -123,11 +120,10 @@ impl<'a> Scheduler<'a> {
                 .take_pending(identity)
                 .map_err(|error| lowering_error(identity, error, self.options))?;
             if index == self.states.len() {
-                let mut state =
-                    ModuleLowering::initialize(module, &self.inputs, &available, &mut self.bridges)
-                        .map_err(|error| lowering_error(identity, error, self.options))?;
+                let mut state = ModuleLowering::initialize(module, &self.inputs, &available)
+                    .map_err(|error| lowering_error(identity, error, self.options))?;
                 let usage = state
-                    .process(&delta, &self.inputs, &available, &mut self.bridges)
+                    .process(&delta, &self.inputs, &available)
                     .map_err(|error| lowering_error(identity, error, self.options))?;
                 self.states.push(ScheduledModule { state, usage });
                 processed = true;
@@ -140,7 +136,7 @@ impl<'a> Scheduler<'a> {
                 if !delta.is_empty() {
                     retained.usage = retained
                         .state
-                        .process(&delta, &self.inputs, &available, &mut self.bridges)
+                        .process(&delta, &self.inputs, &available)
                         .map_err(|error| lowering_error(identity, error, self.options))?;
                     processed = true;
                 }

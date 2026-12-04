@@ -211,6 +211,7 @@ fn synthetic_program(
             .child(DefinitionKind::Function, &function.name, 0)
             .unwrap();
         function.identity = Some(ConcreteFunctionIdentity {
+            generated: None,
             declaration: id.clone(),
             arguments: vec![],
         });
@@ -247,6 +248,7 @@ fn synthetic_program(
         native_imports: vec![NativeImport {
             receiver_access: request[0].function.method_policy.receiver_access,
             instance: ConcreteFunctionIdentity {
+                generated: None,
                 declaration: request[0].declaration.clone(),
                 arguments: vec![],
             },

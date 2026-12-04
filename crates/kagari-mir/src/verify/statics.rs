@@ -3,7 +3,7 @@ use crate::{
     function::MirModule,
     instruction::{CallTarget, Instruction},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_contract::{
     exports::ProgramExports, representation::semantic_representation, types::PublicItem,
 };
@@ -58,7 +58,7 @@ pub(crate) fn valid_module(
         let Some(initializer) = owner.functions.get(descriptor.initializer.index()) else {
             return false;
         };
-        if !contract.accepts_initializer_identity(initializer.instance.declaration.clone())
+        if !contract.accepts_initializer_identity(&initializer.instance)
             || !initializer.params.is_empty()
             || initializer.effects.may_suspend
             || initializer.semantic.generic.is_some()
@@ -117,6 +117,12 @@ pub(crate) fn valid_module(
         }
     }
     for function in &module.functions {
+        if cancel.check().is_err()
+            || (function.instance.declaration.kind() == Some(DefinitionKind::Static)
+                && !initializers.contains(&function.id))
+        {
+            return false;
+        }
         for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
             if cancel.check().is_err() {
                 return false;

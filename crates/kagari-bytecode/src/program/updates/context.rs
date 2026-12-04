@@ -6,9 +6,7 @@ use kagari_common::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_contract::{
-    types::{
-        ConcreteFunctionIdentity, InterfaceBridge, PublicItem, named::NamedContract, trait_contract,
-    },
+    types::{ConcreteFunctionIdentity, PublicItem, named::NamedContract, trait_contract},
     updates::limits::{Budget, UpdateError},
 };
 use kagari_types::{callable::CallableImplementation, ty::Ty};
@@ -26,7 +24,7 @@ pub(super) struct Context<'a> {
     pub named: HashSet<DefinitionId>,
     pub bodies: HashSet<ConcreteFunctionIdentity>,
     pub bridges: HashSet<ConcreteFunctionIdentity>,
-    origins: HashMap<DefinitionId, DefinitionId>,
+
     default_sources: HashMap<DefinitionId, DefinitionId>,
     pub creations: HashMap<ConcreteFunctionIdentity, Vec<Creation>>,
 }
@@ -43,7 +41,7 @@ impl<'a> Context<'a> {
             named: HashSet::new(),
             bodies: HashSet::new(),
             bridges: HashSet::new(),
-            origins: HashMap::new(),
+
             default_sources: HashMap::new(),
             creations: HashMap::new(),
         };
@@ -55,16 +53,7 @@ impl<'a> Context<'a> {
                     value.named.insert(record.declaration.clone());
                 }
             }
-            for origin in &module.function_origins {
-                budget.visit()?;
-                if value
-                    .origins
-                    .insert(origin.placement.clone(), origin.authored.clone())
-                    .is_some()
-                {
-                    return Err(UpdateError::InvalidEvidence);
-                }
-            }
+
             for function in &module.functions {
                 budget.visit()?;
                 if !value.bodies.insert(
@@ -160,23 +149,27 @@ impl<'a> Context<'a> {
                     if method.implementation != CallableImplementation::Script {
                         continue;
                     }
-                    let declaration = table
-                        .declaration
-                        .child(DefinitionKind::Method, &method.name, 0)
-                        .map_err(|_| UpdateError::InvalidEvidence)?;
-                    if table.bridge == Some(InterfaceBridge::Intrinsic) {
-                        // Bridge methods are generated bodies, not authored declarations.
-                        // Full table/signature/forwarding validation remains with the verifier.
-                        let instance = ConcreteFunctionIdentity {
-                            declaration,
-                            arguments: Vec::new(),
-                        };
+                    if table.key.is_bridge() {
+                        let member = interface
+                            .declaration
+                            .child(DefinitionKind::Method, &method.name, 0)
+                            .map_err(|_| UpdateError::InvalidEvidence)?;
+                        let instance = table
+                            .key
+                            .wrapper(&member)
+                            .ok_or(UpdateError::InvalidEvidence)?;
                         if !local_bodies.contains(&instance) {
                             return Err(UpdateError::InvalidEvidence);
                         }
                         self.bridges.insert(instance);
                         continue;
                     }
+                    let declaration = table
+                        .key
+                        .authored()
+                        .ok_or(UpdateError::InvalidEvidence)?
+                        .child(DefinitionKind::Method, &method.name, 0)
+                        .map_err(|_| UpdateError::InvalidEvidence)?;
                     if self.named.contains(&declaration) {
                         continue;
                     }
@@ -226,10 +219,17 @@ impl<'a> Context<'a> {
             .unwrap_or(declaration)
     }
 
-    pub fn authored(&self, declaration: DefinitionId) -> DefinitionId {
-        self.origins
-            .get(&declaration)
-            .cloned()
-            .unwrap_or(declaration)
+    pub fn named_application(
+        &self,
+        body: &ConcreteFunctionIdentity,
+    ) -> Option<ConcreteFunctionIdentity> {
+        let declaration = body
+            .named_declaration()
+            .filter(|id| self.named.contains(*id))?;
+        Some(ConcreteFunctionIdentity {
+            generated: None,
+            declaration: declaration.clone(),
+            arguments: body.arguments.clone(),
+        })
     }
 }

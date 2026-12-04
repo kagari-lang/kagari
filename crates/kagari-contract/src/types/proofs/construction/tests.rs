@@ -110,7 +110,7 @@ impl Fixture {
             .insert(output.clone(), applied.as_type());
         let selected = InterfaceTable {
             method_origins: Vec::new(),
-            declaration: selected_id,
+            key: selected_id.into(),
             name: "ViewForTuple".into(),
             generic_params: vec![applied.clone()],
             bounds: vec![GenericBound {
@@ -122,11 +122,10 @@ impl Fixture {
             methods: vec![],
             associated_consts: vec![],
             associated_type_families: vec![],
-            bridge: None,
         };
         let leaf = InterfaceTable {
             method_origins: Vec::new(),
-            declaration: leaf_id,
+            key: leaf_id.into(),
             name: "ReadForI32".into(),
             generic_params: vec![],
             bounds: vec![],
@@ -143,7 +142,6 @@ impl Fixture {
             }],
             associated_consts: vec![],
             associated_type_families: vec![],
-            bridge: None,
         };
         Self {
             read,
@@ -182,7 +180,7 @@ impl Fixture {
                 interface,
             },
             InterfaceTableApplication {
-                declaration: self.selected.declaration.clone(),
+                key: self.selected.key.clone(),
                 arguments: vec![argument],
             },
         )
@@ -260,7 +258,7 @@ impl Fixture {
                 },
                 selection: ConstructionSelection::Declared {
                     implementation: InterfaceTableApplication {
-                        declaration: self.leaf.declaration.clone(),
+                        key: self.leaf.key.clone(),
                         arguments: vec![],
                     },
                     operations: vec![],
@@ -338,7 +336,7 @@ fn wrong_selected_application_receiver_and_associated_outputs_fail_closed() {
             unreachable!()
         };
         match change {
-            0 => implementation.declaration = fixture.leaf.declaration.clone(),
+            0 => implementation.key = fixture.leaf.key.clone(),
             1 => implementation.arguments.clear(),
             2 => {
                 witness
@@ -366,7 +364,7 @@ fn nested_shared_method_retains_forwarded_dependencies() {
         position: 0,
     };
     let mut nested = fixture.leaf.clone();
-    nested.declaration = declaration.clone();
+    nested.key = declaration.clone().into();
     nested.name = "ReadForTuple".into();
     nested.generic_params = vec![parameter.clone()];
     nested.bounds = vec![GenericBound {
@@ -378,7 +376,7 @@ fn nested_shared_method_retains_forwarded_dependencies() {
     let catalog = fixture.catalog(vec![&fixture.selected, &nested]);
     let argument = Ty::Tuple(vec![fixture.parameter.as_type()]);
     let implementation = InterfaceTableApplication {
-        declaration,
+        key: declaration.into(),
         arguments: vec![fixture.parameter.as_type()],
     };
     let (operation, construction) = fixture.forwarded();

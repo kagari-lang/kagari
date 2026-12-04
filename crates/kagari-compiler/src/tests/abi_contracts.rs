@@ -29,12 +29,15 @@ fn interface_tables_require_distinct_local_impl_identities() {
         unreachable!()
     };
     assert_eq!(
-        *table.declaration.module(),
+        *table.key.authored().unwrap().module(),
         original.modules[original.root.index()].identity
     );
-    assert_eq!(table.declaration.depth(), 1);
-    assert_eq!(table.declaration.kind().unwrap(), DefinitionKind::Impl);
-    assert!(table.declaration.name().unwrap().is_empty());
+    assert_eq!(table.key.authored().unwrap().depth(), 1);
+    assert_eq!(
+        table.key.authored().unwrap().kind().unwrap(),
+        DefinitionKind::Impl
+    );
+    assert!(table.key.authored().unwrap().name().unwrap().is_empty());
     for corruption in 0..3 {
         let mut module = original.clone();
         let PublicItem::InterfaceTable(table) =
@@ -42,14 +45,16 @@ fn interface_tables_require_distinct_local_impl_identities() {
         else {
             unreachable!()
         };
-        common::edit_definition(
-            &mut table.declaration,
-            |module, segments| match corruption {
-                0 => *module = ModuleIdentity::new("foreign", module.segments()).unwrap(),
-                1 => segments[0].kind = DefinitionKind::Trait,
-                _ => segments[0].name = "fabricated",
-            },
-        );
+        let kagari_contract::types::bridges::InterfaceTableKey::Authored(declaration) =
+            &mut table.key
+        else {
+            unreachable!()
+        };
+        common::edit_definition(declaration, |module, segments| match corruption {
+            0 => *module = ModuleIdentity::new("foreign", module.segments()).unwrap(),
+            1 => segments[0].kind = DefinitionKind::Trait,
+            _ => segments[0].name = "fabricated",
+        });
         assert!(matches!(
             verify_program(&module, &Default::default()),
             Err(BytecodeVerificationError::InvalidPublicAbi)

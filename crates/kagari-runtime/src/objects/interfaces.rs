@@ -84,7 +84,7 @@ impl Runtime {
             .public_items
             .iter()
             .find_map(|item| match item {
-                PublicItem::InterfaceTable(table) if table.declaration == linked.declaration => {
+                PublicItem::InterfaceTable(table) if table.key == linked.key => {
                     Some(table.as_ref())
                 }
                 _ => None,

@@ -27,7 +27,9 @@ impl GenericBody {
             BinderOwner::Authored(_) => self.parameters.iter().enumerate().all(|(index, param)| {
                 param.position == index
                     && param.owner.authored().is_some_and(|owner| {
-                        owner.contains(&identity.declaration)
+                        identity
+                            .enclosing_declaration()
+                            .is_some_and(|id| owner.contains(id))
                             && last_segment(owner).is_some_and(|part| {
                                 matches!(
                                     part.kind,

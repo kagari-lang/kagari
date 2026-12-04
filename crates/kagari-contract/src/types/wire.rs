@@ -4,8 +4,8 @@ use crate::{
     decode_limits,
     statics::wire::StaticContractRecord,
     types::{
-        InterfaceBridge, InterfaceTable, PublicItem, inherent::InherentTable,
-        named::wire::FunctionOriginRecord,
+        InterfaceTable, PublicItem, inherent::InherentTable, named::wire::FunctionOriginRecord,
+        wire::bridge::InterfaceTableKeyRecord,
     },
 };
 use kagari_common::{
@@ -23,6 +23,8 @@ use kagari_types::{
     ty::wire::WireType,
 };
 use serde::{Deserialize, Serialize};
+
+pub mod bridge;
 
 /// Opaque serialized ABI facts. File references never enter the semantic model.
 /// Decode resolves file references to exact declaration IDs, without validating declaration ABI
@@ -112,8 +114,7 @@ struct InterfaceTableRecord {
     associated_type_families: Vec<AssociatedTypeFamilyRecord>,
     #[serde(deserialize_with = "decode_limits::nested")]
     associated_consts: Vec<ConstDefRecord>,
-    bridge: Option<InterfaceBridge>,
-    declaration: PortableDefinitionRef,
+    key: InterfaceTableKeyRecord,
     name: String,
     #[serde(deserialize_with = "decode_limits::nested")]
     generic_params: Vec<GenericParamRecord>,
@@ -150,8 +151,7 @@ impl InterfaceTableRecord {
                 .iter()
                 .map(|value| ConstDefRecord::encode(value, encoding, cancel))
                 .collect::<Result<_, _>>()?,
-            bridge: value.bridge,
-            declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
+            key: InterfaceTableKeyRecord::encode(&value.key, encoding, cancel)?,
             name: value.name.clone(),
             generic_params: value
                 .generic_params
@@ -197,8 +197,7 @@ impl InterfaceTableRecord {
                 .into_iter()
                 .map(|value| value.decode(decoding, cancel))
                 .collect::<Result<_, _>>()?,
-            bridge: self.bridge,
-            declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
+            key: self.key.decode(decoding, cancel)?,
             name: self.name,
             generic_params: self
                 .generic_params

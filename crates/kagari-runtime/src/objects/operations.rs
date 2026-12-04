@@ -82,9 +82,7 @@ impl Runtime {
                 .public_items
                 .iter()
                 .find_map(|item| match item {
-                    PublicItem::InterfaceTable(abi) if abi.declaration == table.declaration => {
-                        Some(abi)
-                    }
+                    PublicItem::InterfaceTable(abi) if abi.key == table.key => Some(abi),
                     _ => None,
                 })
                 .ok_or_else(invalid)?;

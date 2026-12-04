@@ -18,6 +18,7 @@ fn import(parameter: Ty) -> NativeImport {
         result_adapter: None,
         generic: None,
         instance: ConcreteFunctionIdentity {
+            generated: None,
             declaration: declaration.clone(),
             arguments: vec![],
         },

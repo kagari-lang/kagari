@@ -361,6 +361,7 @@ fn shared_entry_member(
     let id = FunctionRef::new(0);
     let name = declaration.name().unwrap().to_owned();
     let instance = ConcreteFunctionIdentity {
+        generated: None,
         declaration: declaration.clone(),
         arguments: vec![],
     };

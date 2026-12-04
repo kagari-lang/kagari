@@ -54,6 +54,7 @@ fn module() -> MirModule {
                 semantic: Default::default(),
                 id: InstanceId::new(index),
                 instance: ConcreteFunctionIdentity {
+                    generated: None,
                     declaration: root
                         .child(DefinitionKind::Function, &format!("f{index}"), 0)
                         .unwrap(),

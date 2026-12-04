@@ -8,15 +8,11 @@ use kagari_bytecode::module::BytecodeModule;
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_contract::types::{
     InterfaceTable, PublicItem,
-    named::{
-        ImplementationContract, NamedContract, NamedDeclaration,
-        correspondence::DeclarationCorrespondence,
-    },
+    named::{NamedContract, NamedDeclaration, correspondence::DeclarationCorrespondence},
 };
 use kagari_types::{
     declaration::{FnDecl, TypeDeclaration},
     ty::Ty,
-    visibility::Visibility,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -148,9 +144,7 @@ pub(super) fn validate(
                         .public_items
                         .iter()
                         .find_map(|item| match item {
-                            PublicItem::InterfaceTable(other)
-                                if other.declaration == table.declaration =>
-                            {
+                            PublicItem::InterfaceTable(other) if other.key == table.key => {
                                 Some(other.as_ref())
                             }
                             _ => None,
@@ -226,30 +220,9 @@ fn nominal_declarations(
 pub(super) fn inventory<'a>(
     modules: impl IntoIterator<Item = &'a BytecodeModule>,
 ) -> impl Iterator<Item = NamedDeclaration> {
-    modules.into_iter().flat_map(|module| {
-        module
-            .named_declarations
-            .iter()
-            .cloned()
-            .chain(module.public_items.iter().filter_map(|item| {
-                let PublicItem::InterfaceTable(table) = item else {
-                    return None;
-                };
-                table.bridge?;
-                Some(NamedDeclaration {
-                    declaration: table.declaration.clone(),
-                    visibility: Visibility::Private,
-                    ambiguous_local_body: None,
-                    contract: NamedContract::Implementation(ImplementationContract {
-                        bridge: table.bridge,
-                        generic_params: table.generic_params.clone(),
-                        bounds: table.bounds.clone(),
-                        receiver: table.for_type.clone(),
-                        trait_type: Some(table.trait_type.clone()),
-                    }),
-                })
-            }))
-    })
+    modules
+        .into_iter()
+        .flat_map(|module| module.named_declarations.iter().cloned())
 }
 
 fn preserve_ambiguous(
@@ -281,7 +254,6 @@ fn preserve_ambiguous(
 fn interface_preserved(previous: &InterfaceTable, candidate: &InterfaceTable) -> bool {
     previous.associated_type_families == candidate.associated_type_families
         && previous.associated_consts == candidate.associated_consts
-        && previous.bridge == candidate.bridge
         && previous.generic_params == candidate.generic_params
         && previous.bounds == candidate.bounds
         && previous.trait_type == candidate.trait_type

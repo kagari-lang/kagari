@@ -36,7 +36,7 @@ pub(super) fn interface_binding(
     environment: Option<TypeEnvironment>,
 ) -> Result<InterfaceResultBinding, RuntimeError> {
     let invalid = || RuntimeError::module_validation("invalid selected interface binding");
-    let module = application.declaration.module();
+    let module = application.key.module();
     let owner = implementation
         .members()
         .find(|owner| &owner.bytecode.identity == module)
@@ -47,7 +47,7 @@ pub(super) fn interface_binding(
         .interface_tables
         .iter()
         .position(|table| {
-            table.declaration == application.declaration
+            table.key == application.key
                 && if shared {
                     table.arguments.iter().any(|ty| !ty.is_concrete())
                 } else {
@@ -179,7 +179,7 @@ impl Runtime {
                     )
                 }
                 OperationWitness::Selected(selected) => {
-                    let module = selected.instance.declaration.module();
+                    let module = selected.instance.module();
                     let owner = scope
                         .owner
                         .members()
@@ -240,7 +240,7 @@ impl Runtime {
                                 .iter()
                                 .find_map(|item| match item {
                                     PublicItem::InterfaceTable(template)
-                                        if template.declaration == table.declaration =>
+                                        if template.key == table.key =>
                                     {
                                         Some(template)
                                     }

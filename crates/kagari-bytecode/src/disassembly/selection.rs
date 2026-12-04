@@ -78,7 +78,9 @@ fn module_name(module: &ModuleIdentity) -> String {
 }
 
 fn qualified_name(module: &BytecodeModule, function: &BytecodeFunction) -> String {
-    if let Some(identity) = &function.identity {
+    if let Some(identity) = &function.identity
+        && identity.generated.is_none()
+    {
         let view = &identity.declaration;
         let mut name = module_name(view.module());
         for segment in view.segments() {
@@ -105,11 +107,17 @@ pub(crate) fn function_header(
     m: usize,
     f: usize,
 ) -> String {
-    let name = if let Some(identity) = &function.identity {
-        context.definition(&identity.declaration)
-    } else {
-        context.generated_function(&module.identity, &function.name)
-    };
+    let name = function
+        .identity
+        .as_ref()
+        .and_then(|identity| {
+            if identity.generated.is_none() {
+                Some(context.definition(&identity.declaration))
+            } else {
+                context.relocated_local(identity)
+            }
+        })
+        .unwrap_or_else(|| context.generated_function(&module.identity, &function.name));
     let mut output = format!("fn @{m}:{f} {name}");
     if let Some(identity) = &function.identity
         && !identity.arguments.is_empty()

@@ -274,7 +274,7 @@ fn generic_fixture() -> (Runtime, InstalledProgram, ExecutableModule, usize) {
         .bytecode
         .interface_tables
         .iter()
-        .position(|table| loaded.bytecode.public_items.iter().any(|item| matches!(item, PublicItem::InterfaceTable(template) if template.declaration == table.declaration && template.for_type == Ty::Builtin(BuiltinType::I32))))
+        .position(|table| loaded.bytecode.public_items.iter().any(|item| matches!(item, PublicItem::InterfaceTable(template) if template.key == table.key && template.for_type == Ty::Builtin(BuiltinType::I32))))
         .unwrap();
     (runtime, loaded_program, loaded, table)
 }
@@ -341,7 +341,7 @@ fn protected_applications_reuse_facts_across_receivers_and_distinguish_types_and
         .bytecode
         .interface_tables
         .iter()
-        .position(|table| loaded.bytecode.public_items.iter().any(|item| matches!(item, PublicItem::InterfaceTable(template) if template.declaration == table.declaration && template.for_type == Ty::Builtin(BuiltinType::I64))))
+        .position(|table| loaded.bytecode.public_items.iter().any(|item| matches!(item, PublicItem::InterfaceTable(template) if template.key == table.key && template.for_type == Ty::Builtin(BuiltinType::I64))))
         .unwrap();
     let other_value = runtime
         .make_interface(&loaded, other_table, &RootedValue::from(3i64))
@@ -416,7 +416,7 @@ fn retained_method_transports_binders_witnesses_and_constructions_after_impl_reo
             old.bytecode.public_items.iter().any(|item| {
                 matches!(item,
             PublicItem::InterfaceTable(template)
-            if template.declaration == table.declaration
+            if template.key == table.key
                 && template.for_type == Ty::Builtin(BuiltinType::I32)
                 && template.methods.iter().any(|method| method.name == "forward"))
             })

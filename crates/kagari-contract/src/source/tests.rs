@@ -7,6 +7,7 @@ use crate::{
         manifest::{SourceDocumentAnchor, SourceManifest},
         wire::{SourceManifestRecord, SourcePackageRecord},
     },
+    types::{ClosureKind, GeneratedEntry},
 };
 use bincode::{DefaultOptions, Options};
 use kagari_common::identity::definition::DefinitionId;
@@ -61,6 +62,7 @@ fn source_budget_bounds_bytes_tables_type_depth_and_aggregate_type_work() {
     }
     package.executables.push(ExecutableSource {
         target: ConcreteFunctionIdentity {
+            generated: None,
             declaration: declaration.clone(),
             arguments: vec![deep],
         },
@@ -72,8 +74,20 @@ fn source_budget_bounds_bytes_tables_type_depth_and_aggregate_type_work() {
         package.validate_limits(&cancel),
         Err(DefinitionReferenceError::LimitExceeded)
     );
-    package.executables[0].target.arguments =
-        vec![Ty::Builtin(BuiltinType::I32); MAX_NESTED_RECORDS + 1];
+    let mut owner = package.executables[0].target.clone();
+    owner.arguments = vec![Ty::Builtin(BuiltinType::I32); MAX_NESTED_RECORDS + 1];
+    package.executables[0].target = ConcreteFunctionIdentity {
+        declaration: root,
+        arguments: vec![],
+        generated: Some(
+            GeneratedEntry::Closure {
+                owner: owner.into(),
+                site: 0,
+                kind: ClosureKind::Sync,
+            }
+            .into(),
+        ),
+    };
     assert_eq!(
         package.validate_limits(&cancel),
         Err(DefinitionReferenceError::LimitExceeded)
@@ -81,8 +95,8 @@ fn source_budget_bounds_bytes_tables_type_depth_and_aggregate_type_work() {
     let mut bytes = 0;
     let mut nodes = MAX_TABLE_RECORDS;
     assert_eq!(
-        limits::charge_types(
-            &[Ty::Builtin(BuiltinType::I32)],
+        limits::charge_type(
+            &Ty::Builtin(BuiltinType::I32),
             &mut bytes,
             &mut nodes,
             &cancel

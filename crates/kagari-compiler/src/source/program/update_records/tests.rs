@@ -3,18 +3,23 @@ use crate::tests::common::compilation;
 use crate::tests::standard::capture;
 use crate::{
     bytecode::lower_program_to_bytecode,
-    source::lower::{
-        ModuleLowering, ModuleLoweringInputs,
-        instances::{MirLoweringOptions, bridge_identities::BridgeIdentities},
-        optimize_module,
+    source::{
+        lower::{
+            ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions, optimize_module,
+        },
+        program::lower_program_to_mir,
     },
 };
-use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
+use kagari_bytecode::{
+    artifact::{ArtifactCompatibility, KbcArtifact},
+    program::{verified::VerifiedBytecodeProgram, verify_program as verify_bytecode_program},
+    verifier::BytecodeVerificationError,
+};
 use kagari_common::span::Span;
 use kagari_contract::{
-    types::named::correspondence::DeclarationCorrespondence,
+    types::{ClosureKind, GeneratedEntry, named::correspondence::DeclarationCorrespondence},
     updates::{
-        BodyClassification,
+        BodyClassification, CallRequirement, UpdateEvidence,
         correspondence::import_verified_evidence,
         initializers::compare_initializers,
         limits::{Budget, UpdateError},
@@ -24,10 +29,11 @@ use kagari_hir::analysis::AnalysisDatabase;
 use kagari_mir::{
     codec::{decode_program, encode_program},
     instruction::Instruction,
-    program::VerifiedMirProgram,
+    program::{ProgramErrorKind, VerifiedMirProgram, verify_program as verify_mir_program},
     verify::verify_mir,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn only_static_expressions_retain_computation_and_all_bodies_keep_authored_owners() {
@@ -331,6 +337,153 @@ fn function_lexical_sites_keep_identities_and_track_exact_debug_spans() {
 }
 
 #[test]
+fn callable_adapters_at_one_site_keep_distinct_generic_parent_instances() {
+    let source = include_str!("../../../../tests/fixtures/updates/generic-callable-adapters.kgr");
+    let coercion = "Number { value: 2 }";
+    let start = source.find(coercion).unwrap();
+    let span = Span {
+        start,
+        end: start + coercion.len(),
+    };
+    let adapters = |evidence: &UpdateEvidence| {
+        let under_run = evidence
+            .bodies
+            .iter()
+            .filter_map(|body| match &body.classification {
+                BodyClassification::Adapter(parent) if parent.declaration.name() == Some("run") => {
+                    Some((body, parent))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(under_run.len(), 2, "one adapter per run instantiation");
+        let identities = [BuiltinType::I32, BuiltinType::Bool].map(|argument| {
+            let (adapter, parent) = under_run
+                .iter()
+                .copied()
+                .find(|(_, parent)| parent.arguments == [Ty::Builtin(argument)])
+                .unwrap_or_else(|| panic!("missing adapter under run<{argument:?}>"));
+            let parent_body = evidence
+                .bodies
+                .iter()
+                .find(|body| &body.requirement.origin == parent)
+                .expect("adapter parent must be present");
+            assert_eq!(
+                parent_body.classification,
+                BodyClassification::Named(parent.declaration.clone())
+            );
+            // A real reference from the parent distinguishes ownership from a swapped label.
+            assert!(parent_body.requirement.calls.iter().any(|call| matches!(
+                call,
+                CallRequirement::RetainedBody(target) if target.body == adapter.requirement.origin
+            )));
+            let [Ty::Struct(receiver), parameter] = adapter.signature.params.as_slice() else {
+                panic!(
+                    "expected a receiver and one argument: {:?}",
+                    adapter.signature
+                );
+            };
+            assert_eq!(receiver.declaration.name(), Some("Number"));
+            assert_eq!(*parameter, Ty::Builtin(BuiltinType::I32));
+            assert_eq!(adapter.signature.result, Ty::Builtin(BuiltinType::I32));
+            adapter.requirement.origin.clone()
+        });
+        let [first, second] = identities.each_ref().map(|identity| {
+            let Some(GeneratedEntry::CallableAdapter(key)) = identity.generated.as_deref() else {
+                panic!("expected a typed callable adapter")
+            };
+            key
+        });
+        assert_ne!(first.owner, second.owner);
+        assert_eq!(first.site, second.site);
+        assert_eq!(first.receiver, second.receiver);
+        assert_eq!(first.interface, second.interface);
+
+        let under_adapt = evidence
+            .bodies
+            .iter()
+            .filter_map(|body| match body.requirement.origin.generated.as_deref() {
+                Some(GeneratedEntry::CallableAdapter(key))
+                    if key.owner.declaration.name() == Some("adapt") =>
+                {
+                    Some(key)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [left, right] = under_adapt.as_slice() else {
+            panic!("expected two receiver applications at adapt's one site")
+        };
+        assert_eq!(left.site, right.site);
+        assert_eq!(left.interface, right.interface);
+        for name in ["Number", "OtherNumber"] {
+            assert!(under_adapt.iter().any(|key| {
+                matches!(&key.receiver, Ty::Struct(receiver) if receiver.declaration.name() == Some(name))
+                    && key.owner.arguments.as_slice() == std::slice::from_ref(&key.receiver)
+            }));
+        }
+        identities
+    };
+
+    let cancel = CancellationToken::default();
+    let mir = lexical_program(source);
+    let expected = adapters(mir.update_evidence());
+    let swap_parent = |evidence: &mut UpdateEvidence| {
+        let other = evidence
+            .bodies
+            .iter()
+            .find(|body| body.requirement.origin == expected[1])
+            .unwrap()
+            .classification
+            .clone();
+        let body = evidence
+            .bodies
+            .iter_mut()
+            .find(|body| body.requirement.origin == expected[0])
+            .unwrap();
+        assert!(!other.matches_key(&body.requirement.origin));
+        body.classification = other;
+    };
+    let mut forged_mir = mir.clone().into_unverified();
+    swap_parent(&mut forged_mir.update_evidence);
+    assert!(matches!(
+        verify_mir_program(forged_mir, &cancel).unwrap_err().kind,
+        ProgramErrorKind::Updates(UpdateError::InvalidEvidence)
+    ));
+    let mir_bytes = encode_program(&mir, &cancel).unwrap();
+    let restored = decode_program(&mir_bytes, &cancel).unwrap();
+    assert_eq!(adapters(restored.update_evidence()), expected);
+    for program in [&mir, &restored] {
+        for identity in &expected {
+            let target = program.function(identity).unwrap();
+            let function = &program.modules()[target.module].functions[target.function.index()];
+            assert_eq!(&function.instance, identity);
+            assert_eq!(function.debug.source_span, span);
+        }
+    }
+
+    let bytecode = lower_program_to_bytecode(&restored, &Default::default()).unwrap();
+    let mut forged_bytecode = bytecode.to_unverified();
+    swap_parent(&mut forged_bytecode.update_evidence);
+    assert_eq!(
+        verify_bytecode_program(&forged_bytecode, &cancel),
+        Err(BytecodeVerificationError::UpdateEvidence(
+            UpdateError::InvalidEvidence
+        ))
+    );
+    let artifact = KbcArtifact::from_verified(bytecode, Default::default(), &cancel).unwrap();
+    let kbc_bytes = artifact.to_bytes().unwrap();
+    let loaded = KbcArtifact::from_bytes(&kbc_bytes)
+        .unwrap()
+        .into_verified(&ArtifactCompatibility::default(), &cancel)
+        .unwrap();
+    assert_eq!(
+        adapters(&loaded.bytecode().program().update_evidence),
+        expected
+    );
+}
+
+#[test]
 fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodies() {
     let checked = crate::tests::common::program_ok(include_str!(
         "../../../../tests/fixtures/updates/body-classification.kgr"
@@ -342,10 +495,9 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
         ..Default::default()
     };
     let inputs = ModuleLoweringInputs::new(&input);
-    let mut bridges = BridgeIdentities::default();
-    let mut state = ModuleLowering::initialize(module, &inputs, &options, &mut bridges).unwrap();
+    let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
     state
-        .process(&Default::default(), &inputs, &options, &mut bridges)
+        .process(&Default::default(), &inputs, &options)
         .unwrap();
     let lowered = state.snapshot(&inputs, &options).unwrap();
     for name in ["named", "inner", "asynchronous"] {
@@ -386,17 +538,20 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
         );
         resume
     };
+    assert!(outer_factory.generated.is_none());
     let outer_resume = resume_of(outer_factory).unwrap();
-    let children = lowered
-        .classifications
-        .iter()
-        .filter_map(|(identity, kind)| {
-            matches!(kind, BodyClassification::Async(parent) if parent == outer_resume)
-                .then_some(identity)
-        })
-        .collect::<Vec<_>>();
-    let [_, _] = children.as_slice() else {
-        panic!("expected an async closure and an async block")
+    let closure_at = |owner: &ConcreteFunctionIdentity, expected| {
+        lowered.classifications.iter().find_map(|(identity, classification)| {
+            matches!(identity.generated.as_deref(), Some(GeneratedEntry::Closure { kind, owner: key, .. }) if *kind == expected && key.as_ref() == owner)
+                .then(|| {
+                    assert_eq!(*classification, if expected == ClosureKind::Sync {
+                        BodyClassification::Closure(owner.clone())
+                    } else {
+                        BodyClassification::Async(owner.clone())
+                    });
+                    identity
+                })
+        }).unwrap()
     };
     let needs_resume = |id: &ConcreteFunctionIdentity| {
         lowered
@@ -408,21 +563,71 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
             .effects
             .may_suspend
     };
-    let closure_factory = children
-        .iter()
-        .copied()
-        .find(|id| !needs_resume(id))
-        .unwrap();
-    let async_block = children
-        .iter()
-        .copied()
-        .find(|id| needs_resume(id))
-        .unwrap();
+    let closure_factory = closure_at(outer_resume, ClosureKind::AsyncFactory);
     let closure_resume = resume_of(closure_factory).unwrap();
+    let async_block = closure_at(closure_resume, ClosureKind::AsyncBlock);
+    let sync_closure = closure_at(async_block, ClosureKind::Sync);
+    for (factory, resume) in [
+        (outer_factory, outer_resume),
+        (closure_factory, closure_resume),
+    ] {
+        assert!(
+            matches!(resume.generated.as_deref(), Some(GeneratedEntry::AsyncResume { factory: key }) if key.as_ref() == factory)
+        );
+        assert!(needs_resume(resume));
+    }
     assert_ne!(outer_resume, closure_resume);
-    assert!(needs_resume(outer_resume));
-    assert!(needs_resume(closure_resume));
+    assert!(!needs_resume(closure_factory));
+    assert!(needs_resume(async_block));
+    assert!(!needs_resume(sync_closure));
     assert!(resume_of(async_block).is_none());
+    let chain = [
+        outer_factory,
+        outer_resume,
+        closure_factory,
+        closure_resume,
+        async_block,
+        sync_closure,
+    ];
+    for identity in &chain[1..] {
+        assert!(identity.declaration.is_root());
+        assert_eq!(
+            identity.enclosing_declaration(),
+            Some(&outer_factory.declaration)
+        );
+        assert!(identity.arguments.is_empty());
+    }
+
+    let cancel = &options.cancel;
+    let mir = lower_program_to_mir(&input, &options).unwrap();
+    let mir = decode_program(&encode_program(&mir, cancel).unwrap(), cancel).unwrap();
+    let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
+    let artifact = KbcArtifact::from_verified(bytecode, Default::default(), cancel).unwrap();
+    let loaded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap())
+        .unwrap()
+        .into_verified(&ArtifactCompatibility::default(), cancel)
+        .unwrap();
+    for evidence in [
+        mir.update_evidence(),
+        &loaded.bytecode().program().update_evidence,
+    ] {
+        for pair in chain.windows(2) {
+            let creator = evidence
+                .bodies
+                .iter()
+                .find(|body| &body.requirement.origin == pair[0])
+                .unwrap();
+            assert!(creator.requirement.calls.iter().any(|call|
+                matches!(call, CallRequirement::RetainedBody(application) if &application.body == pair[1])
+            ));
+        }
+        assert!(
+            !evidence
+                .targets
+                .iter()
+                .any(|target| chain[1..].contains(&&target.body))
+        );
+    }
     assert!(lowered.classifications.iter().any(
         |(_, kind)| matches!(kind, BodyClassification::StaticInitializer(id)
         if id.name().unwrap() == "VALUE")

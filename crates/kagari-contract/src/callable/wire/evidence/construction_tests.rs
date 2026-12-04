@@ -37,7 +37,7 @@ fn construction_records_reject_forged_shapes_and_bound_depth() {
         selection: Selection::Declared {
             implementation: InterfaceTableApplicationRecord::encode(
                 &InterfaceTableApplication {
-                    declaration: implementation.clone(),
+                    key: implementation.clone().into(),
                     arguments: vec![],
                 },
                 &encoding,

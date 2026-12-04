@@ -96,6 +96,9 @@ pub(super) fn verify_instruction(
                 || !nominal.associated_types.is_empty()
                 || function.metadata.semantic.slots.get(&dst.index()) != Some(future)
                 || !callee.metadata.effects.may_suspend
+                || callee.identity.as_ref().is_none_or(|identity| {
+                    !identity.matches_creation(function.identity.as_ref(), true)
+                })
                 || callee.metadata.semantic.result.as_ref() != nominal.arguments.first()
                 || arguments.len() != callee.metadata.params.len()
                 || (callee.metadata.semantic.generic.is_some()
@@ -288,6 +291,14 @@ pub(super) fn verify_instruction(
                     reason: "resume body cannot be an ordinary closure",
                 });
             }
+            if callee.identity.as_ref().is_some_and(|identity| {
+                !identity.matches_creation(function.identity.as_ref(), false)
+            }) {
+                return Err(BytecodeVerificationError::InvalidOperation {
+                    function: function.id,
+                    reason: "closure creation does not match its enclosing executable",
+                });
+            }
             if captures.len() > callee.metadata.params.len() {
                 return Err(BytecodeVerificationError::InvalidOperation {
                     function: function.id,
@@ -407,9 +418,7 @@ pub(super) fn verify_instruction(
                 .public_items
                 .iter()
                 .find_map(|item| match item {
-                    PublicItem::InterfaceTable(table)
-                        if table.declaration == linked.declaration =>
-                    {
+                    PublicItem::InterfaceTable(table) if table.key == linked.key => {
                         let scope = function
                             .metadata
                             .semantic

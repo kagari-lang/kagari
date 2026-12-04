@@ -13,7 +13,7 @@ use kagari_contract::{
     callable::construction::evidence::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+    types::{ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication},
     updates::{
         BodyApplication, BodyClassification, BodyRecord, BodyRequirement, CallRequirement,
         CanonicalInstruction, CanonicalOperand, UnknownReason,
@@ -124,6 +124,7 @@ pub(super) fn extract(
                         }
                         CallTarget::SourceFunction(contract) => {
                             Some(CallRequirement::Direct(ConcreteFunctionIdentity {
+                                generated: None,
                                 declaration: contract.declaration.clone(),
                                 arguments: contract.arguments.clone(),
                             }))
@@ -170,27 +171,23 @@ pub(super) fn extract(
                         .functions
                         .get(target.index())
                         .ok_or(UpdateError::InvalidEvidence)?;
-                    let named = context
-                        .named
-                        .contains(&context.authored(&target_function.instance.declaration));
-                    let requirement =
-                        if named && matches!(instruction, Instruction::MakeClosure { .. }) {
-                            CallRequirement::Direct(named_application(
-                                context,
-                                &target_function.instance,
-                            ))
-                        } else {
-                            CallRequirement::RetainedBody(BodyApplication {
-                                body: target_function.instance.clone(),
-                                arguments: target_function
-                                    .semantic
-                                    .generic
-                                    .as_ref()
-                                    .map_or_else(Vec::new, |body| {
-                                        body.parameters.iter().map(|p| p.as_type()).collect()
-                                    }),
-                            })
-                        };
+                    let requirement = if matches!(instruction, Instruction::MakeClosure { .. })
+                        && let Some(application) =
+                            context.named_application(&target_function.instance)
+                    {
+                        CallRequirement::Direct(application)
+                    } else {
+                        CallRequirement::RetainedBody(BodyApplication {
+                            body: target_function.instance.clone(),
+                            arguments: target_function
+                                .semantic
+                                .generic
+                                .as_ref()
+                                .map_or_else(Vec::new, |body| {
+                                    body.parameters.iter().map(|p| p.as_type()).collect()
+                                }),
+                        })
+                    };
                     add_call(&mut body, &mut operands, requirement, budget)?;
                     *target = InstanceId::new(0);
                 }
@@ -251,7 +248,7 @@ pub(super) fn extract(
                             },
                             selection: ConstructionSelection::Declared {
                                 implementation: InterfaceTableApplication {
-                                    declaration: implementation.clone(),
+                                    key: implementation.clone(),
                                     arguments: arguments.clone(),
                                 },
                                 operations: operations.clone(),
@@ -334,18 +331,8 @@ pub(super) fn extract(
     Ok(body)
 }
 
-fn named_application(
-    context: &Context<'_>,
-    instance: &ConcreteFunctionIdentity,
-) -> ConcreteFunctionIdentity {
-    let mut application = instance.clone();
-    application.declaration = context.authored(&instance.declaration);
-    application
-}
-
 fn function_call(context: &Context<'_>, function: &MirFunction) -> CallRequirement {
-    let application = named_application(context, &function.instance);
-    if context.named.contains(&application.declaration) {
+    if let Some(application) = context.named_application(&function.instance) {
         CallRequirement::Direct(application)
     } else {
         CallRequirement::RetainedBody(BodyApplication {
@@ -381,37 +368,26 @@ fn classification_contract(
     classification: &BodyClassification,
     budget: &mut Budget<'_>,
 ) -> Result<Vec<Ty>, UpdateError> {
-    let authored = named_application(context, &function.instance).declaration;
-    let named = context.named.contains(&authored);
-    if let BodyClassification::Named(id) = classification {
-        if !named || *id != authored {
+    if !classification.matches_key(&function.instance) {
+        return Err(UpdateError::InvalidEvidence);
+    }
+
+    let named = function
+        .instance
+        .named_declaration()
+        .filter(|id| context.named.contains(*id));
+    match (classification, named) {
+        (BodyClassification::Named(id), Some(expected)) if id == expected => {}
+        (BodyClassification::Named(_), _) | (_, Some(_)) => {
             return Err(UpdateError::InvalidEvidence);
         }
-    } else if named {
-        return Err(UpdateError::InvalidEvidence);
+        _ => {}
     }
-    if module
-        .module_slots
-        .iter()
-        .any(|slot| slot.contract.supplier == module.identity && slot.initializer == function.id)
-        && !matches!(classification, BodyClassification::StaticInitializer(_))
-    {
-        return Err(UpdateError::InvalidEvidence);
-    }
-    if let BodyClassification::Closure(parent)
-    | BodyClassification::Async(parent)
-    | BodyClassification::Resume(parent)
-    | BodyClassification::Adapter(parent) = classification
-    {
+
+    // Creation instructions may be folded away, but their owner must still exist.
+    if let Some(parent) = function.instance.enclosing() {
         budget.visit()?;
-        // Creation instructions may be folded away. Lexical ownership comes from
-        // the executable identity, not a retained call or certificate association.
-        // Callable adapters use receiver/interface arguments, not inherited ones.
-        if !context.bodies.contains(parent)
-            || function.instance.declaration.parent() != Some(&parent.declaration)
-            || (!matches!(classification, BodyClassification::Adapter(_))
-                && function.instance.arguments != parent.arguments)
-        {
+        if !context.bodies.contains(parent) {
             return Err(UpdateError::InvalidEvidence);
         }
     }
@@ -420,25 +396,16 @@ fn classification_contract(
             slot.contract.supplier == module.identity
                 && slot.contract.declaration == *id
                 && slot.initializer == function.id
-                && slot
-                    .contract
-                    .accepts_initializer_identity(function.instance.declaration.clone())
         })
     {
         return Err(UpdateError::InvalidEvidence);
     }
     if let BodyClassification::IntrinsicAdapter(identity) = classification
-        && (identity != &function.instance
-            || (function.semantic.protocol_adapter.is_none()
-                && !context.bridges.contains(identity)))
-    {
-        return Err(UpdateError::InvalidEvidence);
-    }
-    // A source-local adapter cannot erase its authored owner by claiming to be
-    // intrinsic. Only module-owned protocol recipes or verified bridge methods qualify.
-    if let BodyClassification::IntrinsicAdapter(identity) = classification
         && !context.bridges.contains(identity)
-        && (identity.declaration.module() != &module.identity || identity.declaration.depth() != 1)
+        && !(matches!(
+            identity.generated.as_deref(),
+            Some(GeneratedEntry::ProtocolHelper(_))
+        ) && function.semantic.protocol_adapter_valid(Some(identity)))
     {
         return Err(UpdateError::InvalidEvidence);
     }
@@ -450,28 +417,13 @@ fn classification_contract(
         .flatten()
     {
         budget.visit()?;
-        if (creation.future
-            && !matches!(
-                classification,
-                BodyClassification::Resume(_) | BodyClassification::Async(_)
-            ))
-            || (!creation.future && matches!(classification, BodyClassification::Resume(_)))
+        if !function
+            .instance
+            .matches_creation(Some(&creation.parent), creation.future)
+            || matches!(classification, BodyClassification::Named(_))
+                && !creation.captures.is_empty()
         {
             return Err(UpdateError::InvalidEvidence);
-        }
-        match classification {
-            BodyClassification::Closure(parent)
-            | BodyClassification::Async(parent)
-            | BodyClassification::Resume(parent)
-            | BodyClassification::Adapter(parent)
-                if parent != &creation.parent =>
-            {
-                return Err(UpdateError::InvalidEvidence);
-            }
-            BodyClassification::Named(_) if !creation.captures.is_empty() => {
-                return Err(UpdateError::InvalidEvidence);
-            }
-            _ => {}
         }
         if captures
             .as_ref()

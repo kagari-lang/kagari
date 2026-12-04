@@ -15,8 +15,7 @@ use kagari_contract::{
     callable::interface::InterfaceCallContract,
     native_import::{NativeImport, result::NativeResultAdapter},
     types::{
-        InterfaceBridge, InterfaceTable, InterfaceTableApplication, PublicItem,
-        matching::match_implementation,
+        InterfaceTable, InterfaceTableApplication, PublicItem, matching::match_implementation,
     },
 };
 use kagari_types::ty::{
@@ -146,7 +145,7 @@ pub fn links(
                 interface: view.clone(),
                 view: true,
                 implementation: InterfaceTableApplication {
-                    declaration: linked.declaration.clone(),
+                    key: linked.key.clone(),
                     arguments: linked.arguments.clone(),
                 },
             });
@@ -170,7 +169,7 @@ fn select(
 ) -> Result<InterfaceParentRecord, TypeTransformError> {
     let invalid = TypeTransformError::InvalidContract;
     let mut selected: Option<InterfaceParentRecord> = None;
-    let mut selected_bridge = None;
+    let mut selected_bridge = false;
     let mut selected_local = false;
     // Match the receiver and trait arguments first. An explicit erased view may
     // hide an associated output, and must then match that whole surface exactly.
@@ -222,26 +221,28 @@ fn select(
                 // These verified forwarding tables add no implementation evidence;
                 // Prefer the local bridge so an imported module never gains a
                 // dependency on its consumer; break remaining ties by identity.
-                if selected_bridge != Some(InterfaceBridge::Intrinsic)
-                    || template.bridge != Some(InterfaceBridge::Intrinsic)
-                {
+                if !selected_bridge || !template.key.is_bridge() {
                     return Err(invalid);
                 }
                 let candidate_local = &owner.identity == local;
                 if selected_local && !candidate_local
                     || selected_local == candidate_local
-                        && previous.implementation.declaration <= linked.declaration
+                        && !previous
+                            .implementation
+                            .key
+                            .canonical_cmp(&linked.key, cancel)?
+                            .is_gt()
                 {
                     continue;
                 }
             }
-            selected_bridge = template.bridge;
+            selected_bridge = template.key.is_bridge();
             selected_local = &owner.identity == local;
             selected = Some(InterfaceParentRecord {
                 interface: interface.clone(),
                 view,
                 implementation: InterfaceTableApplication {
-                    declaration: linked.declaration.clone(),
+                    key: linked.key.clone(),
                     arguments,
                 },
             });
@@ -269,9 +270,7 @@ fn template<'a>(
     linked: &InterfaceTableRecord,
 ) -> Option<&'a InterfaceTable> {
     module.public_items.iter().find_map(|item| match item {
-        PublicItem::InterfaceTable(table) if table.declaration == linked.declaration => {
-            Some(table.as_ref())
-        }
+        PublicItem::InterfaceTable(table) if table.key == linked.key => Some(table.as_ref()),
         _ => None,
     })
 }
@@ -285,10 +284,10 @@ pub fn native_result_target(
         owner
             .interface_tables
             .iter()
-            .any(|linked| linked.declaration == adapter.implementation.declaration)
+            .any(|linked| linked.key == adapter.implementation.key)
     })?;
     let table_index = owner.interface_tables.iter().position(|linked| {
-        if linked.declaration != adapter.implementation.declaration {
+        if linked.key != adapter.implementation.key {
             return false;
         }
         let Some(template) = template(owner, linked) else {

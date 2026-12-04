@@ -60,6 +60,7 @@ pub fn validate_inventory(
     }
     for body in inventory.bodies {
         budget.visit()?;
+        budget.key(body)?;
         if !bodies.remove(body) {
             return Err(UpdateError::MissingBody(body.clone()));
         }
@@ -238,7 +239,18 @@ pub(crate) fn validate_shape(
     let mut body_ids = HashMap::new();
     for body in &evidence.bodies {
         budget.visit()?;
-        if body_ids.insert(&body.requirement.origin, body).is_some() {
+        budget.key(&body.requirement.origin)?;
+        match &body.classification {
+            BodyClassification::Closure(key)
+            | BodyClassification::Async(key)
+            | BodyClassification::Resume(key)
+            | BodyClassification::Adapter(key)
+            | BodyClassification::IntrinsicAdapter(key) => budget.key(key)?,
+            BodyClassification::Named(_) | BodyClassification::StaticInitializer(_) => {}
+        }
+        if !body.classification.matches_key(&body.requirement.origin)
+            || body_ids.insert(&body.requirement.origin, body).is_some()
+        {
             return Err(UpdateError::InvalidEvidence);
         }
         nested(body.captures.len())?;
@@ -272,6 +284,8 @@ pub(crate) fn validate_shape(
     let mut slots = HashSet::new();
     for target in &evidence.targets {
         budget.visit()?;
+        budget.key(&target.application)?;
+        budget.key(&target.body)?;
         if !targets.insert(&target.application) || !slots.insert((target.module, target.function)) {
             return Err(UpdateError::InvalidEvidence);
         }
@@ -295,6 +309,7 @@ pub(crate) fn validate_shape(
     for source in &evidence.sources {
         for body in &source.bodies {
             budget.visit()?;
+            budget.key(body)?;
             let Some(record) = body_ids.get(body) else {
                 return Err(UpdateError::MissingBody(body.clone()));
             };

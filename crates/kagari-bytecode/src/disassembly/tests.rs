@@ -115,6 +115,7 @@ fn fixture() -> KbcArtifact {
     for argument in [BuiltinType::I32, BuiltinType::I64] {
         let mut body = function("generated_echo");
         body.identity = Some(ConcreteFunctionIdentity {
+            generated: None,
             declaration: declaration.clone(),
             arguments: vec![Ty::Builtin(argument)],
         });
@@ -135,6 +136,7 @@ fn fixture() -> KbcArtifact {
         .insert(0, Ty::Builtin(BuiltinType::I32));
     occurrence.metadata.semantic.result = Some(Ty::Builtin(BuiltinType::I32));
     occurrence.identity = Some(ConcreteFunctionIdentity {
+        generated: None,
         declaration: declaration
             .child(DefinitionKind::Function, "echo", 2)
             .unwrap(),
@@ -264,9 +266,8 @@ fn decoded_static_descriptors_link_supplier_body_and_debug_without_runtime_state
     };
     let mut initializer = function("initialize_state");
     initializer.identity = Some(ConcreteFunctionIdentity {
-        declaration: owner
-            .child(DefinitionKind::Function, "initialize_state", 0)
-            .unwrap(),
+        generated: None,
+        declaration: descriptor.contract.declaration.clone(),
         arguments: vec![],
     });
     initializer.parameter_count = 0;
@@ -326,7 +327,7 @@ fn decoded_static_descriptors_link_supplier_body_and_debug_without_runtime_state
     assert!(!read.contains("nonexistent/static.kgr"));
     let initialization = disassembly(&prepared, Some("@0:0"));
     assert!(initialization.contains("@0:slot#0 fixture::state::STATE"));
-    assert!(initialization.contains("fn @0:0 fixture::state::initialize_state() -> i32"));
+    assert!(initialization.contains("fn @0:0 fixture::state::STATE() -> i32"));
     assert!(initialization.contains("debug (nonauthoritative): uri=\"nonexistent/static.kgr\" source_module=@0 function_span=[10, 42)"), "{initialization}");
     assert!(!initialization.contains("state=Ready"));
     assert!(!initialization.contains("state=Uninitialized"));
@@ -590,6 +591,7 @@ fn custom_native_calls_render_verified_offline_contracts_without_providers() {
         result_adapter: None,
         generic: None,
         instance: ConcreteFunctionIdentity {
+            generated: None,
             declaration: required[0].declaration.clone(),
             arguments: vec![],
         },

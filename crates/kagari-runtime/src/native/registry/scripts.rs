@@ -131,7 +131,9 @@ impl NativeRegistry {
         let mut proofs = None;
         for function in &module.functions {
             let identity = function.identity.as_ref().ok_or_else(invalid)?;
-            let placement = &identity.declaration;
+            let Some(placement) = identity.named_declaration() else {
+                continue;
+            };
             let inherited = program
                 .modules()
                 .iter()
@@ -147,16 +149,7 @@ impl NativeRegistry {
                         .find(|origin| &origin.placement == placement)
                         .map(|origin| (table, &origin.authored))
                 });
-            let canonical = inherited
-                .map(|(_, id)| id)
-                .or_else(|| {
-                    module
-                        .function_origins
-                        .iter()
-                        .find(|origin| &origin.placement == placement)
-                        .map(|origin| &origin.authored)
-                })
-                .unwrap_or(placement);
+            let canonical = inherited.map_or(placement, |(_, id)| id);
             if canonical != placement
                 && (blankets.contains_key(canonical)
                     || blankets.contains_key(placement)
@@ -335,33 +328,9 @@ struct AppliedCall {
     signature: Signature,
 }
 
-impl AppliedCall {
-    // Unqualified Script names refer to authored functions. A qualified call instead
-    // authenticates the actual executable placement against the selected impl member.
-    fn names(&self, expected: &Value, program: &VerifiedProgram) -> bool {
-        match (&self.callee, &self.entry, expected) {
-            (
-                Value::Definition(target),
-                Some(CallableImplementation::Script),
-                Value::Definition(id),
-            ) => canonical(target.clone(), program) == *id,
-            _ => self.callee == *expected,
-        }
-    }
-}
-
 struct Trace {
     calls: Vec<AppliedCall>,
     result: Value,
-}
-
-fn canonical(declaration: DefinitionId, program: &VerifiedProgram) -> DefinitionId {
-    program
-        .modules()
-        .iter()
-        .flat_map(|module| &module.function_origins)
-        .find(|origin| origin.placement == declaration)
-        .map_or(declaration, |origin| origin.authored.clone())
 }
 
 impl Trace {
@@ -426,7 +395,9 @@ impl Trace {
                     }
                     slots.insert(
                         *dst,
-                        Value::Definition(canonical(identity.declaration.clone(), program)),
+                        Value::Definition(
+                            identity.named_declaration().ok_or_else(invalid)?.clone(),
+                        ),
                     );
                 }
                 I::Call { dst, callee, args } => {
@@ -491,7 +462,9 @@ impl Trace {
                                 }
                             };
                             (
-                                Value::Definition(identity.declaration.clone()),
+                                Value::Definition(
+                                    identity.named_declaration().ok_or_else(invalid)?.clone(),
+                                ),
                                 Some(entry),
                                 types,
                                 contract.signature.clone(),
@@ -513,7 +486,9 @@ impl Trace {
                             let target = module.functions.get(id.index()).ok_or_else(invalid)?;
                             let identity = target.identity.as_ref().ok_or_else(invalid)?;
                             (
-                                Value::Definition(identity.declaration.clone()),
+                                Value::Definition(
+                                    identity.named_declaration().ok_or_else(invalid)?.clone(),
+                                ),
                                 Some(CallableImplementation::Script),
                                 identity.arguments.clone(),
                                 function_signature(target)?,
@@ -527,7 +502,9 @@ impl Trace {
                                 .ok_or_else(invalid)?;
                             let identity = target.identity.as_ref().ok_or_else(invalid)?;
                             (
-                                Value::Definition(identity.declaration.clone()),
+                                Value::Definition(
+                                    identity.named_declaration().ok_or_else(invalid)?.clone(),
+                                ),
                                 Some(CallableImplementation::Script),
                                 identity.arguments.clone(),
                                 function_signature(target)?,
@@ -841,7 +818,7 @@ impl Expression<'_, '_> {
                 }
                 if let Value::TraitMethod(method) = callee {
                     self.authenticate_method(&method, &types, actual, &arguments, expected)?;
-                } else if !actual.names(&callee, self.program) {
+                } else if actual.callee != callee {
                     return Err(invalid());
                 } else if types.is_empty() && !actual.types.is_empty() {
                     let Value::Definition(id) = callee else {

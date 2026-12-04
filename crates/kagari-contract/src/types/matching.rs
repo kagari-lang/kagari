@@ -64,7 +64,7 @@ mod tests {
             .unwrap();
         let table = InterfaceTable {
             method_origins: Vec::new(),
-            declaration: implementation,
+            key: implementation.into(),
             name: "Read".into(),
             generic_params: vec![parameter.clone()],
             bounds: vec![],
@@ -82,7 +82,6 @@ mod tests {
                 bounds: vec![],
                 value: Ty::Tuple(vec![parameter.as_type(), family_parameter.as_type()]),
             }],
-            bridge: None,
         };
         let integer = Ty::Builtin(BuiltinType::I32);
         let boolean = Ty::Builtin(BuiltinType::Bool);

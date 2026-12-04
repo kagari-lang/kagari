@@ -554,6 +554,7 @@ fn artifact_preserves_portable_virtual_path_declarations() {
     module.native_imports.push(NativeImport {
         binding: declaration.clone(),
         instance: ConcreteFunctionIdentity {
+            generated: None,
             declaration: declaration.clone(),
             arguments: vec![],
         },

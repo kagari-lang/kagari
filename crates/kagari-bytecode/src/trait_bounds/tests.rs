@@ -36,7 +36,7 @@ fn record(name: &str) -> TraitDef {
 fn table(name: &str, interface: NominalTy) -> InterfaceTable {
     InterfaceTable {
         method_origins: Vec::new(),
-        declaration: id(DefinitionKind::Impl, name),
+        key: id(DefinitionKind::Impl, name).into(),
         name: name.into(),
         generic_params: vec![],
         bounds: vec![],
@@ -45,7 +45,6 @@ fn table(name: &str, interface: NominalTy) -> InterfaceTable {
         methods: vec![],
         associated_consts: vec![],
         associated_type_families: vec![],
-        bridge: None,
     }
 }
 
@@ -147,7 +146,9 @@ fn linked_family_bounds_use_declared_input_assumptions_and_check_unused_projecti
     let mut implementation = table("family", interface.clone());
     let input = GenericParam {
         owner: implementation
-            .declaration
+            .key
+            .authored()
+            .unwrap()
             .child(DefinitionKind::AssociatedType, "Item", 0)
             .unwrap()
             .into(),

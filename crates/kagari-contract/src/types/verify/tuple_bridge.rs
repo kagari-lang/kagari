@@ -1,8 +1,7 @@
 //! Intrinsic tuple tables carry a fixed protocol template, not an authored impl.
-use super::interface_placement_valid;
 use crate::{
     callable::generic::tuple_parameters_match,
-    types::{InterfaceBridge, InterfaceTable},
+    types::{InterfaceTable, bridges::InterfaceTableKey},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -47,8 +46,15 @@ fn template(table: &InterfaceTable, cancel: &CancellationToken) -> Option<TupleT
     let (Ty::Trait(interface), Ty::Tuple(items)) = (&table.trait_type, &table.for_type) else {
         return None;
     };
-    if table.bridge != Some(InterfaceBridge::Intrinsic)
-        || !interface_placement_valid(&table.declaration)
+    let InterfaceTableKey::SharedTuple {
+        module,
+        protocol: keyed_protocol,
+        arity,
+    } = &table.key
+    else {
+        return None;
+    };
+    if items.len() != arity.get() as usize
         || !interface.arguments.is_empty()
         || !interface.associated_types.is_empty()
         || !table.method_origins.is_empty()
@@ -63,8 +69,11 @@ fn template(table: &InterfaceTable, cancel: &CancellationToken) -> Option<TupleT
         Protocol::Hash => TupleProtocol::Hash,
         _ => return None,
     };
+    if protocol != *keyed_protocol {
+        return None;
+    }
     let binder = TupleBinder {
-        module: table.declaration.module().clone(),
+        module: module.clone(),
         protocol,
         arity: u32::try_from(items.len()).ok()?,
         role: TupleBinderRole::Table,
@@ -93,10 +102,6 @@ fn template(table: &InterfaceTable, cancel: &CancellationToken) -> Option<TupleT
         (TupleProtocol::Eq, []) => None,
         (TupleProtocol::PartialEq | TupleProtocol::Hash, [method]) => {
             let member = interface
-                .declaration
-                .child(DefinitionKind::Method, &method.name, 0)
-                .ok()?;
-            table
                 .declaration
                 .child(DefinitionKind::Method, &method.name, 0)
                 .ok()?;

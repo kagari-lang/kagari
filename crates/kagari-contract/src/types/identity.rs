@@ -74,11 +74,14 @@ impl AbiDeclarations<'_> {
                     inventory.interface(&id, record)?;
                 }
                 PublicItem::InterfaceTable(record) => {
-                    inventory.add(record.declaration.clone())?;
-                    inventory.methods(&record.declaration, &record.methods)?;
+                    let Some(declaration) = record.key.authored() else {
+                        continue;
+                    };
+                    inventory.add(declaration.clone())?;
+                    inventory.methods(declaration, &record.methods)?;
                     for family in &record.associated_type_families {
                         inventory.child(
-                            &record.declaration,
+                            declaration,
                             DefinitionKind::AssociatedType,
                             family
                                 .declaration
@@ -87,11 +90,7 @@ impl AbiDeclarations<'_> {
                         )?;
                     }
                     for constant in &record.associated_consts {
-                        inventory.child(
-                            &record.declaration,
-                            DefinitionKind::Const,
-                            &constant.name,
-                        )?;
+                        inventory.child(declaration, DefinitionKind::Const, &constant.name)?;
                     }
                 }
                 PublicItem::InherentTable(record) => {

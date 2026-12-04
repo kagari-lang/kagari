@@ -126,8 +126,7 @@ pub fn interface_value_with(
                         method_origins: Vec::new(),
                         associated_type_families: Vec::new(),
                         associated_consts: Vec::new(),
-                        bridge: None,
-                        declaration: impl_id.clone(),
+                        key: impl_id.clone().into(),
                         name: String::new(),
                         generic_params: vec![],
                         bounds: vec![],
@@ -144,7 +143,7 @@ pub fn interface_value_with(
                     parents: vec![],
                     view: None,
                     arguments: Vec::new(),
-                    declaration: impl_id,
+                    key: impl_id.into(),
                     methods: vec![],
                 }],
                 ..Default::default()

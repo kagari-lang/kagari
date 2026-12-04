@@ -3,8 +3,9 @@ use crate::types::named::correspondence::normalization::{
     DefinitionNormalization, NormalizeDefinitions, map_sequence,
 };
 use crate::types::{
-    ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, ModuleContract,
-    PublicItem, TraitContract,
+    CallableAdapterKey, ConcreteFunctionIdentity, GeneratedEntry, InterfaceTable,
+    InterfaceTableApplication, MAX_EXECUTABLE_NESTING, ModuleContract, PublicItem, TraitContract,
+    bridges::{BridgeWrapper, InterfaceTableKey, ProtocolHelper},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -133,8 +134,7 @@ impl NormalizeDefinitions for InterfaceTable {
             associated_consts: map_sequence(&self.associated_consts, |value| {
                 (value).normalize_definitions(mapper)
             })?,
-            bridge: self.bridge,
-            declaration: mapper.reference(&self.declaration)?,
+            key: self.key.normalize_definitions(mapper)?,
             name: self.name.clone(),
             generic_params: map_sequence(&self.generic_params, |value| {
                 (value).normalize_definitions(mapper)
@@ -161,8 +161,7 @@ impl DefinitionReferences for InterfaceTable {
         for value0 in &self.associated_consts {
             (value0).visit_definition_ids(visit, cancel)?;
         }
-        check_cancel(cancel)?;
-        visit(&self.declaration)?;
+        self.key.visit_definition_ids(visit, cancel)?;
         for value0 in &self.generic_params {
             (value0).visit_definition_ids(visit, cancel)?;
         }
@@ -209,13 +208,91 @@ impl NormalizeDefinitions for ConcreteFunctionIdentity {
         &self,
         mapper: &mut DefinitionNormalization<'_>,
     ) -> Result<Self, DefinitionReferenceError> {
-        mapper.check()?;
-        Ok(ConcreteFunctionIdentity {
-            declaration: mapper.reference(&self.declaration)?,
-            arguments: map_sequence(&self.arguments, |value| {
-                (value).normalize_definitions(mapper)
-            })?,
-        })
+        let mut entries = Vec::new();
+        let mut identity = self;
+        loop {
+            mapper.check()?;
+            if entries.len() == MAX_EXECUTABLE_NESTING {
+                return Err(DefinitionReferenceError::LimitExceeded);
+            }
+            entries.push(identity);
+            let Some(parent) = identity.enclosing() else {
+                break;
+            };
+            identity = parent;
+        }
+        let mut mapped: Option<Self> = None;
+        for entry in entries.into_iter().rev() {
+            let generated = match (entry.generated.as_deref(), mapped) {
+                (None, None) => None,
+                (Some(GeneratedEntry::RelocatedLocal { authored }), None) => Some(
+                    GeneratedEntry::RelocatedLocal {
+                        authored: mapper.reference(authored)?,
+                    }
+                    .into(),
+                ),
+                (Some(GeneratedEntry::BridgeWrapper(key)), None) => Some(
+                    GeneratedEntry::BridgeWrapper(BridgeWrapper {
+                        table: key.table.normalize_definitions(mapper)?,
+                        member: mapper.reference(&key.member)?,
+                    })
+                    .into(),
+                ),
+                (Some(GeneratedEntry::ProtocolHelper(helper)), None) => Some(
+                    GeneratedEntry::ProtocolHelper(match helper {
+                        ProtocolHelper::SharedTuple { .. } => helper.clone(),
+                        ProtocolHelper::Closed {
+                            protocol,
+                            receiver,
+                            interface,
+                        } => ProtocolHelper::Closed {
+                            protocol: *protocol,
+                            receiver: receiver.normalize_definitions(mapper)?,
+                            interface: interface
+                                .as_ref()
+                                .map(|interface| interface.normalize_definitions(mapper))
+                                .transpose()?,
+                        },
+                    })
+                    .into(),
+                ),
+                (Some(key), Some(parent)) => Some(
+                    match key {
+                        GeneratedEntry::CallableAdapter(key) => {
+                            GeneratedEntry::CallableAdapter(CallableAdapterKey {
+                                owner: parent.into(),
+                                site: key.site,
+                                receiver: key.receiver.normalize_definitions(mapper)?,
+                                interface: key.interface.normalize_definitions(mapper)?,
+                            })
+                        }
+                        GeneratedEntry::Closure { site, kind, .. } => GeneratedEntry::Closure {
+                            owner: parent.into(),
+                            site: *site,
+                            kind: *kind,
+                        },
+                        GeneratedEntry::AsyncResume { .. } => GeneratedEntry::AsyncResume {
+                            factory: parent.into(),
+                        },
+                        GeneratedEntry::RelocatedLocal { .. }
+                        | GeneratedEntry::ProtocolHelper(_)
+                        | GeneratedEntry::BridgeWrapper(_) => {
+                            return Err(DefinitionReferenceError::InvalidContract);
+                        }
+                    }
+                    .into(),
+                ),
+                _ => return Err(DefinitionReferenceError::InvalidContract),
+            };
+            mapped = Some(Self {
+                declaration: mapper.reference(&entry.declaration)?,
+                arguments: map_sequence(&entry.arguments, |value| {
+                    value.normalize_definitions(mapper)
+                })?,
+                generated,
+            });
+        }
+        mapped.ok_or(DefinitionReferenceError::InvalidContract)
     }
 }
 
@@ -225,12 +302,85 @@ impl DefinitionReferences for ConcreteFunctionIdentity {
         visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        visit(&self.declaration)?;
-        for value0 in &self.arguments {
-            (value0).visit_definition_ids(visit, cancel)?;
+        let mut identity = self;
+        for _ in 0..MAX_EXECUTABLE_NESTING {
+            check_cancel(cancel)?;
+            visit(&identity.declaration)?;
+            identity.arguments.visit_definition_ids(visit, cancel)?;
+            let Some(entry) = identity.generated.as_deref() else {
+                return Ok(());
+            };
+            match entry {
+                GeneratedEntry::RelocatedLocal { authored } => visit(authored)?,
+                GeneratedEntry::BridgeWrapper(wrapper) => {
+                    wrapper.table.visit_definition_ids(visit, cancel)?;
+                    visit(&wrapper.member)?;
+                }
+                GeneratedEntry::CallableAdapter(adapter) => {
+                    adapter.receiver.visit_definition_ids(visit, cancel)?;
+                    adapter.interface.visit_definition_ids(visit, cancel)?;
+                }
+                GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+                    receiver,
+                    interface,
+                    ..
+                }) => {
+                    receiver.visit_definition_ids(visit, cancel)?;
+                    if let Some(interface) = interface {
+                        interface.visit_definition_ids(visit, cancel)?;
+                    }
+                }
+                _ => {}
+            }
+            let Some(parent) = entry.enclosing() else {
+                return Ok(());
+            };
+            identity = parent;
         }
-        Ok(())
+        Err(DefinitionReferenceError::LimitExceeded)
+    }
+}
+
+impl NormalizeDefinitions for InterfaceTableKey {
+    fn normalize_definitions(
+        &self,
+        mapper: &mut DefinitionNormalization<'_>,
+    ) -> Result<Self, DefinitionReferenceError> {
+        mapper.check()?;
+        Ok(match self {
+            Self::Authored(id) => Self::Authored(mapper.reference(id)?),
+            Self::SharedTuple { .. } => self.clone(),
+            Self::Intrinsic(key) => Self::intrinsic(
+                key.module.clone(),
+                key.receiver.normalize_definitions(mapper)?,
+                key.interface.normalize_definitions(mapper)?,
+            ),
+        })
+    }
+}
+
+impl DefinitionReferences for InterfaceTableKey {
+    fn visit_definition_ids(
+        &self,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        check_cancel(cancel)?;
+        match self {
+            Self::Authored(id) => visit(id),
+            Self::Intrinsic(key) => {
+                visit(
+                    &DefinitionId::root(key.module.clone())
+                        .map_err(|_| DefinitionReferenceError::InvalidContract)?,
+                )?;
+                key.receiver.visit_definition_ids(visit, cancel)?;
+                key.interface.visit_definition_ids(visit, cancel)
+            }
+            Self::SharedTuple { module, .. } => visit(
+                &DefinitionId::root(module.clone())
+                    .map_err(|_| DefinitionReferenceError::InvalidContract)?,
+            ),
+        }
     }
 }
 
@@ -241,7 +391,7 @@ impl NormalizeDefinitions for InterfaceTableApplication {
     ) -> Result<Self, DefinitionReferenceError> {
         mapper.check()?;
         Ok(Self {
-            declaration: mapper.reference(&self.declaration)?,
+            key: self.key.normalize_definitions(mapper)?,
             arguments: self.arguments.normalize_definitions(mapper)?,
         })
     }
@@ -254,7 +404,7 @@ impl DefinitionReferences for InterfaceTableApplication {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        visit(&self.declaration)?;
+        self.key.visit_definition_ids(visit, cancel)?;
         for argument in &self.arguments {
             argument.visit_definition_ids(visit, cancel)?;
         }

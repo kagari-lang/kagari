@@ -18,7 +18,7 @@ pub(super) fn valid(
 ) -> Result<bool, TypeTransformError> {
     for table in &module.interface_tables {
         let Some(abi) = module.public_items.iter().find_map(|item| match item {
-            PublicItem::InterfaceTable(abi) if abi.declaration == table.declaration => Some(abi),
+            PublicItem::InterfaceTable(abi) if abi.key == table.key => Some(abi),
             _ => None,
         }) else {
             return Ok(false);
@@ -125,6 +125,7 @@ pub(super) fn valid(
                 }
             }
             let target = ConcreteFunctionIdentity {
+                generated: None,
                 declaration: identity.declaration.clone(),
                 arguments: identity
                     .arguments

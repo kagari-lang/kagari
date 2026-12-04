@@ -100,14 +100,11 @@ pub(super) fn validate(
                     .filter(|owner| implementation.module() == &owner.identity)
                     .flat_map(|owner| &owner.abi.public_items)
                     .find_map(|item| match item {
-                        PublicItem::InterfaceTable(table)
-                            if table.declaration == *implementation =>
-                        {
-                            table.instantiate(
+                        PublicItem::InterfaceTable(table) if table.key == *implementation => table
+                            .instantiate(
                                 arguments,
                                 body.map_or(&[], |body| body.parameters.as_slice()),
-                            )
-                        }
+                            ),
                         _ => None,
                     })
                 else {
@@ -220,8 +217,13 @@ pub(super) fn validate(
         };
         let Some(target) = closure
             .iter()
-            .flat_map(|owner| &owner.functions)
-            .find(|function| function.instance == adapter.call.instance)
+            .find(|owner| adapter.call.instance.module() == &owner.identity)
+            .and_then(|owner| {
+                owner
+                    .functions
+                    .iter()
+                    .find(|function| function.instance == adapter.call.instance)
+            })
         else {
             return Ok(false);
         };
@@ -254,7 +256,7 @@ pub(super) fn validate(
         if callable.implementation == CallableImplementation::Script {
             let Some(target) = closure
                 .iter()
-                .find(|owner| callable.instance.declaration.module() == &owner.identity)
+                .find(|owner| callable.instance.module() == &owner.identity)
                 .and_then(|owner| {
                     owner
                         .functions
@@ -300,7 +302,7 @@ fn native_slots_valid(
         .filter_map(|item| match item {
             PublicItem::InterfaceTable(table) if table.generic_params.is_empty() => {
                 Some(InterfaceTableApplication {
-                    declaration: table.declaration.clone(),
+                    key: table.key.clone(),
                     arguments: vec![],
                 })
             }
@@ -308,18 +310,16 @@ fn native_slots_valid(
         });
     for instance in base.chain(module.interface_instances.iter().cloned()) {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        if instance.declaration.module() != &module.identity {
+        if instance.key.module() != &module.identity {
             continue;
         }
         let Some(template) = module.abi.public_items.iter().find_map(|item| match item {
-            PublicItem::InterfaceTable(table) if table.declaration == instance.declaration => {
-                Some(table)
-            }
+            PublicItem::InterfaceTable(table) if table.key == instance.key => Some(table),
             _ => None,
         }) else {
             return Ok(false);
         };
-        if template.bridge.is_some()
+        if template.key.is_bridge()
             || instance.arguments.is_empty() && !template.generic_params.is_empty()
         {
             continue;
@@ -333,7 +333,9 @@ fn native_slots_valid(
                 continue;
             }
             let declaration = instance
-                .declaration
+                .key
+                .authored()
+                .ok_or(TypeTransformError::InvalidContract)?
                 .child(DefinitionKind::Method, &method.name, 0)
                 .map_err(|_| TypeTransformError::InvalidContract)?;
             let signature = Signature {
@@ -349,6 +351,7 @@ fn native_slots_valid(
             let (target_instance, binding) = match &method.implementation {
                 CallableImplementation::Native(binding) => (
                     ConcreteFunctionIdentity {
+                        generated: None,
                         declaration,
                         arguments: instance.arguments.clone(),
                     },

@@ -64,7 +64,7 @@ fn applied_named_projection_requires_the_callers_linked_proof() {
         .insert(output, Ty::Builtin(BuiltinType::I32));
     let implementation = InterfaceTable {
         method_origins: Vec::new(),
-        declaration: selected,
+        key: selected.into(),
         name: "Read for i32".into(),
         generic_params: vec![],
         bounds: vec![],
@@ -73,9 +73,9 @@ fn applied_named_projection_requires_the_callers_linked_proof() {
         methods: vec![],
         associated_consts: vec![],
         associated_type_families: vec![],
-        bridge: None,
     };
     let identity = ConcreteFunctionIdentity {
+        generated: None,
         declaration: function,
         arguments: vec![Ty::Builtin(BuiltinType::I32)],
     };

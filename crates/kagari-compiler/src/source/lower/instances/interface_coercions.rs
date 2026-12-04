@@ -68,9 +68,43 @@ impl InstancePlanner<'_> {
                     "bound construction selection",
                 ))?;
             coercion.implementation = match selected.selection {
-                ConstructionSelection::Declared { implementation, .. } => {
+                ConstructionSelection::Declared {
+                    implementation,
+                    operations,
+                    constructions,
+                } => {
+                    let Some(declaration) = implementation.key.authored() else {
+                        let constructed = raise_nominal_type(&selected.requirement.interface);
+                        let target = self.arguments(
+                            &[TypeId::Trait(coercion.interface_type)],
+                            substitution,
+                            span,
+                        )?;
+                        let TypeId::Trait(target) = &target[0] else {
+                            return Err(MirLoweringError::MissingBinding(
+                                "bridge construction view",
+                            ));
+                        };
+                        self.require_parent_interfaces(
+                            &types[0],
+                            &constructed,
+                            &Default::default(),
+                            span,
+                        )?;
+                        return Ok(InterfacePlan {
+                            receiver: selected.requirement.receiver,
+                            source: self.interface_value(&constructed)?,
+                            target: self.interface_value(target)?,
+                            construction: Some(ConstructionTarget::Declared {
+                                implementation: implementation.key,
+                                arguments: implementation.arguments,
+                                operations,
+                                constructions,
+                            }),
+                        });
+                    };
                     ResolvedInterfaceImplementation::Declared {
-                        declaration: implementation.declaration,
+                        declaration: declaration.clone(),
                         arguments: implementation.arguments.iter().map(raise_type).collect(),
                     }
                 }
@@ -94,13 +128,6 @@ impl InstancePlanner<'_> {
                     });
                 }
             };
-            // Synthesized intrinsic tables have no HIR implementation declaration.
-            if let ResolvedInterfaceImplementation::Declared { declaration, .. } =
-                &coercion.implementation
-                && self.catalog.implementation_signature(declaration).is_none()
-            {
-                coercion.implementation = ResolvedInterfaceImplementation::Intrinsic;
-            }
         }
         if matches!(
             coercion.implementation,
@@ -192,7 +219,7 @@ impl InstancePlanner<'_> {
                         .collect();
                     let constructed = contract.trait_type.instantiate(&substitution);
                     (
-                        declaration,
+                        declaration.into(),
                         arguments.iter().map(|ty| self.encode_type(ty)).collect(),
                         constructed,
                         evidence.operations,

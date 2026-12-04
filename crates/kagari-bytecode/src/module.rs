@@ -9,6 +9,7 @@ use kagari_common::{
     span::Span,
 };
 
+use kagari_contract::types::bridges::InterfaceTableKey;
 use kagari_contract::{
     callable::generic::GenericBody,
     effects::EffectSet,
@@ -55,7 +56,7 @@ pub struct BytecodeModule {
     /// Authored named contracts, not executable placement or export authority.
     pub named_declarations: Vec<NamedDeclaration>,
     /// Explicit imported-local executable placement to authored declaration links.
-    pub function_origins: Vec<FunctionOrigin>,
+    pub function_origins: Vec<FunctionOrigin<ConcreteFunctionIdentity>>,
     /// Exact foreign source requirements; these do not define or export a trait.
     pub trait_references: Vec<TraitContract>,
     pub trait_contracts: Vec<TraitContract>,
@@ -214,7 +215,7 @@ pub struct InterfaceTableRecord {
     /// Ordered impl arguments. An empty record for a generic template retains
     /// static method instances and cannot be selected by MakeInterface.
     pub arguments: Vec<Ty>,
-    pub declaration: DefinitionId,
+    pub key: InterfaceTableKey,
     pub methods: Vec<InterfaceMethodSlot>,
     /// Preselected ancestor tables, including their receiver argument mappings.
     pub parents: Vec<InterfaceParentRecord>,

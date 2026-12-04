@@ -124,7 +124,7 @@ pub fn executable_signature_matches(
     semantic: &impl FunctionTypeFacts,
 ) -> bool {
     let Some(member) = last_segment(&identity.declaration) else {
-        return false;
+        return identity.generated.is_some() && identity.declaration.is_root();
     };
     if member.kind != DefinitionKind::Method || member.occurrence != 0 {
         return true;

@@ -271,8 +271,7 @@ fn interface_instruction_module() -> BytecodeModule {
             method_origins: Vec::new(),
             associated_type_families: Vec::new(),
             associated_consts: Vec::new(),
-            bridge: None,
-            declaration: impl_id.clone(),
+            key: impl_id.clone().into(),
             name: String::new(),
             generic_params: vec![],
             bounds: vec![],
@@ -290,7 +289,6 @@ fn interface_instruction_module() -> BytecodeModule {
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Implementation(ImplementationContract {
-            bridge: None,
             generic_params: vec![],
             bounds: vec![],
             receiver: Ty::Builtin(BuiltinType::I32),
@@ -301,7 +299,7 @@ fn interface_instruction_module() -> BytecodeModule {
         parents: vec![],
         view: None,
         arguments: Vec::new(),
-        declaration: impl_id,
+        key: impl_id.into(),
         methods: vec![],
     }];
     module
@@ -320,6 +318,7 @@ fn interface_program(mut modules: Vec<BytecodeModule>, root: ModuleRef) -> Bytec
                 .child(DefinitionKind::Function, &function.name, 0)
                 .unwrap();
             let identity = ConcreteFunctionIdentity {
+                generated: None,
                 declaration: declaration.clone(),
                 arguments: vec![],
             };

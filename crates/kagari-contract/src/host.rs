@@ -55,8 +55,7 @@ pub fn validate_path_operations(
             let Some(NamedContract::Implementation(header)) = lookup(parent) else {
                 return Err(LayoutValidationError::Invalid);
             };
-            if header.bridge.is_some()
-                || header.trait_type.is_some()
+            if header.trait_type.is_some()
                 || !header.generic_params.is_empty()
                 || !header.bounds.is_empty()
                 || header.receiver != Ty::Host(operation.path.root.clone())

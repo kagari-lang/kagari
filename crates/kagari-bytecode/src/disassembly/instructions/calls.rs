@@ -9,7 +9,7 @@ use crate::{
     module::CallableTarget,
     program::BytecodeProgram,
 };
-use kagari_contract::{ids::FunctionRef, standard::RuntimePrimitive};
+use kagari_contract::{ids::FunctionRef, standard::RuntimePrimitive, types::GeneratedEntry};
 use std::io::{self, Write};
 
 pub(super) fn function(
@@ -23,8 +23,19 @@ pub(super) fn function(
     let owner = &program.modules[module];
     let function = &owner.functions[function.index()];
     match &function.identity {
-        Some(identity) => contracts::instance(writer, context, identity),
-        None => {
+        Some(identity)
+            if matches!(
+                identity.generated.as_deref(),
+                None | Some(
+                    GeneratedEntry::RelocatedLocal { .. }
+                        | GeneratedEntry::ProtocolHelper(_)
+                        | GeneratedEntry::BridgeWrapper(_)
+                )
+            ) =>
+        {
+            contracts::instance(writer, context, identity)
+        }
+        _ => {
             write!(
                 writer,
                 "{}::{}",

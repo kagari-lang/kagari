@@ -8,8 +8,10 @@ use crate::{
 use kagari_abi::representation::ValueType;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
-    contracts::ContractError, effects::EffectSet, slots::SemanticSlots,
-    types::ConcreteFunctionIdentity,
+    contracts::ContractError,
+    effects::EffectSet,
+    slots::SemanticSlots,
+    types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
 };
 use kagari_types::{
     scalar::BuiltinType,
@@ -121,7 +123,7 @@ fn typed_host_local_cannot_hide_path_provenance_at_retention_points() {
                 },
                 I::MakeFuture {
                     dst: value(1),
-                    function: id,
+                    function: InstanceId::new(1),
                     arguments: [value(0), value(1)].into_iter().collect(),
                     future: future.clone(),
                 },
@@ -159,6 +161,7 @@ fn typed_host_local_cannot_hide_path_provenance_at_retention_points() {
         },
         id,
         instance: ConcreteFunctionIdentity {
+            generated: None,
             declaration,
             arguments: vec![],
         },
@@ -199,9 +202,24 @@ fn typed_host_local_cannot_hide_path_provenance_at_retention_points() {
         entry: BlockId::new(0),
         return_type: ValueType::Unit,
     };
+    let mut cold_body = function.clone();
+    cold_body.id = InstanceId::new(1);
+    cold_body.instance = ConcreteFunctionIdentity {
+        declaration: root,
+        arguments: vec![],
+        generated: Some(
+            GeneratedEntry::Closure {
+                owner: function.instance.clone().into(),
+                site: 0,
+                kind: ClosureKind::AsyncBlock,
+            }
+            .into(),
+        ),
+    };
+    cold_body.blocks = vec![block(vec![], Terminator::Return(None))];
     let module = MirModule {
         identity,
-        functions: vec![function.clone()],
+        functions: vec![function.clone(), cold_body],
         source_name: String::new(),
         abi: Default::default(),
         module_slots: vec![],

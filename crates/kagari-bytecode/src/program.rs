@@ -19,10 +19,7 @@ use kagari_contract::{
     exports::ProgramExports,
     host::external::bindings_match as external_bindings_match,
     layout, types as abi,
-    types::{
-        InterfaceBridge, PublicItem, materialization, named::correspondence::validate_inventory,
-        verify,
-    },
+    types::{PublicItem, materialization, named::correspondence::validate_inventory, verify},
     updates::{UpdateEvidence, limits::UpdateError},
 };
 use kagari_types::{declaration::TypeDefKind, language::Protocol, ty::Ty};
@@ -267,7 +264,7 @@ fn verify_graph_inner(
             let trait_id = &instance.declaration;
 
             if let Some(kind) = Protocol::from_definition(&instance.declaration)
-                && table.bridge != Some(InterfaceBridge::Intrinsic)
+                && !table.key.is_bridge()
                 && !kind.host_implementable()
                 && matches!(table.for_type, Ty::Host(_))
             {

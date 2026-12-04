@@ -158,7 +158,7 @@ impl InstancePlanner<'_> {
                         operations: dependencies.operations,
                         requirement: required,
                         implementation: InterfaceTableApplication {
-                            declaration,
+                            key: declaration.into(),
                             arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
                         },
                     },
@@ -379,6 +379,7 @@ impl InstancePlanner<'_> {
                 origin: NativeCallableOrigin::Implementation,
                 requirement: required,
                 instance: ConcreteFunctionIdentity {
+                    generated: None,
                     declaration: target.clone(),
                     arguments: instance_arguments
                         .iter()

@@ -144,10 +144,10 @@ fn interface_value(
 ) -> RootedValue {
     let (owner, table) = owner.members().find_map(|owner| {
         let implementation = owner.bytecode.public_items.iter().find_map(|item| match item {
-            PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(ty) if ty.declaration == declaration) => Some(table.declaration.clone()),
+            PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(ty) if ty.declaration == declaration) => Some(table.key.clone()),
             _ => None,
         })?;
-        let table = owner.bytecode.interface_tables.iter().position(|table| table.declaration == implementation)?;
+        let table = owner.bytecode.interface_tables.iter().position(|table| table.key == implementation)?;
         Some((owner, table))
     }).unwrap();
     runtime

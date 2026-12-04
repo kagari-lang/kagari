@@ -29,7 +29,7 @@ use kagari_bytecode::{
         BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, InstructionOrigin,
         RootSlotLayout,
     },
-    program::{BytecodeProgram, ModuleRef},
+    program::{BytecodeProgram, ModuleRef, verify_program},
 };
 use kagari_common::identity::DefinitionKind;
 use kagari_contract::{
@@ -585,7 +585,12 @@ fn private_contract_changes_remain_rejected(#[case] mutation: StaticContractChan
     ready(&mut runtime, &baseline, 0, &RootedValue::from(7));
     let mut candidate = code;
     match mutation {
-        StaticContractChange::Removed => candidate.modules[0].module_slots.clear(),
+        StaticContractChange::Removed => {
+            let module = &mut candidate.modules[0];
+            let slot = module.module_slots.pop().unwrap();
+            assert_eq!(module.functions.pop().unwrap().id, slot.initializer);
+            assert_eq!(module.function_table.pop().unwrap().id, slot.initializer);
+        }
         StaticContractChange::Mutability => {
             candidate.modules[0].module_slots[0].contract.mutable = false
         }
@@ -601,13 +606,11 @@ fn private_contract_changes_remain_rejected(#[case] mutation: StaticContractChan
             candidate.modules[0].types.push(ValueType::I64);
         }
     }
+    let candidate = ProgramFixture::from(candidate).build();
+    verify_program(&candidate, &Default::default()).unwrap();
     assert!(
         runtime
-            .stage_reload_program(
-                &baseline_program,
-                None,
-                ProgramFixture::from(candidate).build()
-            )
+            .stage_reload_program(&baseline_program, None, candidate)
             .is_err()
     );
     assert_eq!(read_i32(&mut runtime, &baseline, ModuleSlot::new(0)), 7);
