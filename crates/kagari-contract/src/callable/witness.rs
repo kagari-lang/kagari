@@ -1,32 +1,30 @@
 //! Checked operations supplied by a generic caller, independent of native binding.
-use crate::types::identity::last_segment;
-use {
-    crate::{
-        callable::{
-            adapter::SharedAdapterWitness, bounds::expanded_bounds,
-            construction::evidence::ConstructionWitness, evidence::EvidenceRef,
-            interface::InterfaceCallContract,
-        },
-        effects::EffectSet,
-        native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
-        types::{
-            GeneratedEntry, InterfaceTableApplication, bridges::ProtocolHelper,
-            proofs::ProofCatalog,
-        },
+use crate::{
+    callable::{
+        adapter::SharedAdapterWitness, bounds::expanded_bounds,
+        construction::evidence::ConstructionWitness, evidence::EvidenceRef,
+        interface::InterfaceCallContract,
     },
-    kagari_types::{
-        callable::{CallableImplementation, Signature},
-        declaration::{TraitDef, requirement::NativeCallableRequirement, verify::types_in_scope},
-        ty::{
-            GenericBound, GenericParam, Ty, inheritance,
-            substitution::{TypeSubstitution, TypeTransformError},
-        },
+    declarations::{TraitDef, callable::CallableImplementation},
+    effects::EffectSet,
+    native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
+    types::{
+        GeneratedEntry, InterfaceTableApplication, bridges::ProtocolHelper, identity::last_segment,
+        proofs::ProofCatalog,
     },
 };
-
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
+};
+use kagari_types::{
+    callable::Signature,
+    language::operation::NativeCallableRequirement,
+    ty::{
+        GenericBound, GenericParam, Ty, inheritance,
+        substitution::{TypeSubstitution, TypeTransformError},
+        validation::types_in_scope,
+    },
 };
 
 /// A concrete selection is checked against the supplying program. Forwarding
@@ -223,10 +221,11 @@ pub fn required_operations<'a>(
     cancel: &CancellationToken,
 ) -> Result<Vec<NativeCallableRequirement>, TypeTransformError> {
     let expanded = expanded_bounds(bounds, lookup, cancel)?;
+    let ancestry = |id: &DefinitionId| lookup(id).map(TraitDef::ancestry);
     let mut operations = vec![];
     for bound in &expanded {
         for interface in &bound.constraints {
-            for interface in inheritance::trait_closure(interface, &bound.ty, cancel, lookup)? {
+            for interface in inheritance::trait_closure(interface, &bound.ty, cancel, &ancestry)? {
                 let contract =
                     lookup(&interface.declaration).ok_or(TypeTransformError::InvalidContract)?;
                 for method in &contract.methods {
@@ -237,7 +236,7 @@ pub fn required_operations<'a>(
                         receiver: bound.ty.clone(),
                         interface: interface.clone(),
                         member: (interface.declaration)
-                            .child(DefinitionKind::Method, &method.name, 0)
+                            .child(DefinitionKind::Method, &method.signature.name, 0)
                             .ok()
                             .ok_or(TypeTransformError::InvalidContract)?,
                         arguments: vec![],
@@ -264,10 +263,10 @@ pub fn is_generic_member(
             .trait_contract(&requirement.interface.declaration)
             .is_some_and(|contract| {
                 contract.methods.iter().any(|method| {
-                    !method.generic_params.is_empty()
+                    !method.signature.generic_params.is_empty()
                         && Some(requirement.member.clone())
                             == (requirement.interface.declaration)
-                                .child(DefinitionKind::Method, &method.name, 0)
+                                .child(DefinitionKind::Method, &method.signature.name, 0)
                                 .ok()
                 })
             })
@@ -286,7 +285,7 @@ pub fn requirement_signature(
         .position(|method| {
             (requirement.member).parent() == Some(&requirement.interface.declaration)
                 && last_segment(&requirement.member).is_some_and(|segment| {
-                    segment.name == method.name
+                    segment.name == method.signature.name
                         && segment.kind == DefinitionKind::Method
                         && segment.occurrence == 0
                 })
@@ -339,7 +338,8 @@ pub fn requirement_signature_in_scope(
         .methods
         .iter()
         .find(|method| {
-            last_segment(&requirement.member).is_some_and(|member| member.name == method.name)
+            last_segment(&requirement.member)
+                .is_some_and(|member| member.name == method.signature.name)
         })
         .ok_or(TypeTransformError::InvalidContract)?;
     let mut substitution = TypeSubstitution::default();
@@ -348,11 +348,17 @@ pub fn requirement_signature_in_scope(
         .generic_params
         .iter()
         .zip(&requirement.interface.arguments)
-        .chain(method.generic_params.iter().zip(&requirement.arguments))
+        .chain(
+            method
+                .signature
+                .generic_params
+                .iter()
+                .zip(&requirement.arguments),
+        )
     {
         substitution.bind(&parameter.owner, parameter.position, argument);
     }
-    for bound in substitution.apply_bounds(&method.bounds, cancel)? {
+    for bound in substitution.apply_bounds(&method.signature.bounds, cancel)? {
         if !catalog.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)? {
             return Ok(None);
         }

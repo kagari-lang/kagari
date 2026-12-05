@@ -7,9 +7,9 @@ use kagari_bytecode::{
     module::CallableTarget,
     program::{BytecodeProgram, ModuleRef},
 };
+use kagari_contract::declarations::host::PathAccess;
 use kagari_contract::updates::UpdateEvidence;
 use kagari_types::{
-    declaration::host::PathAccess,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -472,7 +472,7 @@ pub fn greet(player: Player) -> String {
         PublicItem::Trait(item)
             if item.name == "Display"
                 && item.methods.iter().any(|method| {
-                    method.name == "show" && method.return_type == Ty::Builtin(BuiltinType::String)
+                    method.signature.name == "show" && method.signature.return_type == Ty::Builtin(BuiltinType::String)
                 })
     )));
     assert!(module.modules[module.root.index()].public_items.iter().any(|item| matches!(
@@ -480,7 +480,7 @@ pub fn greet(player: Player) -> String {
         PublicItem::InterfaceTable(item)
             if matches!(&item.trait_type, Ty::Trait(ty) if *ty.declaration.module() == module.modules[module.root.index()].identity && ty.declaration.name().unwrap() == "Display")
                 && item.for_type == player
-                && item.methods.iter().any(|method| method.name == "show")
+                && item.methods.iter().any(|method| method.signature.name == "show")
     )));
     let table = module.modules[module.root.index()]
         .public_items
@@ -510,10 +510,10 @@ pub fn greet(player: Player) -> String {
             .any(|item| matches!(
                 item,
                 PublicItem::Function(item)
-                    if item.name == "greet"
-                        && item.params.len() == 1
-                        && item.params[0].ty == player
-                        && item.return_type == Ty::Builtin(BuiltinType::String)
+                    if item.signature.name == "greet"
+                        && item.signature.params.len() == 1
+                        && item.signature.params[0].ty == player
+                        && item.signature.return_type == Ty::Builtin(BuiltinType::String)
             ))
     );
 

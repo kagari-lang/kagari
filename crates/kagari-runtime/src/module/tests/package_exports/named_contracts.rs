@@ -157,11 +157,11 @@ fn source_free_named_inventory_rejects_forged_binders_signatures_and_semantic_du
             alias.generic_params.clear();
         }
         InventoryCorruption::FunctionSignature => {
-            let record = module.named_declarations.iter_mut().find(|record| matches!(&record.contract, NamedContract::Function(function) if function.name == "main")).unwrap();
+            let record = module.named_declarations.iter_mut().find(|record| matches!(&record.contract, NamedContract::Function(function) if function.signature.name == "main")).unwrap();
             let NamedContract::Function(function) = &mut record.contract else {
                 unreachable!()
             };
-            function.return_type = Ty::Builtin(BuiltinType::Bool);
+            function.signature.return_type = Ty::Builtin(BuiltinType::Bool);
         }
         InventoryCorruption::ImplReceiver => {
             let record = module.named_declarations.iter_mut().find(|record| matches!(&record.contract, NamedContract::Implementation(header) if header.trait_type.is_some())).unwrap();
@@ -171,9 +171,9 @@ fn source_free_named_inventory_rejects_forged_binders_signatures_and_semantic_du
             header.receiver = Ty::Builtin(BuiltinType::Bool);
         }
         InventoryCorruption::DuplicateMethod => {
-            let added = module.named_declarations.iter().find(|record| matches!(&record.contract, NamedContract::Function(function) if function.name == "added")).unwrap();
+            let added = module.named_declarations.iter().find(|record| matches!(&record.contract, NamedContract::Function(function) if function.signature.name == "added")).unwrap();
             let owner = added.declaration.parent().unwrap();
-            let mut duplicate = module.named_declarations.iter().find(|record| matches!(&record.contract, NamedContract::Function(function) if function.name == "hidden")).unwrap().clone();
+            let mut duplicate = module.named_declarations.iter().find(|record| matches!(&record.contract, NamedContract::Function(function) if function.signature.name == "hidden")).unwrap().clone();
             duplicate.declaration = (owner).child(DefinitionKind::Method, "hidden", 0).unwrap();
             module.named_declarations.push(duplicate);
         }

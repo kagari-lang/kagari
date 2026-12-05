@@ -1,3 +1,4 @@
+use crate::declarations::{FnDecl, callable::CallableImplementation};
 use crate::{
     slots::SemanticSlots,
     types::{
@@ -11,9 +12,8 @@ use crate::{
 };
 use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::FnDecl,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
     visibility::Visibility,
@@ -43,18 +43,20 @@ fn applied_named_projection_requires_the_callers_linked_proof() {
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Function(FnDecl {
-            name: "read".into(),
             implementation: CallableImplementation::Script,
             host_policy: None,
             method_policy: Default::default(),
-            generic_params: vec![parameter.clone()],
-            bounds: vec![],
-            params: vec![],
-            return_type: Ty::Projection {
-                receiver: Box::new(parameter.as_type()),
-                interface: Box::new(nominal.clone()),
-                member: output.clone(),
-                arguments: vec![],
+            signature: FnSignatureCore {
+                name: "read".into(),
+                generic_params: vec![parameter.clone()],
+                bounds: vec![],
+                params: vec![],
+                return_type: Ty::Projection {
+                    receiver: Box::new(parameter.as_type()),
+                    interface: Box::new(nominal.clone()),
+                    member: output.clone(),
+                    arguments: vec![],
+                },
             },
         }),
     };

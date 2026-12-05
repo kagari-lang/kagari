@@ -6,6 +6,10 @@ pub mod type_validation;
 pub mod wire;
 
 use crate::{
+    declarations::{NativeDeclaration, callable::CallableImplementation},
+    decode_limits::MAX_NESTED_RECORDS,
+};
+use crate::{
     exports::path::{PublicPathKind, PublicPathTarget},
     slots::FunctionTypeFacts,
     types::{
@@ -22,10 +26,7 @@ use kagari_common::{
     },
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{NativeDeclaration, verify::concrete_type_valid},
-    decode_limits::MAX_NESTED_RECORDS,
-    ty::Ty,
+    ty::{Ty, validation::concrete_type_valid},
     visibility::Visibility,
 };
 use std::collections::{BTreeMap, HashSet};
@@ -241,8 +242,8 @@ pub fn public_generic_function_matches(
     };
     path.module() == owner
         && record.visibility == Visibility::Public
-        && path.name() == Some(function.name.as_str())
-        && !function.generic_params.is_empty()
+        && path.name() == Some(function.signature.name.as_str())
+        && !function.signature.generic_params.is_empty()
         && function.implementation == CallableImplementation::Script
         && items
             .iter()
@@ -261,7 +262,7 @@ pub fn public_function_matches(
         return false;
     };
     let Some(function) = items.iter().find_map(|item| match item {
-        PublicItem::Function(function) if path.name() == Some(function.name.as_str()) => {
+        PublicItem::Function(function) if path.name() == Some(function.signature.name.as_str()) => {
             Some(function)
         }
         _ => None,
@@ -270,15 +271,16 @@ pub fn public_function_matches(
     };
     path.module() == owner
         && semantic.generic().is_none()
-        && function.generic_params.is_empty()
+        && function.signature.generic_params.is_empty()
         && function.implementation == CallableImplementation::Script
-        && function.params.len() == semantic.params().len()
+        && function.signature.params.len() == semantic.params().len()
         && function
+            .signature
             .params
             .iter()
             .enumerate()
             .all(|(index, parameter)| semantic.params().get(&index) == Some(&parameter.ty))
-        && semantic.result() == Some(&function.return_type)
+        && semantic.result() == Some(&function.signature.return_type)
 }
 
 fn free_function(id: &DefinitionId) -> Result<&DefinitionId, DefinitionReferenceError> {
@@ -309,6 +311,6 @@ pub fn entry_function_matches(
         && semantic.result().is_some()
         && !native.iter().any(|record| &record.declaration == id)
         && (!items.iter().any(
-            |item| matches!(item, PublicItem::Function(record) if path.name() == Some(record.name.as_str())),
+            |item| matches!(item, PublicItem::Function(record) if path.name() == Some(record.signature.name.as_str())),
         ) || public_function_matches(id, path.module(), items, semantic))
 }

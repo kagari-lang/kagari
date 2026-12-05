@@ -1,8 +1,6 @@
 //! Direct formatting contracts. These private fixtures deliberately do not model
 //! executable programs: production entrypoints supply verified records instead.
 
-use crate::instruction::ConstructionTarget as BytecodeConstruction;
-use crate::instruction::Slot;
 mod calls;
 mod operations;
 
@@ -10,19 +8,20 @@ use crate::{
     disassembly::{
         instructions::write_instruction, presentation::DisplayContext, resolution::Resolution,
     },
-    instruction::*,
+    instruction::{ConstructionTarget as BytecodeConstruction, Slot, *},
     module::{BytecodeFunction, BytecodeModule, InterfaceTableRecord},
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
+    declarations::{FnDecl, NativeDeclaration, TraitDef, callable::CallableImplementation},
     ids::FunctionRef,
     native_import::NativeImport,
     types::{ConcreteFunctionIdentity, InterfaceTable, PublicItem, TraitContract},
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{FnDecl, NativeDeclaration, Param, TraitDef},
+    callable::Signature,
+    declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -53,16 +52,18 @@ impl Fixture {
         let declared_method = FnDecl {
             host_policy: None,
             method_policy: Default::default(),
-            name: "method".into(),
             implementation: CallableImplementation::Required,
-            generic_params: vec![],
-            bounds: vec![],
-            params: vec![Param {
-                name: "self".into(),
-                ty: Ty::SelfType(interface.clone()),
-                mutable: false,
-            }],
-            return_type: signature.result.clone(),
+            signature: FnSignatureCore {
+                name: "method".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![Param {
+                    name: "self".into(),
+                    ty: Ty::SelfType(interface.clone()),
+                    mutable: false,
+                }],
+                return_type: signature.result.clone(),
+            },
         };
         let recursive = BytecodeInstruction::Call {
             dst: None,
@@ -125,13 +126,16 @@ impl Fixture {
                         concrete_result: None,
                         callable_requirements: vec![],
                         function: FnDecl {
-                            name: "entry".into(),
                             implementation: CallableImplementation::Native(declaration.clone()),
-                            params: vec![Param {
-                                name: "input".into(),
-                                ty: signature.params[0].clone(),
-                                mutable: false,
-                            }],
+                            signature: FnSignatureCore {
+                                name: "entry".into(),
+                                params: vec![Param {
+                                    name: "input".into(),
+                                    ty: signature.params[0].clone(),
+                                    mutable: false,
+                                }],
+                                ..declared_method.signature
+                            },
                             ..declared_method
                         },
                     }],

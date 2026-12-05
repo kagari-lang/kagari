@@ -18,8 +18,8 @@ use crate::{
     },
     value_check,
 };
+use kagari_contract::declarations::host::{HostCallPolicy, HostPassingStyle, PathAccess};
 use kagari_gc::error::GcError;
-use kagari_types::declaration::host::{HostCallPolicy, HostPassingStyle, PathAccess};
 use std::{fmt::Write, slice};
 
 /// Bind an external-ID callback to its Rust-authored passing and effect policy.

@@ -7,7 +7,8 @@ use crate::native::{
     types::Type,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_types::{declaration::TypeDefKind, ty::Ty};
+use kagari_contract::declarations::TypeDefKind;
+use kagari_types::ty::Ty;
 use std::{
     cell::Cell,
     rc::Rc,
@@ -60,14 +61,17 @@ fn configured_function_adopts_forward_facts_and_transfers_only_pending_preparati
                         let declaration = view.declaration();
                         let function = &declaration.function;
                         assert_eq!(
-                            function.generic_params[0].owner.authored(),
+                            function.signature.generic_params[0].owner.authored(),
                             Some(&declaration.declaration)
                         );
-                        assert_eq!(function.params[0].ty, function.generic_params[0].as_type());
+                        assert_eq!(
+                            function.signature.params[0].ty,
+                            function.signature.generic_params[0].as_type()
+                        );
                         let [required] = declaration.callable_requirements.as_slice() else {
                             panic!("one selected slot")
                         };
-                        assert_eq!(required.receiver, function.params[0].ty);
+                        assert_eq!(required.receiver, function.signature.params[0].ty);
                         SelectedCall::from_declaration(declaration, required)?;
                         Ok(NativeBinding::new(
                             vec![Codec::Value],
@@ -143,7 +147,7 @@ fn failed_configuration_does_not_publish_facts_and_same_name_can_be_retried() {
     let snapshot = assembly.declarations();
     let module = snapshot.modules()[0].clone();
     assert_eq!(module.functions.len(), 1);
-    assert!(module.functions[0].generic_params.is_empty());
+    assert!(module.functions[0].signature.generic_params.is_empty());
     assert!(module.concrete_results.is_empty());
     assert!(module.callable_requirements.is_empty());
     assert!(module.documentation.is_empty());

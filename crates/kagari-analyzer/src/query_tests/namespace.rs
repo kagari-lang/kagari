@@ -13,7 +13,7 @@ use kagari_hir::{
 use kagari_source::identity::*;
 use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
 use kagari_types::{
-    declaration::names::NameNamespace,
+    names::NameNamespace,
     scalar::{BuiltinType, IntegerType},
 };
 

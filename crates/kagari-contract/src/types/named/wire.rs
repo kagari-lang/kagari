@@ -8,6 +8,13 @@ use crate::types::{
     },
     wire::module::ConcreteFunctionIdentityRecord,
 };
+use crate::{
+    declarations::wire::{
+        declarations::ConstDefRecord,
+        signature::{FnDeclRecord, GenericBoundRecord, GenericParamRecord},
+    },
+    type_wire::WireType,
+};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
@@ -15,14 +22,7 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_types::{
-    declaration::wire::{
-        declarations::ConstDefRecord,
-        signature::{FnDeclRecord, GenericBoundRecord, GenericParamRecord},
-    },
-    ty::wire::WireType,
-    visibility::Visibility,
-};
+use kagari_types::visibility::Visibility;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]

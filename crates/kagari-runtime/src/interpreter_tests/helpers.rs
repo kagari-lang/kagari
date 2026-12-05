@@ -22,19 +22,15 @@ use kagari_bytecode::{
 use kagari_common::identity::DefinitionKind;
 use kagari_contract::ids::FunctionRef;
 
-use kagari_types::{
-    declaration::{
-        FieldDef,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy,
-            HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
+use kagari_contract::declarations::{
+    FieldDef,
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy,
+        HostTypeOwnership, HostTypePolicy, PathAccess,
     },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
+    path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::sync::{Arc, Mutex};
 
 // Share the cold declaration-to-program fixture with runtime boundary tests.

@@ -12,12 +12,10 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_types::{
-    declaration::{
-        FieldDef, TypeDef, TypeDefKind, host::HostTypePolicy, verify::type_definition_valid,
-    },
-    ty::GenericParam,
+use kagari_contract::declarations::{
+    FieldDef, TypeDef, TypeDefKind, host::HostTypePolicy, verify::type_definition_valid,
 };
+use kagari_types::ty::GenericParam;
 use std::sync::Arc;
 
 pub struct TypeBuilder<'module> {

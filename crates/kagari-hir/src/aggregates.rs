@@ -18,8 +18,8 @@ use crate::{
     types::{GenericParameterType, NominalType, TypeId},
 };
 use kagari_types::{
-    declaration::VariantShape,
     language::{Protocol, role::LangRole},
+    variant::VariantShape,
     visibility::Visibility,
 };
 use std::{

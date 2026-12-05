@@ -9,11 +9,11 @@ use crate::{
 };
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::{instruction::BytecodeInstruction, module::BytecodeModule};
-use kagari_types::{
-    declaration::host::PathAccess,
-    declaration::path::{HostPathContract, HostPathDeclaration, HostPathInput},
-    ty::Ty,
+use kagari_contract::declarations::{
+    host::PathAccess,
+    path::{HostPathContract, HostPathDeclaration, HostPathInput},
 };
+use kagari_types::ty::Ty;
 use std::collections::HashMap;
 
 /// Exact, runtime-local bindings of this importer's verified portable requirements.

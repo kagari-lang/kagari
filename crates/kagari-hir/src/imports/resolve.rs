@@ -22,7 +22,7 @@ use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     identity::FileSpan,
 };
-use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
+use kagari_types::{names::NameNamespace, visibility::Visibility};
 use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
 
 struct ImportContext<'a> {

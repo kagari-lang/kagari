@@ -14,19 +14,19 @@ use crate::{
     },
 };
 use kagari_abi::representation::ValueType;
-use kagari_contract::numeric::NumericSignature;
 use kagari_contract::{
     contracts,
+    declarations::{TypeDefKind, callable::CallableImplementation, native::NativeStorageLayout},
     native_import::foundation::FoundationNative,
+    numeric::NumericSignature,
     operations,
     operations::UnaryOp as MirUnaryOp,
     representation::semantic_representation,
     types::{PublicItem, type_contract},
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{TypeDefKind, native::NativeStorageLayout, verify::types_in_scope},
-    ty::Ty,
+    callable::Signature,
+    ty::{Ty, validation::types_in_scope},
 };
 
 pub(super) fn verify_instruction(

@@ -12,10 +12,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_types::{
-    declaration::NativeDeclaration,
-    ty::{GenericParam, Ty},
-};
+use kagari_contract::declarations::NativeDeclaration;
+use kagari_types::ty::{GenericParam, Ty};
 
 pub(super) enum TargetOwner {
     Module,
@@ -57,7 +55,7 @@ impl PreparedTarget {
             .expect("checked authored default owner");
 
         let root = DefinitionId::root(trait_owner.module().clone()).map_err(conflict)?;
-        let name = default_template_name(&contract.name, &authored.function.name);
+        let name = default_template_name(&contract.name, &authored.function.signature.name);
         let template = root
             .child(DefinitionKind::Function, &name, 0)
             .map_err(conflict)?;
@@ -66,6 +64,7 @@ impl PreparedTarget {
             .chain(
                 authored
                     .function
+                    .signature
                     .generic_params
                     .iter()
                     .map(GenericParam::as_type),

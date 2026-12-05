@@ -16,7 +16,7 @@ use kagari_source::{
 };
 use kagari_std_source::LIBRARY;
 use kagari_syntax::parser::{ParseOptions, parse};
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 use std::sync::Arc;
 
 #[test]

@@ -17,7 +17,7 @@ use crate::{
 };
 use kagari_types::{
     callable::Signature,
-    declaration::requirement::NativeCallableRequirement,
+    language::operation::NativeCallableRequirement,
     ty::{GenericBound, NominalTy, Ty},
 };
 

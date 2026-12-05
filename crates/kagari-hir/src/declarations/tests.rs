@@ -8,7 +8,7 @@ use kagari_common::{
     identity::{DefinitionKind, references::DefinitionReferenceError},
 };
 use kagari_source::source_database::SourceDatabase;
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 
 #[test]
 fn portable_type_lookup_requires_a_source_visible_declaration() {

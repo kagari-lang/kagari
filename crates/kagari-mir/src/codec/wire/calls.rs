@@ -16,13 +16,11 @@ use kagari_common::{
 };
 use kagari_contract::{
     callable::wire::{InterfaceCallContractRecord, SharedCallRecord},
+    declarations::wire::{leaf::NominalTyRecord, path::PathDeclarationRecord},
+    decode_limits::ReservedZero,
     native_import::wire::NativeImportRecord,
     standard::RuntimePrimitive,
-};
-use kagari_types::{
-    declaration::wire::{leaf::NominalTyRecord, path::PathDeclarationRecord},
-    decode_limits::ReservedZero,
-    ty::wire::WireType,
+    type_wire::WireType,
 };
 use serde::{Deserialize, Serialize};
 

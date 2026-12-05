@@ -2,10 +2,6 @@
 mod interfaces;
 mod projections;
 mod scalar;
-use kagari_contract::ids::FunctionRef;
-use kagari_contract::representation::builtin_representation;
-use projections::{Projections, Shape};
-use std::{collections::BTreeMap, mem, sync::Arc};
 
 use crate::{
     instruction::{BytecodeInstruction as I, CallTarget, ConstantOperand, ScalarOperand, Slot},
@@ -18,6 +14,9 @@ use crate::{
 use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{
     callable::receiver::accepts_owned,
+    declarations::reference::ReferenceAccess,
+    ids::FunctionRef,
+    representation::builtin_representation,
     standard::RuntimePrimitive as S,
     types::{
         PublicItem,
@@ -26,10 +25,11 @@ use kagari_contract::{
     },
 };
 use kagari_types::{
-    reference::ReferenceAccess,
     scalar::BuiltinType as B,
     ty::{NominalTy, Ty, access, substitution::MAX_TYPE_NODES},
 };
+use projections::{Projections, Shape};
+use std::{collections::BTreeMap, mem, sync::Arc};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Fact {
@@ -217,17 +217,18 @@ pub(super) fn verify(
             .collect::<Vec<_>>()
             .join("::");
         if let Some(abi) = module.public_items.iter().find_map(|item| match item {
-            PublicItem::Function(abi) if abi.name == name => Some(abi),
+            PublicItem::Function(abi) if abi.signature.name == name => Some(abi),
             _ => None,
         }) {
             let apply = |ty: &Ty| ty.instantiate(&identity.declaration, &identity.arguments);
-            if abi.params.len() != semantic.params.len()
+            if abi.signature.params.len() != semantic.params.len()
                 || abi
+                    .signature
                     .params
                     .iter()
                     .enumerate()
                     .any(|(i, p)| apply(&p.ty).as_ref() != semantic.params.get(&i))
-                || apply(&abi.return_type).as_ref() != semantic.result.as_ref()
+                || apply(&abi.signature.return_type).as_ref() != semantic.result.as_ref()
             {
                 return Err(invalid());
             }

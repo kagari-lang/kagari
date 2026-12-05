@@ -5,16 +5,14 @@ use crate::{
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_contract::{
     callable::witness::OperationWitness,
+    declarations::{
+        TraitDef, TypeDefKind, applications::ApplicationValidator, native::NativeStorageLayout,
+    },
     types::applications::{
         validate_declarations, validate_function, validate_layouts, validate_slots, validate_types,
     },
 };
-use kagari_types::{
-    declaration::{
-        TraitDef, TypeDefKind, applications::ApplicationValidator, native::NativeStorageLayout,
-    },
-    ty::{Ty, substitution::TypeTransformError},
-};
+use kagari_types::ty::{Ty, substitution::TypeTransformError};
 
 pub(super) fn validate<'a>(
     module: &MirModule,

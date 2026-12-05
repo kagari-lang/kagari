@@ -1,6 +1,7 @@
 //! Specialize declared native trait dependencies using the checked source catalog.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_common::{identity::definition::DefinitionId, span::Span};
+use kagari_contract::declarations::{NativeDeclaration, callable::CallableImplementation};
 use kagari_contract::{
     callable::{
         adapter::SharedAdapterWitness,
@@ -21,9 +22,8 @@ use kagari_hir::{
     },
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{NativeDeclaration, requirement::NativeCallableRequirement},
-    language::Protocol,
+    callable::Signature,
+    language::{Protocol, operation::NativeCallableRequirement},
     ty::{Ty, substitution::TypeSubstitution},
 };
 
@@ -51,6 +51,7 @@ impl InstancePlanner<'_> {
         let mut bindings = TypeSubstitution::default();
         for (param, argument) in declaration
             .function
+            .signature
             .generic_params
             .iter()
             .zip(&import.instance.arguments)

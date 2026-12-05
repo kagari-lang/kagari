@@ -16,14 +16,14 @@ use crate::{
     value_check::data::{DataWalk, async_scoped},
 };
 use kagari_abi::representation::ValueType;
+use kagari_contract::declarations::host::{
+    HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+};
 use kagari_gc::{
     access::{EdgeField, Scope},
     error::GcError,
     object::{AnyObject, Edge, Gc, GcObject},
     scan::{EdgeVisitor, ScanBudget, ScanKind, ScanStatus},
-};
-use kagari_types::declaration::host::{
-    HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
 };
 
 /// An unknown physical payload can hide descendants without a registered schema.

@@ -16,11 +16,11 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_core_image::owns as is_builtin_owner;
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{TraitDef, TypeDefKind, module::ModuleDecl, path::HostPathDeclaration},
+use kagari_contract::declarations::{
+    TraitDef, TypeDefKind, callable::CallableImplementation, module::ModuleDecl,
+    path::HostPathDeclaration,
 };
+use kagari_core_image::owns as is_builtin_owner;
 use std::{
     collections::{BTreeMap, BTreeSet},
     iter, slice,

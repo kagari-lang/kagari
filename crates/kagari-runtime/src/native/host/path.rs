@@ -6,7 +6,7 @@ use crate::{
     value::view::ValueView,
 };
 use kagari_bytecode::instruction::BinaryOp;
-use kagari_types::declaration::path::{
+use kagari_contract::declarations::path::{
     HostPathSegmentDeclaration, NativePathOperation, NativePathOperationKind,
 };
 

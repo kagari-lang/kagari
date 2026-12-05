@@ -9,8 +9,9 @@ use crate::{
     value::{kind::ObjectKind, native::NativeObject},
     value_check,
 };
+use kagari_contract::declarations::reference::ReferenceAccess;
 use kagari_gc::error::GcError;
-use kagari_types::{reference::ReferenceAccess, ty::Ty};
+use kagari_types::ty::Ty;
 use std::panic::resume_unwind;
 
 /// The invocation owns this immutable source prefix and the prepared type fact.

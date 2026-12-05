@@ -4,6 +4,7 @@ use crate::{
     verify::{Context, MirVerificationError, MirVerificationErrorKind as Error},
 };
 use kagari_contract::{
+    declarations::verify::validate_native_declarations,
     host, layout,
     layout::{LayoutValidationError, validate_layouts},
     types::{
@@ -12,7 +13,6 @@ use kagari_contract::{
         verify::{self as abi_verify, private_types},
     },
 };
-use kagari_types::declaration::verify::validate_native_declarations;
 use std::iter;
 
 pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), MirVerificationError> {
@@ -38,10 +38,11 @@ pub(super) fn verify(module: &MirModule, context: Context<'_>) -> Result<(), Mir
             .flat_map(|declaration| {
                 declaration
                     .function
+                    .signature
                     .params
                     .iter()
                     .map(|param| &param.ty)
-                    .chain(iter::once(&declaration.function.return_type))
+                    .chain(iter::once(&declaration.function.signature.return_type))
             })
             .chain(module.native_targets.iter().flat_map(|import| {
                 import

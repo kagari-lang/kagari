@@ -15,16 +15,15 @@ use kagari_bytecode::artifact::KbcArtifact;
 use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId,
 };
+use kagari_contract::declarations::{
+    callable::CallableImplementation,
+    host::{HostCallPolicy, HostPassingStyle},
+};
 use kagari_contract::types::PublicItem;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_runtime::{host::HostError, native::host, value::view::ValueView};
 use kagari_source::source_database::SourceLayer;
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::host::{HostCallPolicy, HostPassingStyle},
-    scalar::BuiltinType,
-    ty::Ty,
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::{Arc, Mutex};
 
 fn echo_engine(returns_bool: bool, calls: Arc<Mutex<Vec<i32>>>) -> KagariEngine {
@@ -138,9 +137,10 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
                     .public_items
                     .contains(&PublicItem::Function(function.clone()))
             );
-            assert_eq!(function.return_type, Ty::Builtin(BuiltinType::I32));
-            assert_eq!(function.params.len(), 1);
-            assert_eq!(function.params[0].ty, Ty::Builtin(BuiltinType::I32));
+            let signature = &function.signature;
+            assert_eq!(signature.return_type, Ty::Builtin(BuiltinType::I32));
+            assert_eq!(signature.params.len(), 1);
+            assert_eq!(signature.params[0].ty, Ty::Builtin(BuiltinType::I32));
             let policy = function.host_policy.as_ref().unwrap();
             assert_eq!(policy.passing, [HostPassingStyle::Owned]);
             assert_eq!(policy.effects, Default::default());

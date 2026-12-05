@@ -8,8 +8,7 @@ use kagari_common::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
-    declaration::requirement::NativeCallableRequirement,
-    language::Protocol,
+    language::{Protocol, operation::NativeCallableRequirement},
     ty::{NominalTy, Ty, binder::TupleProtocol, substitution::TypeTransformError},
 };
 use std::{cmp::Ordering, num::NonZeroU32, sync::Arc};

@@ -15,8 +15,8 @@ use crate::{
     },
 };
 use kagari_bytecode::artifact::{ArtifactBuildOptions, KbcArtifact};
+use kagari_contract::declarations::{TypeDeclaration, path::HostPathDeclaration};
 use kagari_contract::types::PublicItem;
-use kagari_types::declaration::{TypeDeclaration, path::HostPathDeclaration};
 use std::collections::BTreeMap;
 
 #[test]

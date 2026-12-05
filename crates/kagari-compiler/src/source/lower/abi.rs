@@ -17,6 +17,11 @@ use crate::source::{
     admission::CheckedModule,
     lower::{MirLoweringError, statics::static_contract},
 };
+use kagari_contract::declarations::{
+    ConstDef, FnDecl, NativeDeclaration,
+    callable::{CallableImplementation, MethodPolicy},
+    host::requires_host_policy,
+};
 use kagari_contract::types::{
     InterfaceTable, ModuleContract, PublicItem, inherent::InherentTable, materialization,
     named::FunctionOrigin,
@@ -37,11 +42,7 @@ use kagari_hir::{
     },
 };
 use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy},
-    declaration::{
-        AssociatedTypeFamily, ConstDef, FnDecl, NativeDeclaration, Param,
-        host::requires_host_policy,
-    },
+    declaration::{AssociatedTypeFamily, FnSignatureCore, Param},
     scalar::IntegerType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
     visibility::Visibility,
@@ -340,30 +341,32 @@ fn implementation_methods_abi(module: &CheckedModule<'_>, item: &Impl) -> Vec<Fn
                 .admitted_native_declaration(&method.id)
                 .and_then(|native| native.function.host_policy.clone()),
             method_policy: MethodPolicy::default(),
-            name: method.name.clone(),
             implementation: match method.default.expect("selected default method") {
                 MethodDefault::Script => CallableImplementation::Script,
                 MethodDefault::Native => CallableImplementation::Native(method.id.clone()),
             },
-            generic_params: method_params
-                .iter()
-                .enumerate()
-                .map(|(position, _)| GenericParam {
-                    owner: (&target).into(),
-                    position,
-                })
-                .collect(),
-            bounds: canonical_bounds(bounds),
-            params: method
-                .params
-                .iter()
-                .map(|param| Param {
-                    name: param.name.clone(),
-                    ty: normalize(&param.ty),
-                    mutable: param.writeability.is_var(),
-                })
-                .collect(),
-            return_type: normalize(&method.return_type),
+            signature: FnSignatureCore {
+                name: method.name.clone(),
+                generic_params: method_params
+                    .iter()
+                    .enumerate()
+                    .map(|(position, _)| GenericParam {
+                        owner: (&target).into(),
+                        position,
+                    })
+                    .collect(),
+                bounds: canonical_bounds(bounds),
+                params: method
+                    .params
+                    .iter()
+                    .map(|param| Param {
+                        name: param.name.clone(),
+                        ty: normalize(&param.ty),
+                        mutable: param.writeability.is_var(),
+                    })
+                    .collect(),
+                return_type: normalize(&method.return_type),
+            },
         });
     }
     result
@@ -382,24 +385,26 @@ fn function_abi(module: &CheckedModule<'_>, function: &Function) -> Option<FnDec
     Some(FnDecl {
         host_policy: None,
         method_policy: MethodPolicy::default(),
-        name: typed.name.clone(),
         implementation: match &typed.implementation {
             FunctionImplementation::Required => CallableImplementation::Required,
             FunctionImplementation::Script => CallableImplementation::Script,
             FunctionImplementation::Native => CallableImplementation::Native(declaration.clone()),
         },
-        generic_params: abi_parameters(&typed.generic_params),
-        bounds: checked_bounds(environment.aggregates(), &typed.bounds),
-        params: typed
-            .params
-            .iter()
-            .map(|param| Param {
-                name: param.name.clone(),
-                ty: abi_type(module, &param.ty),
-                mutable: param.writeability.is_var(),
-            })
-            .collect(),
-        return_type: abi_type(module, &typed.return_type),
+        signature: FnSignatureCore {
+            name: typed.name.clone(),
+            generic_params: abi_parameters(&typed.generic_params),
+            bounds: checked_bounds(environment.aggregates(), &typed.bounds),
+            params: typed
+                .params
+                .iter()
+                .map(|param| Param {
+                    name: param.name.clone(),
+                    ty: abi_type(module, &param.ty),
+                    mutable: param.writeability.is_var(),
+                })
+                .collect(),
+            return_type: abi_type(module, &typed.return_type),
+        },
     })
 }
 
@@ -522,7 +527,9 @@ fn method_abi(
     let mut method = function_abi(module, function)?;
     let environment = module.environment();
     let guaranteed = checked_bounds(environment.aggregates(), bounds);
-    method.remove_enclosing_scope(&abi_parameters(outer), &guaranteed);
+    method
+        .signature
+        .remove_enclosing_scope(&abi_parameters(outer), &guaranteed);
     Some(method)
 }
 

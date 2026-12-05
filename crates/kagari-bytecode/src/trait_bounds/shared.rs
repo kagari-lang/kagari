@@ -8,14 +8,11 @@ use crate::{
 use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{
     callable::generic::GenericBody,
+    declarations::{callable::CallableImplementation, reference::ReferenceAccess},
     native_import::foundation::FoundationNative,
     types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
 };
-use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    reference::ReferenceAccess,
-    ty::substitution::TypeTransformError,
-};
+use kagari_types::{callable::Signature, ty::substitution::TypeTransformError};
 
 pub(crate) struct SharedEntry<'a> {
     pub receiver_access: Option<ReferenceAccess>,

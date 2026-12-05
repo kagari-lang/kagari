@@ -12,6 +12,7 @@ use kagari_contract::{
         shared::SharedCall,
         witness::{OperationWitness, SharedMethodWitness},
     },
+    declarations::{callable::CallableImplementation, reference::ReferenceAccess},
     effects::EffectSet,
     ids::FunctionRef,
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
@@ -19,10 +20,7 @@ use kagari_contract::{
     types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::requirement::NativeCallableRequirement,
-    reference::ReferenceAccess,
-    scalar::BuiltinType,
+    callable::Signature, language::operation::NativeCallableRequirement, scalar::BuiltinType,
     ty::Ty,
 };
 

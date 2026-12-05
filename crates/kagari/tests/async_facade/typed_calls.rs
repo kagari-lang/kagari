@@ -26,6 +26,9 @@ use kagari_compiler::{
         source_package::build_source_package,
     },
 };
+use kagari_contract::declarations::{
+    FnDecl, TypeDef, TypeDefKind, callable::CallableImplementation,
+};
 use kagari_contract::{
     callable::{generic::GenericBody, shared::SharedCall},
     ids::FunctionRef,
@@ -52,9 +55,9 @@ use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
 };
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{FnDecl, TypeDef, TypeDefKind},
+    callable::Signature,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
     visibility::Visibility,
@@ -385,14 +388,16 @@ fn shared_entry_member(
     metadata.semantic.slots.insert(0, result.clone());
     metadata.semantic.result = Some(result.clone());
     let abi = FnDecl {
-        name: name.clone(),
         implementation: CallableImplementation::Script,
-        generic_params: parameters,
-        bounds: vec![],
-        params: vec![],
-        return_type: result,
         host_policy: None,
         method_policy: Default::default(),
+        signature: FnSignatureCore {
+            name: name.clone(),
+            generic_params: parameters,
+            bounds: vec![],
+            params: vec![],
+            return_type: result,
+        },
     };
     let module = BytecodeModule {
         identity: declaration.module().clone(),

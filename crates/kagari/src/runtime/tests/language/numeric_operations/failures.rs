@@ -8,6 +8,7 @@ use crate::{
     },
 };
 use kagari_common::identity::ModuleIdentity;
+use kagari_contract::declarations::host::HostCallPolicy;
 use kagari_runtime::{
     host::HostError,
     module::entry::ProgramEntry,
@@ -15,7 +16,7 @@ use kagari_runtime::{
     value::carriers::RootedValue,
 };
 use kagari_source::source::SourceFile;
-use kagari_types::{declaration::host::HostCallPolicy, scalar::BuiltinType, ty::Ty};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::{Arc, Mutex};
 
 #[test]

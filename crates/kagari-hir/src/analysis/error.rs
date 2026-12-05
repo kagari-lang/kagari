@@ -6,7 +6,7 @@ use kagari_common::{
     identity::{ModuleIdentityError, references::DefinitionReferenceError},
 };
 use kagari_source::identity::FileId;
-use kagari_types::declaration::module::DeclarationError;
+use kagari_types::declaration::DeclarationError;
 
 /// Failure to construct analysis; ordinary source errors are carried as diagnostics instead.
 #[derive(Debug, thiserror::Error)]

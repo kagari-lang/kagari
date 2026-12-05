@@ -2,14 +2,11 @@
 use crate::module::execution::{managed::PreparedManagedOperation, operands::ScalarSlot};
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::instruction::JumpTarget;
-use kagari_types::{
-    integer::IntegerOp,
-    payload::{
-        comparison::{Comparison, ComparisonDomain},
-        operation::{FloatOperation, FloatType, ShiftKind},
-    },
-    scalar::IntegerType,
+use kagari_contract::payload::{
+    comparison::{Comparison, ComparisonDomain},
+    operation::{FloatOperation, FloatType, ShiftKind},
 };
+use kagari_types::{integer::IntegerOp, scalar::IntegerType};
 
 /// Closed prepared operations with admitted physical operands.
 #[derive(Debug, Clone, Copy)]

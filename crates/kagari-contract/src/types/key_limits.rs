@@ -1,4 +1,5 @@
 //! Resource shape of the flat portable executable keys, independent of admission.
+use crate::decode_limits as type_limits;
 use crate::{
     decode_limits::MAX_NESTED_RECORDS,
     types::{
@@ -8,10 +9,7 @@ use crate::{
     },
 };
 use kagari_common::identity::references::DefinitionReferenceError;
-use kagari_types::{
-    decode_limits as type_limits,
-    ty::{NominalTy, Ty},
-};
+use kagari_types::ty::{NominalTy, Ty};
 
 /// One flat key record or independently encoded `WireType` payload. A shared
 /// owner or table is visited again for every occurrence in the portable record.

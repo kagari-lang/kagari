@@ -18,6 +18,7 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase},
 };
+use kagari_stdlib::namespaces;
 
 const ENTRY: &str = "memory://feature-artifact.kgr";
 
@@ -132,11 +133,14 @@ fn enums(declaration: &ModuleDecl) -> NativeBindings<'_> {
             &mut bindings,
             NativeTarget::Function { name },
             move |catalog| {
-                native_enums::construct(
+                let event = catalog.checked_named_type(&owner, "Event")?;
+                let other = catalog.checked_named_type(&owner, "Other")?;
+                Ok(native_enums::construct(
                     name,
-                    &catalog.named_type(&owner, "Event")?,
-                    &catalog.named_type(&owner, "Other")?,
-                )
+                    event.variant("Data")?,
+                    event.variant("Closed")?,
+                    other.variant("Data")?,
+                ))
             },
         );
     }
@@ -145,7 +149,14 @@ fn enums(declaration: &ModuleDecl) -> NativeBindings<'_> {
         bind_with(
             &mut bindings,
             NativeTarget::Function { name },
-            move |catalog| native_enums::read(name, &catalog.named_type(&owner, "Event")?),
+            move |catalog| {
+                let event = catalog.checked_named_type(&owner, "Event")?;
+                Ok(native_enums::read(
+                    name,
+                    event.variant("Data")?,
+                    event.variant("Closed")?,
+                ))
+            },
         );
     }
     bindings
@@ -166,18 +177,31 @@ fn carrier(declaration: &ModuleDecl) -> NativeBindings<'_> {
             &mut bindings,
             NativeTarget::ImplMethod { header, method },
             move |catalog| {
-                let carrier = catalog.named_type(&owner, "Carrier")?;
-                match method {
+                let carrier = catalog.checked_named_type(&owner, "Carrier")?;
+                let none = || {
+                    catalog
+                        .checked_named_type(&namespaces::type_owner("Option"), "Option")?
+                        .variant("None")
+                };
+                Ok(match method {
                     "from_residual" => {
-                        try_carrier::from_residual(&carrier, &try_carrier::option(catalog)?)
+                        try_carrier::from_residual(carrier.variant("Stop")?, none()?)
                     }
-                    "from_output" => try_carrier::from_output(&carrier),
-                    _ => try_carrier::branch(
-                        &carrier,
-                        &try_carrier::option(catalog)?,
-                        &try_carrier::flow(catalog)?,
-                    ),
-                }
+                    "from_output" => try_carrier::from_output(carrier.variant("Data")?),
+                    _ => {
+                        let flow = catalog.checked_named_type(
+                            &namespaces::type_owner("ControlFlow"),
+                            "ControlFlow",
+                        )?;
+                        try_carrier::branch(
+                            carrier.variant("Data")?,
+                            carrier.variant("Stop")?,
+                            none()?,
+                            flow.variant("Continue")?,
+                            flow.variant("Break")?,
+                        )
+                    }
+                })
             },
         );
     }

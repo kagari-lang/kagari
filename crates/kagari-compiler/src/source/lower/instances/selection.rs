@@ -7,7 +7,7 @@ use kagari_hir::{
     typeck::GenericBounds,
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_types::{declaration::requirement::NativeCallableRequirement, language::Protocol};
+use kagari_types::language::{Protocol, operation::NativeCallableRequirement};
 use std::collections::HashSet;
 
 /// Select only the recursive composition that needs script-aware equality/hash.

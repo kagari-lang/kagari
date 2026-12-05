@@ -4,18 +4,17 @@ use crate::{
         construction::requirements::required_constructions, evidence::EvidenceRef,
         interface::dynamic_interface_valid, witness::OperationWitness,
     },
+    declarations::TraitDef,
     types::{InterfaceTableApplication, proofs::ProofCatalog},
 };
 use kagari_common::{
     cancellation::CancellationToken, identity::references::DefinitionReferenceError,
 };
-use kagari_types::{
-    declaration::verify::types_in_scope,
-    ty::{
-        GenericBound, GenericParam, NominalTy, Ty,
-        inheritance::interface_upcast_targets,
-        substitution::{TypeSubstitution, TypeTransformError},
-    },
+use kagari_types::ty::{
+    GenericBound, GenericParam, NominalTy, Ty,
+    inheritance::interface_upcast_targets,
+    substitution::{TypeSubstitution, TypeTransformError},
+    validation::types_in_scope,
 };
 
 /// For `erase<T: Read>(x: T) -> Read`, receiver is T and interface is Read.
@@ -213,7 +212,7 @@ impl ConstructionWitness {
                 };
                 Ok(
                     interface_upcast_targets(source, &self.requirement.receiver, cancel, &|id| {
-                        catalog.trait_contract(id)
+                        catalog.trait_contract(id).map(TraitDef::ancestry)
                     })?
                     .contains(&self.requirement.interface),
                 )

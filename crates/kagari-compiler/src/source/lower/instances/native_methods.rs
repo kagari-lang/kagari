@@ -63,7 +63,7 @@ impl InstancePlanner<'_> {
         let import = self.native_target_import(declaration, arguments, span)?;
         let has_receiver = self
             .native_declaration(declaration)
-            .and_then(|declaration| declaration.function.params.first())
+            .and_then(|declaration| declaration.function.signature.params.first())
             .is_some_and(|parameter| parameter.name == "self");
         if import.signature.result != self.encode_type(&signature.return_type)
             || import.signature.params

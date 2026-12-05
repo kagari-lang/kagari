@@ -13,7 +13,7 @@ use crate::{
 use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::callable::generic::GenericBody;
 use kagari_types::{
-    declaration::requirement::NativeCallableRequirement,
+    language::operation::NativeCallableRequirement,
     ty::{
         GenericParam, NominalTy, Ty,
         binder::BinderOwner,

@@ -1,10 +1,15 @@
 use kagari_common::identity::wire::PortableDefinitionTable;
+use kagari_types::declaration::FnSignatureCore;
 mod correspondence;
 mod initializers;
 mod native;
 mod repairs;
 mod shared;
 
+use crate::declarations::{
+    FnDecl, NativeDeclaration,
+    callable::{CallableImplementation, MethodPolicy},
+};
 use crate::{
     callable::{
         construction::ConstructionMethod, generic::GenericBody, interface::InterfaceCallContract,
@@ -35,8 +40,7 @@ use kagari_common::{
     },
 };
 use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy, Signature},
-    declaration::{FnDecl, NativeDeclaration},
+    callable::Signature,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
 };
@@ -531,14 +535,16 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
         concrete_result: None,
         declaration: native.instance.declaration.clone(),
         function: FnDecl {
-            name: "native".into(),
             host_policy: None,
             method_policy: MethodPolicy::default(),
             implementation: CallableImplementation::Native(native.binding.clone()),
-            generic_params: vec![],
-            bounds: vec![],
-            params: vec![],
-            return_type: native.signature.result.clone(),
+            signature: FnSignatureCore {
+                name: "native".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![],
+                return_type: native.signature.result.clone(),
+            },
         },
         callable_requirements: vec![],
     };

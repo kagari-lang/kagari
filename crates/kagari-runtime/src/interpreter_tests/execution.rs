@@ -25,6 +25,7 @@ use kagari_common::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
+use kagari_contract::declarations::{FnDecl, TraitDef, callable::CallableImplementation};
 use kagari_contract::statics::{StaticContract, StaticDescriptor};
 use kagari_contract::{
     ids::{DebugPointId, FunctionRef},
@@ -34,10 +35,9 @@ use kagari_contract::{
     },
     updates::{BodyClassification, SourceRecord},
 };
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::visibility::Visibility;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, TraitDef},
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -329,14 +329,16 @@ fn interface_program(mut modules: Vec<BytecodeModule>, root: ModuleRef) -> Bytec
                 visibility: Visibility::Private,
                 ambiguous_local_body: None,
                 contract: NamedContract::Function(FnDecl {
-                    name: function.name.clone(),
                     implementation: CallableImplementation::Script,
                     host_policy: None,
                     method_policy: Default::default(),
-                    generic_params: vec![],
-                    bounds: vec![],
-                    params: vec![],
-                    return_type: function.metadata.semantic.result.clone().unwrap(),
+                    signature: FnSignatureCore {
+                        name: function.name.clone(),
+                        generic_params: vec![],
+                        bounds: vec![],
+                        params: vec![],
+                        return_type: function.metadata.semantic.result.clone().unwrap(),
+                    },
                 }),
             });
             classifications.insert(identity, BodyClassification::Named(declaration));

@@ -1,4 +1,5 @@
 //! A statically selected shared entry with caller-scoped type and operation arguments.
+use crate::declarations::{callable::CallableImplementation, reference::ReferenceAccess};
 use crate::{
     callable::{
         construction::{evidence::ConstructionWitness, requirements::constructions_valid},
@@ -13,12 +14,11 @@ use crate::{
 };
 use kagari_common::cancellation::CancellationToken;
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::verify::types_in_scope,
-    reference::ReferenceAccess,
+    callable::Signature,
     ty::{
         GenericBound, GenericParam, Ty,
         substitution::{TypeSubstitution, TypeTransformError},
+        validation::types_in_scope,
     },
 };
 

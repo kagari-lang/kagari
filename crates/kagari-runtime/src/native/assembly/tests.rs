@@ -14,12 +14,9 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
+use kagari_contract::declarations::{FnDecl, TypeDefKind, names::ExportName};
 use kagari_types::{
-    declaration::{
-        FnDecl, TypeDefKind, VariantDef,
-        names::{ExportName, NameNamespace},
-        native::NativeTypeConstructor,
-    },
+    declaration::VariantDef, language::constructors::NativeTypeConstructor, names::NameNamespace,
     scalar::BuiltinType,
 };
 use std::{
@@ -268,13 +265,14 @@ fn fluent_configuration_composes_once_after_signature_setters() {
     let method = &record.implementations[0].methods[0];
     assert_eq!(
         method
+            .signature
             .params
             .iter()
             .map(|parameter| parameter.name.as_str())
             .collect::<Vec<_>>(),
         ["declared", "configured", "last"]
     );
-    assert_eq!(&method.return_type, Type::bool().abi());
+    assert_eq!(&method.signature.return_type, Type::bool().abi());
     assert!(
         record
             .documentation
@@ -464,7 +462,7 @@ fn signature_mismatch_fails_native_projection_without_invalidating_snapshot() {
     let snapshot = assembly.declarations();
     assert!(assembly.into_modules().is_err());
     assert_eq!(
-        snapshot.modules()[0].functions[0].return_type,
+        snapshot.modules()[0].functions[0].signature.return_type,
         Type::bool().abi().clone()
     );
 }

@@ -10,6 +10,7 @@ use kagari_abi::representation::ValueType;
 use kagari_common::identity::DefinitionKind;
 use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
+    declarations::{FnDecl, callable::CallableImplementation},
     types::{
         ConcreteFunctionIdentity,
         named::{NamedContract, NamedDeclaration},
@@ -17,8 +18,7 @@ use kagari_contract::{
     updates::{BodyClassification, SourceRecord, SourceToken, StaticInitializer},
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, Param},
+    declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
     ty::{GenericParam, Ty},
     visibility::Visibility,
@@ -146,26 +146,28 @@ fn prepare(
                 visibility: Visibility::Private,
                 ambiguous_local_body: None,
                 contract: NamedContract::Function(FnDecl {
-                    name,
                     implementation: CallableImplementation::Script,
                     host_policy: None,
                     method_policy: Default::default(),
-                    generic_params: parameters,
-                    bounds: semantic
-                        .generic
-                        .as_ref()
-                        .map_or_else(Vec::new, |body| body.bounds.clone()),
-                    params: semantic
-                        .params
-                        .values()
-                        .enumerate()
-                        .map(|(index, ty)| Param {
-                            name: format!("arg{index}"),
-                            mutable: false,
-                            ty: ty.clone(),
-                        })
-                        .collect(),
-                    return_type: semantic.result.clone().unwrap(),
+                    signature: FnSignatureCore {
+                        name,
+                        generic_params: parameters,
+                        bounds: semantic
+                            .generic
+                            .as_ref()
+                            .map_or_else(Vec::new, |body| body.bounds.clone()),
+                        params: semantic
+                            .params
+                            .values()
+                            .enumerate()
+                            .map(|(index, ty)| Param {
+                                name: format!("arg{index}"),
+                                mutable: false,
+                                ty: ty.clone(),
+                            })
+                            .collect(),
+                        return_type: semantic.result.clone().unwrap(),
+                    },
                 }),
             });
         }

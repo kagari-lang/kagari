@@ -37,7 +37,7 @@ use kagari_common::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 
-use kagari_types::declaration::module::ModuleDecl;
+use kagari_contract::declarations::module::ModuleDecl;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

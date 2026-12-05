@@ -201,7 +201,7 @@ fn generic_interface_implementation_specializes_reachable_method() {
         })
         .unwrap();
     assert_eq!(abi.generic_params.len(), 1);
-    assert!(abi.methods[0].generic_params.is_empty());
+    assert!(abi.methods[0].signature.generic_params.is_empty());
     let arguments = slots
         .iter()
         .map(|slot| {
@@ -578,7 +578,7 @@ fn private_interface_tables_must_match_their_trait_contract() {
                 else {
                     unreachable!()
                 };
-                table.methods[0].return_type = Ty::Builtin(BuiltinType::Bool);
+                table.methods[0].signature.return_type = Ty::Builtin(BuiltinType::Bool);
             }
             "roster" => {
                 let PublicItem::InterfaceTable(table) =

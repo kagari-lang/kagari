@@ -19,8 +19,8 @@ use crate::{
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
-    declaration::names::NameNamespace,
     language::Protocol,
+    names::NameNamespace,
     scalar::{BuiltinType, IntegerType},
 };
 use std::sync::LazyLock;

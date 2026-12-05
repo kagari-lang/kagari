@@ -14,7 +14,10 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_types::{declaration::verify::types_in_scope, ty::Ty, visibility::Visibility};
+use kagari_types::{
+    ty::{Ty, validation::types_in_scope},
+    visibility::Visibility,
+};
 use std::slice;
 
 /// A closed storage contract. Initializer code and current values are not public ABI.

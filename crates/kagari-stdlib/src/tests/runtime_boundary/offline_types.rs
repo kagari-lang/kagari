@@ -3,6 +3,16 @@ use crate::tests::support::bytecode::load_bytecode;
 use crate::{authored_standard, test_library};
 use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_contract::declarations::{
+    FieldDef, FnDecl, TypeDef, TypeDefKind,
+    callable::{CallableImplementation, MethodPolicy},
+    fingerprint,
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
+        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+    },
+    module::{ImplDecl, ModuleDecl},
+};
 use kagari_runtime::{
     Runtime,
     error::{RuntimeError, RuntimeErrorKind, reason::ErrorReason},
@@ -14,15 +24,7 @@ use kagari_runtime::{
     value::view::ValueView,
 };
 use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy},
-    declaration::{
-        FieldDef, FnDecl, Param, TypeDef, TypeDefKind, fingerprint,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        module::{ImplDecl, ModuleDecl},
-    },
+    declaration::{FnSignatureCore, Param},
     language::binding,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -103,32 +105,34 @@ fn declarations() -> ModuleDecl {
         trait_type: None,
         for_type: Ty::Host(player.clone()),
         methods: vec![FnDecl {
-            name: "add_score".into(),
             implementation: CallableImplementation::Native(method.clone()),
             method_policy: MethodPolicy::default(),
-            generic_params: vec![],
-            bounds: vec![],
-            params: vec![
-                Param {
-                    name: "self".into(),
-                    ty: Ty::Host(player),
-                    mutable: false,
-                },
-                Param {
-                    name: "amount".into(),
-                    ty: Ty::Builtin(BuiltinType::I32),
-                    mutable: false,
-                },
-            ],
-            return_type: Ty::Enum(NominalTy {
-                declaration: binding::result_declaration(),
-                arguments: vec![
-                    Ty::Builtin(BuiltinType::I32),
-                    Ty::Builtin(BuiltinType::String),
-                ],
-                associated_types: BTreeMap::new(),
-            }),
             host_policy: Some(add_score_policy()),
+            signature: FnSignatureCore {
+                name: "add_score".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![
+                    Param {
+                        name: "self".into(),
+                        ty: Ty::Host(player),
+                        mutable: false,
+                    },
+                    Param {
+                        name: "amount".into(),
+                        ty: Ty::Builtin(BuiltinType::I32),
+                        mutable: false,
+                    },
+                ],
+                return_type: Ty::Enum(NominalTy {
+                    declaration: binding::result_declaration(),
+                    arguments: vec![
+                        Ty::Builtin(BuiltinType::I32),
+                        Ty::Builtin(BuiltinType::String),
+                    ],
+                    associated_types: BTreeMap::new(),
+                }),
+            },
         }],
     });
     module.documentation.insert(method, "Add score.".into());

@@ -8,6 +8,7 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
+use kagari_contract::declarations::NativeDeclaration;
 use kagari_contract::{
     layout::EnumLayout,
     types::named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
@@ -16,7 +17,7 @@ use kagari_contract::{
         proofs::{ProofCatalog, implementation::Implementation},
     },
 };
-use kagari_types::{declaration::NativeDeclaration, ty::substitution::TypeTransformError};
+use kagari_types::ty::substitution::TypeTransformError;
 
 /// Own only portable contract records; proof searches remain in the shared catalog.
 #[derive(Debug)]

@@ -23,6 +23,13 @@ use kagari_common::{
     },
 };
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
+use kagari_contract::declarations::{
+    executable::ExecutableModule,
+    wire::{
+        declarations::TypeDeclarationRecord, native::NativeDeclarationRecord,
+        path::PathDeclarationRecord,
+    },
+};
 use kagari_core_source::include_foundation;
 use kagari_hir::{
     analysis::AnalysisDatabase,
@@ -41,13 +48,6 @@ use kagari_source::{
     package::PackageEnvironment,
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
-};
-use kagari_types::declaration::{
-    executable::ExecutableModule,
-    wire::{
-        declarations::TypeDeclarationRecord, native::NativeDeclarationRecord,
-        path::PathDeclarationRecord,
-    },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -232,7 +232,10 @@ impl KagariEngineBuilder {
                 .into_iter()
                 .map(|(target, storage)| {
                     cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-                    Ok((catalog.type_reference(&target).map_err(runtime)?, storage))
+                    Ok((
+                        catalog.checked_type_reference(&target).map_err(runtime)?,
+                        storage,
+                    ))
                 })
                 .collect::<CompileResult<Vec<_>>>()?,
         };
@@ -647,9 +650,9 @@ pub(super) fn bundled_bindings(
         bindings
             .bind_contract(
                 target,
-                move |function, catalog| {
+                move |signature, catalog| {
                     let callable_requirements = match entry.requirements {
-                        Some(requirements) => requirements(function, catalog)?,
+                        Some(requirements) => requirements(signature, catalog)?,
                         None => Vec::new(),
                     };
                     Ok(NativeCallableContract {

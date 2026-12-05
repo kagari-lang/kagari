@@ -1,4 +1,5 @@
 //! Public inherent members, including the declaring impl and receiver scope.
+use crate::declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation};
 use crate::types::identity::last_segment;
 use crate::types::named::correspondence::normalization::{
     DefinitionNormalization, NormalizeDefinitions, map_sequence,
@@ -15,11 +16,7 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, NativeDeclaration},
-    ty::{GenericBound, GenericParam, Ty, substitution::TypeSubstitution},
-};
+use kagari_types::ty::{GenericBound, GenericParam, Ty, substitution::TypeSubstitution};
 
 /// Only publicly callable members are exported. Private and parent-visible
 /// methods remain absent, independently of their executable function records.
@@ -89,7 +86,7 @@ pub fn native_signatures_match(items: &[PublicItem], declarations: &[NativeDecla
                 return false;
             }
             let Some(id) = (table.declaration)
-                .child(DefinitionKind::Method, &method.name, 0)
+                .child(DefinitionKind::Method, &method.signature.name, 0)
                 .ok()
             else {
                 return false;
@@ -98,19 +95,19 @@ pub fn native_signatures_match(items: &[PublicItem], declarations: &[NativeDecla
                 return false;
             };
             let mut function = method.clone();
-            function.generic_params = table
+            function.signature.generic_params = table
                 .generic_params
                 .iter()
-                .chain(&method.generic_params)
+                .chain(&method.signature.generic_params)
                 .cloned()
                 .collect();
             let Ok(bounds) = GenericBound::normalize(
-                table.bounds.iter().chain(&method.bounds).cloned(),
+                table.bounds.iter().chain(&method.signature.bounds).cloned(),
                 &CancellationToken::default(),
             ) else {
                 return false;
             };
-            function.bounds = bounds;
+            function.signature.bounds = bounds;
             function == declaration.function
         })
     })
@@ -142,7 +139,7 @@ pub fn executable_signature_matches(
     let Some(method) = table
         .methods
         .iter()
-        .find(|method| method.name == member.name)
+        .find(|method| method.signature.name == member.name)
     else {
         return true;
     };
@@ -152,7 +149,7 @@ pub fn executable_signature_matches(
     let parameters = table
         .generic_params
         .iter()
-        .chain(&method.generic_params)
+        .chain(&method.signature.generic_params)
         .collect::<Vec<_>>();
     let arguments = match semantic.generic() {
         Some(body) if identity.arguments.is_empty() => {
@@ -168,11 +165,12 @@ pub fn executable_signature_matches(
         substitution.bind(&parameter.owner, parameter.position, argument);
     }
     let apply = |ty| substitution.apply(ty, &CancellationToken::default()).ok();
-    method.params.len() == semantic.params().len()
+    method.signature.params.len() == semantic.params().len()
         && method
+            .signature
             .params
             .iter()
             .enumerate()
             .all(|(index, param)| apply(&param.ty).as_ref() == semantic.params().get(&index))
-        && apply(&method.return_type).as_ref() == semantic.result()
+        && apply(&method.signature.return_type).as_ref() == semantic.result()
 }

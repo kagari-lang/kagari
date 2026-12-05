@@ -1,4 +1,9 @@
 //! Public ABI codec ownership, canonical references and untrusted file limits.
+use crate::declarations::{
+    AssociatedConstDef, ConstDef, FieldDef, FnDecl, TraitDef, TypeDef, TypeDefKind,
+    callable::{CallableImplementation, MethodPolicy},
+    host::HostCallPolicy,
+};
 use crate::types::{InterfaceTable, PublicItem, inherent::InherentTable, wire::PublicItemRecord};
 use bincode::{DefaultOptions, Options};
 use kagari_common::identity::definition::DefinitionId;
@@ -9,14 +14,10 @@ use kagari_common::{
         references::DefinitionReferences, wire::PortableDefinitionTable,
     },
 };
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy},
-    declaration::{
-        AssociatedConstDef, AssociatedTypeDef, AssociatedTypeFamily, ConstDef, FieldDef, FnDecl,
-        Param, TraitDef, TypeDef, TypeDefKind, VariantDef, conversion::ConversionAdapter,
-        host::HostCallPolicy,
-    },
-    language::binding,
+    declaration::{AssociatedTypeDef, AssociatedTypeFamily, Param, VariantDef},
+    language::{binding, conversion::ConversionAdapter},
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
     visibility::Visibility,
@@ -99,16 +100,18 @@ fn items(reverse: bool) -> Vec<PublicItem> {
     let function = FnDecl {
         host_policy: None,
         method_policy: Default::default(),
-        name: "read".into(),
         implementation: CallableImplementation::Native(ids["factory"].clone()),
-        generic_params: vec![parameter.clone()],
-        bounds: vec![bound.clone()],
-        params: vec![Param {
-            name: "value".into(),
-            ty: integer.clone(),
-            mutable: false,
-        }],
-        return_type: Ty::Trait(nominal.clone()),
+        signature: FnSignatureCore {
+            name: "read".into(),
+            generic_params: vec![parameter.clone()],
+            bounds: vec![bound.clone()],
+            params: vec![Param {
+                name: "value".into(),
+                ty: integer.clone(),
+                mutable: false,
+            }],
+            return_type: Ty::Trait(nominal.clone()),
+        },
     };
     let associated = AssociatedTypeDef {
         generic_params: vec![],

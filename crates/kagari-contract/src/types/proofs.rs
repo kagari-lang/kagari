@@ -15,6 +15,10 @@ mod search;
 mod structural;
 
 use crate::{
+    declarations::{
+        FnDecl, NativeDeclaration, TraitDef,
+        verify::{DeclarationValidationError, validate_native_declarations},
+    },
     layout::EnumLayout,
     types::{
         materialization,
@@ -27,19 +31,14 @@ use crate::{
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
-        DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError,
-        references::DefinitionReferences,
+        DefinitionKind,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_types::{
-    declaration::{
-        FnDecl, NativeDeclaration, TraitDef,
-        verify::{DeclarationValidationError, validate_native_declarations},
-    },
-    ty::{
-        GenericBound, GenericParam, NominalTy, Ty, inheritance,
-        substitution::{TypeSubstitution, TypeTransformError},
-    },
+use kagari_types::ty::{
+    GenericBound, GenericParam, NominalTy, Ty, inheritance,
+    substitution::{TypeSubstitution, TypeTransformError},
 };
 use std::{
     cell::Cell,
@@ -180,7 +179,7 @@ impl<'a> ProofCatalog<'a> {
             if let Some(declaration) = implementation.declaration() {
                 for method in implementation.methods() {
                     declaration
-                        .child(DefinitionKind::Method, &method.name, 0)
+                        .child(DefinitionKind::Method, &method.signature.name, 0)
                         .map_err(|_| TypeTransformError::InvalidContract)?;
                 }
             }
@@ -246,7 +245,7 @@ impl<'a> ProofCatalog<'a> {
 
             validate_reference_shape(contract, cancel)?;
             for method in &contract.methods {
-                (id).child(DefinitionKind::Method, &method.name, 0)
+                (id).child(DefinitionKind::Method, &method.signature.name, 0)
                     .ok()
                     .ok_or(TypeTransformError::InvalidContract)?;
             }
@@ -307,7 +306,7 @@ impl<'a> ProofCatalog<'a> {
                     || !self.holds(
                         &required.interface,
                         &required.receiver,
-                        &template.function.bounds,
+                        &template.function.signature.bounds,
                         cancel,
                     )?
                 {
@@ -327,7 +326,7 @@ impl<'a> ProofCatalog<'a> {
         validate_reference_shape(interface, cancel)?;
         validate_reference_shape(receiver, cancel)?;
         inheritance::trait_closure(interface, receiver, cancel, &|id| {
-            self.contracts.get(id).copied()
+            self.trait_contract(id).map(TraitDef::ancestry)
         })
     }
 

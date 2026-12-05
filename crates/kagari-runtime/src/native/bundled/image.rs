@@ -15,7 +15,7 @@ use kagari_common::{
         definition::{DefinitionId, DefinitionSegment},
     },
 };
-use kagari_types::declaration::NativeDeclaration;
+use kagari_contract::declarations::NativeDeclaration;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Display,
@@ -151,7 +151,7 @@ impl ImageMap {
                     return Err(conflict(format!("Host policy mismatch for {path:?}")));
                 }
                 let expected = match requirements {
-                    Some(configure) => configure(&declaration.function, catalog)?,
+                    Some(configure) => configure(&declaration.function.signature, catalog)?,
                     None => Vec::new(),
                 };
                 if expected != declaration.callable_requirements {

@@ -151,7 +151,7 @@ fn same_batch_override_executes_its_compiler_selected_requirement_in_both_orders
             .catalog()
             .declarations
             .values()
-            .find(|d| d.function.name == "answer")
+            .find(|d| d.function.signature.name == "answer")
             .unwrap();
         let answer = declaration.declaration.clone();
 

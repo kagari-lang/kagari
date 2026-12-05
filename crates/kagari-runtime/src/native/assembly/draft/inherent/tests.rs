@@ -15,10 +15,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
 };
-use kagari_types::{
-    declaration::{TypeDefKind, native::NativeStorageLayout},
-    ty::Ty,
-};
+use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
+use kagari_types::ty::Ty;
 use std::{cell::Cell, rc::Rc};
 
 fn contracts() -> (NativeModule, TraitRef, TraitRef) {
@@ -164,29 +162,41 @@ fn generic_receiver_bounds_selected_calls_and_concrete_results_seal_without_prep
     assert_ne!(project_owner, index_owner);
     let project = &project_group.methods[0];
     assert_eq!(
-        project.generic_params[0].owner.authored(),
+        project.signature.generic_params[0].owner.authored(),
         Some(&project_owner)
     );
-    assert_eq!(project.generic_params[1].owner.authored(), Some(&method_id));
-    assert_eq!(project.params[1].ty, project.generic_params[0].as_type());
-    assert_eq!(project.params[2].ty, project.generic_params[1].as_type());
+    assert_eq!(
+        project.signature.generic_params[1].owner.authored(),
+        Some(&method_id)
+    );
+    assert_eq!(
+        project.signature.params[1].ty,
+        project.signature.generic_params[0].as_type()
+    );
+    assert_eq!(
+        project.signature.params[2].ty,
+        project.signature.generic_params[1].as_type()
+    );
     assert_eq!(module.concrete_results[&method_id], project_group.for_type);
     let requirements = &module.callable_requirements[&method_id];
     assert_eq!(
         requirements[0].receiver,
-        project.generic_params[0].as_type()
+        project.signature.generic_params[0].as_type()
     );
     assert_eq!(
         requirements[1].receiver,
-        project.generic_params[1].as_type()
+        project.signature.generic_params[1].as_type()
     );
     assert_eq!(
         project_group.bounds[0].ty,
-        project.generic_params[0].as_type()
+        project.signature.generic_params[0].as_type()
     );
-    assert_eq!(project.bounds[0].ty, project.generic_params[1].as_type());
     assert_eq!(
-        index_group.methods[0].return_type,
+        project.signature.bounds[0].ty,
+        project.signature.generic_params[1].as_type()
+    );
+    assert_eq!(
+        index_group.methods[0].signature.return_type,
         index_group.generic_params[0].as_type()
     );
     let before = module
@@ -275,7 +285,10 @@ fn ordinary_builder_rebinds_reused_receiver_parameters_through_the_same_lowerer(
         panic!("native receiver")
     };
     assert_eq!(receiver.arguments, [group.generic_params[0].as_type()]);
-    assert_eq!(project.params[1].ty, group.generic_params[0].as_type());
+    assert_eq!(
+        project.signature.params[1].ty,
+        group.generic_params[0].as_type()
+    );
     let id = module.declaration().implementation_id(1).unwrap();
     let method = id.child(DefinitionKind::Method, "project", 0).unwrap();
     assert_eq!(
@@ -288,11 +301,15 @@ fn ordinary_builder_rebinds_reused_receiver_parameters_through_the_same_lowerer(
     );
     assert!(
         project
+            .signature
             .bounds
             .iter()
             .any(|bound| bound.ty == group.generic_params[0].as_type())
     );
-    assert_eq!(project.generic_params[1].owner.authored(), Some(&method));
+    assert_eq!(
+        project.signature.generic_params[1].owner.authored(),
+        Some(&method)
+    );
 }
 
 #[test]
@@ -366,7 +383,7 @@ fn failed_groups_are_atomic_and_parameters_cannot_escape_to_another_group() {
                     .implementations
                     .iter()
                     .flat_map(|group| &group.methods)
-                    .all(|method| method.name != "discarded")
+                    .all(|method| method.signature.name != "discarded")
             );
             assert!(assembly.into_modules().is_ok());
         }
@@ -411,7 +428,7 @@ fn structural_receiver_keeps_generic_binder_through_seal_and_preparation() {
         implementation.for_type,
         Ty::Array(Box::new(parameter.clone()))
     );
-    assert_eq!(implementation.methods[0].return_type, parameter);
+    assert_eq!(implementation.methods[0].signature.return_type, parameter);
     let before = declaration
         .compiler_input_bytes(&Default::default())
         .unwrap();

@@ -15,15 +15,13 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_types::{
-    declaration::{
-        FnDecl,
-        host::HostCallPolicy,
-        module::{ImplDecl, ModuleDecl},
-    },
+use kagari_contract::declarations::{
+    FnDecl,
+    host::HostCallPolicy,
+    module::{ImplDecl, ModuleDecl},
     reference::ReferenceAccess,
-    ty::{GenericParam, Ty, substitution::TypeSubstitution},
 };
+use kagari_types::ty::{GenericParam, Ty, substitution::TypeSubstitution};
 use std::{collections::BTreeMap, fmt};
 
 pub struct ImplementationBuilder<'module> {
@@ -261,20 +259,22 @@ impl<'module> ImplementationBuilder<'module> {
             .last_mut()
             .expect("implement_trait appends the checked implementation");
         for method in &mut implementation.methods {
-            if let Some(access) = methods.receiver_access.get(&method.name) {
+            if let Some(access) = methods.receiver_access.get(&method.signature.name) {
                 method.method_policy.receiver_access = Some(*access);
             }
-            if let Some(policy) = methods.host_policies.get(&method.name) {
+            if let Some(policy) = methods.host_policies.get(&method.signature.name) {
                 method.host_policy = Some(policy.clone());
             }
         }
         for method in &methods.applied.contract.contract.methods {
-            let target = ModuleDecl::method_id(&methods.id, &method.name).map_err(conflict)?;
-            let source = ModuleDecl::method_id(&methods.applied.contract.id, &method.name)
-                .map_err(conflict)?;
+            let target =
+                ModuleDecl::method_id(&methods.id, &method.signature.name).map_err(conflict)?;
+            let source =
+                ModuleDecl::method_id(&methods.applied.contract.id, &method.signature.name)
+                    .map_err(conflict)?;
             if let Some(text) = methods
                 .documentation
-                .get(&method.name)
+                .get(&method.signature.name)
                 .or_else(|| self.module.providers.documentation.get(&source))
             {
                 self.module
@@ -318,7 +318,7 @@ impl MethodsBuilder<'_> {
             .contract
             .methods
             .iter()
-            .find(|method| method.name == name)
+            .find(|method| method.signature.name == name)
             .ok_or_else(|| RuntimeError::metadata_conflict("unknown implementation member"))?;
         if self.bindings.contains_key(name)
             || method
@@ -344,9 +344,13 @@ impl MethodsBuilder<'_> {
             .contract
             .methods
             .iter()
-            .find(|method| method.name == name)
+            .find(|method| method.signature.name == name)
             .ok_or_else(|| RuntimeError::metadata_conflict("unknown implementation member"))?;
-        if !method.params.first().is_some_and(|p| p.name == "self")
+        if !method
+            .signature
+            .params
+            .first()
+            .is_some_and(|p| p.name == "self")
             || self.bindings.contains_key(name)
             || method
                 .method_policy
@@ -369,7 +373,7 @@ impl MethodsBuilder<'_> {
             .contract
             .methods
             .iter()
-            .any(|method| method.name == name)
+            .any(|method| method.signature.name == name)
         {
             return Err(RuntimeError::metadata_conflict(
                 "unknown implementation documentation target",
@@ -398,7 +402,7 @@ impl MethodsBuilder<'_> {
             .contract
             .methods
             .iter()
-            .find(|method| method.name == name)
+            .find(|method| method.signature.name == name)
             .ok_or_else(|| RuntimeError::metadata_conflict("unknown implementation member"))?
             .clone();
         self.apply_policies(&mut method);
@@ -408,10 +412,10 @@ impl MethodsBuilder<'_> {
     }
 
     fn apply_policies(&self, method: &mut FnDecl) {
-        if let Some(access) = self.receiver_access.get(&method.name) {
+        if let Some(access) = self.receiver_access.get(&method.signature.name) {
             method.method_policy.receiver_access = Some(*access);
         }
-        if let Some(policy) = self.host_policies.get(&method.name) {
+        if let Some(policy) = self.host_policies.get(&method.signature.name) {
             method.host_policy = Some(policy.clone());
         }
     }
@@ -421,12 +425,13 @@ impl MethodsBuilder<'_> {
         method: &FnDecl,
         entry: impl NativeAdapter<M, R>,
     ) -> NativeResult<NativeBinding> {
-        if self.bindings.contains_key(&method.name) {
+        if self.bindings.contains_key(&method.signature.name) {
             return Err(conflict("duplicate implementation member binding"));
         }
         let binding = entry.prepare(method, &self.catalog)?;
         binding.check_policies(method)?;
         let receiver = method
+            .signature
             .params
             .first()
             .is_some_and(|parameter| parameter.name == "self");

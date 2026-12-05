@@ -7,9 +7,9 @@ pub mod verify;
 #[doc(hidden)]
 pub mod wire;
 
+use crate::declarations::{ConstDef, FnDecl};
 use kagari_common::identity::definition::DefinitionId;
 use kagari_types::{
-    declaration::{ConstDef, FnDecl},
     ty::{GenericBound, GenericParam, Ty},
     visibility::Visibility,
 };

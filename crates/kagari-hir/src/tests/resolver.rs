@@ -1,5 +1,5 @@
 use kagari_source::diagnostic::DiagnosticKind;
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 
 use crate::{
     hir::{

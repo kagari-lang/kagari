@@ -1,4 +1,8 @@
 use super::*;
+use crate::declarations::{
+    FnDecl, NativeDeclaration, TraitDef,
+    callable::{CallableImplementation, MethodPolicy},
+};
 use crate::{
     callable::{
         construction::evidence::{
@@ -13,12 +17,8 @@ use crate::{
     },
     updates::admission::validate_semantics,
 };
-use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy},
-    declaration::{FnDecl, NativeDeclaration, TraitDef},
-    ty::GenericBound,
-    visibility::Visibility,
-};
+use kagari_types::declaration::FnSignatureCore;
+use kagari_types::{ty::GenericBound, visibility::Visibility};
 use std::slice;
 
 #[test]
@@ -372,12 +372,14 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
         function: FnDecl {
             host_policy: None,
             method_policy: MethodPolicy::default(),
-            name: "native".into(),
             implementation: CallableImplementation::Native(binding.clone()),
-            generic_params: vec![parameter],
-            bounds: vec![],
-            params: vec![],
-            return_type: signature.result.clone(),
+            signature: FnSignatureCore {
+                name: "native".into(),
+                generic_params: vec![parameter],
+                bounds: vec![],
+                params: vec![],
+                return_type: signature.result.clone(),
+            },
         },
         callable_requirements: vec![],
     };

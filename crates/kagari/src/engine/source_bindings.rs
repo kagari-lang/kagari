@@ -13,6 +13,13 @@ use kagari_common::{
         definition::{DefinitionId, DefinitionIdError},
     },
 };
+use kagari_contract::declarations::{
+    FnDecl, NativeDeclaration,
+    callable::{CallableImplementation, MethodPolicy},
+    host::HostCallPolicy,
+    path::NativePathOperation,
+    reference::ReferenceAccess,
+};
 use kagari_hir::{
     analysis::{
         AnalysisDatabase,
@@ -35,12 +42,9 @@ use kagari_source::{
     source_database::SourceSnapshot,
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
-        FnDecl, NativeDeclaration, host::HostCallPolicy, path::NativePathOperation,
-        requirement::NativeCallableRequirement,
-    },
-    reference::ReferenceAccess,
+    callable::CallableKind,
+    declaration::{FnDecl as SemanticFnDecl, FnSignatureCore},
+    language::operation::NativeCallableRequirement,
     ty::Ty,
 };
 use std::{collections::HashSet, fmt, mem};
@@ -91,7 +95,7 @@ impl fmt::Debug for NativeBindings<'_> {
 }
 
 type Configure =
-    Box<dyn FnOnce(&FnDecl, &DeclarationCatalog) -> NativeResult<NativeCallableContract>>;
+    Box<dyn FnOnce(&FnSignatureCore, &DeclarationCatalog) -> NativeResult<NativeCallableContract>>;
 
 struct PendingTarget {
     target: OwnedTarget,
@@ -148,13 +152,17 @@ impl<'a> NativeBindings<'a> {
 
     /// Defer configuration and preparation until the target has a checked signature.
     ///
-    /// The configurator supplies only additional Host facts. Runtime validates
-    /// those facts against the provider closure before running the pending factory.
+    /// The configurator receives the policy-free signature and supplies additional
+    /// Host facts. Runtime validates those facts against the provider closure before
+    /// running the pending factory.
     /// Returns an error for a duplicate selector or an invalid impl header.
     pub fn bind_contract(
         &mut self,
         target: NativeTarget<'_>,
-        configure: impl FnOnce(&FnDecl, &DeclarationCatalog) -> NativeResult<NativeCallableContract>
+        configure: impl FnOnce(
+            &FnSignatureCore,
+            &DeclarationCatalog,
+        ) -> NativeResult<NativeCallableContract>
         + 'static,
         preparation: PendingBinding,
     ) -> Result<(), BindingError> {
@@ -297,10 +305,7 @@ pub(super) fn check_bindings(
         for entry in bindings.entries {
             cancel.check()?;
             let selected = entry.target.select(file, cancel)?;
-            let declaration = signature::project(file, &entry.target, &selected, cancel)?;
-            let CallableImplementation::Native(id) = &declaration.implementation else {
-                unreachable!("checked native binding")
-            };
+            let (id, header) = signature::project(file, &entry.target, &selected, cancel)?;
             if !seen.insert(id.clone()) {
                 return Err(BindingError::DuplicateTarget {
                     module: captured.declaration.identity().clone(),
@@ -308,7 +313,8 @@ pub(super) fn check_bindings(
                 });
             }
             checked.push(CheckedNativeBinding {
-                declaration,
+                id,
+                header,
                 configure: entry.configure,
                 preparation: entry.preparation,
             });
@@ -363,7 +369,8 @@ fn matches_declaration(file: &SourceFile, declaration: &ModuleDecl) -> bool {
 
 /// A checked source target. No Host metadata has been configured and no factory has run.
 pub(super) struct CheckedNativeBinding {
-    declaration: FnDecl,
+    id: DefinitionId,
+    header: SemanticFnDecl,
     configure: Option<Configure>,
     preparation: PendingBinding,
 }
@@ -377,20 +384,28 @@ impl CheckedNativeBinding {
         cancel: &CancellationToken,
     ) -> Result<ConfiguredNativeBinding, BindingError> {
         cancel.check()?;
-        let mut function = self.declaration;
+        if self.header.kind != CallableKind::Native {
+            return Err(BindingError::NotNative {
+                module: self.id.module().clone(),
+                target: format!("{:?}", self.id),
+            });
+        }
+        let signature = self.header.signature;
         let contract = match self.configure {
-            Some(configure) => configure(&function, catalog).map_err(Box::new)?,
+            Some(configure) => configure(&signature, catalog).map_err(Box::new)?,
             None => NativeCallableContract::default(),
         };
         cancel.check()?;
-        function.host_policy = contract.host_policy;
-        function.method_policy.receiver_access = contract.receiver_access;
-        let CallableImplementation::Native(declaration) = &function.implementation else {
-            unreachable!("checked native binding")
-        };
         let declaration = NativeDeclaration {
-            declaration: declaration.clone(),
-            function,
+            function: FnDecl {
+                host_policy: contract.host_policy,
+                method_policy: MethodPolicy {
+                    receiver_access: contract.receiver_access,
+                },
+                implementation: CallableImplementation::Native(self.id.clone()),
+                signature,
+            },
+            declaration: self.id,
             path_operation: contract.path_operation,
             concrete_result: contract.concrete_result,
             callable_requirements: contract.callable_requirements,

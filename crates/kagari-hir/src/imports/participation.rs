@@ -17,7 +17,7 @@ use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, PackageId, definition::DefinitionId},
 };
-use kagari_types::{declaration::names::NameNamespace, language::binding};
+use kagari_types::{language::binding, names::NameNamespace};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn add_references(

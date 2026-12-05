@@ -13,8 +13,8 @@ use crate::{
 };
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_contract::declarations::{TypeDef, TypeDefKind};
 use kagari_contract::{callable::generic::GenericBody, types::PublicItem};
-use kagari_types::declaration::{TypeDef, TypeDefKind};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{

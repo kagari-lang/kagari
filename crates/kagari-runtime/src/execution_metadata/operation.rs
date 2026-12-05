@@ -9,7 +9,7 @@ use kagari_bytecode::module::CallableTarget;
 use kagari_contract::standard::RuntimePrimitive;
 use kagari_types::{
     callable::Signature,
-    declaration::requirement::NativeCallableRequirement,
+    language::operation::NativeCallableRequirement,
     ty::{GenericParam, NominalTy, Ty},
 };
 use std::sync::Arc;

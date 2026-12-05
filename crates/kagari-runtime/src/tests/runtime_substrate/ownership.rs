@@ -26,7 +26,8 @@ use crate::{
     value_semantics::{identity_equal, script_equal},
 };
 use kagari_bytecode::instruction::EnumId;
-use kagari_types::{declaration::host::HostCallPolicy, scalar::BuiltinType, ty::Ty};
+use kagari_contract::declarations::host::HostCallPolicy;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{slice, thread};
 
 #[test]

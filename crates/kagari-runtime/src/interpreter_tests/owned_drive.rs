@@ -19,11 +19,8 @@ use crate::{
     value::{carriers::RootedValue, view::ValueView},
 };
 use kagari_common::cancellation::CancellationToken;
-use kagari_types::{
-    declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
-    scalar::BuiltinType,
-    ty::Ty,
-};
+use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
     num::NonZeroUsize,
     sync::{

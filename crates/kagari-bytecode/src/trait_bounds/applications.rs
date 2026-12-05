@@ -6,6 +6,7 @@ use crate::{
 use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{
     callable::witness::OperationWitness,
+    declarations::applications::ApplicationValidator,
     types::{
         PublicItem,
         applications::{
@@ -17,9 +18,7 @@ use kagari_contract::{
         type_contract,
     },
 };
-use kagari_types::{
-    declaration::applications::ApplicationValidator, ty::substitution::TypeTransformError,
-};
+use kagari_types::ty::substitution::TypeTransformError;
 
 pub(super) fn validate(
     catalog: &ProofCatalog<'_>,

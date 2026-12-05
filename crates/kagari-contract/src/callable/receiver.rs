@@ -1,5 +1,6 @@
 //! Admission of a declared Rust payload loan on a method receiver.
-use kagari_types::{callable::receiver_type_valid, reference::ReferenceAccess, ty::Ty};
+use crate::declarations::reference::ReferenceAccess;
+use kagari_types::{callable::receiver_type_valid, ty::Ty};
 
 /// A receiver access fact requires a nominal target (or its checked binder).
 /// Application validation checks the installed Rust mapping and storage source.

@@ -2,13 +2,13 @@
 use crate::module::BytecodeModule;
 use kagari_contract::{
     callable::witness::OperationWitness,
+    declarations::callable::CallableImplementation,
     native_import::{
         callables::{NativeCallableApplication, NativeCallableOrigin},
         foundation::FoundationNative,
     },
     representation::semantic_representation,
 };
-use kagari_types::callable::CallableImplementation;
 
 pub(super) fn witness_valid(operation: &OperationWitness, closure: &[&BytecodeModule]) -> bool {
     operation

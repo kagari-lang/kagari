@@ -99,8 +99,8 @@ pub(crate) fn valid_module(
                         .values()
                         .any(|namespace| namespace.functions.values().any(|entry| entry == id))
             }) || module.abi.public_items.iter().any(|item| {
-                matches!(item, PublicItem::Function(value) if value.name == initializer.name
-                || id.name() == Some(value.name.as_str()))
+                matches!(item, PublicItem::Function(value) if value.signature.name == initializer.name
+                || id.name() == Some(value.signature.name.as_str()))
             }) {
                 return false;
             }

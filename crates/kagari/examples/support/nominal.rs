@@ -31,7 +31,7 @@ pub struct Authored<T>(pub T);
 
 impl<T: AuthoredNominal> KagariType for Authored<T> {
     fn kagari_type(catalog: &DeclarationCatalog) -> NativeResult<Type> {
-        catalog.type_reference(&T::path())?.apply([])
+        catalog.checked_type_reference(&T::path())?.apply([])
     }
 
     fn check_type(_: &ConversionContext<'_>, expected: &TypeArgument) -> NativeResult<()> {

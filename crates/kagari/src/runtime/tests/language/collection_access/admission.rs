@@ -103,11 +103,13 @@ fn main() -> i32 { 42 }
         .public_items
         .iter_mut()
         .find_map(|item| match item {
-            PublicItem::Function(function) if function.name == "inspect" => Some(function),
+            PublicItem::Function(function) if function.signature.name == "inspect" => {
+                Some(function)
+            }
             _ => None,
         })
         .unwrap();
-    declaration.params[0].ty = replacement;
+    declaration.signature.params[0].ty = replacement;
     assert!(
         verify_program(&program, &Default::default()).is_err(),
         "a raw heap value cannot satisfy boxed-interface dispatch by sharing its physical representation"

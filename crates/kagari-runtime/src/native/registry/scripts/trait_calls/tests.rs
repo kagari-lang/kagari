@@ -1,8 +1,9 @@
 use super::*;
 use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_contract::declarations::{TraitDef, callable::CallableImplementation};
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{Param, TraitDef},
+    declaration::Param,
     scalar::BuiltinType::{self, I8, I32, I64, U8},
     ty::{GenericBound, GenericParam},
 };
@@ -25,18 +26,20 @@ fn optimized_from_requires_the_proven_conversion_not_just_a_scalar_result() {
         associated_types: vec![],
         conversion_adapter: None,
         methods: vec![FnDecl {
-            name: "from".into(),
             implementation: CallableImplementation::Required,
-            generic_params: vec![],
-            bounds: vec![],
             host_policy: None,
             method_policy: Default::default(),
-            params: vec![Param {
-                name: "value".into(),
-                ty: parameter.as_type(),
-                mutable: false,
-            }],
-            return_type: Ty::SelfType(owner.clone()),
+            signature: FnSignatureCore {
+                name: "from".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![Param {
+                    name: "value".into(),
+                    ty: parameter.as_type(),
+                    mutable: false,
+                }],
+                return_type: Ty::SelfType(owner.clone()),
+            },
         }],
     };
     let catalog = ProofCatalog::new(
@@ -112,14 +115,16 @@ fn checked_generic_slot_still_has_to_use_the_installed_receiver_and_method_argum
         name: "Read".into(),
         generic_params: vec![],
         methods: vec![FnDecl {
-            name: "read".into(),
             implementation: CallableImplementation::Required,
-            generic_params: parameters(member.clone()).into(),
             host_policy: None,
             method_policy: Default::default(),
-            bounds: vec![],
-            params: vec![],
-            return_type: Ty::Builtin(BuiltinType::I32),
+            signature: FnSignatureCore {
+                name: "read".into(),
+                generic_params: parameters(member.clone()).into(),
+                bounds: vec![],
+                params: vec![],
+                return_type: Ty::Builtin(BuiltinType::I32),
+            },
         }],
         bounds: vec![],
         supertraits: vec![],

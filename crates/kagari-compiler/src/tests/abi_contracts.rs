@@ -68,9 +68,9 @@ fn interface_tables_require_distinct_local_impl_identities() {
             unreachable!()
         };
         match corruption {
-            0 => table.methods[0].return_type = Ty::Builtin(BuiltinType::Bool),
-            1 => table.methods[0].params[0].mutable = true,
-            _ => table.methods[0].params[0].ty = Ty::Builtin(BuiltinType::I32),
+            0 => table.methods[0].signature.return_type = Ty::Builtin(BuiltinType::Bool),
+            1 => table.methods[0].signature.params[0].mutable = true,
+            _ => table.methods[0].signature.params[0].ty = Ty::Builtin(BuiltinType::I32),
         }
         assert!(matches!(
             verify_program(&module, &Default::default()),
@@ -112,7 +112,7 @@ fn interface_tables_require_distinct_local_impl_identities() {
         };
         match corruption {
             0 => table.methods.clear(),
-            1 => table.methods[0].name = "other".into(),
+            1 => table.methods[0].signature.name = "other".into(),
             _ => table.methods.push(table.methods[0].clone()),
         }
         assert!(matches!(
@@ -139,9 +139,11 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
         let PublicItem::Trait(interface) = &mut traits[0] else {
             panic!("public trait")
         };
+        let function = &mut function.signature;
+        let method = &mut interface.methods[0].signature;
         match corruption {
             0 => {
-                let owner = &mut interface.methods[0].generic_params[0].owner;
+                let owner = &mut method.generic_params[0].owner;
                 let mut declaration = owner.authored().expect("authored method binder").clone();
                 common::edit_definition(&mut declaration, |module, _| {
                     *module = ModuleIdentity::new("foreign", module.segments()).unwrap()
@@ -149,7 +151,7 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
                 *owner = declaration.into();
             }
             1 => {
-                if let Ty::Parameter { position, .. } = &mut interface.methods[0].params[1].ty {
+                if let Ty::Parameter { position, .. } = &mut method.params[1].ty {
                     *position = 99;
                 }
             }
@@ -175,12 +177,10 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
                 owner: owner(&identity, DefinitionKind::Function, "plain").into(),
                 position: 0,
             }),
-            6 => interface.methods[0].bounds[0].constraints.reverse(),
+            6 => method.bounds[0].constraints.reverse(),
             _ => {
-                let constraint = interface.methods[0].bounds[0].constraints[0].clone();
-                interface.methods[0].bounds[0]
-                    .constraints
-                    .insert(0, constraint);
+                let constraint = method.bounds[0].constraints[0].clone();
+                method.bounds[0].constraints.insert(0, constraint);
             }
         }
         let error = verify_program(&module, &Default::default()).unwrap_err();
@@ -197,7 +197,7 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
     else {
         panic!("public trait")
     };
-    interface.methods[0].return_type =
+    interface.methods[0].signature.return_type =
         Ty::SelfType(owner(&identity, DefinitionKind::Trait, "Other"));
     assert!(matches!(
         verify_program(&module, &Default::default()),

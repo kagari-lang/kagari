@@ -118,7 +118,7 @@ fn main() {
     else {
         panic!("public make signature")
     };
-    let Ty::Struct(result) = &make.return_type else {
+    let Ty::Struct(result) = &make.signature.return_type else {
         panic!("nominal return type")
     };
     let result_owner = result.declaration.module();

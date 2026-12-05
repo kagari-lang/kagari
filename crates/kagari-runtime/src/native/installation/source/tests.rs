@@ -30,27 +30,30 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
+use kagari_contract::declarations::{
+    FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+    callable::CallableImplementation,
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
+        HostTypePolicy, PathAccess,
+    },
+    path::{
+        HostPathDeclaration, HostPathSegmentDeclaration, NativePathOperation,
+        NativePathOperationKind,
+    },
+};
 use kagari_hir::{
     analysis::{AnalysisDatabase, signatures::FileSignatures},
     compile_input::native::checked_native_signature,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
-    callable::CallableImplementation,
+    callable::CallableKind,
     declaration::{
-        FieldDef, FnDecl, NativeDeclaration, Param, TraitDef, TypeDeclaration, TypeDef,
-        TypeDefKind,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy,
-            HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        module::ImplDecl,
-        path::{
-            HostPathDeclaration, HostPathSegmentDeclaration, NativePathOperation,
-            NativePathOperationKind,
-        },
-        requirement::NativeCallableRequirement,
+        FnDecl as FnHeader, FnSignatureCore, ImplDecl, Param, TraitDef, TypeDef as TypeHeader,
+        TypeKind,
     },
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
     visibility::Visibility,
@@ -153,7 +156,7 @@ impl<'a> Provider<'a> {
         self.file.source().module_identity()
     }
 
-    fn signature(&self, id: DefinitionId) -> FnDecl {
+    fn signature(&self, id: DefinitionId) -> FnHeader {
         checked_native_signature(self.file, &id, &Default::default()).unwrap()
     }
 
@@ -200,27 +203,24 @@ impl<'a> Provider<'a> {
     }
 
     fn catalog(&self) -> DeclarationCatalog {
-        let baseline = |ty, implementation| FnDecl {
-            name: "baseline".into(),
-            implementation,
-            params: vec![Param {
-                name: "self".into(),
-                ty,
-                mutable: false,
-            }],
-            generic_params: vec![],
-            bounds: vec![],
-            host_policy: None,
-            method_policy: Default::default(),
-            return_type: I32,
+        let baseline = |ty, kind| FnHeader {
+            kind,
+            signature: FnSignatureCore {
+                name: "baseline".into(),
+                params: vec![Param {
+                    name: "self".into(),
+                    ty,
+                    mutable: false,
+                }],
+                generic_params: vec![],
+                bounds: vec![],
+                return_type: I32,
+            },
         };
         let trait_def = TraitDef {
             name: "Read".into(),
             methods: vec![
-                baseline(
-                    Ty::SelfType(self.read.clone()),
-                    CallableImplementation::Required,
-                ),
+                baseline(Ty::SelfType(self.read.clone()), CallableKind::Required),
                 self.signature(self.default.clone()),
             ],
             associated_consts: vec![],
@@ -244,7 +244,7 @@ impl<'a> Provider<'a> {
                 impl_decl(
                     I32,
                     Some(nominal(self.read.clone())),
-                    vec![baseline(I32, CallableImplementation::Script)],
+                    vec![baseline(I32, CallableKind::Script)],
                 ),
             ),
             (
@@ -253,7 +253,7 @@ impl<'a> Provider<'a> {
                     override_type.clone(),
                     Some(nominal(self.read.clone())),
                     vec![
-                        baseline(override_type.clone(), CallableImplementation::Script),
+                        baseline(override_type.clone(), CallableKind::Script),
                         self.signature(self.overridden.clone()),
                     ],
                 ),
@@ -267,8 +267,7 @@ impl<'a> Provider<'a> {
                 ),
             ),
         ];
-        let mut host = self.schema();
-        host.fields[0].host_policy = None;
+        let host = self.schema().semantic();
         DeclarationCatalog::from_checked_source(
             [CheckedSourceModule {
                 identity: self.identity().clone(),
@@ -277,9 +276,9 @@ impl<'a> Provider<'a> {
                 implementations,
                 types: vec![
                     host,
-                    TypeDef {
+                    TypeHeader {
                         name: "Override".into(),
-                        kind: TypeDefKind::Struct,
+                        kind: TypeKind::Struct,
                         generic_params: vec![],
                         bounds: vec![],
                         fields: vec![],
@@ -293,7 +292,7 @@ impl<'a> Provider<'a> {
                     self.produce.clone(),
                     self.read_hp.clone(),
                 ]
-                .map(|id| self.signature(id))
+                .map(|id| (id.clone(), self.signature(id)))
                 .into(),
             }],
             &Default::default(),
@@ -317,7 +316,12 @@ impl<'a> Provider<'a> {
     fn bindings(&self, count: &Rc<Cell<usize>>) -> Vec<Binding> {
         let declaration = |id: DefinitionId| NativeDeclaration {
             declaration: id.clone(),
-            function: self.signature(id),
+            function: FnDecl {
+                signature: self.signature(id.clone()).signature,
+                implementation: CallableImplementation::Native(id),
+                host_policy: None,
+                method_policy: Default::default(),
+            },
             path_operation: None,
             concrete_result: None,
             callable_requirements: vec![],
@@ -329,8 +333,8 @@ impl<'a> Provider<'a> {
             default_count.set(default_count.get() + 1);
             let declaration = prep.declaration();
             let template = declaration;
-            assert_eq!(template.function.params[0].name, "__receiver");
-            assert_eq!(template.function.generic_params.len(), 1);
+            assert_eq!(template.function.signature.params[0].name, "__receiver");
+            assert_eq!(template.function.signature.generic_params.len(), 1);
             let selected = SelectedCall::at_slot(declaration, 0)?;
             Ok(AuthoredDefault(NativeBinding::declared(
                 declaration,
@@ -343,7 +347,7 @@ impl<'a> Provider<'a> {
             )))
         });
         let mut produce = declaration(self.produce.clone());
-        let receiver = produce.function.generic_params[0].as_type();
+        let receiver = produce.function.signature.generic_params[0].as_type();
         produce.concrete_result = Some(receiver.clone());
         produce.callable_requirements = [
             self.baseline.clone(),
@@ -414,9 +418,9 @@ struct AuthoredDefault(NativeBinding);
 
 impl NativeAdapter<Explicit, ()> for AuthoredDefault {
     fn prepare(self, signature: &FnDecl, _: &DeclarationCatalog) -> NativeResult<NativeBinding> {
-        assert_eq!(signature.name, "sample");
-        assert_eq!(signature.params[0].name, "self");
-        assert!(matches!(signature.params[0].ty, Ty::SelfType(_)));
+        assert_eq!(signature.signature.name, "sample");
+        assert_eq!(signature.signature.params[0].name, "self");
+        assert!(matches!(signature.signature.params[0].ty, Ty::SelfType(_)));
         Ok(self.0)
     }
 }
@@ -440,6 +444,15 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
         .lowered
         .source;
     let provider = Provider::new(signatures.file(source.id()).unwrap());
+    let catalog = provider.catalog();
+    let player = catalog
+        .checked_named_type(provider.identity(), "Player")
+        .unwrap();
+    assert_eq!(
+        player.apply([]).unwrap().abi(),
+        &Ty::Host(provider.player.clone())
+    );
+    assert!(catalog.type_reference(&provider.player).is_err());
     let prepares = Rc::new(Cell::new(0));
     let rejected = |bindings, host, reason: &str| {
         let error = NativeInstallation::prepare_checked_source(
@@ -467,6 +480,14 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
         "Host schema differs",
     );
 
+    let mut missing_field_policy = provider.host();
+    missing_field_policy.types[0].definition.fields[0].host_policy = None;
+    rejected(
+        provider.bindings(&prepares),
+        missing_field_policy,
+        "Host schema differs",
+    );
+
     let mut bindings = provider.bindings(&prepares);
     let (declaration, pending) = bindings.pop().unwrap();
     let mut declaration = declaration;
@@ -476,6 +497,15 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
         bindings,
         provider.host(),
         "invalid authored Native contract",
+    );
+
+    let mut bindings = provider.bindings(&prepares);
+    bindings[4].0.function.implementation =
+        CallableImplementation::Native(provider.produce.clone());
+    rejected(
+        bindings,
+        provider.host(),
+        "differs from its checked signature",
     );
 
     let mut bindings = provider.bindings(&prepares);

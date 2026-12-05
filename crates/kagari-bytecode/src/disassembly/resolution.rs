@@ -3,6 +3,7 @@
 use crate::program::BytecodeProgram;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
+    declarations::{NativeDeclaration, TraitDef, callable::CallableImplementation},
     native_import::callables::NativeCallableApplication,
     types::{
         ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem,
@@ -10,8 +11,7 @@ use kagari_contract::{
     },
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{NativeDeclaration, TraitDef},
+    callable::Signature,
     ty::{NominalTy, Ty},
 };
 use std::{collections::HashMap, fmt};
@@ -298,7 +298,11 @@ impl<'a> Resolution<'a> {
     pub(super) fn trait_member(&self, reference: TraitReference, slot: usize) -> DefinitionId {
         let (declaration, record) = self.trait_declaration(reference);
         declaration
-            .child(DefinitionKind::Method, &record.methods[slot].name, 0)
+            .child(
+                DefinitionKind::Method,
+                &record.methods[slot].signature.name,
+                0,
+            )
             .expect("verified interface member")
     }
 

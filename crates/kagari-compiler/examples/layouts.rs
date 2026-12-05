@@ -256,7 +256,9 @@ fn install_storage(provider: ProviderModule, cancel: &CancellationToken) -> Nati
         cancel,
     )
     .unwrap();
-    let samples = catalog.named_type(&provider.identity, "Samples").unwrap();
+    let samples = catalog
+        .checked_named_type(&provider.identity, "Samples")
+        .unwrap();
     NativeInstallation::prepare_checked_source(
         &[],
         catalog,

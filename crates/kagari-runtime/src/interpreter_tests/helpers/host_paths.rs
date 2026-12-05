@@ -22,8 +22,9 @@ use crate::{
 };
 use kagari_abi::native_call::JIT_STATUS_ENGINE_FAULT;
 use kagari_bytecode::instruction::{ConstantId, NativeImportId};
+use kagari_contract::declarations::path::HostIndexSegmentDeclaration;
 use kagari_contract::ids::FunctionRef;
-use kagari_types::{declaration::path::HostIndexSegmentDeclaration, ty::Ty};
+use kagari_types::ty::Ty;
 use std::sync::{Arc, Mutex};
 
 #[test]

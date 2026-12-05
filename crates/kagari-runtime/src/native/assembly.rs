@@ -36,7 +36,7 @@ use crate::{
     },
 };
 use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_types::declaration::{TypeDefKind, module::ModuleDecl};
+use kagari_contract::declarations::{TypeDefKind, module::ModuleDecl};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

@@ -15,7 +15,8 @@ use crate::{
     },
     value::{kind::ObjectKind, view::ValueView},
 };
-use kagari_types::{reference::ReferenceAccess, ty::Ty};
+use kagari_contract::declarations::reference::ReferenceAccess;
+use kagari_types::ty::Ty;
 use std::marker::PhantomData;
 
 pub(super) struct NativeReceiver<T> {

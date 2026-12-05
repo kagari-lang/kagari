@@ -8,6 +8,7 @@ use crate::{
 };
 use kagari_abi::representation::ValueType;
 use kagari_contract::{
+    declarations::{FnDecl, callable::CallableImplementation},
     types::named::{NamedContract, NamedDeclaration},
     updates::{
         BodyClassification, SourceRecord, SourceToken, StaticInitializer, UpdateEvidence,
@@ -15,8 +16,7 @@ use kagari_contract::{
     },
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, Param},
+    declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
     ty::Ty,
     visibility::Visibility,
@@ -63,36 +63,38 @@ pub(crate) fn evidence(modules: &mut [MirModule]) -> Result<UpdateEvidence, Upda
                         visibility: Visibility::Private,
                         ambiguous_local_body: None,
                         contract: NamedContract::Function(FnDecl {
-                            name,
                             implementation: CallableImplementation::Script,
                             host_policy: None,
                             method_policy: Default::default(),
-                            generic_params: function
-                                .semantic
-                                .generic
-                                .as_ref()
-                                .map_or_else(Vec::new, |body| body.parameters.clone()),
-                            bounds: function
-                                .semantic
-                                .generic
-                                .as_ref()
-                                .map_or_else(Vec::new, |body| body.bounds.clone()),
-                            params: function
-                                .semantic
-                                .params
-                                .values()
-                                .enumerate()
-                                .map(|(index, ty)| Param {
-                                    name: format!("arg{index}"),
-                                    mutable: false,
-                                    ty: ty.clone(),
-                                })
-                                .collect(),
-                            return_type: function
-                                .semantic
-                                .result
-                                .clone()
-                                .ok_or(UpdateError::InvalidEvidence)?,
+                            signature: FnSignatureCore {
+                                name,
+                                generic_params: function
+                                    .semantic
+                                    .generic
+                                    .as_ref()
+                                    .map_or_else(Vec::new, |body| body.parameters.clone()),
+                                bounds: function
+                                    .semantic
+                                    .generic
+                                    .as_ref()
+                                    .map_or_else(Vec::new, |body| body.bounds.clone()),
+                                params: function
+                                    .semantic
+                                    .params
+                                    .values()
+                                    .enumerate()
+                                    .map(|(index, ty)| Param {
+                                        name: format!("arg{index}"),
+                                        mutable: false,
+                                        ty: ty.clone(),
+                                    })
+                                    .collect(),
+                                return_type: function
+                                    .semantic
+                                    .result
+                                    .clone()
+                                    .ok_or(UpdateError::InvalidEvidence)?,
+                            },
                         }),
                     });
                 }

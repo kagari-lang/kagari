@@ -27,13 +27,15 @@ use kagari_bytecode::{
     program::{ModuleRef, verified::VerifiedBytecodeProgram},
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_contract::declarations::{
+    TypeDef, TypeDefKind, callable::CallableImplementation, native::NativeStorageLayout,
+};
 use kagari_contract::{
     native_import::NativeImport,
     types::{ConcreteFunctionIdentity, PublicItem},
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{TypeDef, TypeDefKind, native::NativeStorageLayout},
+    callable::Signature,
     language::{Protocol, binding::future_declaration},
     ty::{GenericBound, GenericParam, Ty},
 };
@@ -296,7 +298,7 @@ fn provider(wide: bool) -> NativeModule {
         unreachable!()
     };
     let mut alias = module.functions[0].clone();
-    alias.name = "alias".into();
+    alias.signature.name = "alias".into();
     module.functions.push(alias);
     let binding = if wide {
         NativeBinding::new(vec![], Codec::Exact(Type::i64()), |_| {
@@ -339,7 +341,7 @@ fn demanded_binding_matches_the_checked_declaration_after_detached_loading() {
             binding: declaration.declaration.clone(),
             signature: Signature {
                 params: vec![],
-                result: declaration.function.return_type.clone(),
+                result: declaration.function.signature.return_type.clone(),
             },
             receiver_access: None,
             generic: None,

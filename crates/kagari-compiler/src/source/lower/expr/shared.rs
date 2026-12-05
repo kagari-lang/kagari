@@ -2,7 +2,7 @@
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
 use kagari_hir::{language::semantics::ProtocolSemantics, types::TypeId};
 use kagari_mir::{ids::InstanceId, instruction::CallTarget};
-use kagari_types::{declaration::requirement::NativeCallableRequirement, language::Protocol};
+use kagari_types::language::{Protocol, operation::NativeCallableRequirement};
 
 impl FunctionLowerer<'_, '_> {
     pub(super) fn shared_tuple_protocol(

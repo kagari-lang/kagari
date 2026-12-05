@@ -22,16 +22,17 @@ use kagari_common::{
     identity::{DefinitionKind, ModuleIdentity, references::DefinitionReferenceError},
 };
 use kagari_contract::{
+    declarations::{
+        FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    },
     effects::EffectSet,
     ids::FunctionRef,
     layout::{StructFieldLayout, StructLayout},
     types::{PublicItem, TraitContract},
 };
 use kagari_types::{
-    declaration::{
-        FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-    },
+    declaration::FnSignatureCore,
     range::RangeKind,
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
@@ -473,28 +474,23 @@ fn decoder_rejects_old_versions_trailing_bytes_and_oversized_lengths() {
 fn artifact_preserves_portable_virtual_path_declarations() {
     use crate::{program::updates::fixtures::certify, verifier::verify_module};
     use kagari_contract::{
-        native_import::NativeImport,
-        types::{
-            ConcreteFunctionIdentity,
-            named::{NamedContract, NamedDeclaration},
-        },
-    };
-    use kagari_types::{
-        callable::{CallableImplementation, Signature},
-        declaration::{
-            FnDecl, NativeDeclaration, Param, TypeDeclaration, TypeDef, TypeDefKind,
-            host::{
-                HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
-                HostTypePolicy, PathAccess,
-            },
+        declarations::{
+            FnDecl, NativeDeclaration,
+            callable::CallableImplementation,
+            host::{HostCallPolicy, HostPassingStyle},
             path::{
                 HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration,
                 NativePathOperation, NativePathOperationKind,
             },
             wire::declarations::TypeDeclarationRecord,
         },
-        scalar::BuiltinType,
+        native_import::NativeImport,
+        types::{
+            ConcreteFunctionIdentity,
+            named::{NamedContract, NamedDeclaration},
+        },
     };
+    use kagari_types::{callable::Signature, declaration::Param};
     let identity = ModuleIdentity::new("game", ["state"]).unwrap();
     let owner = DefinitionId::root(identity.clone()).unwrap();
     let root = owner.child(DefinitionKind::HostType, "Player", 0).unwrap();
@@ -535,21 +531,23 @@ fn artifact_preserves_portable_virtual_path_declarations() {
     module.path_declarations.push(path.clone());
     let declaration = owner.child(DefinitionKind::Function, "preview", 0).unwrap();
     let function = FnDecl {
-        name: "preview".into(),
         implementation: CallableImplementation::Native(declaration.clone()),
-        generic_params: vec![],
-        bounds: vec![],
         method_policy: Default::default(),
         host_policy: Some(HostCallPolicy {
             passing: vec![HostPassingStyle::Owned],
             effects: Default::default(),
         }),
-        params: vec![Param {
-            name: "player".into(),
-            ty: Ty::Host(root.clone()),
-            mutable: false,
-        }],
-        return_type: Ty::Builtin(BuiltinType::I32),
+        signature: FnSignatureCore {
+            name: "preview".into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![Param {
+                name: "player".into(),
+                ty: Ty::Host(root.clone()),
+                mutable: false,
+            }],
+            return_type: Ty::Builtin(BuiltinType::I32),
+        },
     };
     module.native_imports.push(NativeImport {
         binding: declaration.clone(),
@@ -560,7 +558,7 @@ fn artifact_preserves_portable_virtual_path_declarations() {
         },
         signature: Signature {
             params: vec![Ty::Host(root)],
-            result: function.return_type.clone(),
+            result: function.signature.return_type.clone(),
         },
         generic: None,
         receiver_access: None,

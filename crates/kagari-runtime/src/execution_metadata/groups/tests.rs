@@ -26,6 +26,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
+use kagari_contract::declarations::callable::CallableImplementation;
 use kagari_contract::{
     callable::witness::OperationWitness,
     effects::EffectSet,
@@ -33,7 +34,7 @@ use kagari_contract::{
 };
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{callable::CallableImplementation, ty::Ty};
+use kagari_types::ty::Ty;
 use rstest::rstest;
 use std::sync::Arc;
 

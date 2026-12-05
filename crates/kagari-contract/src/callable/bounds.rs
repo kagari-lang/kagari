@@ -1,11 +1,9 @@
 //! Declaration-derived bounds shared by method and construction capabilities.
+use crate::declarations::TraitDef;
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_types::{
-    declaration::TraitDef,
-    ty::{
-        GenericBound, Ty, inheritance,
-        substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
-    },
+use kagari_types::ty::{
+    GenericBound, Ty, inheritance,
+    substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
 };
 
 /// Expand parents and immediate non-generic associated constraints once.
@@ -42,9 +40,10 @@ pub(crate) fn expanded_bounds<'a>(
         })
         .collect::<Result<Vec<_>, TypeTransformError>>()?;
     let declared = expanded.clone();
+    let ancestry = |id: &DefinitionId| lookup(id).map(TraitDef::ancestry);
     for bound in &declared {
         for interface in &bound.constraints {
-            for interface in inheritance::trait_closure(interface, &bound.ty, cancel, lookup)? {
+            for interface in inheritance::trait_closure(interface, &bound.ty, cancel, &ancestry)? {
                 let contract =
                     lookup(&interface.declaration).ok_or(TypeTransformError::InvalidContract)?;
                 let mut substitution = TypeSubstitution::default();

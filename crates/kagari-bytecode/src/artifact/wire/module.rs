@@ -16,6 +16,10 @@ use kagari_common::{
     },
 };
 use kagari_contract::{
+    declarations::wire::{
+        declarations::TypeDeclarationRecord, native::NativeDeclarationRecord,
+        path::PathDeclarationRecord,
+    },
     exports::wire::ProgramExportsRecord,
     ids::FunctionRef,
     layout::wire::{EnumLayoutRecord, StructLayoutRecord},
@@ -32,11 +36,6 @@ use kagari_contract::{
         limits::{Budget, Limits},
         wire::UpdateEvidenceRecord,
     },
-};
-
-use kagari_types::declaration::wire::{
-    declarations::TypeDeclarationRecord, native::NativeDeclarationRecord,
-    path::PathDeclarationRecord,
 };
 use serde::{Deserialize, Serialize};
 

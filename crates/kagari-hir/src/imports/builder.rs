@@ -25,7 +25,7 @@ use kagari_source::{
     identity::FileSpan,
     package::PackageEnvironment,
 };
-use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
+use kagari_types::{names::NameNamespace, visibility::Visibility};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

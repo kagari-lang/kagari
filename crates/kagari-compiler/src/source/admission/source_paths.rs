@@ -6,11 +6,11 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferences},
 };
-use kagari_hir::collections::{HashMap, HashSet};
-use kagari_types::declaration::{
+use kagari_contract::declarations::{
     TypeDeclaration,
     path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
+use kagari_hir::collections::{HashMap, HashSet};
 
 pub(super) fn validate(
     modules: &[CheckedModule<'_>],

@@ -1,3 +1,7 @@
+use crate::declarations::{
+    FnDecl, TraitDef,
+    callable::{CallableImplementation, MethodPolicy},
+};
 use crate::{
     callable::{
         construction::evidence::{
@@ -15,11 +19,10 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy},
-    declaration::{
-        AssociatedTypeDef, FnDecl, Param, TraitDef, requirement::NativeCallableRequirement,
-    },
+    declaration::{AssociatedTypeDef, Param},
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty, substitution::TypeTransformError},
 };
@@ -82,18 +85,20 @@ impl Fixture {
         read.child(DefinitionKind::Method, "read", 0).unwrap();
         leaf_id.child(DefinitionKind::Method, "read", 0).unwrap();
         let method = FnDecl {
-            name: "read".into(),
             host_policy: None,
             implementation: CallableImplementation::Required,
             method_policy: MethodPolicy::default(),
-            generic_params: vec![],
-            bounds: vec![],
-            params: vec![Param {
-                name: "self".into(),
-                ty: Ty::SelfType(read.clone()),
-                mutable: false,
-            }],
-            return_type: Ty::Builtin(BuiltinType::Bool),
+            signature: FnSignatureCore {
+                name: "read".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![Param {
+                    name: "self".into(),
+                    ty: Ty::SelfType(read.clone()),
+                    mutable: false,
+                }],
+                return_type: Ty::Builtin(BuiltinType::Bool),
+            },
         };
         let mut read_contract = contract("Read");
         read_contract.methods.push(method.clone());
@@ -133,11 +138,14 @@ impl Fixture {
             for_type: scalar(),
             methods: vec![FnDecl {
                 implementation: CallableImplementation::Script,
-                params: vec![Param {
-                    name: "self".into(),
-                    ty: scalar(),
-                    mutable: false,
-                }],
+                signature: FnSignatureCore {
+                    params: vec![Param {
+                        name: "self".into(),
+                        ty: scalar(),
+                        mutable: false,
+                    }],
+                    ..method.signature
+                },
                 ..method
             }],
             associated_consts: vec![],
@@ -372,7 +380,7 @@ fn nested_shared_method_retains_forwarded_dependencies() {
         constraints: vec![nominal(fixture.read.clone())],
     }];
     nested.for_type = Ty::Tuple(vec![parameter.as_type()]);
-    nested.methods[0].params[0].ty = nested.for_type.clone();
+    nested.methods[0].signature.params[0].ty = nested.for_type.clone();
     let catalog = fixture.catalog(vec![&fixture.selected, &nested]);
     let argument = Ty::Tuple(vec![fixture.parameter.as_type()]);
     let implementation = InterfaceTableApplication {

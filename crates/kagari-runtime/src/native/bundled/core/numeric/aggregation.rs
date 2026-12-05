@@ -13,11 +13,12 @@ use crate::{
     native::bundled::core::identity,
 };
 use kagari_bytecode::instruction::BinaryOp;
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+
 use kagari_contract::numeric::NumericOperation;
 use kagari_types::{
-    declaration::{FnDecl, TraitDef, requirement::NativeCallableRequirement},
+    declaration::FnSignatureCore,
     integer::IntegerOp,
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -31,19 +32,18 @@ pub(super) fn pending(callback: Entry) -> PendingBinding {
 }
 
 pub(super) fn requirements(
-    function: &FnDecl,
+    function: &FnSignatureCore,
     catalog: &DeclarationCatalog,
 ) -> NativeResult<Vec<NativeCallableRequirement>> {
     let [source] = function.params.as_slice() else {
         return Err(invalid());
     };
     let item = &function.return_type;
-    let iterable = catalog.trait_reference(&identity::trait_id("Iterable"))?;
-    let iterator = catalog.trait_reference(&identity::trait_id("Iterator"))?;
+    let iterable = catalog.checked_trait_reference(&identity::trait_id("Iterable"))?;
+    let iterator = catalog.checked_trait_reference(&identity::trait_id("Iterator"))?;
     let iterable_id = iterable.id();
     let iterator_id = iterator.id();
-    let types = catalog.module_types(iterable_id.module())?;
-    let iterable_item = associated_type(types.traits(), &iterable_id, "Item")?;
+    let iterable_item = iterable.associated_type("Item")?;
     let iterable_bound = function
         .bounds
         .iter()
@@ -59,10 +59,10 @@ pub(super) fn requirements(
     let cursor = Ty::Projection {
         receiver: Box::new(source.ty.clone()),
         interface: Box::new(iterable_bound.clone()),
-        member: associated_type(types.traits(), &iterable_id, "Iter")?,
+        member: iterable.associated_type("Iter")?,
         arguments: vec![],
     };
-    let iterator_item = associated_type(types.traits(), &iterator_id, "Item")?;
+    let iterator_item = iterator.associated_type("Item")?;
     let iterator_bound = NominalTy {
         declaration: iterator_id,
         arguments: vec![],
@@ -74,38 +74,16 @@ pub(super) fn requirements(
         NativeCallableRequirement {
             receiver: source.ty.clone(),
             interface: iterable_bound.clone(),
-            member: iterable.method("iter")?.id(),
+            member: iterable.method("iter")?,
             arguments: vec![],
         },
         NativeCallableRequirement {
             receiver: cursor,
             interface: iterator_bound,
-            member: iterator.method("next")?.id(),
+            member: iterator.method("next")?,
             arguments: vec![],
         },
     ])
-}
-
-fn associated_type(
-    traits: &[TraitDef],
-    owner: &DefinitionId,
-    name: &str,
-) -> NativeResult<DefinitionId> {
-    let member = owner
-        .child(DefinitionKind::AssociatedType, name, 0)
-        .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
-    if !traits.iter().any(|contract| {
-        Some(contract.name.as_str()) == owner.name()
-            && contract
-                .associated_types
-                .iter()
-                .any(|item| item.declaration == member)
-    }) {
-        return Err(RuntimeError::metadata_conflict(format!(
-            "numeric reduction missing associated type {name}"
-        )));
-    }
-    Ok(member)
 }
 
 fn invalid() -> RuntimeError {

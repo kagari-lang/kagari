@@ -11,6 +11,9 @@ use kagari_common::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_contract::{
+    declarations::{
+        FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout,
+    },
     exports::{
         ExportNamespace, ProgramExports, TypeExport,
         type_validation::{TypeExportModule, TypeExportValidator},
@@ -19,9 +22,6 @@ use kagari_contract::{
     types::{PublicItem, TraitContract, proofs::ProofCatalog},
 };
 use kagari_types::{
-    declaration::{
-        FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout,
-    },
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty, substitution::TypeTransformError},
     visibility::Visibility,

@@ -13,12 +13,12 @@ use kagari::{
     },
 };
 use kagari_common::identity::DefinitionKind;
+use kagari_contract::declarations::module::ModuleDecl as NativeModuleDecl;
 use kagari_derive::KagariValue;
 use kagari_runtime::native::{
     payload::Opaque, storage::NativeStorage, typed::NativeContext, types::TypeRef,
 };
 use kagari_source::package::PackageEnvironment;
-use kagari_types::declaration::module::ModuleDecl as NativeModuleDecl;
 use nominal::{Authored, AuthoredNominal};
 
 kagari_runtime::native_data! { struct Config { multiplier: i32 } }

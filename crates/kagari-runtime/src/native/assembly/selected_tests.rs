@@ -30,9 +30,9 @@ use crate::{
 };
 use kagari_bytecode::module::CallableTarget;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_contract::declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation};
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, NativeDeclaration, requirement::NativeCallableRequirement},
+    language::operation::NativeCallableRequirement,
     ty::{NominalTy, Ty},
 };
 use std::{
@@ -86,11 +86,11 @@ impl NativeAdapter<(), ()> for Adapter {
         _catalog: &DeclarationCatalog,
     ) -> NativeResult<NativeBinding> {
         self.counts.prepares.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(authored.name, "answer");
-        assert_eq!(authored.params[0].name, "self");
-        assert!(matches!(authored.params[0].ty, Ty::SelfType(_)));
+        assert_eq!(authored.signature.name, "answer");
+        assert_eq!(authored.signature.params[0].name, "self");
+        assert!(matches!(authored.signature.params[0].ty, Ty::SelfType(_)));
         assert!(
-            authored.generic_params.is_empty(),
+            authored.signature.generic_params.is_empty(),
             "adapter receives authored, not template binders"
         );
         let authored_owner = self.token.declaration.clone();
@@ -153,7 +153,7 @@ fn assembly(provenance: Provenance, counts: Counts) -> NativeResult<ModuleAssemb
                     let sealed = preparation.declaration();
                     let records = sealed;
                     assert!(matches!(&records.function.implementation, CallableImplementation::Native(id) if id == &records.declaration));
-                    assert_eq!(records.function.generic_params.len(), 1);
+                    assert_eq!(records.function.signature.generic_params.len(), 1);
                     assert_eq!(records.callable_requirements.len(), 1);
                     assert_eq!(preparation.catalog().declarations.get(&records.declaration), Some(records));
                     let target = match provenance {
@@ -288,10 +288,11 @@ fn authored_and_sealed_tokens_execute_the_actual_selected_default_call() {
         assert_eq!(default.implementation, CallableImplementation::Script);
         let module = &snapshot.modules()[0];
         let method = module.script_bodies.values().next().unwrap();
-        let kagari_types::declaration::script::ScriptExpr::Call { callee, .. } = method else {
+        let kagari_contract::declarations::script::ScriptExpr::Call { callee, .. } = method else {
             panic!("ordinary default call")
         };
-        let kagari_types::declaration::script::ScriptExpr::Definition(template) = &**callee else {
+        let kagari_contract::declarations::script::ScriptExpr::Definition(template) = &**callee
+        else {
             panic!("declared helper")
         };
 

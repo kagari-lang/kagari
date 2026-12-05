@@ -131,7 +131,7 @@ impl ModuleSnapshot {
                 module.named_declarations.iter().any(|record| {
                     &record.declaration == declaration
                         && matches!(&record.contract, NamedContract::Function(function)
-                            if !function.generic_params.is_empty())
+                            if !function.signature.generic_params.is_empty())
                 })
             }) {
                 return Err(RuntimeError::module_validation(format!(
@@ -219,15 +219,15 @@ mod tests {
         bytecode::lower_program_to_bytecode,
         source::{admission::CheckedCompilation, program::lower_program_to_mir},
     };
+    use kagari_contract::declarations::{
+        TypeDef, TypeDefKind, module::ModuleDecl, native::NativeStorageLayout,
+    };
     use kagari_contract::exports::{
         ExportNamespace, ProgramExports,
         path::{PublicPathKind, PublicPathTarget},
     };
     use kagari_hir::analysis::AnalysisDatabase;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
-    use kagari_types::declaration::{
-        TypeDef, TypeDefKind, module::ModuleDecl, native::NativeStorageLayout,
-    };
     use rstest::rstest;
     use std::sync::Arc;
 

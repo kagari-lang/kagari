@@ -1,9 +1,9 @@
+use kagari_contract::declarations::executable::ExecutableModule;
 use kagari_core_source::add_foundation;
 use kagari_runtime::host::HostError;
 use kagari_source::source_database::SourceSnapshot;
 use kagari_std_source::{add_standard, output_modules};
 use kagari_stdlib::{io, portable};
-use kagari_types::declaration::executable::ExecutableModule;
 use std::sync::{Arc, LazyLock, Mutex};
 
 pub(super) type ProviderEvidence = ExecutableModule;

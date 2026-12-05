@@ -15,13 +15,14 @@ use kagari_common::{
         wire::PortableDefinitionTable,
     },
 };
-use kagari_types::{
-    declaration::{
+use kagari_contract::{
+    declarations::{
         NativeDeclaration, TraitDef,
         wire::{declarations::TraitDefRecord, native::NativeDeclarationRecord},
     },
-    ty::{NominalTy, Ty, wire::WireType},
+    type_wire::WireType,
 };
+use kagari_types::ty::{NominalTy, Ty};
 use std::collections::BTreeSet;
 
 impl Builder<'_> {
@@ -63,7 +64,7 @@ impl Builder<'_> {
             };
             for method in &implementation.methods {
                 let id = implementation_id
-                    .child(DefinitionKind::Method, &method.name, 0)
+                    .child(DefinitionKind::Method, &method.signature.name, 0)
                     .map_err(conflict)?;
                 let declaration = self
                     .catalog
@@ -71,19 +72,19 @@ impl Builder<'_> {
                     .get(&id)
                     .ok_or_else(|| conflict("external method declaration is absent"))?;
                 let function = &declaration.function;
-                if function.host_policy.is_none() || !function.generic_params.is_empty() {
+                if function.host_policy.is_none() || !function.signature.generic_params.is_empty() {
                     return Err(conflict(
                         "external methods require a concrete checked access policy",
                     ));
                 }
                 let mut params = Vec::new();
-                for parameter in &function.params {
+                for parameter in &function.signature.params {
                     params.push(ParameterInfo {
                         name: parameter.name.clone(),
                         ty: self.intern(&parameter.ty, 0)?,
                     });
                 }
-                let return_type = self.intern(&function.return_type, 0)?;
+                let return_type = self.intern(&function.signature.return_type, 0)?;
                 // Physical reflection slots remain stable when another explicit
                 // impl is installed later in this runtime.
                 let metadata_id =
@@ -98,7 +99,7 @@ impl Builder<'_> {
                         });
                 methods.push(MethodInfo {
                     id: metadata_id,
-                    name: function.name.clone(),
+                    name: function.signature.name.clone(),
                     params,
                     return_type,
                     origin,

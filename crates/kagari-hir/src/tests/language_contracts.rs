@@ -50,6 +50,7 @@ fn portable_collection_view_preserves_concrete_iterator_proofs() {
             .traits
             .iter()
             .find(|contract| Some(contract.name.as_str()) == id.name())
+            .map(|contract| contract.ancestry())
     };
     let list = NominalTy {
         declaration: list_path,

@@ -12,10 +12,8 @@ use crate::{
     value::{carriers::RootedValue, view::ValueView},
     value_check,
 };
-use kagari_types::{
-    declaration::{TypeDefKind, native::NativeStorageLayout},
-    ty::Ty,
-};
+use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
+use kagari_types::ty::Ty;
 use std::{fmt::Debug, sync::Arc};
 
 /// Trusted native-library policy. Implementations retain declaration handles only,

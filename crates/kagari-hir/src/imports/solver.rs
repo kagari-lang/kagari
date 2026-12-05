@@ -18,7 +18,7 @@ use kagari_common::{
     identity::references::DefinitionReferenceError,
 };
 use kagari_source::identity::FileSpan;
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 use std::{
     cell::RefCell,
     collections::{BTreeSet, VecDeque},

@@ -10,7 +10,7 @@ use crate::{
     frame::types::{bindings::AssociatedInterface, compatibility::TypeIdentity},
     module::dispatch::SelectedTarget,
 };
-use kagari_types::{declaration::requirement::NativeCallableRequirement, ty::NominalTy};
+use kagari_types::{language::operation::NativeCallableRequirement, ty::NominalTy};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

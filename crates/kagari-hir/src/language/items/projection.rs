@@ -1,4 +1,4 @@
-//! Project checked HIR headers for the portable language-shape validators.
+//! Project checked HIR headers for the semantic language-shape validators.
 use crate::{
     aggregates::{
         EnumSignature,
@@ -11,8 +11,10 @@ use crate::{
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy},
-    declaration::{AssociatedTypeDef, FnDecl, Param, TraitDef, TypeDef, TypeDefKind, VariantDef},
+    callable::CallableKind,
+    declaration::{
+        AssociatedTypeDef, FnDecl, FnSignatureCore, Param, TraitDef, TypeDef, TypeKind, VariantDef,
+    },
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
 
@@ -61,40 +63,40 @@ fn method(actual: &MethodSignature, enclosing: &TraitSignature, slot: usize) -> 
     let local = actual
         .generic_params
         .strip_prefix(enclosing.generic_params.as_slice())?;
-    let implementation = match actual.default {
-        None => CallableImplementation::Required,
-        Some(MethodDefault::Script) => CallableImplementation::Script,
-        Some(MethodDefault::Native) => CallableImplementation::Native(actual.id.clone()),
+    let kind = match actual.default {
+        None => CallableKind::Required,
+        Some(MethodDefault::Script) => CallableKind::Script,
+        Some(MethodDefault::Native) => CallableKind::Native,
     };
     Some(FnDecl {
-        name: actual.name.clone(),
-        implementation,
-        host_policy: None,
-        method_policy: MethodPolicy::default(),
-        generic_params: parameters(local),
-        bounds: actual
-            .bounds
-            .iter()
-            .filter(|(_, bounds)| !bounds.is_empty())
-            .map(|(subject, bounds)| {
-                Some(GenericBound {
-                    ty: ty(subject)?,
-                    constraints: bounds.iter().map(nominal).collect::<Option<_>>()?,
+        signature: FnSignatureCore {
+            name: actual.name.clone(),
+            generic_params: parameters(local),
+            bounds: actual
+                .bounds
+                .iter()
+                .filter(|(_, bounds)| !bounds.is_empty())
+                .map(|(subject, bounds)| {
+                    Some(GenericBound {
+                        ty: ty(subject)?,
+                        constraints: bounds.iter().map(nominal).collect::<Option<_>>()?,
+                    })
                 })
-            })
-            .collect::<Option<_>>()?,
-        params: actual
-            .params
-            .iter()
-            .map(|param| {
-                Some(Param {
-                    name: param.name.clone(),
-                    mutable: param.writeability.is_var(),
-                    ty: ty(&param.ty)?,
+                .collect::<Option<_>>()?,
+            params: actual
+                .params
+                .iter()
+                .map(|param| {
+                    Some(Param {
+                        name: param.name.clone(),
+                        mutable: param.writeability.is_var(),
+                        ty: ty(&param.ty)?,
+                    })
                 })
-            })
-            .collect::<Option<_>>()?,
-        return_type: ty(&actual.return_type)?,
+                .collect::<Option<_>>()?,
+            return_type: ty(&actual.return_type)?,
+        },
+        kind,
     })
 }
 
@@ -148,7 +150,7 @@ pub(super) fn enumeration(actual: &EnumSignature) -> Option<TypeDef> {
     }
     Some(TypeDef {
         name: actual.declaration.name.clone(),
-        kind: TypeDefKind::Enum,
+        kind: TypeKind::Enum,
         fields: vec![],
         generic_params: parameters(&actual.generic_params),
         bounds: vec![],

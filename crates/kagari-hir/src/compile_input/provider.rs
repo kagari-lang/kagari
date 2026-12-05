@@ -33,15 +33,12 @@ use kagari_common::{
 };
 use kagari_source::{diagnostic::Severity, identity::FileId};
 use kagari_types::{
-    callable::CallableImplementation,
+    callable::CallableKind,
     declaration::{
-        AssociatedConstDef, AssociatedTypeDef, FieldDef, FnDecl, Param, TraitDef, TypeDef,
-        TypeDefKind, VariantDef,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-        module::ImplDecl,
-        native::{NativeStorageLayout, NativeTypeConstructor, language_type},
+        AssociatedConstDef, AssociatedTypeDef, FieldDef, FnDecl, FnSignatureCore, ImplDecl, Param,
+        TraitDef, TypeDef, TypeKind, VariantDef,
     },
-    language::binding,
+    language::constructors::NativeTypeConstructor,
     ty::{GenericBound, GenericParam, NominalTy, Ty, substitution::TypeTransformError},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,16 +46,17 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Local provider declarations in the retained signature snapshot's definition scope.
 ///
 /// Impl IDs identify the authored blocks, not positions in `implementations`.
-/// Only authored Native callables appear in `native_signatures`; an inherited
+/// `native_signatures` pairs each local authored Native callable's exact ID with
+/// its declared signature, including enclosing binders and bounds. An inherited
 /// placement is represented by its impl header and the originating trait default.
-/// Host policy values do not grant access and must be supplied separately for execution.
+/// These records carry no executable binding, storage layout or access policy.
 #[derive(Debug)]
 pub struct ProviderModule {
     pub identity: ModuleIdentity,
     pub types: Vec<TypeDef>,
     pub traits: Vec<TraitDef>,
     pub implementations: Vec<(DefinitionId, ImplDecl)>,
-    pub native_signatures: Vec<FnDecl>,
+    pub native_signatures: Vec<(DefinitionId, FnDecl)>,
 }
 
 /// Projects the selected ordinary source modules in input order, without checking bodies.
@@ -159,7 +157,7 @@ impl<'a> Projection<'a, '_> {
                     self.file.signatures().facts(),
                     &id,
                 )?;
-                let signature = project_declared_signature(&id, typed, self.cancel)?;
+                let signature = project_declared_signature(typed, self.cancel)?;
                 if natives.insert(id, signature).is_some() {
                     return Err(invalid("duplicate checked Native identity"));
                 }
@@ -177,10 +175,14 @@ impl<'a> Projection<'a, '_> {
             .iter()
             .map(|header| self.implementation(root, header, &natives))
             .collect::<Result<Vec<_>, _>>()?;
-        let native_signatures: Vec<_> = natives.into_values().collect();
         self.check_scope(&types)?;
         self.check_scope(&traits)?;
-        self.check_scope(&native_signatures)?;
+        for (id, signature) in &natives {
+            check_cancel(self.cancel)?;
+            self.check_definition_scope(id)
+                .map_err(SourceInputError::invalid_evidence)?;
+            self.check_scope(signature)?;
+        }
         for (_, implementation) in &implementations {
             self.check_scope(implementation)?;
         }
@@ -190,7 +192,7 @@ impl<'a> Projection<'a, '_> {
             types,
             traits,
             implementations,
-            native_signatures,
+            native_signatures: natives.into_iter().collect(),
         })
     }
 
@@ -206,7 +208,7 @@ impl<'a> Projection<'a, '_> {
                 .ok_or(invalid("missing checked struct"))?;
             types.push(TypeDef {
                 name: header.name.clone(),
-                kind: TypeDefKind::Struct,
+                kind: TypeKind::Struct,
                 generic_params: parameters(&signature.generic_params),
                 bounds: self.bounds(&signature.bounds)?,
                 fields: self.fields(&signature.fields, header.fields.len())?,
@@ -242,7 +244,7 @@ impl<'a> Projection<'a, '_> {
                 .collect::<Result<_, _>>()?;
             types.push(TypeDef {
                 name: header.name.clone(),
-                kind: TypeDefKind::Enum,
+                kind: TypeKind::Enum,
                 generic_params: parameters(&signature.generic_params),
                 bounds: self.bounds(&signature.bounds)?,
                 fields: vec![],
@@ -266,13 +268,10 @@ impl<'a> Projection<'a, '_> {
                 if !signature.generic_params.is_empty() || !signature.bounds.is_empty() {
                     return Err(invalid("unsupported generic or bounded Host type"));
                 }
-                TypeDefKind::Host(HostTypePolicy {
-                    ownership: HostTypeOwnership::Opaque,
-                    reflection: HostReflectionPolicy::Hidden,
-                    path_access: PathAccess::None,
-                })
+                TypeKind::Host
             } else {
-                native_type_kind(&id)
+                NativeTypeConstructor::from_definition(&id)
+                    .map_or(TypeKind::NativeStorage, TypeKind::Native)
             };
             types.push(TypeDef {
                 name: header.name.clone(),
@@ -302,7 +301,6 @@ impl<'a> Projection<'a, '_> {
                     ty: self.value(&field.ty, true)?,
                     visibility: field.visibility,
                     mutable: field.writeability.is_var(),
-                    host_policy: None,
                 })
             })
             .collect()
@@ -329,14 +327,23 @@ impl<'a> Projection<'a, '_> {
                 .cloned()
                 .ok_or(invalid("missing checked associated member identity"))
         };
-        let associated_consts = header.associated_consts.iter().map(|member| {
+        let mut associated_consts = Vec::with_capacity(header.associated_consts.len());
+        for member in &header.associated_consts {
             let declaration = member_id(DefinitionKind::Const, &member.name)?;
-            let constant = signature.associated_consts.get(&declaration).ok_or(invalid("missing checked associated constant"))?;
+            let constant = signature
+                .associated_consts
+                .get(&declaration)
+                .ok_or(invalid("missing checked associated constant"))?;
             if member.initializer.is_some() || constant.initializer.is_some() {
-                return Err(invalid("provider signature projection does not evaluate associated constant defaults"));
+                return Err(invalid(
+                    "provider signature projection does not evaluate associated constant defaults",
+                ));
             }
-            Ok(AssociatedConstDef { declaration, ty: self.value(&constant.ty, false)?, default_value: None })
-        }).collect::<Result<_, _>>()?;
+            associated_consts.push(AssociatedConstDef {
+                declaration,
+                ty: self.value(&constant.ty, false)?,
+            });
+        }
         let associated_types = header
             .associated_types
             .iter()
@@ -383,23 +390,24 @@ impl<'a> Projection<'a, '_> {
                     self.method(&id, method.function, FunctionKind::TraitMethod, natives)?;
                 // A nested trait method declares only its own binders and obligations.
                 // The standalone Native template still carries the entire scope.
-                for parameter in &function.generic_params {
+                let signature = &mut function.signature;
+                for parameter in &signature.generic_params {
                     let owner = parameter.owner.authored();
                     if owner != Some(&id) && owner != Some(&method_id) {
                         return Err(invalid("invalid checked trait method binder owner"));
                     }
                 }
-                function
+                signature
                     .generic_params
                     .retain(|parameter| parameter.owner.authored() == Some(&method_id));
-                for bound in &mut function.bounds {
+                for bound in &mut signature.bounds {
                     if let Some(outer) = bounds.iter().find(|outer| outer.ty == bound.ty) {
                         bound
                             .constraints
                             .retain(|constraint| !outer.constraints.contains(constraint));
                     }
                 }
-                function
+                signature
                     .bounds
                     .retain(|bound| !bound.constraints.is_empty());
                 Ok(function)
@@ -524,14 +532,12 @@ impl<'a> Projection<'a, '_> {
             .get(function.index())
             .filter(|typed| typed.id == function)
             .ok_or(invalid("missing checked method signature"))?;
-        let implementation = match (&header.implementation, &typed.implementation) {
-            (HirImplementation::Script(_), FunctionImplementation::Script) => {
-                CallableImplementation::Script
-            }
+        let callable_kind = match (&header.implementation, &typed.implementation) {
+            (HirImplementation::Script(_), FunctionImplementation::Script) => CallableKind::Script,
             (HirImplementation::Required, FunctionImplementation::Required)
                 if kind == FunctionKind::TraitMethod =>
             {
-                CallableImplementation::Required
+                CallableKind::Required
             }
             _ => return Err(invalid("invalid checked method implementation")),
         };
@@ -550,14 +556,14 @@ impl<'a> Projection<'a, '_> {
             })
             .collect::<Result<_, _>>()?;
         Ok(FnDecl {
-            name: typed.name.clone(),
-            implementation,
-            host_policy: None,
-            method_policy: Default::default(),
-            generic_params: parameters(&typed.generic_params),
-            bounds: self.bounds(&typed.bounds)?,
-            params,
-            return_type: self.value(&typed.return_type, normalize)?,
+            signature: FnSignatureCore {
+                name: typed.name.clone(),
+                generic_params: parameters(&typed.generic_params),
+                bounds: self.bounds(&typed.bounds)?,
+                params,
+                return_type: self.value(&typed.return_type, normalize)?,
+            },
+            kind: callable_kind,
         })
     }
 
@@ -616,42 +622,24 @@ impl<'a> Projection<'a, '_> {
 
     fn check_scope(&self, record: &impl DefinitionReferences) -> Result<(), SourceInputError> {
         record
-            .visit_definition_ids(
-                &mut |id| {
-                    if self.catalog.includes_module(id.module())
-                        && self
-                            .snapshot
-                            .module_graph()
-                            .node(id.module())
-                            .and_then(|node| self.snapshot.file(node.file))
-                            .is_some_and(|file| file.declarations().owns_definition(id))
-                    {
-                        Ok(())
-                    } else {
-                        Err(DefinitionReferenceError::InvalidContract)
-                    }
-                },
-                self.cancel,
-            )
+            .visit_definition_ids(&mut |id| self.check_definition_scope(id), self.cancel)
             .map_err(SourceInputError::invalid_evidence)
     }
-}
 
-fn native_type_kind(id: &DefinitionId) -> TypeDefKind {
-    if let Some(constructor) = NativeTypeConstructor::from_definition(id) {
-        return TypeDefKind::Native(constructor);
+    fn check_definition_scope(&self, id: &DefinitionId) -> Result<(), DefinitionReferenceError> {
+        if self.catalog.includes_module(id.module())
+            && self
+                .snapshot
+                .module_graph()
+                .node(id.module())
+                .and_then(|node| self.snapshot.file(node.file))
+                .is_some_and(|file| file.declarations().owns_definition(id))
+        {
+            Ok(())
+        } else {
+            Err(DefinitionReferenceError::InvalidContract)
+        }
     }
-    // The portable storage tag does not supply or authorize an installed layout.
-    let layout = if binding::matches(id, &binding::future_declaration()) {
-        NativeStorageLayout::Future
-    } else if language_type(id, "kagari-core", "task", "Task") {
-        NativeStorageLayout::Task
-    } else if language_type(id, "kagari-core", "task", "TaskScope") {
-        NativeStorageLayout::TaskScope
-    } else {
-        NativeStorageLayout::Opaque
-    };
-    TypeDefKind::NativeStorage(layout)
 }
 
 fn bound_error(error: TypeTransformError) -> SourceInputError {

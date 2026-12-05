@@ -27,8 +27,8 @@ use crate::{
         scoped::CheckError,
     },
 };
+use kagari_contract::declarations::native::NativeStorageLayout;
 use kagari_gc::{access::Scope, error::GcError, object::Gc, root::Root};
-use kagari_types::declaration::native::NativeStorageLayout;
 use std::{slice, sync::Arc, task::Waker};
 
 /// A queued/starting invocation owns one genuine root, never copied argument IDs

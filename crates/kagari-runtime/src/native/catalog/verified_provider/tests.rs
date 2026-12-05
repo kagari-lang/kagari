@@ -26,12 +26,13 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
+use kagari_contract::declarations::{
+    FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+    callable::CallableImplementation, executable::ExecutableModule, native::NativeStorageLayout,
+};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{NativeDeclaration, TypeDeclaration, TypeDefKind, executable::ExecutableModule},
-};
+use kagari_types::declaration::TypeKind;
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/native/verified-provider.kgr");
 
@@ -61,12 +62,12 @@ fn verified_provider_projection_seals_only_selected_authored_targets() {
     }));
     let (catalog, targets) =
         DeclarationCatalog::from_verified_provider_modules(&program, [&owner], &cancel).unwrap();
-    assert!(catalog.named_type(&foreign, "Foreign").is_err());
+    assert!(catalog.checked_named_type(&foreign, "Foreign").is_err());
     assert_eq!(targets.len(), 4);
     assert!(targets.keys().all(|name| name.module() == &owner));
     assert!(
         catalog
-            .trait_reference(&path(&owner, &[(DefinitionKind::Trait, "Read", 0)]))
+            .checked_trait_reference(&path(&owner, &[(DefinitionKind::Trait, "Read", 0)]))
             .is_ok()
     );
     let inherited = path(
@@ -157,7 +158,7 @@ fn verified_provider_projection_seals_only_selected_authored_targets() {
     });
     assert!(targets.is_empty(), "unexpected targets: {targets:?}");
 
-    let storage = catalog.named_type(&owner, "State").unwrap();
+    let storage = catalog.checked_named_type(&owner, "State").unwrap();
     let installation = NativeInstallation::prepare_checked_source(
         &[],
         catalog,
@@ -219,29 +220,41 @@ fn compile(cancel: &CancellationToken) -> VerifiedBytecodeProgram {
                 native_declarations: module
                     .native_signatures
                     .into_iter()
-                    .map(|function| {
-                        let CallableImplementation::Native(declaration) = &function.implementation
-                        else {
-                            panic!("expected Native signature")
-                        };
-                        NativeDeclaration {
-                            declaration: declaration.clone(),
-                            function,
-                            path_operation: None,
-                            concrete_result: None,
-                            callable_requirements: vec![],
-                        }
+                    .map(|(declaration, header)| NativeDeclaration {
+                        declaration: declaration.clone(),
+                        function: FnDecl {
+                            signature: header.signature,
+                            implementation: CallableImplementation::Native(declaration),
+                            host_policy: None,
+                            method_policy: Default::default(),
+                        },
+                        path_operation: None,
+                        concrete_result: None,
+                        callable_requirements: vec![],
                     })
                     .collect(),
                 native_storage: module
                     .types
                     .into_iter()
-                    .filter(|ty| matches!(ty.kind, TypeDefKind::NativeStorage(_)))
-                    .map(|definition| TypeDeclaration {
-                        declaration: root
-                            .child(definition.kind.definition_kind(), &definition.name, 0)
-                            .unwrap(),
-                        definition,
+                    .filter(|ty| ty.kind == TypeKind::NativeStorage)
+                    .map(|header| {
+                        let declaration = root
+                            .child(DefinitionKind::NativeType, &header.name, 0)
+                            .unwrap();
+                        assert!(header.fields.is_empty());
+                        TypeDeclaration {
+                            definition: TypeDef {
+                                name: header.name,
+                                kind: TypeDefKind::NativeStorage(
+                                    NativeStorageLayout::from_definition(&declaration),
+                                ),
+                                generic_params: header.generic_params,
+                                bounds: header.bounds,
+                                fields: vec![],
+                                variants: header.variants,
+                            },
+                            declaration,
+                        }
                     })
                     .collect(),
                 host_schemas: vec![],

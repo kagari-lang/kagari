@@ -1,9 +1,9 @@
 //! Applied trait ancestry over checked, scoped declaration contracts.
 use crate::{
-    declaration::TraitDef,
+    declaration::AssociatedTypeDef,
     language::Protocol,
     ty::{
-        NominalTy, Ty,
+        GenericParam, NominalTy, Ty,
         substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
     },
 };
@@ -17,6 +17,14 @@ const MAX_TRAITS: usize = 4_096;
 const MAX_PATH: usize = 64;
 const MAX_EDGES: usize = 100_000;
 
+/// Borrowed shape of a trait declaration needed to compute its applied ancestry.
+#[derive(Debug, Clone, Copy)]
+pub struct TraitAncestry<'a> {
+    pub generic_params: &'a [GenericParam],
+    pub supertraits: &'a [NominalTy],
+    pub associated_types: &'a [AssociatedTypeDef],
+}
+
 /// Exact checked upcast targets, including the bounded iterator-result view.
 /// Other explicit associated outputs remain invariant.
 ///
@@ -27,8 +35,7 @@ pub fn interface_upcast_targets<'a>(
     interface: &NominalTy,
     receiver: &Ty,
     cancel: &CancellationToken,
-
-    lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
+    lookup: &impl Fn(&DefinitionId) -> Option<TraitAncestry<'a>>,
 ) -> Result<Vec<NominalTy>, TypeTransformError> {
     let mut targets = interface_views(interface, receiver, cancel, lookup)?;
     if let Some(view) = erased_iterator_view(interface, receiver, cancel, lookup)?
@@ -45,8 +52,7 @@ pub fn erased_iterator_view<'a>(
     interface: &NominalTy,
     receiver: &Ty,
     cancel: &CancellationToken,
-
-    lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
+    lookup: &impl Fn(&DefinitionId) -> Option<TraitAncestry<'a>>,
 ) -> Result<Option<NominalTy>, TypeTransformError> {
     if Protocol::from_definition(&interface.declaration) != Some(Protocol::Iterable) {
         return Ok(None);
@@ -68,8 +74,7 @@ pub fn interface_views<'a>(
     interface: &NominalTy,
     receiver: &Ty,
     cancel: &CancellationToken,
-
-    lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
+    lookup: &impl Fn(&DefinitionId) -> Option<TraitAncestry<'a>>,
 ) -> Result<Vec<NominalTy>, TypeTransformError> {
     let mut closure = trait_closure(interface, receiver, cancel, lookup)?;
     for parent in &mut closure {
@@ -125,7 +130,7 @@ pub fn trait_closure<'a>(
     interface: &NominalTy,
     receiver: &Ty,
     cancel: &CancellationToken,
-    lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
+    lookup: &impl Fn(&DefinitionId) -> Option<TraitAncestry<'a>>,
 ) -> Result<Vec<NominalTy>, TypeTransformError> {
     let empty = TypeSubstitution::default();
     let root = empty.apply_nominal(interface, cancel)?;

@@ -21,8 +21,8 @@ use crate::{
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_source::diagnostic::Severity;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, Param},
+    callable::CallableKind,
+    declaration::{FnDecl, FnSignatureCore, Param},
     ty::{GenericBound, GenericParam},
 };
 
@@ -70,6 +70,11 @@ impl CheckedAnalysis {
 }
 
 impl<'a> AuthoredNative<'a> {
+    /// Borrows the exact authored declaration ID, not a selected binding target.
+    pub fn declaration(&self) -> &'a DefinitionId {
+        self.declaration
+    }
+
     /// Borrows the original authored function header in its owning lowering.
     pub fn header(&self) -> &'a Function {
         self.header
@@ -86,11 +91,11 @@ impl<'a> AuthoredNative<'a> {
         &self,
         cancel: &CancellationToken,
     ) -> Result<FnDecl, SourceInputError> {
-        project_declared_signature(self.declaration, self.signature, cancel)
+        project_declared_signature(self.signature, cancel)
     }
 
-    /// Projects the checked ABI signature, retaining written projections on trait methods.
-    /// The returned declaration has no provider policy or evidence.
+    /// Projects the normalized semantic signature for executable admission.
+    /// Retains written projections on trait methods and carries no provider evidence.
     pub fn normalized_signature(
         &self,
         cancel: &CancellationToken,
@@ -132,10 +137,9 @@ impl<'a> AuthoredNative<'a> {
 ///
 /// `declaration` must name the actual function, trait default, or explicit impl
 /// method in `file`, not an inherited placement. The returned `FnDecl` includes
-/// enclosing binders and bounds for standalone callable verification. A method
-/// nested in a portable member table instead takes that scope from the owner.
-/// Host and receiver-loan policies are left empty for the provider to supply.
-/// This is not executable evidence by itself.
+/// enclosing binders and bounds for standalone callable verification. A nested
+/// trait method instead takes that scope from the owner. The signature carries
+/// neither the declaration ID nor executable evidence.
 ///
 /// Returns an error for a foreign, non-Native or incomplete declaration, or on cancellation.
 pub fn checked_native_signature(
@@ -159,7 +163,7 @@ pub fn checked_native_signature(
         file.signatures().facts(),
         declaration,
     )?;
-    project_declared_signature(declaration, typed, cancel)
+    project_declared_signature(typed, cancel)
 }
 
 pub(super) fn authored_native<'a>(
@@ -213,7 +217,6 @@ pub(super) fn authored_native<'a>(
 }
 
 pub(super) fn project_declared_signature(
-    declaration: &DefinitionId,
     typed: &TypedFunction,
     cancel: &CancellationToken,
 ) -> Result<FnDecl, SourceInputError> {
@@ -266,14 +269,14 @@ pub(super) fn project_declared_signature(
         });
     }
     Ok(FnDecl {
-        name: typed.name.clone(),
-        implementation: CallableImplementation::Native(declaration.clone()),
-        host_policy: None,
-        method_policy: Default::default(),
-        generic_params: abi_parameters(&typed.generic_params),
-        bounds: normalize_bounds(bounds, cancel)?,
-        params,
-        return_type: lower_type(&typed.return_type),
+        signature: FnSignatureCore {
+            name: typed.name.clone(),
+            generic_params: parameters(&typed.generic_params),
+            bounds: normalize_bounds(bounds, cancel)?,
+            params,
+            return_type: lower_type(&typed.return_type),
+        },
+        kind: CallableKind::Native,
     })
 }
 
@@ -363,18 +366,18 @@ fn project_signature(
         cancel,
     )?;
     Ok(FnDecl {
-        name: name.clone(),
-        implementation: CallableImplementation::Native(declaration.clone()),
-        host_policy: None,
-        method_policy: Default::default(),
-        generic_params: abi_parameters(generic_params),
-        bounds,
-        params,
-        return_type: call_type(result),
+        signature: FnSignatureCore {
+            name: name.clone(),
+            generic_params: parameters(generic_params),
+            bounds,
+            params,
+            return_type: call_type(result),
+        },
+        kind: CallableKind::Native,
     })
 }
 
-fn abi_parameters(parameters: &[GenericParameterType]) -> Vec<GenericParam> {
+fn parameters(parameters: &[GenericParameterType]) -> Vec<GenericParam> {
     parameters
         .iter()
         .map(|param| GenericParam {

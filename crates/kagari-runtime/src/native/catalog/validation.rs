@@ -8,7 +8,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_types::declaration::{
+use kagari_contract::declarations::{
     NativeDeclaration, applications::ApplicationValidator, module::ModuleDecl,
 };
 

@@ -14,6 +14,8 @@ use kagari_abi::representation::ValueType;
 use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_contract::{
+    declarations::{ConstDef, FnDecl, callable::CallableImplementation},
+    effects::EffectSet,
     ids::FunctionRef,
     statics::{StaticContract, StaticDescriptor},
     types::{
@@ -26,11 +28,7 @@ use kagari_contract::{
     },
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{ConstDef, FnDecl},
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
+    declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty, visibility::Visibility,
 };
 
 fn fixture() -> BytecodeProgram {
@@ -94,14 +92,16 @@ fn fixture() -> BytecodeProgram {
             visibility: Visibility::Private,
             ambiguous_local_body: None,
             contract: NamedContract::Function(FnDecl {
-                name: "answer".into(),
                 host_policy: None,
                 method_policy: Default::default(),
                 implementation: CallableImplementation::Script,
-                generic_params: vec![],
-                bounds: vec![],
-                params: vec![],
-                return_type: result,
+                signature: FnSignatureCore {
+                    name: "answer".into(),
+                    generic_params: vec![],
+                    bounds: vec![],
+                    params: vec![],
+                    return_type: result,
+                },
             }),
         }],
         ..Default::default()
@@ -650,14 +650,14 @@ fn update_evidence_capture_free_closure_remains_body_owned_and_cannot_drop_its_e
     function.metadata.semantic.result = Some(ty.clone());
     function.metadata.semantic.slots.insert(0, ty.clone());
     function.metadata.roots = crate::module::RootSlotLayout::from_types(&function.metadata.slots);
-    function.metadata.effects = kagari_contract::effects::EffectSet::allocation();
+    function.metadata.effects = EffectSet::allocation();
     owner.function_table[0].return_type = ValueType::HeapObject;
     owner.function_table[0].effects = function.metadata.effects;
     owner.types.push(ValueType::HeapObject);
     let NamedContract::Function(declaration) = &mut owner.named_declarations[0].contract else {
         unreachable!()
     };
-    declaration.return_type = ty;
+    declaration.signature.return_type = ty;
     let mut sources = program.update_evidence.sources.clone();
     sources[0].bodies.push(child.clone());
     program.update_evidence = build(

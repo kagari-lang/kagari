@@ -2,7 +2,7 @@
 use crate::types::{GenericParameterType, NominalType, TypeId};
 use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
-    declaration::ownership::trait_impl_orphan_error,
+    ownership::trait_impl_orphan_error,
     ty::{NominalTy, Ty, matching::impl_headers_overlap},
 };
 

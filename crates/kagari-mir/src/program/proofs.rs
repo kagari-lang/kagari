@@ -4,15 +4,18 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::types::{
-    PublicItem,
-    proofs::{
-        ProofCatalog,
-        implementation::Implementation,
-        resources::{ProgramProofs, ProofModule},
+use kagari_contract::{
+    declarations::ownership::ReceiverOwners,
+    types::{
+        PublicItem,
+        proofs::{
+            ProofCatalog,
+            implementation::Implementation,
+            resources::{ProgramProofs, ProofModule},
+        },
     },
 };
-use kagari_types::{declaration::ownership::ReceiverOwners, ty::substitution::TypeTransformError};
+use kagari_types::ty::substitution::TypeTransformError;
 use std::{collections::HashMap, sync::Arc};
 
 pub(super) struct ProofResources<'a> {

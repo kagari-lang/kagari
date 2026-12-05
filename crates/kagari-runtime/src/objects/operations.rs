@@ -14,9 +14,7 @@ use crate::{
 };
 use kagari_bytecode::module::CallableTarget;
 use kagari_contract::{callable::witness::OperationWitness, types as abi, types::PublicItem};
-use kagari_types::{
-    callable::Signature, declaration::requirement::NativeCallableRequirement, ty::Ty,
-};
+use kagari_types::{callable::Signature, language::operation::NativeCallableRequirement, ty::Ty};
 use std::sync::Arc;
 
 impl Runtime {
@@ -167,9 +165,10 @@ impl Runtime {
                 let method = template
                     .methods
                     .iter()
-                    .find(|method| method.name == name)
+                    .find(|method| method.signature.name == name)
                     .ok_or_else(invalid)?;
                 if method
+                    .signature
                     .params
                     .first()
                     .is_none_or(|parameter| parameter.name != "self")
@@ -179,7 +178,7 @@ impl Runtime {
                 let ordinal = contract
                     .methods
                     .iter()
-                    .position(|method| method.name == name)
+                    .position(|method| method.signature.name == name)
                     .ok_or_else(invalid)?;
                 let requirement = NativeCallableRequirement {
                     receiver: receiver.clone(),
@@ -232,7 +231,7 @@ impl Runtime {
                     generic: Some(BoundGenericMethod {
                         receiver_table: binding.clone(),
                         receiver_environment: Some(environment.clone()),
-                        parameters: method.generic_params.clone(),
+                        parameters: method.signature.generic_params.clone(),
                         entry_parameters: body
                             .map(|body| body.parameters.clone())
                             .unwrap_or_default(),
@@ -245,11 +244,12 @@ impl Runtime {
                     target: slot.target,
                     signature: Signature {
                         params: method
+                            .signature
                             .params
                             .iter()
                             .map(|parameter| parameter.ty.clone())
                             .collect(),
-                        result: method.return_type.clone(),
+                        result: method.signature.return_type.clone(),
                     },
                 });
             }

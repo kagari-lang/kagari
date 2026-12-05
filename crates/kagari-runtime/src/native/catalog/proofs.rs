@@ -1,8 +1,9 @@
 //! Linked proofs borrow exact native declarations directly from their catalog.
 use crate::{error::RuntimeError, native::catalog::DeclarationCatalog};
 use kagari_common::cancellation::CancellationToken;
+use kagari_contract::declarations::NativeDeclaration;
 use kagari_contract::types::proofs::{ProofCatalog, implementation::Implementation};
-use kagari_types::{declaration::NativeDeclaration, ty::Ty};
+use kagari_types::ty::Ty;
 use std::slice;
 
 impl DeclarationCatalog {
@@ -45,7 +46,7 @@ impl DeclarationCatalog {
         })?;
         for declaration in declarations {
             if let Some(receiver) = &declaration.concrete_result {
-                let Ty::Trait(interface) = &declaration.function.return_type else {
+                let Ty::Trait(interface) = &declaration.function.signature.return_type else {
                     return Err(RuntimeError::metadata_conflict(
                         "native concrete result requires an interface return",
                     ));
@@ -54,7 +55,7 @@ impl DeclarationCatalog {
                     .constraints_hold(
                         receiver,
                         slice::from_ref(interface),
-                        &declaration.function.bounds,
+                        &declaration.function.signature.bounds,
                         cancel,
                     )
                     .map_err(|_| RuntimeError::metadata_conflict("invalid native result proof"))?

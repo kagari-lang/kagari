@@ -1,14 +1,17 @@
 //! Genuine Native defaults retain ordinary executable contracts without source analysis.
+use crate::declarations::{
+    FnDecl, NativeDeclaration, TraitDef,
+    callable::{CallableImplementation, MethodPolicy},
+};
 use crate::types::{InterfaceTable, PublicItem, proofs::ProofCatalog, verify};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy},
-    declaration::{
-        FnDecl, NativeDeclaration, Param, TraitDef, requirement::NativeCallableRequirement,
-    },
+    declaration::Param,
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty, substitution::TypeTransformError},
 };
@@ -38,17 +41,19 @@ fn interface(owner: &DefinitionId, arguments: Vec<Ty>) -> NominalTy {
 fn function(name: &str, implementation: CallableImplementation, parameter: Ty) -> FnDecl {
     FnDecl {
         host_policy: None,
-        name: name.into(),
         implementation,
         method_policy: MethodPolicy::default(),
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![Param {
-            name: "value".into(),
-            ty: parameter,
-            mutable: false,
-        }],
-        return_type: scalar(),
+        signature: FnSignatureCore {
+            name: name.into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![Param {
+                name: "value".into(),
+                ty: parameter,
+                mutable: false,
+            }],
+            return_type: scalar(),
+        },
     }
 }
 
@@ -72,8 +77,8 @@ impl Fixture {
             CallableImplementation::Native(identity(DefinitionKind::Function, "handler")),
             parameter.as_type(),
         );
-        body.generic_params.push(parameter.clone());
-        body.bounds.push(GenericBound {
+        body.signature.generic_params.push(parameter.clone());
+        body.signature.bounds.push(GenericBound {
             ty: parameter.as_type(),
             constraints: vec![interface(&owner, vec![])],
         });
@@ -84,7 +89,7 @@ impl Fixture {
             Ty::SelfType(owner.clone()),
         );
         let mut derived = method.clone();
-        derived.params[0].ty = scalar();
+        derived.signature.params[0].ty = scalar();
         let implementation = identity(DefinitionKind::Impl, "");
         owner.child(DefinitionKind::Method, "echo", 0).unwrap();
         implementation
@@ -201,8 +206,8 @@ fn native_defaults_preserve_inherited_binding_and_signature() {
                 table.methods[0].implementation =
                     CallableImplementation::Native(fixture.template.declaration.clone());
             }
-            1 => table.methods[0].params[0].ty = Ty::Builtin(BuiltinType::Bool),
-            _ => table.methods[0].return_type = Ty::Builtin(BuiltinType::Bool),
+            1 => table.methods[0].signature.params[0].ty = Ty::Builtin(BuiltinType::Bool),
+            _ => table.methods[0].signature.return_type = Ty::Builtin(BuiltinType::Bool),
         }
         assert!(!verify::interface_methods_match(
             &table,

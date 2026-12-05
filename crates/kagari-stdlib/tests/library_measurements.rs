@@ -12,12 +12,13 @@ use crate::bytecode_fixture::load_bytecode;
 #[path = "../../kagari-runtime/tests/native_allocations_counter.rs"]
 mod native_allocations_counter;
 use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::declarations::module::ModuleDecl;
 use kagari_gc::heap::HeapStats;
 use kagari_runtime::{
     Runtime, RuntimeConfig, module::ExecutableModule,
     native::conversion::context::ConversionContext, value::carriers::RootedValue,
 };
-use kagari_types::{declaration::module::ModuleDecl, scalar::BuiltinType, ty::Ty};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use native_allocations_counter::{measured, verify_counter};
 use std::{hint::black_box, slice, time::Instant};

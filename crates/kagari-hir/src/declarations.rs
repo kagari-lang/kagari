@@ -1,5 +1,5 @@
 //! Declaration and binding identities owned by one semantic analysis.
-use kagari_types::{declaration::names::NameNamespace, language::role::LangRole};
+use kagari_types::{language::role::LangRole, names::NameNamespace};
 
 use crate::{
     collections::HashMap,

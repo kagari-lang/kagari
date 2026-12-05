@@ -5,7 +5,7 @@ use crate::native::{
     types::Type,
 };
 
-use kagari_types::declaration::{FnDecl, script::ScriptExpr};
+use kagari_contract::declarations::{FnDecl, script::ScriptExpr};
 
 pub(super) type ScriptBody = Box<dyn FnOnce(&ScriptMethodScope<'_>) -> NativeResult<ScriptExpr>>;
 
@@ -22,6 +22,7 @@ impl ScriptMethodScope<'_> {
     /// Refer to the projected value parameter. For instance methods, zero is `self`.
     pub fn parameter(&self, position: usize) -> NativeResult<ScriptExpr> {
         self.signature
+            .signature
             .params
             .get(position)
             .map(|parameter| ScriptExpr::Name(parameter.name.clone()))
@@ -30,7 +31,7 @@ impl ScriptMethodScope<'_> {
 
     /// A type parameter declared by the method (index excludes the impl prefix).
     pub fn type_parameter(&self, position: usize) -> NativeResult<Type> {
-        let parameter = self.signature.generic_params[self.impl_arity..]
+        let parameter = self.signature.signature.generic_params[self.impl_arity..]
             .get(position)
             .ok_or_else(|| conflict("Script method type parameter index"))?;
         Ok(Type::from_semantic(parameter.as_type()))

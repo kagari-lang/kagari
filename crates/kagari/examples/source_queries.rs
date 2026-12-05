@@ -15,7 +15,7 @@ use {
 use {kagari_hir::typeck::const_budget::ConstLimits, kagari_syntax::parser::ParseLimits};
 
 use kagari::engine::KagariEngine;
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 use std::sync::Arc;
 
 fn main() -> kagari::CompileResult<()> {

@@ -11,6 +11,7 @@ use crate::{
     runtime::Runtime,
 };
 use kagari_bytecode::program::BytecodeProgram;
+use kagari_contract::declarations::module::ModuleDecl;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
     Runtime as CoreRuntime, RuntimeConfig,
@@ -19,7 +20,6 @@ use kagari_runtime::{
 };
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
-use kagari_types::declaration::module::ModuleDecl;
 use rstest::rstest;
 use std::slice;
 

@@ -10,10 +10,10 @@ use crate::{
     },
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::{TraitDef, module::ModuleDecl};
 use kagari_types::{
-    declaration::{
-        AssociatedTypeDef, TraitDef, module::ModuleDecl, requirement::NativeCallableRequirement,
-    },
+    declaration::AssociatedTypeDef,
+    language::operation::NativeCallableRequirement,
     ty::{GenericParam, NominalTy, Ty},
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
@@ -110,7 +110,8 @@ impl<'module> TraitBuilder<'module> {
     /// declaration, including any later method edits, is checked at installation.
     pub fn operation(&self, method: &FunctionRef) -> NativeResult<CallableRequirement> {
         if !self.declaration.methods.iter().any(|signature| {
-            ModuleDecl::method_id(&self.id, &signature.name).ok() == Some(method.id.clone())
+            ModuleDecl::method_id(&self.id, &signature.signature.name).ok()
+                == Some(method.id.clone())
         }) {
             return Err(RuntimeError::metadata_conflict(
                 "unknown trait method declaration",
@@ -199,7 +200,7 @@ impl<'module> TraitBuilder<'module> {
             .declaration
             .methods
             .iter()
-            .any(|method| method.name == declaration.signature.name)
+            .any(|method| method.signature.name == declaration.signature.name)
         {
             return Err(RuntimeError::metadata_conflict(
                 "duplicate trait method declaration",
@@ -228,7 +229,8 @@ impl<'module> TraitBuilder<'module> {
             .methods
             .iter_mut()
             .find(|signature| {
-                ModuleDecl::method_id(&self.id, &signature.name).ok() == Some(method.id.clone())
+                ModuleDecl::method_id(&self.id, &signature.signature.name).ok()
+                    == Some(method.id.clone())
             })
             .ok_or_else(|| RuntimeError::metadata_conflict("unknown trait method declaration"))?;
         let result = configure(&mut FunctionBuilder {
@@ -255,7 +257,8 @@ impl<'module> TraitBuilder<'module> {
             .methods
             .iter()
             .find(|signature| {
-                ModuleDecl::method_id(&self.id, &signature.name).ok() == Some(method.id.clone())
+                ModuleDecl::method_id(&self.id, &signature.signature.name).ok()
+                    == Some(method.id.clone())
             })
             .ok_or_else(|| RuntimeError::metadata_conflict("unknown trait method declaration"))?;
         let mut binding = entry.prepare(signature, &self.module.providers)?;

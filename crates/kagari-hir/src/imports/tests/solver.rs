@@ -18,7 +18,7 @@ use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 use std::{cell::RefCell, sync::Arc, time::Instant};
 
 #[test]

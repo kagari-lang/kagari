@@ -20,6 +20,7 @@ use kagari_bytecode::{
 };
 use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
 
+use kagari_contract::declarations::{callable::CallableImplementation, path::HostPathDeclaration};
 use kagari_contract::types::bridges::InterfaceTableKey;
 use kagari_contract::{
     ids::FunctionRef,
@@ -43,11 +44,7 @@ use kagari_mir::{
     program::VerifiedMirProgram,
     verify::VerifiedMirModule,
 };
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::path::HostPathDeclaration,
-    ty::{NominalTy, Ty},
-};
+use kagari_types::ty::{NominalTy, Ty};
 use std::{collections::HashMap, slice};
 
 mod debug;

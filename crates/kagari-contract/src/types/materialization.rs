@@ -1,5 +1,6 @@
 //! Ordinary inherited method materialization from a canonical declaration and applied impl.
 
+use crate::declarations::{NativeDeclaration, callable::CallableImplementation};
 use crate::types::identity::last_segment;
 use crate::{
     types::{ConcreteFunctionIdentity, InterfaceTable, named::FunctionOrigin},
@@ -7,8 +8,8 @@ use crate::{
 };
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{NativeDeclaration, Param, requirement::NativeCallableRequirement},
+    declaration::Param,
+    language::operation::NativeCallableRequirement,
     ty::{
         GenericBound, GenericParam, Ty,
         matching::{ImplementationPattern, projection_output},
@@ -47,13 +48,13 @@ pub fn native(
     }
     let name = last_segment(&origin.placement).ok_or(invalid)?;
     if name.kind != DefinitionKind::Method
-        || name.name != source.function.name
+        || name.name != source.function.signature.name
         || name.occurrence != 0
     {
         return Err(invalid);
     }
     let mut own = Vec::new();
-    for parameter in &source.function.generic_params {
+    for parameter in &source.function.signature.generic_params {
         let owner = parameter.owner.authored().ok_or(invalid)?;
         if owner == &source.declaration {
             own.push(GenericParam {
@@ -100,8 +101,9 @@ pub fn native(
         )
     };
     let mut function = source.function.clone();
-    function.generic_params = table.generic_params.iter().cloned().chain(own).collect();
-    function.params = function
+    function.signature.generic_params = table.generic_params.iter().cloned().chain(own).collect();
+    function.signature.params = function
+        .signature
         .params
         .iter()
         .map(|parameter| {
@@ -112,9 +114,10 @@ pub fn native(
             })
         })
         .collect::<Result<_, TypeTransformError>>()?;
-    function.return_type = apply(&function.return_type)?;
+    function.signature.return_type = apply(&function.signature.return_type)?;
     let bounds = source
         .function
+        .signature
         .bounds
         .iter()
         .map(|bound| {
@@ -133,7 +136,8 @@ pub fn native(
             })
         })
         .collect::<Result<Vec<_>, TypeTransformError>>()?;
-    function.bounds = GenericBound::normalize(table.bounds.iter().cloned().chain(bounds), cancel)?;
+    function.signature.bounds =
+        GenericBound::normalize(table.bounds.iter().cloned().chain(bounds), cancel)?;
     let requirements = source
         .callable_requirements
         .iter()

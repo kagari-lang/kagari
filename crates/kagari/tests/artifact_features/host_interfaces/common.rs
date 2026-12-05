@@ -11,6 +11,13 @@ use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId,
     definition::{DefinitionId, DefinitionSegment},
 };
+use kagari_contract::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind,
+    host::{
+        HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
+        HostTypeOwnership, HostTypePolicy, PathAccess,
+    },
+};
 use kagari_runtime::{
     Runtime,
     error::RuntimeErrorKind,
@@ -25,13 +32,6 @@ use kagari_runtime::{
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase},
-};
-use kagari_types::declaration::{
-    TypeDeclaration, TypeDef, TypeDefKind,
-    host::{
-        HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-        HostTypeOwnership, HostTypePolicy, PathAccess,
-    },
 };
 use std::{
     collections::BTreeMap,

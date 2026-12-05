@@ -17,8 +17,8 @@ use crate::{
         typed::receiver::ReceiverArguments,
     },
 };
+use kagari_contract::declarations::NativeDeclaration;
 use kagari_gc::heap::CollectionReport;
-use kagari_types::declaration::NativeDeclaration;
 use std::sync::Arc;
 
 /// One synchronous native invocation. Arguments are owned Rust data or retained
@@ -100,7 +100,7 @@ impl NativeBinding {
         + Sync
         + 'static,
     ) -> Self {
-        let mut binding = Self::contextual(declaration.function.params.len(), entry);
+        let mut binding = Self::contextual(declaration.function.signature.params.len(), entry);
         binding.requirement_owner = Some(declaration.declaration.clone());
         binding
     }

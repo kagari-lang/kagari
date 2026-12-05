@@ -8,8 +8,9 @@ use crate::{
     },
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::{TypeDef, TypeDefKind, module::ModuleDecl};
 use kagari_types::{
-    declaration::{TypeDef, TypeDefKind, VariantDef, module::ModuleDecl},
+    declaration::VariantDef,
     ty::{GenericParam, NominalTy, Ty},
 };
 use std::{collections::BTreeMap, sync::Arc};

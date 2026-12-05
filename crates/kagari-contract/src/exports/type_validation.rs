@@ -1,6 +1,10 @@
 //! Shared source-free authority and application proofs for public type exports.
 
 use crate::{
+    declarations::{
+        TraitDef, TypeDeclaration, TypeDef, TypeDefKind, applications::ApplicationValidator,
+    },
+    decode_limits::MAX_NESTED_RECORDS,
     exports::{MAX_EXPORT_RECORDS, TypeExport},
     layout::{self, StructLayout},
     types::{PublicItem, applications, proofs::ProofCatalog},
@@ -9,17 +13,10 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::{
-    declaration::{
-        TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
-        applications::ApplicationValidator,
-        verify::{bounds_valid, concrete_type_valid, parameters},
-    },
-    decode_limits::MAX_NESTED_RECORDS,
-    ty::{
-        GenericBound, GenericParam, NominalTy, Ty, inheritance,
-        substitution::{TypeSubstitution, TypeTransformError},
-    },
+use kagari_types::ty::{
+    GenericBound, GenericParam, NominalTy, Ty, inheritance,
+    substitution::{TypeSubstitution, TypeTransformError},
+    validation::{bounds_valid, concrete_type_valid, parameters},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -319,7 +316,7 @@ impl<'a> TypeExportValidator<'a> {
     fn trait_obligations(&self, ty: &Ty, applied: &NominalTy) -> Result<(), TypeTransformError> {
         // Private supertraits are dependency proofs, not additional public names.
         for view in inheritance::interface_views(applied, ty, self.cancel, &|id| {
-            self.catalog.trait_contract(id)
+            self.catalog.trait_contract(id).map(TraitDef::ancestry)
         })? {
             self.spend(1)?;
             let contract = self

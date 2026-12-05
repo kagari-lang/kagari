@@ -9,21 +9,26 @@ use crate::{
     },
 };
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_types::{
+use kagari_contract::declarations::{
+    FnDecl, NativeDeclaration,
     callable::{CallableImplementation, MethodPolicy},
-    declaration::{
-        FnDecl, NativeDeclaration, Param, host::HostCallPolicy,
-        requirement::NativeCallableRequirement,
-    },
+    host::HostCallPolicy,
     reference::ReferenceAccess,
+};
+use kagari_types::declaration::FnSignatureCore;
+use kagari_types::{
+    declaration::Param,
+    language::operation::NativeCallableRequirement,
     ty::{GenericBound, GenericParam, Ty},
 };
 use std::collections::BTreeMap;
 
 pub(crate) fn normalize_bounds(signature: &mut FnDecl) -> NativeResult<()> {
-    signature.bounds =
-        GenericBound::normalize(signature.bounds.clone(), &CancellationToken::default())
-            .map_err(|error| conflict(format!("native bounds: {error:?}")))?;
+    signature.signature.bounds = GenericBound::normalize(
+        signature.signature.bounds.clone(),
+        &CancellationToken::default(),
+    )
+    .map_err(|error| conflict(format!("native bounds: {error:?}")))?;
     Ok(())
 }
 
@@ -73,21 +78,23 @@ impl FunctionDecl {
     pub(crate) fn lower(self, implementation: CallableImplementation) -> NativeResult<FnDecl> {
         Ok(FnDecl {
             host_policy: self.host_policy,
-            name: self.name,
-            params: self
-                .params
-                .into_iter()
-                .map(|(name, ty)| Param {
-                    name,
-                    ty: ty.abi().clone(),
-                    mutable: false,
-                })
-                .collect(),
-            return_type: self.result.abi().clone(),
             implementation,
-            generic_params: vec![],
-            bounds: vec![],
             method_policy: MethodPolicy::default(),
+            signature: FnSignatureCore {
+                name: self.name,
+                params: self
+                    .params
+                    .into_iter()
+                    .map(|(name, ty)| Param {
+                        name,
+                        ty: ty.abi().clone(),
+                        mutable: false,
+                    })
+                    .collect(),
+                return_type: self.result.abi().clone(),
+                generic_params: vec![],
+                bounds: vec![],
+            },
         })
     }
 }
@@ -317,13 +324,13 @@ impl FunctionBuilder<'_> {
         };
         let ty = Type::from_semantic(parameter.as_type());
         self.names.push(name);
-        self.signature.generic_params.push(parameter);
+        self.signature.signature.generic_params.push(parameter);
         Ok(ParameterRef { ty })
     }
 
     pub fn parameter(&mut self, name: impl Into<String>, ty: Type) -> NativeResult<()> {
         let ty = ty.abi().clone();
-        self.signature.params.push(Param {
+        self.signature.signature.params.push(Param {
             name: name.into(),
             ty,
             mutable: false,
@@ -332,7 +339,7 @@ impl FunctionBuilder<'_> {
     }
 
     pub fn returns(&mut self, ty: Type) -> NativeResult<()> {
-        self.signature.return_type = ty.abi().clone();
+        self.signature.signature.return_type = ty.abi().clone();
         Ok(())
     }
 
@@ -348,7 +355,7 @@ impl FunctionBuilder<'_> {
         let Ty::Trait(contract) = contract.ty().abi().clone() else {
             unreachable!("trait input")
         };
-        self.signature.bounds.push(GenericBound {
+        self.signature.signature.bounds.push(GenericBound {
             ty,
             constraints: vec![contract],
         });

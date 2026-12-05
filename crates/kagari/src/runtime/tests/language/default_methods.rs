@@ -5,6 +5,7 @@ use kagari_bytecode::{
     program::{ModuleRef, verify_program},
 };
 use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_contract::declarations::callable::CallableImplementation;
 use kagari_contract::{
     callable::{construction::evidence::ConstructionSelection, witness::OperationWitness},
     types::PublicItem,
@@ -12,7 +13,7 @@ use kagari_contract::{
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::{source::SourceFile, source_database::SourceLayer};
 use kagari_stdlib::identity as library;
-use kagari_types::{callable::CallableImplementation, scalar::BuiltinType, ty::Ty};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 mod bound_construction;
 mod constraint_members;
@@ -169,7 +170,7 @@ fn malformed_default_contracts_and_source_origins_are_rejected() {
             if mutation == 0 {
                 contract.methods.push(contract.methods[0].clone());
             } else if mutation == 1 {
-                contract.methods[0].name = "missing_implementation".into();
+                contract.methods[0].signature.name = "missing_implementation".into();
             } else {
                 contract.methods[0].implementation =
                     CallableImplementation::Native(library::trait_id("List"));

@@ -12,7 +12,8 @@ use kagari_runtime::{
 use crate::tests::support::bytecode::load_bytecode;
 use crate::tests::support::bytecode::reload_bytecode;
 
-use kagari_types::{declaration::module::ModuleDecl, language::Protocol};
+use kagari_contract::declarations::module::ModuleDecl;
+use kagari_types::language::Protocol;
 use std::sync::atomic::Ordering;
 
 fn next_method() -> DefinitionId {

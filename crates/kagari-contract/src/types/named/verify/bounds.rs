@@ -46,7 +46,7 @@ pub(super) fn requirements_match<'a>(
                 (
                     NamedContract::Function(function),
                     DefinitionKind::Function | DefinitionKind::Method,
-                ) => &function.bounds,
+                ) => &function.signature.bounds,
                 (NamedContract::Implementation(implementation), DefinitionKind::Impl) => {
                     &implementation.bounds
                 }

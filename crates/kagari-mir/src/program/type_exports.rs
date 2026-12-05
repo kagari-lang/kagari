@@ -11,14 +11,12 @@ use kagari_common::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_contract::{
+    declarations::{TraitDef, TypeDeclaration, TypeDef, TypeDefKind},
     exports::{ExportNamespace, ProgramExports, TypeExport},
     layout::StructLayout,
     types::PublicItem,
 };
-use kagari_types::{
-    declaration::{TraitDef, TypeDeclaration, TypeDef, TypeDefKind},
-    ty::{GenericParam, NominalTy, Ty},
-};
+use kagari_types::ty::{GenericParam, NominalTy, Ty};
 
 fn empty_module(identity: ModuleIdentity) -> MirModule {
     MirModule {

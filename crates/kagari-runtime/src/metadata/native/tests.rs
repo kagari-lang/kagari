@@ -4,16 +4,18 @@ use crate::{
     native::catalog::DeclarationCatalog,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_types::{
+use kagari_contract::declarations::{
+    FieldDef, FnDecl, TraitDef, TypeDef, TypeDefKind,
     callable::CallableImplementation,
-    declaration::{
-        FieldDef, FnDecl, Param, TraitDef, TypeDef, TypeDefKind,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        module::{ImplDecl, ModuleDecl},
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
+        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
     },
+    module::{ImplDecl, ModuleDecl},
+};
+use kagari_types::declaration::FnSignatureCore;
+use kagari_types::{
+    declaration::Param,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
     visibility::Visibility,
@@ -204,18 +206,20 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
 
     let interface = module.definition(DefinitionKind::Trait, "HasHp").unwrap();
     let method = |name: &str, implementation, receiver| FnDecl {
-        name: name.into(),
         host_policy: None,
         method_policy: Default::default(),
         implementation,
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![Param {
-            name: "self".into(),
-            ty: receiver,
-            mutable: false,
-        }],
-        return_type: Ty::Builtin(BuiltinType::I32),
+        signature: FnSignatureCore {
+            name: name.into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![Param {
+                name: "self".into(),
+                ty: receiver,
+                mutable: false,
+            }],
+            return_type: Ty::Builtin(BuiltinType::I32),
+        },
     };
     module.traits[0].methods.push(method(
         "hp",

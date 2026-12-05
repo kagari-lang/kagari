@@ -1,6 +1,7 @@
 //! Bounded export records with explicit portable definition references.
 
 use crate::exports::{ExportNamespace, MAX_EXPORT_RECORDS, ProgramExports, TypeExport};
+use crate::type_wire::WireType;
 use crate::types::identity::wire_error;
 use kagari_common::{
     cancellation::CancellationToken,
@@ -11,7 +12,6 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_types::ty::wire::WireType;
 use serde::{Deserialize, Deserializer, Serialize};
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! Verify explicit imported-local placement against authored callable contracts.
 
+use crate::declarations::callable::CallableImplementation;
 use crate::{
     decode_limits::{MAX_FUNCTIONS, MAX_TABLE_RECORDS},
     slots::FunctionTypeFacts,
@@ -16,7 +17,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::{callable::CallableImplementation, ty::substitution::TypeTransformError};
+use kagari_types::ty::substitution::TypeTransformError;
 use std::collections::HashSet;
 
 /// Verify a one-to-one link from relocated applications to reachable authored locals.
@@ -58,6 +59,7 @@ pub fn validate<'a, S: FunctionTypeFacts + 'a>(
                 return Err(invalid);
             };
             let remaining_parameters = function
+                .signature
                 .generic_params
                 .get(identity.arguments.len()..)
                 .ok_or(invalid)?;
@@ -67,6 +69,7 @@ pub fn validate<'a, S: FunctionTypeFacts + 'a>(
             if remaining_parameters != body_parameters
                 || function.implementation != CallableImplementation::Script
                 || function
+                    .signature
                     .generic_params
                     .iter()
                     .any(|param| param.owner.authored() != Some(authored))

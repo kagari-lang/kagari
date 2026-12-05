@@ -23,10 +23,7 @@ use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_types::{
-    declaration::conversion::is_library_forwarding_trait,
-    language::{Protocol, binding},
-};
+use kagari_types::language::{Protocol, binding, conversion::is_library_forwarding_trait};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Cancellation or resource exhaustion during bounded trait implementation search.

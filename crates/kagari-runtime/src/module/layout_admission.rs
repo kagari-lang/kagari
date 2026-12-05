@@ -198,12 +198,13 @@ mod tests {
         program::{BytecodeProgram, ModuleRef},
     };
     use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+    use kagari_contract::declarations::{TypeDef, TypeDefKind};
     use kagari_contract::{
         layout::{EnumLayout, EnumVariantLayout, StructLayout},
         types::PublicItem,
     };
     use kagari_types::{
-        declaration::{TypeDef, TypeDefKind, VariantDef},
+        declaration::VariantDef,
         scalar::BuiltinType,
         ty::{GenericParam, NominalTy, Ty},
     };

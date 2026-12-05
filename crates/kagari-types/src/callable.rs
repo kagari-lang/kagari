@@ -1,24 +1,15 @@
-//! Callable implementation selectors with scoped definition identities. Signatures belong to the
-//! declarations lowered from HIR; these identities never reconstruct a signature.
-use crate::{reference::ReferenceAccess, ty::Ty};
-use kagari_common::identity::definition::DefinitionId;
-use serde::{Deserialize, Serialize};
+//! Callable kinds and signatures, without binding identities or receiver access policy.
 
-/// Declaration policy is independent of the implementation's provider or entry.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MethodPolicy {
-    /// A short Rust payload loan required by an explicitly registered member.
-    /// This does not change the nominal receiver's storage or expose Rust traits.
-    pub receiver_access: Option<ReferenceAccess>,
-}
+mod references;
 
-/// A requirement has no executable entry until implementation selection resolves
-/// it. Script bodies and registered Rust entries are executable targets.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum CallableImplementation {
+use crate::ty::Ty;
+
+/// Distinguishes requirements and the two body kinds without selecting an entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallableKind {
     Required,
     Script,
-    Native(DefinitionId),
+    Native,
 }
 
 /// A declared receiver loan names a nominal receiver or its checked binder.
@@ -29,8 +20,6 @@ pub fn receiver_type_valid(ty: &Ty) -> bool {
         Ty::Struct(_) | Ty::NativeObject(_) | Ty::Parameter { .. } | Ty::SelfType(_)
     )
 }
-
-mod references;
 
 /// Parameter and result semantics, independent of an executable target.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

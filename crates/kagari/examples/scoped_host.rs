@@ -10,6 +10,8 @@ use kagari::{
         source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
     },
 };
+use kagari_contract::declarations::module::ModuleDecl as NativeModuleDecl;
+use kagari_contract::declarations::reference::ReferenceAccess;
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding,
     payload::Opaque,
@@ -18,8 +20,6 @@ use kagari_runtime::native::{
     types::TypeRef,
 };
 use kagari_source::package::PackageEnvironment;
-use kagari_types::declaration::module::ModuleDecl as NativeModuleDecl;
-use kagari_types::reference::ReferenceAccess;
 
 kagari_runtime::native_data! { struct Player { hp: i32 } }
 

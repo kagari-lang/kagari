@@ -9,13 +9,13 @@ use crate::{
     native::catalog::DeclarationCatalog,
 };
 use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind, fingerprint,
+    host::{HostTypePolicy, PathAccess},
+    path::HostPathSegmentDeclaration,
+};
 use kagari_contract::host::external;
 use kagari_types::{
-    declaration::path::HostPathSegmentDeclaration,
-    declaration::{
-        TypeDeclaration, TypeDef, TypeDefKind, fingerprint,
-        host::{HostTypePolicy, PathAccess},
-    },
     scalar::BuiltinType,
     ty::{
         NominalTy, Ty,

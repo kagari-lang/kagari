@@ -5,11 +5,10 @@ use crate::{
     verify::ValidatedMirModule,
 };
 use kagari_common::cancellation::CancellationToken;
-use kagari_contract::types::proofs::ProofCatalog;
-use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    ty::substitution::TypeTransformError,
+use kagari_contract::{
+    declarations::callable::CallableImplementation, types::proofs::ProofCatalog,
 };
+use kagari_types::{callable::Signature, ty::substitution::TypeTransformError};
 
 pub(super) fn valid(
     caller: &MirModule,

@@ -16,7 +16,7 @@ use crate::{
     value::view::ValueView,
 };
 use kagari_common::identity::ModuleIdentity;
-use kagari_types::declaration::{FnDecl, TypeDefKind, native::NativeStorageLayout};
+use kagari_contract::declarations::{FnDecl, TypeDefKind, native::NativeStorageLayout};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -50,7 +50,7 @@ impl NativeAdapter<Rc<()>, Rc<()>> for TransferAdapter {
     fn prepare(self, declaration: &FnDecl, _: &DeclarationCatalog) -> NativeResult<NativeBinding> {
         self.state.set(self.state.get() + 1);
         self.prepares.fetch_add(1, Ordering::SeqCst);
-        Ok(unit_binding(declaration.params.len()))
+        Ok(unit_binding(declaration.signature.params.len()))
     }
 }
 
@@ -63,9 +63,9 @@ impl NativeAdapter<Rc<()>, Rc<()>> for LocalAdapter {
     fn prepare(self, declaration: &FnDecl, _: &DeclarationCatalog) -> NativeResult<NativeBinding> {
         self.state.set(self.state.get() + 1);
         self.prepares.fetch_add(1, Ordering::SeqCst);
-        assert!(!declaration.name.starts_with("__default_"));
-        assert!(declaration.generic_params.is_empty());
-        Ok(unit_binding(declaration.params.len()))
+        assert!(!declaration.signature.name.starts_with("__default_"));
+        assert!(declaration.signature.generic_params.is_empty());
+        Ok(unit_binding(declaration.signature.params.len()))
     }
 }
 
@@ -118,7 +118,7 @@ fn transfer_drops_local_authoring_and_prepares_once_on_destination_thread() {
             methods.define(
                 MethodDecl::static_method("factory").implementation_with_send(move |view| {
                     assert_ne!(thread::current().id(), source_thread);
-                    assert_eq!(view.declaration().function.params.len(), 0);
+                    assert_eq!(view.declaration().function.signature.params.len(), 0);
                     factory_state.set(factory_state.get() + 1);
                     factory_count.fetch_add(1, Ordering::SeqCst);
                     Ok(LocalAdapter {
@@ -227,7 +227,7 @@ fn local_pending_rejection_reports_canonical_target_without_preparation() {
         );
         assert_eq!(factories.get(), 0);
         assert_eq!(prepares.load(Ordering::SeqCst), 0);
-        assert_eq!(snapshot.modules()[0].functions[0].name, "local");
+        assert_eq!(snapshot.modules()[0].functions[0].signature.name, "local");
     }
 }
 
@@ -243,7 +243,10 @@ fn default_wrapper_preserves_local_or_transferable_category_and_authored_signatu
             let interface = module.define_trait("Run", 0, |_| Ok(()))?;
             let factory = move |view: &SealedPreparation<'_>| {
                 factory_count.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(view.declaration().function.generic_params.len(), 1);
+                assert_eq!(
+                    view.declaration().function.signature.generic_params.len(),
+                    1
+                );
                 Ok(LocalAdapter {
                     state: Rc::new(Cell::new(0)),
                     prepares: prepare_count,
@@ -317,7 +320,7 @@ fn transferable_default_still_rejects_foreign_token_owners() {
                     .catalog()
                     .declarations
                     .values()
-                    .find(|declaration| declaration.function.name == "foreign")
+                    .find(|declaration| declaration.function.signature.name == "foreign")
                     .unwrap()
                     .clone();
 

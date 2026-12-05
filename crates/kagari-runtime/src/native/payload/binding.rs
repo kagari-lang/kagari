@@ -11,10 +11,8 @@ use crate::{
         types::TypeRef,
     },
 };
-use kagari_types::{
-    declaration::{TypeDefKind, native::NativeStorageLayout},
-    ty::{NominalTy, Ty},
-};
+use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
+use kagari_types::ty::{NominalTy, Ty};
 use std::{marker::PhantomData, sync::Arc};
 
 impl Runtime {

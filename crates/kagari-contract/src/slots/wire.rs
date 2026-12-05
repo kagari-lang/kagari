@@ -1,5 +1,6 @@
 //! File-local semantic slot types and generic callable facts.
 use crate::{callable::wire::GenericBodyRecord, slots::SemanticSlots};
+use crate::{declarations::wire::native::NativeCallableRequirementRecord, type_wire::WireType};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
@@ -7,10 +8,7 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_types::{
-    declaration::wire::native::NativeCallableRequirementRecord,
-    ty::{Ty, wire::WireType},
-};
+use kagari_types::ty::Ty;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -19,12 +17,12 @@ use std::collections::BTreeMap;
 pub struct SemanticSlotsRecord {
     generic: Option<GenericBodyRecord>,
     protocol_adapter: Option<NativeCallableRequirementRecord>,
-    #[serde(deserialize_with = "kagari_types::decode_limits::map")]
+    #[serde(deserialize_with = "crate::decode_limits::slot_map")]
     params: BTreeMap<usize, WireType>,
     result: Option<WireType>,
-    #[serde(deserialize_with = "kagari_types::decode_limits::map")]
+    #[serde(deserialize_with = "crate::decode_limits::slot_map")]
     locals: BTreeMap<usize, WireType>,
-    #[serde(deserialize_with = "kagari_types::decode_limits::map")]
+    #[serde(deserialize_with = "crate::decode_limits::slot_map")]
     registers: BTreeMap<usize, WireType>,
 }
 

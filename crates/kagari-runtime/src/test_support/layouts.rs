@@ -14,18 +14,17 @@ use kagari_bytecode::{
     program::ModuleRef,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_contract::declarations::{
+    FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
+    host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    path::HostPathSegmentDeclaration,
+};
 use kagari_contract::{
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
     types::{InterfaceTable, PublicItem},
 };
 use kagari_types::{
-    declaration::{
-        FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind, VariantDef,
-        host::{
-            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::HostPathSegmentDeclaration,
-    },
+    declaration::VariantDef,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
     visibility::Visibility,

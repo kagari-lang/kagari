@@ -1,4 +1,5 @@
 //! Reuse the existing linked callable/witness validators; never infer source types.
+use crate::declarations::callable::CallableImplementation;
 use crate::{
     callable::generic::GenericBody,
     native_import::NativeImport,
@@ -9,11 +10,7 @@ use crate::{
     },
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::verify::types_in_scope,
-    ty::{GenericBound, GenericParam, Ty},
-};
+use kagari_types::ty::{GenericBound, GenericParam, Ty, validation::types_in_scope};
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn validate<'a>(

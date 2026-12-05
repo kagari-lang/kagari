@@ -1,5 +1,6 @@
 //! Nominal host dependencies include signatures and layouts, even without a call.
 
+use crate::declarations::{FnDecl, NativeDeclaration, TypeDeclaration};
 use crate::{
     layout::{EnumLayout, LayoutValidationError, StructLayout},
     types::{
@@ -11,10 +12,7 @@ use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
 };
-use kagari_types::{
-    declaration::{FnDecl, NativeDeclaration, TypeDeclaration},
-    ty::Ty,
-};
+use kagari_types::ty::Ty;
 use std::{collections::BTreeSet, slice};
 
 pub mod external;
@@ -102,8 +100,8 @@ pub fn references(
             }
         };
         for function in functions {
-            pending.extend(function.params.iter().map(|param| &param.ty));
-            pending.push(&function.return_type);
+            pending.extend(function.signature.params.iter().map(|param| &param.ty));
+            pending.push(&function.signature.return_type);
         }
     }
     for layout in structures {

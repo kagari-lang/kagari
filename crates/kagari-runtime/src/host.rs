@@ -18,14 +18,11 @@ use crate::{
 use kagari_bytecode::instruction::BinaryOp;
 use kagari_common::identity::definition::DefinitionId;
 
-use kagari_types::{
-    declaration::{
-        host::{HostTypePolicy, PathAccess},
-        path::{HostPathContract, HostPathDeclaration, HostPathSegmentDeclaration},
-    },
-    scalar::BuiltinType,
-    ty::Ty,
+use kagari_contract::declarations::{
+    host::{HostTypePolicy, PathAccess},
+    path::{HostPathContract, HostPathDeclaration, HostPathSegmentDeclaration},
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
     cell::RefCell,
     collections::HashMap,

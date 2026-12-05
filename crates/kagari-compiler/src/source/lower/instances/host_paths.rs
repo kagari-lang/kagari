@@ -3,11 +3,11 @@
 use super::InstancePlanner;
 use crate::source::lower::{MirLoweringError, host};
 use kagari_common::identity::definition::DefinitionId;
-use kagari_hir::types::{TypeId, semantic::raise_type};
-use kagari_types::declaration::{
+use kagari_contract::declarations::{
     host::PathAccess,
     path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
+use kagari_hir::types::{TypeId, semantic::raise_type};
 
 impl InstancePlanner<'_> {
     pub(in crate::source::lower) fn bind_host_fields(

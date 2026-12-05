@@ -1,4 +1,5 @@
 //! Checked native applications. Declarations own signatures; IDs select installed entries.
+use crate::declarations::{NativeDeclaration, reference::ReferenceAccess};
 use crate::types::identity::last_segment;
 use crate::{
     callable::{generic::GenericBody, receiver::access_valid, witness::OperationWitness},
@@ -14,12 +15,11 @@ use kagari_common::{
 };
 use kagari_types::{
     callable::Signature,
-    declaration::{
-        NativeDeclaration,
-        verify::{native_bounds_valid, types_in_scope},
+    ty::{
+        GenericBound, Ty,
+        substitution::TypeTransformError,
+        validation::{native_bounds_valid, types_in_scope},
     },
-    reference::ReferenceAccess,
-    ty::{GenericBound, Ty, substitution::TypeTransformError},
 };
 
 pub mod callables;

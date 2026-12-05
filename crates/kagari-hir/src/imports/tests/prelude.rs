@@ -18,7 +18,7 @@ use kagari_source::{
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase},
 };
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 
 fn document(package: &str, name: &str, text: &str) -> CapturedSource {
     let key = format!("mem://{package}/{name}.kgr");

@@ -15,20 +15,14 @@ use crate::{
 use kagari_bytecode::{instruction::BinaryOp, module::BytecodeModule, program::ModuleRef};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 
-use kagari_types::{
-    declaration::{
-        FieldDef,
-        host::{
-            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{
-            HostIndexSegmentDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration,
-        },
+use kagari_contract::declarations::{
+    FieldDef,
+    host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    path::{
+        HostIndexSegmentDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration,
     },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::sync::{Arc, Mutex};
 
 fn allocation_owner(runtime: &mut Runtime) -> ExecutableModule {

@@ -26,7 +26,8 @@ use kagari_bytecode::program::verify_program;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::diagnostic::DiagnosticKind;
 
-use kagari_types::{reference::ReferenceAccess, scalar::BuiltinType};
+use kagari_contract::declarations::reference::ReferenceAccess;
+use kagari_types::scalar::BuiltinType;
 
 trait HostDescribe {
     fn describe(&self) -> String;

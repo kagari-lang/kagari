@@ -4,11 +4,12 @@ use super::{
     abi_parameters, abi_type, checked_bounds, const_abi_value, constraint_abi, function_abi,
 };
 use crate::source::admission::CheckedModule;
+use kagari_contract::declarations::ConstDef;
 use kagari_contract::types::named::{
     AliasContract, ImplementationContract, NamedContract, NamedDeclaration,
 };
 use kagari_hir::{hir::item::Item, resolver::resolved::ResolvedName};
-use kagari_types::{declaration::ConstDef, ty::Ty, visibility::Visibility};
+use kagari_types::{ty::Ty, visibility::Visibility};
 
 pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
     let headers = module.headers();

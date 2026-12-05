@@ -6,6 +6,7 @@ use crate::source::lower::{
     ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions, module_contract,
 };
 use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::declarations::callable::CallableImplementation;
 use kagari_contract::{
     callable::{
         construction::evidence::{
@@ -22,11 +23,7 @@ use kagari_contract::{
     },
 };
 use kagari_hir::program::CheckedProgram;
-use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    scalar::BuiltinType,
-    ty::NominalTy,
-};
+use kagari_types::{callable::Signature, scalar::BuiltinType, ty::NominalTy};
 
 fn checked(source: &str) -> CheckedProgram {
     program_ok(source)

@@ -1,9 +1,10 @@
 use crate::BytecodeArtifact;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_common::identity::DefinitionKind;
+use kagari_contract::declarations::AssociatedConstDef;
 use kagari_contract::types::PublicItem;
 use kagari_source::source::SourceFile;
-use kagari_types::{declaration::AssociatedConstDef, scalar::BuiltinType, ty::Ty};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn malformed_constant_records_and_dynamic_interface_forgery_are_rejected() {

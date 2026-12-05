@@ -6,8 +6,8 @@ use crate::{
     value_check,
 };
 
+use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use kagari_gc::error::GcError;
-use kagari_types::declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 
 impl Runtime {
     pub(super) fn is_candidate_initialization(&self) -> bool {

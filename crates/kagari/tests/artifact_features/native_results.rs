@@ -69,7 +69,7 @@ fn bind_result(
                 let Ty::Trait(interface) = &signature.return_type else {
                     panic!("Native test target must return Item<T>");
                 };
-                let boxed = catalog.named_type(&owner, "Box")?;
+                let boxed = catalog.checked_named_type(&owner, "Box")?;
                 let result = Ty::NativeObject(NominalTy {
                     declaration: boxed.id(),
                     arguments: interface.arguments.clone(),

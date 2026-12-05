@@ -17,6 +17,7 @@ use kagari_analyzer::AnalyzerQueries;
 use kagari_bytecode::{artifact::KbcArtifact, program::verify_program};
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_common::identity::DefinitionKind;
+use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use kagari_contract::{representation::semantic_representation, types::PublicItem};
 use kagari_hir::declarations::DeclarationId;
 use kagari_runtime::{error::RuntimeErrorKind, execution::reentry::reenter};
@@ -27,10 +28,7 @@ use kagari_runtime::{
     value::{kind::ObjectKind, view::ValueView},
 };
 use kagari_source::source_database::SourceLayer;
-use kagari_types::{
-    declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
-    ty::Ty,
-};
+use kagari_types::ty::Ty;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicI32, Ordering},
@@ -288,11 +286,9 @@ fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
     let PublicItem::Function(pass) = &module.public_items[0] else {
         panic!("public pass")
     };
-    assert_eq!(pass.return_type, Ty::Host(expected[0].declaration.clone()));
-    assert_eq!(
-        semantic_representation(&pass.return_type),
-        ValueType::HostHandle
-    );
+    let result = &pass.signature.return_type;
+    assert_eq!(result, &Ty::Host(expected[0].declaration.clone()));
+    assert_eq!(semantic_representation(result), ValueType::HostHandle);
     let mut invalid = artifact.program.clone();
     invalid.modules[invalid.root.index()].external_types.clear();
     assert!(KbcArtifact::from_program(invalid, Default::default(), &Default::default()).is_err());

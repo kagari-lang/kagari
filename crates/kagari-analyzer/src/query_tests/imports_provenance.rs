@@ -10,7 +10,7 @@ use kagari_hir::{
     resolver::table::NameResolution,
 };
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 
 #[test]
 fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {

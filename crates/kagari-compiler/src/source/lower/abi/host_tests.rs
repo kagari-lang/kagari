@@ -17,6 +17,11 @@ use kagari_bytecode::{
     program::verified::VerifiedBytecodeProgram,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_contract::declarations::{
+    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+    host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    path::{HostPathDeclaration, HostPathSegmentDeclaration},
+};
 use kagari_contract::types::{PublicItem, verify};
 use kagari_hir::{analysis::AnalysisDatabase, types::TypeId};
 use kagari_mir::{
@@ -27,18 +32,7 @@ use kagari_mir::{
 };
 use kagari_runtime::native::installation::{NativeInstallation, source::HostRegistrations};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{
-    declaration::{
-        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{
-            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
-    },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 #[test]
 fn sealed_host_type_does_not_authorize_a_new_native_entry() {

@@ -12,7 +12,7 @@ use crate::{
     },
     session::ExecutionPhase,
 };
-use kagari_types::declaration::{FnDecl, TypeDefKind, native::NativeStorageLayout};
+use kagari_contract::declarations::{FnDecl, TypeDefKind, native::NativeStorageLayout};
 use std::{marker::PhantomData, sync::Arc};
 
 impl DeclarationCatalog {

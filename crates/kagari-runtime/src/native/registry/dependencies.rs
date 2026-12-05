@@ -6,20 +6,23 @@ use crate::{
 };
 use kagari_bytecode::module::BytecodeModule;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_contract::declarations::{
+    TraitDef, TypeDefKind,
+    module::ImplDecl,
+    schema::{
+        comparison_trait_shape_valid, constructor_shape_valid, future_shape_valid,
+        operation_trait_shape_valid,
+    },
+};
 use kagari_contract::types::{
     InterfaceTable, PublicItem, inherent::InherentTable, named::NamedContract, trait_contract,
     type_contract,
 };
+
 use kagari_types::{
-    declaration::{
-        TraitDef, TypeDefKind, conversion::is_library_forwarding_trait, module::ImplDecl,
-        native::NativeTypeConstructor,
-    },
     language::{
-        Protocol,
-        binding::future_declaration,
-        comparison, requirements,
-        schema::{CoreEnum, constructor_shape_valid, future_shape_valid},
+        Protocol, binding::future_declaration, constructors::NativeTypeConstructor,
+        conversion::is_library_forwarding_trait, requirements, schema::CoreEnum,
     },
     range::RangeKind,
     ty::Ty,
@@ -50,7 +53,7 @@ pub(super) fn reachable_owner<'a>(
 fn public_enum_valid(required: CoreEnum, module: &BytecodeModule) -> bool {
     let id = required.declaration();
     type_contract(&module.identity, &module.public_items, &id)
-        .is_some_and(|record| required.shape_valid(&id, record))
+        .is_some_and(|record| required.shape_valid(&id, &record.semantic()))
 }
 
 /// Registered value/external schemas and checked source storage remain exact
@@ -220,7 +223,7 @@ pub(super) fn validate_installed_traits(
             .iter()
             .position(|protocol| protocol.name() == contract.name);
         let comparison_role = role.is_some_and(|index| missing[index].comparison());
-        if comparison_role && !comparison::trait_shape_valid(&id, contract) {
+        if comparison_role && !comparison_trait_shape_valid(&id, contract) {
             return Err(RuntimeError::module_validation(format!(
                 "invalid public comparison trait: {}",
                 contract.name
@@ -229,7 +232,7 @@ pub(super) fn validate_installed_traits(
         let companion = companions.iter().position(|name| *name == contract.name);
         let operation = authored
             && (role.is_some_and(|i| missing[i].source_operation()) || companion.is_some());
-        if operation && !requirements::trait_shape_valid(&id, contract) {
+        if operation && !operation_trait_shape_valid(&id, contract) {
             return Err(RuntimeError::module_validation(format!(
                 "invalid public operation trait: {}",
                 contract.name
@@ -454,6 +457,12 @@ mod tests {
     use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
     use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
     use kagari_compiler::source::{admission::CheckedCompilation, lower::module_contract};
+    use kagari_contract::declarations::{
+        FnDecl, TypeDeclaration, TypeDef, TypeDefKind,
+        callable::CallableImplementation,
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+        module::{ImplDecl, ModuleDecl},
+    };
     use kagari_contract::{
         layout::{EnumLayout, EnumVariantLayout},
         types::{PublicItem, inherent::InherentTable},
@@ -461,12 +470,7 @@ mod tests {
     use kagari_core_source::{include_foundation, packaged_modules};
     use kagari_hir::analysis::AnalysisDatabase;
     use kagari_types::{
-        callable::CallableImplementation,
-        declaration::{
-            FnDecl, Param, TypeDeclaration, TypeDef, TypeDefKind, VariantDef,
-            host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-            module::{ImplDecl, ModuleDecl},
-        },
+        declaration::{FnSignatureCore, Param, VariantDef},
         language::{Protocol, binding},
         scalar::BuiltinType,
         ty::{GenericBound, GenericParam, NominalTy, Ty},
@@ -500,18 +504,20 @@ mod tests {
             constraints,
         };
         let member = FnDecl {
-            name: "check".into(),
             implementation: CallableImplementation::Native(method),
             host_policy: None,
             method_policy: Default::default(),
-            generic_params: vec![local.clone()],
-            bounds: vec![bound(vec![own.clone()])],
-            params: vec![Param {
-                name: "self".into(),
-                ty: receiver.clone(),
-                mutable: false,
-            }],
-            return_type: Ty::Builtin(BuiltinType::Bool),
+            signature: FnSignatureCore {
+                name: "check".into(),
+                generic_params: vec![local.clone()],
+                bounds: vec![bound(vec![own.clone()])],
+                params: vec![Param {
+                    name: "self".into(),
+                    ty: receiver.clone(),
+                    mutable: false,
+                }],
+                return_type: Ty::Builtin(BuiltinType::Bool),
+            },
         };
         let mut table = InherentTable {
             declaration: implementation.clone(),
@@ -527,16 +533,19 @@ mod tests {
             trait_type: None,
             for_type: receiver,
             methods: vec![FnDecl {
-                generic_params: vec![outer.clone(), local],
-                bounds: vec![bound(vec![inherited, own])],
+                signature: FnSignatureCore {
+                    generic_params: vec![outer.clone(), local],
+                    bounds: vec![bound(vec![inherited, own])],
+                    ..member.signature
+                },
                 ..member
             }],
         };
         let matches = |table: &InherentTable| inherent_matches(&implementation, &registered, table);
         assert!(matches(&table));
-        let missing = table.methods[0].bounds.pop().unwrap();
+        let missing = table.methods[0].signature.bounds.pop().unwrap();
         assert!(!matches(&table), "method-only obligation was lost");
-        table.methods[0].bounds.push(missing);
+        table.methods[0].signature.bounds.push(missing);
         table.bounds.clear();
         assert!(!matches(&table), "enclosing obligation was lost");
     }

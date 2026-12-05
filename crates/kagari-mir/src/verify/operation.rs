@@ -14,6 +14,10 @@ use kagari_contract::{
     callable::receiver::accepts_owned,
     contracts,
     contracts::ContractError,
+    declarations::{
+        TypeDefKind, callable::CallableImplementation, host::PathAccess,
+        native::NativeStorageLayout,
+    },
     native_import::foundation::FoundationNative,
     numeric::NumericSignature,
     operations,
@@ -22,11 +26,8 @@ use kagari_contract::{
     types::{PublicItem, type_contract},
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{
-        TypeDefKind, host::PathAccess, native::NativeStorageLayout, verify::types_in_scope,
-    },
-    ty::Ty,
+    callable::Signature,
+    ty::{Ty, validation::types_in_scope},
 };
 use std::collections::HashSet;
 

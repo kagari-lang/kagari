@@ -19,11 +19,11 @@ use kagari_common::{
 };
 use kagari_source::diagnostic::Diagnostic;
 use kagari_types::{
-    declaration::{
-        names::NameNamespace,
-        verify::{concrete_type_valid, type_valid},
+    names::NameNamespace,
+    ty::{
+        Ty,
+        validation::{concrete_type_valid, type_valid},
     },
-    ty::Ty,
 };
 
 #[cfg(test)]

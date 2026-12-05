@@ -11,14 +11,11 @@ use crate::{
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
 
-use kagari_types::{
-    declaration::{
-        host::HostTypeOwnership,
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
-    },
-    ty::Ty,
-    visibility::Visibility,
+use kagari_contract::declarations::{
+    host::HostTypeOwnership,
+    path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
+use kagari_types::{ty::Ty, visibility::Visibility};
 
 impl Default for HostRegistry {
     fn default() -> Self {

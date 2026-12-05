@@ -17,7 +17,7 @@ use kagari_hir::{
     },
     typeck::table::ResolvedTypeTarget,
 };
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 
 fn prefixes(path: &[(String, Span)]) -> impl Iterator<Item = (String, Span)> + '_ {
     let mut prefix = String::new();

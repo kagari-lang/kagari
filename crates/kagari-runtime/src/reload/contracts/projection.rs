@@ -8,6 +8,7 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
+use kagari_contract::declarations::{NativeDeclaration, TypeDeclaration};
 use kagari_contract::{
     statics::StaticContract,
     types::{
@@ -18,7 +19,6 @@ use kagari_contract::{
         },
     },
 };
-use kagari_types::declaration::{NativeDeclaration, TypeDeclaration};
 
 pub(super) struct ModuleContracts {
     pub(super) identity: ModuleIdentity,

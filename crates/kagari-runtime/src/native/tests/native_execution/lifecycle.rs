@@ -2,7 +2,7 @@
 use super::*;
 use crate::module::retention::RetentionOrigin;
 use kagari_common::identity::definition::DefinitionId;
-use kagari_types::declaration::{TypeDeclaration, TypeDef, TypeDefKind};
+use kagari_contract::declarations::{TypeDeclaration, TypeDef, TypeDefKind};
 
 #[cfg(feature = "execution-diagnostics")]
 mod probes;

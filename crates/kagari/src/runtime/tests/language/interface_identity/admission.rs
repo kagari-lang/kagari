@@ -188,10 +188,11 @@ fn portable_unused_signatures_require_dynamic_compatibility() {
             _ => None,
         })
         .unwrap();
-    let Ty::SelfType(owner) = &contract.methods[0].params[0].ty else {
+    let signature = &mut contract.methods[0].signature;
+    let Ty::SelfType(owner) = &signature.params[0].ty else {
         panic!("trait receiver")
     };
-    contract.methods[0].return_type = Ty::SelfType(owner.clone());
+    signature.return_type = Ty::SelfType(owner.clone());
     assert!(
         KbcArtifact::from_program(
             records.program.clone(),

@@ -1,12 +1,12 @@
 use crate::tests::bytecode::{path_fixtures::actor_path_module, *};
 use crate::tests::common::lower_root;
 use kagari_bytecode::instruction::Slot;
+use kagari_contract::declarations::host::PathAccess;
 use kagari_contract::effects::EffectSet;
 use kagari_mir::{
     ids::BlockId,
     instruction::{Constant, Instruction},
 };
-use kagari_types::declaration::host::PathAccess;
 
 use kagari_bytecode::{
     instruction::ConstantOperand, module::FunctionRecord, program::verify_program,

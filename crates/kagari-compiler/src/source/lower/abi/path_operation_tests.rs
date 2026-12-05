@@ -6,6 +6,19 @@ use crate::{
 use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget};
 use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_contract::declarations::{
+    FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+    callable::CallableImplementation,
+    host::{
+        HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
+        HostTypeOwnership, HostTypePolicy, PathAccess,
+    },
+    path::{
+        HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
+        HostVirtualSegmentDeclaration, NativePathOperation,
+        NativePathOperationKind::{Add, Read, Set},
+    },
+};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
 use kagari_mir::codec::{decode_program, encode_program};
 use kagari_runtime::native::{
@@ -13,22 +26,7 @@ use kagari_runtime::native::{
     installation::{NativeInstallation, source::HostRegistrations},
 };
 use kagari_source::source_database::SourceDatabase;
-use kagari_types::{
-    declaration::{
-        NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{
-            HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-            HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{
-            HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
-            HostVirtualSegmentDeclaration, NativePathOperation,
-            NativePathOperationKind::{Add, Read, Set},
-        },
-    },
-    scalar::BuiltinType,
-    ty::Ty,
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
@@ -99,9 +97,11 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
         )
     });
     let bindings = expected.iter().map(|(id, operation)| {
-        let mut function = checked_native_signature(file, id, &cancel).unwrap();
-        function.host_policy = Some(HostCallPolicy {
-            passing: vec![HostPassingStyle::Owned; function.params.len()],
+        let signature = checked_native_signature(file, id, &cancel)
+            .unwrap()
+            .signature;
+        let host_policy = Some(HostCallPolicy {
+            passing: vec![HostPassingStyle::Owned; signature.params.len()],
             effects: HostFunctionEffects {
                 may_mutate_host_state: operation.kind != Read,
                 may_trap: true,
@@ -111,7 +111,12 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
         (
             NativeDeclaration {
                 declaration: (*id).clone(),
-                function,
+                function: FnDecl {
+                    implementation: CallableImplementation::Native((*id).clone()),
+                    signature,
+                    host_policy,
+                    method_policy: Default::default(),
+                },
                 callable_requirements: vec![],
                 concrete_result: None,
                 path_operation: Some(operation.clone()),

@@ -1,4 +1,5 @@
 use crate::{
+    declarations::TraitDef,
     language::primitive as intrinsic,
     types::proofs::{Budget, ProofCatalog, satisfies, search::Search, validate_reference_shape},
 };
@@ -79,7 +80,7 @@ impl ProofCatalog<'_> {
                             view,
                             receiver,
                             budget.cancel,
-                            &|id| self.contracts.get(id).copied(),
+                            &|id| self.trait_contract(id).map(TraitDef::ancestry),
                         )?
                         .into_iter()
                         .find(|parent| satisfies(parent, interface))

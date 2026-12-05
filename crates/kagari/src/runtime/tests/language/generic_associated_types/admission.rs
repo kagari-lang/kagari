@@ -51,7 +51,8 @@ fn unused_family_metadata_is_verified_before_loading() {
                 }
                 1 => record.associated_types[0].generic_params[0].position = 1,
                 _ => {
-                    let Ty::Projection { arguments, .. } = &mut record.methods[0].return_type
+                    let Ty::Projection { arguments, .. } =
+                        &mut record.methods[0].signature.return_type
                     else {
                         panic!("projection")
                     };

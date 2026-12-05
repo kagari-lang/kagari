@@ -25,9 +25,9 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };
-use kagari_contract::types::materialization;
 use kagari_contract::{
     contracts,
+    declarations::TypeDefKind,
     exports::{
         ProgramExports, entry_function_matches, public_function_matches,
         public_generic_function_matches,
@@ -38,7 +38,7 @@ use kagari_contract::{
     representation::semantic_representation,
     types as abi,
     types::{
-        ConcreteFunctionIdentity, PublicItem,
+        ConcreteFunctionIdentity, PublicItem, materialization,
         named::{correspondence::validate_inventory, origins},
         verify::trait_references_match,
     },
@@ -48,10 +48,7 @@ use kagari_contract::{
         limits::{MAX_APPLICATIONS, UpdateError},
     },
 };
-use kagari_types::{
-    declaration::TypeDefKind,
-    ty::{Ty, inheritance, substitution::TypeTransformError},
-};
+use kagari_types::ty::{Ty, inheritance, substitution::TypeTransformError};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -497,6 +494,7 @@ pub fn verify_program(
                             &abi.trait_contracts,
                             id,
                         )
+                        .map(|record| record.ancestry())
                     },
                 );
                 if !ancestry.is_ok_and(|parents| parents.contains(target)) {

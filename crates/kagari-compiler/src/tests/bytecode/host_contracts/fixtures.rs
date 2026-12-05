@@ -6,6 +6,14 @@ use crate::{
 use kagari_bytecode::program::BytecodeProgram;
 use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_contract::declarations::{
+    FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+    callable::CallableImplementation,
+    host::{
+        HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+        PathAccess,
+    },
+};
 use kagari_contract::types::{PublicItem, named::NamedContract};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
 use kagari_runtime::{
@@ -22,14 +30,7 @@ use kagari_runtime::{
 };
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{
-    declaration::{
-        NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{
-            HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
-            HostTypePolicy, PathAccess,
-        },
-        requirement::NativeCallableRequirement,
-    },
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -92,7 +93,14 @@ pub(super) fn readable_sources_with(
     let catalog = provider::catalog(&signatures, files);
     let native = |id: DefinitionId| NativeDeclaration {
         declaration: id.clone(),
-        function: checked_native_signature(file, &id, &cancel).unwrap(),
+        function: FnDecl {
+            signature: checked_native_signature(file, &id, &cancel)
+                .unwrap()
+                .signature,
+            implementation: CallableImplementation::Native(id),
+            host_policy: None,
+            method_policy: Default::default(),
+        },
         callable_requirements: vec![],
         concrete_result: None,
         path_operation: None,
@@ -100,7 +108,7 @@ pub(super) fn readable_sources_with(
     let host_method = |method, occurrence| {
         let implementation = child(&module, DefinitionKind::Impl, "", occurrence);
         let mut declaration = native(child(&implementation, DefinitionKind::Method, method, 0));
-        let returns_host = declaration.function.return_type == Ty::Host(counter.clone());
+        let returns_host = declaration.function.signature.return_type == Ty::Host(counter.clone());
         let policy = HostCallPolicy {
             passing: vec![if returns_host {
                 HostPassingStyle::Owned
@@ -205,7 +213,10 @@ pub(super) fn replace_readable_result(program: &mut BytecodeProgram, result: Ty)
         .iter_mut()
         .find_map(|item| match item {
             PublicItem::InterfaceTable(table)
-                if table.methods.iter().any(|method| method.name == "get") =>
+                if table
+                    .methods
+                    .iter()
+                    .any(|method| method.signature.name == "get") =>
             {
                 Some(table)
             }
@@ -216,7 +227,7 @@ pub(super) fn replace_readable_result(program: &mut BytecodeProgram, result: Ty)
         panic!("trait instance")
     };
     trait_type.arguments = vec![result.clone()];
-    table.methods[0].return_type = result.clone();
+    table.methods[0].signature.return_type = result.clone();
     for record in &mut provider.named_declarations {
         if Some(&record.declaration) == table.key.authored() {
             let NamedContract::Implementation(header) = &mut record.contract else {
@@ -226,8 +237,8 @@ pub(super) fn replace_readable_result(program: &mut BytecodeProgram, result: Ty)
         }
     }
     for declaration in &mut provider.native_declarations {
-        if declaration.function.name == "get" {
-            declaration.function.return_type = result.clone();
+        if declaration.function.signature.name == "get" {
+            declaration.function.signature.return_type = result.clone();
         }
     }
 }

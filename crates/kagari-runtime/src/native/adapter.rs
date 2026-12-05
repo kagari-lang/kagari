@@ -9,7 +9,7 @@ use crate::{
         typed::NativeContext,
     },
 };
-use kagari_types::declaration::FnDecl;
+use kagari_contract::declarations::FnDecl;
 use std::marker::PhantomData;
 
 /// Inference marker for existing flat call-context scalar and scoped-view entries.
@@ -70,7 +70,10 @@ where
         declaration: &FnDecl,
         _catalog: &DeclarationCatalog,
     ) -> NativeResult<NativeBinding> {
-        Ok(NativeBinding::contextual(declaration.params.len(), self))
+        Ok(NativeBinding::contextual(
+            declaration.signature.params.len(),
+            self,
+        ))
     }
 }
 
@@ -87,6 +90,7 @@ where
         _catalog: &DeclarationCatalog,
     ) -> NativeResult<NativeBinding> {
         if !declaration
+            .signature
             .params
             .first()
             .is_some_and(|parameter| parameter.name == "self")
@@ -96,7 +100,7 @@ where
             ));
         }
         Ok(NativeBinding::contextual_method(
-            declaration.params.len(),
+            declaration.signature.params.len(),
             self,
         ))
     }

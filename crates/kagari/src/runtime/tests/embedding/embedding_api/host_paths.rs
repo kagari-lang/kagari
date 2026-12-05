@@ -42,20 +42,16 @@ use kagari_runtime::{
     value::view::ValueView,
 };
 
-use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{
-        FieldDef, TypeDeclaration,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy,
-            HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
+use kagari_contract::declarations::{
+    FieldDef, TypeDeclaration,
+    callable::CallableImplementation,
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy,
+        HostTypeOwnership, HostTypePolicy, PathAccess,
     },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
+    path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
+use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 fn embedding_host_path_module(path_access: PathAccess) -> NativeModule {
     let catalog = DeclarationCatalog::default()
@@ -175,7 +171,7 @@ fn host_path_artifact(
         binding: binding.clone(),
         signature: Signature {
             params: vec![],
-            result: make.function.return_type.clone(),
+            result: make.function.signature.return_type.clone(),
         },
         requirements: vec![],
         callables: vec![],

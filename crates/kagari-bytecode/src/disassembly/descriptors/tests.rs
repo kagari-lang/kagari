@@ -22,6 +22,19 @@ use kagari_abi::representation::ValueType;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     callable::{shared::SharedCall, witness::OperationWitness},
+    declarations::{
+        FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+        callable::{CallableImplementation, MethodPolicy},
+        host::{
+            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
+            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+        },
+        path::{
+            HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
+            HostVirtualSegmentDeclaration,
+        },
+        reference::ReferenceAccess,
+    },
     effects::EffectSet,
     ids::FunctionRef,
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
@@ -34,20 +47,9 @@ use kagari_contract::{
     types::{ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem},
 };
 use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy, Signature},
-    declaration::{
-        FieldDef, FnDecl, NativeDeclaration, Param, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{
-            HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
-            HostVirtualSegmentDeclaration,
-        },
-        requirement::NativeCallableRequirement,
-    },
-    reference::ReferenceAccess,
+    callable::Signature,
+    declaration::{FnSignatureCore, Param},
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
     visibility::Visibility,
@@ -385,19 +387,10 @@ fn native_declaration(declaration: DefinitionId, binding: DefinitionId) -> Nativ
         concrete_result: Some(integer()),
         callable_requirements: vec![],
         function: FnDecl {
-            name: "entry".into(),
             implementation: CallableImplementation::Native(binding),
             method_policy: MethodPolicy {
                 receiver_access: Some(ReferenceAccess::Shared),
             },
-            generic_params: vec![],
-            bounds: vec![],
-            params: vec![Param {
-                name: "input\n".into(),
-                ty: integer(),
-                mutable: false,
-            }],
-            return_type: integer(),
             host_policy: Some(HostCallPolicy {
                 passing: vec![HostPassingStyle::Owned],
                 effects: HostFunctionEffects {
@@ -406,6 +399,17 @@ fn native_declaration(declaration: DefinitionId, binding: DefinitionId) -> Nativ
                     ..Default::default()
                 },
             }),
+            signature: FnSignatureCore {
+                name: "entry".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![Param {
+                    name: "input\n".into(),
+                    ty: integer(),
+                    mutable: false,
+                }],
+                return_type: integer(),
+            },
         },
     }
 }

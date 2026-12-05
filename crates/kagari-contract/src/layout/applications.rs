@@ -2,9 +2,8 @@
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 
 use crate::layout::{EnumLayout, StructLayout};
-use kagari_types::{
-    declaration::verify::types_in_scope,
-    ty::{GenericParam, Ty, substitution::TypeSubstitution},
+use kagari_types::ty::{
+    GenericParam, Ty, substitution::TypeSubstitution, validation::types_in_scope,
 };
 use std::borrow::Cow;
 

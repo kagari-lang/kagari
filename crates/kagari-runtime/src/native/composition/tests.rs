@@ -16,12 +16,13 @@ use crate::{
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::{TypeDeclaration, TypeDef, TypeDefKind};
 use kagari_contract::{
     layout::{EnumLayout, EnumVariantLayout},
     types::PublicItem,
 };
 use kagari_types::{
-    declaration::{TypeDeclaration, TypeDef, TypeDefKind, VariantDef},
+    declaration::VariantDef,
     language::binding,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy},

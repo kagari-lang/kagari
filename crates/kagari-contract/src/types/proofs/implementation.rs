@@ -1,18 +1,17 @@
 //! Checked implementation sources share pattern matching without invented tables.
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 
-use {
-    crate::types::{InterfaceTable, bridges::InterfaceTableKey},
-    kagari_types::{
-        callable::CallableImplementation,
-        declaration::{
-            AssociatedTypeFamily, FnDecl, TraitDef, module::ImplDecl, verify::types_in_scope,
-        },
-        ty::{
-            GenericBound, GenericParam, NominalTy, Ty,
-            matching::ImplementationPattern,
-            substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
-        },
+use crate::{
+    declarations::{FnDecl, TraitDef, callable::CallableImplementation, module::ImplDecl},
+    types::{InterfaceTable, bridges::InterfaceTableKey},
+};
+use kagari_types::{
+    declaration::AssociatedTypeFamily,
+    ty::{
+        GenericBound, GenericParam, NominalTy, Ty,
+        matching::ImplementationPattern,
+        substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
+        validation::types_in_scope,
     },
 };
 
@@ -130,9 +129,12 @@ impl<'a> Implementation<'a> {
         cancel: &CancellationToken,
     ) -> Result<Option<FnDecl>, TypeTransformError> {
         if let Self::Interface(table) = self {
-            return Ok(table
-                .instantiate(arguments, parameters)
-                .and_then(|table| table.methods.into_iter().find(|method| method.name == name)));
+            return Ok(table.instantiate(arguments, parameters).and_then(|table| {
+                table
+                    .methods
+                    .into_iter()
+                    .find(|method| method.signature.name == name)
+            }));
         }
         let Self::Native { implementation, .. } = self else {
             unreachable!()
@@ -158,13 +160,16 @@ impl<'a> Implementation<'a> {
         let provided = implementation
             .methods
             .iter()
-            .find(|method| method.name == name);
+            .find(|method| method.signature.name == name);
         let inherited = provided.is_none();
         let mut method = match provided {
             Some(method) => method.clone(),
             None => {
                 let Some(method) = contract.and_then(|contract| {
-                    contract.methods.iter().find(|method| method.name == name)
+                    contract
+                        .methods
+                        .iter()
+                        .find(|method| method.signature.name == name)
                 }) else {
                     return Ok(None);
                 };
@@ -191,13 +196,14 @@ impl<'a> Implementation<'a> {
             }
         };
         method
+            .signature
             .generic_params
             .retain(|parameter| !self.parameters().contains(parameter));
-        for param in &mut method.params {
+        for param in &mut method.signature.params {
             param.ty = apply(&param.ty)?;
         }
-        method.return_type = apply(&method.return_type)?;
-        method.bounds = bindings.apply_bounds(&method.bounds, cancel)?;
+        method.signature.return_type = apply(&method.signature.return_type)?;
+        method.signature.bounds = bindings.apply_bounds(&method.signature.bounds, cancel)?;
         Ok(Some(method))
     }
 }

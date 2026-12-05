@@ -1,4 +1,7 @@
 //! Apply semantic declaration checks to a linked executable closure.
+use crate::declarations::{
+    FnDecl, TraitDef, TypeDeclaration, TypeDef, TypeDefKind, applications::ApplicationValidator,
+};
 use crate::{
     layout::{EnumLayout, StructLayout},
     slots::FunctionTypeFacts,
@@ -8,12 +11,7 @@ use crate::{
     },
 };
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_types::{
-    declaration::{
-        FnDecl, TraitDef, TypeDeclaration, TypeDef, TypeDefKind, applications::ApplicationValidator,
-    },
-    ty::{Ty, substitution::TypeTransformError},
-};
+use kagari_types::ty::{Ty, substitution::TypeTransformError};
 
 mod dynamic;
 
@@ -141,10 +139,11 @@ where
     validator.function(function)?;
     dynamic::validate(
         function
+            .signature
             .params
             .iter()
             .map(|param| &param.ty)
-            .chain([&function.return_type]),
+            .chain([&function.signature.return_type]),
         &|id| validator.trait_declaration(id),
         cancel,
     )

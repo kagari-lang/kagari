@@ -8,6 +8,7 @@ use kagari_bytecode::{
 use kagari_common::identity::{
     DefinitionKind, definition::DefinitionId, definition::DefinitionSegment,
 };
+use kagari_contract::declarations::callable::CallableImplementation;
 use kagari_contract::{
     ids::FunctionRef,
     native_import::NativeImport,
@@ -19,10 +20,7 @@ use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
     instruction::Instruction, program::VerifiedMirProgram, verify::VerifiedMirModule,
 };
-use kagari_types::{
-    callable::CallableImplementation,
-    ty::{GenericParam, Ty},
-};
+use kagari_types::ty::{GenericParam, Ty};
 use std::slice;
 
 pub(super) fn interface_instances(
@@ -127,12 +125,13 @@ pub(super) fn collect_interface_tables(
             let shared_receiver = instance.arguments.iter().any(|ty| !ty.is_concrete())
                 || abi.key.is_bridge() && !abi.generic_params.is_empty();
             for method in &abi.methods {
+                let signature = &method.signature;
                 if instance.arguments.is_empty() && !abi.generic_params.is_empty() {
                     continue;
                 }
                 let conditional =
                     matches!(method.implementation, CallableImplementation::Native(_))
-                        && method.bounds.iter().any(|bound| {
+                        && signature.bounds.iter().any(|bound| {
                             bound.constraints.iter().any(|constraint| {
                                 !abi.bounds.iter().any(|assumed| {
                                     assumed.ty == bound.ty
@@ -144,7 +143,7 @@ pub(super) fn collect_interface_tables(
                     shared_receiver || (conditional && !abi.generic_params.is_empty());
                 let segment = DefinitionSegment {
                     kind: DefinitionKind::Method,
-                    name: &method.name,
+                    name: &signature.name,
                     occurrence: 0,
                 };
                 let member = child(&interface.declaration, segment)?;
@@ -158,14 +157,18 @@ pub(super) fn collect_interface_tables(
                         .arguments
                         .iter()
                         .cloned()
-                        .chain(method.generic_params.iter().map(|p| p.as_type()))
+                        .chain(signature.generic_params.iter().map(|p| p.as_type()))
                         .collect()
                 } else {
-                    method.generic_params.iter().map(|p| p.as_type()).collect()
+                    signature
+                        .generic_params
+                        .iter()
+                        .map(|p| p.as_type())
+                        .collect()
                 };
                 if matches!(method.implementation, CallableImplementation::Native(_)) {
-                    if !method.generic_params.is_empty()
-                        && method
+                    if !signature.generic_params.is_empty()
+                        && signature
                             .params
                             .first()
                             .is_none_or(|parameter| parameter.name != "self")
@@ -194,7 +197,7 @@ pub(super) fn collect_interface_tables(
                                 .iter()
                                 .cloned()
                                 .chain(
-                                    method
+                                    signature
                                         .generic_params
                                         .iter()
                                         .map(|parameter| parameter.as_type()),

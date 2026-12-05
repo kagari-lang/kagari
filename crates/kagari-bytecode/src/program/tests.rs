@@ -3,8 +3,10 @@ use super::*;
 use crate::artifact::{ArtifactValidationError, KbcArtifact};
 use crate::verifier::verify_module;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::layout::StructLayout;
-use kagari_types::declaration::{TypeDef, TypeDefKind};
+use kagari_contract::{
+    declarations::{TypeDef, TypeDefKind},
+    layout::StructLayout,
+};
 use std::cell::Cell;
 
 thread_local! {

@@ -22,6 +22,13 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
+use kagari_contract::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind,
+    callable::CallableImplementation,
+    host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    module::ModuleDecl,
+    names::ExportName,
+};
 use kagari_contract::{
     exports::{ExportNamespace, TypeExport},
     types::{PublicItem, TraitContract, type_contract},
@@ -31,15 +38,8 @@ use kagari_core_source::include_foundation;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
-        TypeDeclaration, TypeDef, TypeDefKind,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-        module::ModuleDecl,
-        names::{ExportName, NameNamespace},
-        native::NativeTypeConstructor,
-    },
-    language::{Protocol, binding},
+    language::{Protocol, binding, constructors::NativeTypeConstructor},
+    names::NameNamespace,
     range::RangeKind,
     ty::Ty,
 };
@@ -460,7 +460,7 @@ fn admission_product(
                 })
                 .unwrap();
             let mut extra = read.methods[0].clone();
-            extra.name = "extra".into();
+            extra.signature.name = "extra".into();
             extra.implementation = CallableImplementation::Script;
             read.methods.push(extra);
         }

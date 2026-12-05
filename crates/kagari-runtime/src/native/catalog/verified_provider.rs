@@ -13,15 +13,18 @@ use crate::native::{
 use kagari_bytecode::{module::BytecodeModule, program::verified::VerifiedBytecodeProgram};
 use kagari_common::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, definition::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_contract::declarations::{
+    FnDecl, NativeDeclaration, TraitDef, TypeDef, TypeDefKind, callable::CallableImplementation,
+    native::NativeStorageLayout,
 };
 use kagari_contract::types::{InterfaceTable, PublicItem, named::NamedContract};
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{NativeDeclaration, TypeDefKind, module::ImplDecl},
-    ty::Ty,
+use kagari_types::{declaration::ImplDecl, ty::Ty};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 impl DeclarationCatalog {
     /// Recover checked source facts and authored Native binding targets for exact module owners.
@@ -56,10 +59,16 @@ impl DeclarationCatalog {
         }
         let mut modules = Vec::new();
         let mut declarations = BTreeMap::new();
+        let mut const_defaults = BTreeMap::new();
         for module in &program.program().modules {
             check_cancel(cancel)?;
             if pending.remove(&module.identity) {
-                modules.push(project(module, &mut declarations, cancel)?);
+                modules.push(project(
+                    module,
+                    &mut declarations,
+                    &mut const_defaults,
+                    cancel,
+                )?);
             }
         }
         if let Some(owner) = pending.first() {
@@ -67,52 +76,56 @@ impl DeclarationCatalog {
                 "missing verified provider module: {owner}"
             )));
         }
-        Ok((Self::from_checked_source(modules, cancel)?, declarations))
+        let mut catalog = Self::from_checked_source(modules, cancel)?;
+        Arc::get_mut(catalog.checked.as_mut().expect("new checked cohort"))
+            .expect("unshared checked cohort")
+            .verified_const_defaults = const_defaults;
+        Ok((catalog, declarations))
     }
 }
 
 fn project(
     module: &BytecodeModule,
     declarations: &mut BTreeMap<DefinitionId, NativeDeclaration>,
+    const_defaults: &mut BTreeMap<DefinitionId, String>,
     cancel: &CancellationToken,
 ) -> NativeResult<CheckedSourceModule> {
     let mut checked = CheckedSourceModule {
         identity: module.identity.clone(),
-        types: module
-            .private_types
-            .iter()
-            .map(|ty| ty.definition.clone())
-            .collect(),
-        traits: module
-            .trait_contracts
-            .iter()
-            .map(|tr| tr.abi.clone())
-            .collect(),
+        types: Vec::new(),
+        traits: Vec::new(),
         implementations: inherent_implementations(module, cancel)?,
         native_signatures: Vec::new(),
     };
+    let root = DefinitionId::root(module.identity.clone()).map_err(conflict)?;
+    for ty in &module.private_types {
+        check_cancel(cancel)?;
+        push_type(&mut checked, &root, &ty.definition)?;
+    }
+    for tr in &module.trait_contracts {
+        check_cancel(cancel)?;
+        check_trait_members(&root, &tr.abi, const_defaults, cancel)?;
+        checked.traits.push(tr.abi.semantic());
+    }
     for item in &module.public_items {
         check_cancel(cancel)?;
         match item {
-            PublicItem::Type(ty) => checked.types.push(ty.clone()),
-            PublicItem::Trait(tr) => checked.traits.push(tr.clone()),
+            PublicItem::Type(ty) => push_type(&mut checked, &root, ty)?,
+            PublicItem::Trait(tr) => {
+                check_trait_members(&root, tr, const_defaults, cancel)?;
+                checked.traits.push(tr.semantic());
+            }
             PublicItem::InterfaceTable(table) => {
                 if let Some(id) = table.key.authored() {
                     checked
                         .implementations
-                        .push((id.clone(), interface_impl(table)?));
+                        .push((id.clone(), interface_impl(id, table, cancel)?));
                 }
             }
             _ => {}
         }
     }
-    for ty in &mut checked.types {
-        if matches!(ty.kind, TypeDefKind::Host(_)) {
-            for field in &mut ty.fields {
-                field.host_policy = None;
-            }
-        }
-    }
+
     for declaration in &module.native_declarations {
         check_cancel(cancel)?;
         let id = &declaration.declaration;
@@ -130,12 +143,73 @@ fn project(
         {
             return Err(conflict("duplicate verified provider Native declaration"));
         }
-        checked.native_signatures.push(declaration.function.clone());
+        checked
+            .native_signatures
+            .push((id.clone(), declaration.function.semantic()));
     }
     Ok(checked)
 }
 
-fn interface_impl(table: &InterfaceTable) -> NativeResult<ImplDecl> {
+fn check_trait_members(
+    root: &DefinitionId,
+    tr: &TraitDef,
+    defaults: &mut BTreeMap<DefinitionId, String>,
+    cancel: &CancellationToken,
+) -> NativeResult<()> {
+    let id = root
+        .child(DefinitionKind::Trait, &tr.name, 0)
+        .map_err(conflict)?;
+    for method in &tr.methods {
+        check_cancel(cancel)?;
+        check_member_binding(&id, method)?;
+    }
+    for member in &tr.associated_consts {
+        check_cancel(cancel)?;
+        if let Some(value) = &member.default_value {
+            defaults.insert(member.declaration.clone(), value.clone());
+        }
+    }
+    Ok(())
+}
+
+fn check_member_binding(owner: &DefinitionId, function: &FnDecl) -> NativeResult<()> {
+    if let CallableImplementation::Native(binding) = &function.implementation {
+        let id = owner
+            .child(DefinitionKind::Method, &function.signature.name, 0)
+            .map_err(conflict)?;
+        if binding != &id {
+            return Err(conflict(
+                "verified provider method selects a different Native binding",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn push_type(
+    checked: &mut CheckedSourceModule,
+    root: &DefinitionId,
+    ty: &TypeDef,
+) -> NativeResult<()> {
+    if let TypeDefKind::NativeStorage(layout) = ty.kind {
+        let id = root
+            .child(DefinitionKind::NativeType, &ty.name, 0)
+            .map_err(conflict)?;
+        if layout != NativeStorageLayout::from_definition(&id) {
+            return Err(conflict(
+                "verified provider has an unexpected Native storage layout",
+            ));
+        }
+    }
+    checked.types.push(ty.semantic());
+    Ok(())
+}
+
+fn interface_impl(
+    id: &DefinitionId,
+    table: &InterfaceTable,
+    cancel: &CancellationToken,
+) -> NativeResult<ImplDecl> {
     let Ty::Trait(interface) = &table.trait_type else {
         return Err(conflict(
             "verified provider implementation is not a trait impl",
@@ -143,6 +217,7 @@ fn interface_impl(table: &InterfaceTable) -> NativeResult<ImplDecl> {
     };
     let mut inherited = BTreeSet::new();
     for origin in &table.method_origins {
+        check_cancel(cancel)?;
         let name = origin
             .placement
             .name()
@@ -157,9 +232,13 @@ fn interface_impl(table: &InterfaceTable) -> NativeResult<ImplDecl> {
         methods: table
             .methods
             .iter()
-            .filter(|method| !inherited.contains(method.name.as_str()))
-            .cloned()
-            .collect(),
+            .filter(|method| !inherited.contains(method.signature.name.as_str()))
+            .map(|method| {
+                check_cancel(cancel)?;
+                check_member_binding(id, method)?;
+                Ok(method.semantic())
+            })
+            .collect::<NativeResult<Vec<_>>>()?,
     })
 }
 
@@ -193,12 +272,11 @@ fn inherent_implementations(
         let NamedContract::Function(function) = &item.contract else {
             continue;
         };
-        if let Some(implementation) = item
-            .declaration
-            .parent()
-            .and_then(|parent| implementations.get_mut(parent))
+        if let Some(parent) = item.declaration.parent()
+            && let Some(implementation) = implementations.get_mut(parent)
         {
-            implementation.methods.push(function.clone());
+            check_member_binding(parent, function)?;
+            implementation.methods.push(function.semantic());
         }
     }
     Ok(implementations.into_iter().collect())

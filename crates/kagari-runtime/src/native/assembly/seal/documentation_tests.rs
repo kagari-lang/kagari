@@ -11,7 +11,7 @@ use crate::native::{
     types::Type,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_types::declaration::module::ModuleDecl;
+use kagari_contract::declarations::module::ModuleDecl;
 
 fn owner(name: &str) -> ModuleIdentity {
     ModuleIdentity::new("documentation", [name]).unwrap()
@@ -109,9 +109,10 @@ fn canonical_member_docs_inherit_in_both_orders_without_overwriting_explicit_pro
                 .unwrap();
             let id = module.implementation_id(index).unwrap();
             for method in &implementation.methods {
-                let target = ModuleDecl::method_id(&id, &method.name).unwrap();
-                let origin = ModuleDecl::method_id(&interface.declaration, &method.name).unwrap();
-                match method.name.as_str() {
+                let target = ModuleDecl::method_id(&id, &method.signature.name).unwrap();
+                let origin =
+                    ModuleDecl::method_id(&interface.declaration, &method.signature.name).unwrap();
+                match method.signature.name.as_str() {
                     "get" => {
                         assert_eq!(module.documentation[&target], source.documentation[&origin])
                     }

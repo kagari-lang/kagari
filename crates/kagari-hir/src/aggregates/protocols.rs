@@ -12,8 +12,7 @@ use crate::{
 use kagari_common::cancellation::CancellationToken;
 use kagari_types::{
     callable::Signature,
-    declaration::requirement::NativeCallableRequirement,
-    language::{Protocol, adapter::adapter_contract},
+    language::{Protocol, adapter::adapter_contract, operation::NativeCallableRequirement},
 };
 
 /// A compiler-selected implicit language-protocol callable application.

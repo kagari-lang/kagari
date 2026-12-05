@@ -1,5 +1,6 @@
 //! File-local construction requirements; witness trees belong to callable wire evidence.
 use crate::callable::construction::evidence::ConstructionRequirement;
+use crate::{declarations::wire::leaf::NominalTyRecord, type_wire::WireType};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
@@ -7,7 +8,6 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_types::{declaration::wire::leaf::NominalTyRecord, ty::wire::WireType};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]

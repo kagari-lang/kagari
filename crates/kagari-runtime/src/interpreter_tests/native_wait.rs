@@ -216,9 +216,9 @@ impl Fixture {
         let native = builder.finish().unwrap();
         let declaration = native.to_declaration();
         let mut native_declarations = declaration.native_declarations().unwrap();
-        native_declarations.sort_by_key(|entry| entry.function.name != "request");
+        native_declarations.sort_by_key(|entry| entry.function.signature.name != "request");
         let request = &native_declarations[0];
-        let array = request.function.params[0].ty.clone();
+        let array = request.function.signature.params[0].ty.clone();
         let mut functions = vec![
             function(
                 0,
@@ -274,8 +274,14 @@ impl Fixture {
                     },
                     binding: entry.declaration.clone(),
                     signature: Signature {
-                        params: entry.function.params.iter().map(|p| p.ty.clone()).collect(),
-                        result: entry.function.return_type.clone(),
+                        params: entry
+                            .function
+                            .signature
+                            .params
+                            .iter()
+                            .map(|p| p.ty.clone())
+                            .collect(),
+                        result: entry.function.signature.return_type.clone(),
                     },
                     result_adapter: None,
                     generic: None,

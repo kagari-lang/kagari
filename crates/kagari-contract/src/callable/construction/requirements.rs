@@ -5,6 +5,7 @@ use crate::{
         construction::evidence::{ConstructionRequirement, ConstructionWitness},
         interface::dynamic_interface_valid,
     },
+    declarations::TraitDef,
     types::proofs::ProofCatalog,
 };
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
@@ -26,10 +27,11 @@ pub fn required_constructions(
 ) -> Result<Vec<ConstructionRequirement>, TypeTransformError> {
     let lookup = &|id: &DefinitionId| catalog.trait_contract(id);
     let expanded = expanded_bounds(bounds, lookup, cancel)?;
+    let ancestry = |id: &DefinitionId| lookup(id).map(TraitDef::ancestry);
     let mut requirements = Vec::new();
     for bound in &expanded {
         for interface in &bound.constraints {
-            for mut interface in trait_closure(interface, &bound.ty, cancel, lookup)? {
+            for mut interface in trait_closure(interface, &bound.ty, cancel, &ancestry)? {
                 cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
                 let contract =
                     lookup(&interface.declaration).ok_or(TypeTransformError::InvalidContract)?;

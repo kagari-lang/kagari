@@ -3,9 +3,10 @@
 use crate::reload::ReloadValidationError;
 use kagari_bytecode::module::BytecodeModule;
 use kagari_common::identity::ModuleIdentity;
+use kagari_contract::declarations::TypeDefKind;
 use kagari_contract::{exports::TypeExport, types::PublicItem};
 use kagari_types::{
-    declaration::{TypeDefKind, native::NativeTypeConstructor},
+    language::constructors::NativeTypeConstructor,
     range::RangeKind,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},

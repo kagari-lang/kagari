@@ -20,7 +20,7 @@ use crate::{
     },
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_types::{declaration::names::NameNamespace, scalar::BuiltinType};
+use kagari_types::{names::NameNamespace, scalar::BuiltinType};
 use std::borrow::Cow;
 use {
     kagari_common::identity::{DefinitionKind, definition::DefinitionId},

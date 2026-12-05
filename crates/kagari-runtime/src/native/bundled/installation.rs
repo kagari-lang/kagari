@@ -62,10 +62,17 @@ fn prepare_core() -> NativeResult<NativeInstallation> {
 pub(crate) fn core_storage(
     catalog: &DeclarationCatalog,
 ) -> NativeResult<NativeStorageRegistrations> {
+    let owner = ModuleIdentity::new("kagari-core", ["task"]).expect("bundled task owner");
     Ok(NativeStorageRegistrations {
         types: vec![
-            (catalog.task_type()?, NativeStorage::task()),
-            (catalog.task_scope_type()?, NativeStorage::task_scope()),
+            (
+                catalog.checked_named_type(&owner, "Task")?,
+                NativeStorage::task(),
+            ),
+            (
+                catalog.checked_named_type(&owner, "TaskScope")?,
+                NativeStorage::task_scope(),
+            ),
         ],
     })
 }

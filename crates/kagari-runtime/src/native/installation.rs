@@ -10,7 +10,7 @@ use crate::{
         catalog::DeclarationCatalog, module::NativeModule, registry::NativeRegistry,
     },
 };
-use kagari_types::declaration::executable::ExecutableModule;
+use kagari_contract::declarations::executable::ExecutableModule;
 use std::sync::Arc;
 
 /// A closed native module set checked by the transactional installer.

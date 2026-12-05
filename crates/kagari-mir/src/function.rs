@@ -8,6 +8,7 @@ use kagari_common::{identity::ModuleIdentity, span::Span};
 
 use kagari_contract::{
     callable::{evidence::EvidenceRef, witness::OperationWitness},
+    declarations::TypeDeclaration,
     effects::EffectSet,
     layout::{EnumLayout, StructLayout},
     native_import::{NativeImport, callables::NativeCallableApplication},
@@ -15,7 +16,7 @@ use kagari_contract::{
     statics::StaticDescriptor,
     types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
 };
-use kagari_types::{declaration::TypeDeclaration, ty::NominalTy};
+use kagari_types::ty::NominalTy;
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, iter};
 

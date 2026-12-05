@@ -16,13 +16,14 @@ use kagari_common::{
     },
 };
 use kagari_contract::{
+    declarations::TypeDefKind,
     exports::ProgramExports,
     host::external::bindings_match as external_bindings_match,
     layout, types as abi,
     types::{PublicItem, materialization, named::correspondence::validate_inventory, verify},
     updates::{UpdateEvidence, limits::UpdateError},
 };
-use kagari_types::{declaration::TypeDefKind, language::Protocol, ty::Ty};
+use kagari_types::{language::Protocol, ty::Ty};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},

@@ -18,7 +18,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_types::declaration::requirement::NativeCallableRequirement;
+use kagari_types::language::operation::NativeCallableRequirement;
 use std::{
     slice,
     sync::{Arc, OnceLock},

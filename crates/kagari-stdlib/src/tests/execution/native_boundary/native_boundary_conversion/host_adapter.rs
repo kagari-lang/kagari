@@ -25,17 +25,14 @@ use kagari_runtime::{
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
 
-use kagari_types::{
-    declaration::host::{
+use kagari_contract::declarations::{
+    host::{
         HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
         HostTypeOwnership, HostTypePolicy, PathAccess,
     },
-    declaration::path::{
-        HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration,
-    },
-    scalar::BuiltinType,
-    ty::Ty,
+    path::{HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration},
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::{
     Arc,
     atomic::{AtomicI32, AtomicUsize, Ordering},

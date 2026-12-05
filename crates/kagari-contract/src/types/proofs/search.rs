@@ -1,4 +1,5 @@
 use crate::{
+    declarations::TraitDef,
     language::primitive as intrinsic,
     types::proofs::{
         Budget, ProofCatalog, implementation::Implementation, satisfies, validate_reference_shape,
@@ -273,7 +274,7 @@ impl ProofCatalog<'_> {
         }
         if let Ty::Trait(view) = receiver
             && inheritance::interface_views(view, receiver, budget.cancel, &|id| {
-                self.contracts.get(id).copied()
+                self.trait_contract(id).map(TraitDef::ancestry)
             })?
             .iter()
             .any(|parent| satisfies(parent, interface))

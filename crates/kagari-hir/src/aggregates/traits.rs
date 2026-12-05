@@ -16,7 +16,7 @@ use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
 };
-use kagari_types::declaration::conversion::ConversionAdapter;
+use kagari_types::language::conversion::ConversionAdapter;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// A named semantic method parameter without a source-local parameter ID.

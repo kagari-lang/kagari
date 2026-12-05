@@ -18,6 +18,13 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_contract::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind,
+    host::{
+        HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
+        HostTypeOwnership, HostTypePolicy, PathAccess,
+    },
+};
 use kagari_contract::types::PublicItem;
 use kagari_runtime::{
     host::{HostError, HostObjectId, HostSchemaEpoch},
@@ -26,13 +33,6 @@ use kagari_runtime::{
     value::{kind::ObjectKind, view::ValueView},
 };
 use kagari_source::package::PackageEnvironment;
-use kagari_types::declaration::{
-    TypeDeclaration, TypeDef, TypeDefKind,
-    host::{
-        HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-        HostTypeOwnership, HostTypePolicy, PathAccess,
-    },
-};
 
 const READER: &str = include_str!("host_interfaces/reader.kgr");
 const COUNTER: HostObjectId = HostObjectId(7);

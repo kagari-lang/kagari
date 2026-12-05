@@ -5,19 +5,13 @@ use kagari_bytecode::{
 };
 use kagari_common::identity::DefinitionKind;
 use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::types::PublicItem;
-use kagari_types::{
-    declaration::{
-        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{
-            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
-    },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
+use kagari_contract::declarations::{
+    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+    host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
+use kagari_contract::types::PublicItem;
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 /// Build a source-free path fixture from the shared host schema and resolved contract.
 pub(super) fn actor_path_module(field_name: &str, access: PathAccess) -> BytecodeModule {

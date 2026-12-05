@@ -9,6 +9,7 @@ use crate::source::{
     },
 };
 use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::declarations::{FnDecl, callable::CallableImplementation};
 use kagari_contract::{
     callable::generic::GenericBody,
     representation::semantic_representation,
@@ -24,9 +25,8 @@ use kagari_mir::{
     instruction::{CallTarget, Instruction, MirValue, Terminator},
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, Param, requirement::NativeCallableRequirement},
-    language::{Protocol, adapter::adapter_contract},
+    declaration::{FnSignatureCore, Param},
+    language::{Protocol, adapter::adapter_contract, operation::NativeCallableRequirement},
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
         binder::{BinderOwner, TupleBinder, TupleBinderRole},
@@ -148,19 +148,21 @@ impl InterfaceBridges {
                 host_policy: None,
                 method_policy: Default::default(),
                 implementation: CallableImplementation::Script,
-                name: method.name.clone(),
-                generic_params: Vec::new(),
-                bounds: Vec::new(),
-                params: params
-                    .iter()
-                    .map(|param| {
-                        Ok(Param {
-                            ty: table_type(&param.ty)?,
-                            ..param.clone()
+                signature: FnSignatureCore {
+                    name: method.name.clone(),
+                    generic_params: Vec::new(),
+                    bounds: Vec::new(),
+                    params: params
+                        .iter()
+                        .map(|param| {
+                            Ok(Param {
+                                ty: table_type(&param.ty)?,
+                                ..param.clone()
+                            })
                         })
-                    })
-                    .collect::<Result<_, MirLoweringError>>()?,
-                return_type: table_type(&result_type)?,
+                        .collect::<Result<_, MirLoweringError>>()?,
+                    return_type: table_type(&result_type)?,
+                },
             });
             let mut instructions = Vec::new();
             let mut temps = Vec::new();

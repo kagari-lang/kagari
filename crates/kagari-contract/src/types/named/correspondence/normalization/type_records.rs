@@ -1,18 +1,21 @@
 //! Rebuild the shared semantic records used in reload comparisons.
 use super::{DefinitionNormalization, NormalizeDefinitions, map_entries, map_sequence};
-use kagari_common::identity::{definition::DefinitionId, references::DefinitionReferenceError};
-use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::path::{
+use crate::declarations::{
+    AssociatedConstDef, ConstDef, FieldDef, FnDecl, NativeDeclaration, TraitDef, TypeDeclaration,
+    TypeDef,
+    callable::CallableImplementation,
+    path::{
         HostIndexSegmentDeclaration, HostPathDeclaration, HostPathInput,
         HostPathSegmentDeclaration, HostVirtualSegmentDeclaration, NativePathOperation,
     },
-    declaration::requirement::NativeCallableRequirement,
-    declaration::{
-        AssociatedConstDef, AssociatedTypeDef, AssociatedTypeFamily, ConstDef, FieldDef, FnDecl,
-        NativeDeclaration, Param, TraitDef, TypeDeclaration, TypeDef, VariantDef,
-    },
-    declaration::{conversion::ConversionAdapter, script::ScriptExpr},
+    script::ScriptExpr,
+};
+use kagari_common::identity::{definition::DefinitionId, references::DefinitionReferenceError};
+use kagari_types::declaration::FnSignatureCore;
+use kagari_types::{
+    callable::Signature,
+    declaration::{AssociatedTypeDef, AssociatedTypeFamily, Param, VariantDef},
+    language::{conversion::ConversionAdapter, operation::NativeCallableRequirement},
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
         binder::{BinderOwner, TupleBinder, TupleBinderRole},
@@ -30,14 +33,20 @@ impl NormalizeDefinitions for FnDecl {
         Ok(FnDecl {
             host_policy: self.host_policy.clone(),
             method_policy: self.method_policy,
-            name: self.name.clone(),
             implementation: self.implementation.normalize_definitions(mapper)?,
-            generic_params: map_sequence(&self.generic_params, |value| {
-                (value).normalize_definitions(mapper)
-            })?,
-            bounds: map_sequence(&self.bounds, |value| (value).normalize_definitions(mapper))?,
-            params: map_sequence(&self.params, |value| (value).normalize_definitions(mapper))?,
-            return_type: self.return_type.normalize_definitions(mapper)?,
+            signature: FnSignatureCore {
+                name: self.signature.name.clone(),
+                generic_params: map_sequence(&self.signature.generic_params, |value| {
+                    (value).normalize_definitions(mapper)
+                })?,
+                bounds: map_sequence(&self.signature.bounds, |value| {
+                    (value).normalize_definitions(mapper)
+                })?,
+                params: map_sequence(&self.signature.params, |value| {
+                    (value).normalize_definitions(mapper)
+                })?,
+                return_type: self.signature.return_type.normalize_definitions(mapper)?,
+            },
         })
     }
 }

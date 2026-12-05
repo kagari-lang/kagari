@@ -1,9 +1,13 @@
 use super::*;
 use crate::callable::construction::evidence::{ConstructionRequirement, ConstructionSelection};
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_types::{
+use crate::declarations::{
+    FnDecl,
     callable::{CallableImplementation, MethodPolicy},
-    declaration::{AssociatedTypeDef, FnDecl, Param},
+};
+use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_types::declaration::FnSignatureCore;
+use kagari_types::{
+    declaration::{AssociatedTypeDef, Param},
     scalar::BuiltinType,
 };
 use std::{collections::BTreeMap, slice};
@@ -36,27 +40,29 @@ fn fixture() -> (InterfaceCallContract, TraitDef) {
         associated_consts: vec![],
         methods: vec![FnDecl {
             host_policy: None,
-            name: "map".into(),
             implementation: CallableImplementation::Required,
             method_policy: MethodPolicy::default(),
-            generic_params: vec![key.clone()],
-            bounds: vec![],
-            params: vec![
-                Param {
-                    name: "self".into(),
-                    ty: Ty::SelfType(owner.clone()),
-                    mutable: false,
-                },
-                Param {
-                    name: "f".into(),
-                    ty: Ty::Function {
-                        params: vec![item.as_type()],
-                        result: Box::new(key.as_type()),
+            signature: FnSignatureCore {
+                name: "map".into(),
+                generic_params: vec![key.clone()],
+                bounds: vec![],
+                params: vec![
+                    Param {
+                        name: "self".into(),
+                        ty: Ty::SelfType(owner.clone()),
+                        mutable: false,
                     },
-                    mutable: false,
-                },
-            ],
-            return_type: Ty::Tuple(vec![item.as_type(), key.as_type()]),
+                    Param {
+                        name: "f".into(),
+                        ty: Ty::Function {
+                            params: vec![item.as_type()],
+                            result: Box::new(key.as_type()),
+                        },
+                        mutable: false,
+                    },
+                ],
+                return_type: Ty::Tuple(vec![item.as_type(), key.as_type()]),
+            },
         }],
     };
     let call = InterfaceCallContract {
@@ -111,8 +117,8 @@ fn forwarded_parameters_require_the_callers_scope_and_bound_evidence() {
         arguments: vec![],
         associated_types: BTreeMap::new(),
     };
-    let key = contract.methods[0].generic_params[0].as_type();
-    contract.methods[0].bounds.push(GenericBound {
+    let key = contract.methods[0].signature.generic_params[0].as_type();
+    contract.methods[0].signature.bounds.push(GenericBound {
         ty: key,
         constraints: vec![marker.clone()],
     });
@@ -219,7 +225,7 @@ fn malformed_applications_and_erased_self_positions_are_rejected() {
         assert!(bad.signature(&contract, &cancel).is_err());
     }
     let mut bad = contract.clone();
-    bad.methods[0].return_type = Ty::SelfType(call.interface.declaration.clone());
+    bad.methods[0].signature.return_type = Ty::SelfType(call.interface.declaration.clone());
     let catalog = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     assert!(!call.check(&bad, &catalog, &[], &[], &cancel).unwrap());
 }
@@ -239,7 +245,7 @@ fn partial_associated_outputs_require_scoped_receiver_evidence() {
         parameter_bounds: vec![],
         bounds: vec![],
     });
-    contract.methods[0].return_type = Ty::Projection {
+    contract.methods[0].signature.return_type = Ty::Projection {
         receiver: Box::new(Ty::SelfType(call.interface.declaration.clone())),
         interface: Box::new(call.interface.clone()),
         member: residual.clone(),
@@ -316,8 +322,8 @@ fn partial_associated_outputs_require_scoped_receiver_evidence() {
 fn static_constraint_calls_do_not_invent_a_receiver_argument() {
     let (mut call, mut contract) = fixture();
     let cancel = CancellationToken::default();
-    contract.methods[0].params.remove(0);
-    contract.methods[0].return_type = Ty::SelfType(call.interface.declaration.clone());
+    contract.methods[0].signature.params.remove(0);
+    contract.methods[0].signature.return_type = Ty::SelfType(call.interface.declaration.clone());
     assert!(call.signature(&contract, &cancel).is_err());
     let parameter = GenericParam {
         owner: id("caller.kgr", DefinitionKind::Function, "forward").into(),
@@ -328,12 +334,12 @@ fn static_constraint_calls_do_not_invent_a_receiver_argument() {
     assert!(!signature.has_receiver);
     assert_eq!(signature.params.len(), 1);
     assert_eq!(signature.result, parameter.as_type());
-    contract.methods[0].params.clear();
+    contract.methods[0].signature.params.clear();
     let signature = call.signature(&contract, &cancel).unwrap();
     assert!(!signature.has_receiver);
     assert!(signature.params.is_empty());
     assert_eq!(signature.result, parameter.as_type());
-    contract.methods[0].params.push(Param {
+    contract.methods[0].signature.params.push(Param {
         name: "value".into(),
         ty: Ty::SelfType(call.interface.declaration.clone()),
         mutable: false,
@@ -376,8 +382,8 @@ fn static_constraint_calls_do_not_invent_a_receiver_argument() {
     );
     // Even when Self is absent from all value slots, its operation owner must
     // belong to the caller's checked type scope.
-    contract.methods[0].params.clear();
-    contract.methods[0].return_type = Ty::Builtin(BuiltinType::I32);
+    contract.methods[0].signature.params.clear();
+    contract.methods[0].signature.return_type = Ty::Builtin(BuiltinType::I32);
     let catalog = ProofCatalog::new(
         vec![],
         [],
@@ -431,10 +437,10 @@ fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
         let mut call = call.clone();
         let mut changed = contract.clone();
         let self_type = Ty::SelfType(call.interface.declaration.clone());
-        let key = changed.methods[0].generic_params[0].as_type();
+        let key = changed.methods[0].signature.generic_params[0].as_type();
         match mutation {
-            0 => changed.methods[0].params[1].ty = Ty::Array(Box::new(self_type)),
-            1 => changed.methods[0].bounds.push(GenericBound {
+            0 => changed.methods[0].signature.params[1].ty = Ty::Array(Box::new(self_type)),
+            1 => changed.methods[0].signature.bounds.push(GenericBound {
                 ty: key,
                 constraints: vec![NominalTy {
                     declaration: call.interface.declaration.clone(),
@@ -444,17 +450,17 @@ fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
             }),
             2 => {
                 let mut other = changed.methods[0].clone();
-                other.name = "static_member".into();
-                other.generic_params.clear();
-                other.params.clear();
-                other.return_type = Ty::Builtin(BuiltinType::I32);
+                other.signature.name = "static_member".into();
+                other.signature.generic_params.clear();
+                other.signature.params.clear();
+                other.signature.return_type = Ty::Builtin(BuiltinType::I32);
                 call.interface
                     .declaration
-                    .child(DefinitionKind::Method, &other.name, 0)
+                    .child(DefinitionKind::Method, &other.signature.name, 0)
                     .unwrap();
                 changed.methods.push(other);
             }
-            3 => changed.methods[0].bounds.push(GenericBound {
+            3 => changed.methods[0].signature.bounds.push(GenericBound {
                 ty: self_type,
                 constraints: vec![call.interface.clone()],
             }),

@@ -11,10 +11,9 @@ use crate::{
 use kagari_abi::representation::ValueType;
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_types::{
-    declaration::{requirement::NativeCallableRequirement, verify::types_in_scope},
-    language::{Protocol, adapter::adapter_contract},
+    language::{Protocol, adapter::adapter_contract, operation::NativeCallableRequirement},
     scalar::BuiltinType,
-    ty::Ty,
+    ty::{Ty, validation::types_in_scope},
 };
 use std::collections::BTreeMap;
 

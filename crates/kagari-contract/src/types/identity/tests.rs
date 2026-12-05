@@ -1,4 +1,8 @@
 use super::{AbiDeclarations, validate_membership};
+use crate::declarations::{
+    FnDecl, NativeDeclaration, TraitDef, callable::CallableImplementation,
+    verify::validate_native_declarations,
+};
 use crate::types::{ModuleContract, PublicItem, TraitContract};
 use kagari_common::{
     cancellation::CancellationToken,
@@ -7,24 +11,22 @@ use kagari_common::{
         references::DefinitionReferenceError,
     },
 };
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, NativeDeclaration, TraitDef, verify::validate_native_declarations},
-    scalar::BuiltinType,
-    ty::Ty,
-};
+use kagari_types::declaration::FnSignatureCore;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{collections::HashSet, slice};
 
 fn entry(name: &str, implementation: CallableImplementation) -> FnDecl {
     FnDecl {
-        name: name.into(),
         implementation,
         host_policy: None,
         method_policy: Default::default(),
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![],
-        return_type: Ty::Builtin(BuiltinType::Unit),
+        signature: FnSignatureCore {
+            name: name.into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![],
+            return_type: Ty::Builtin(BuiltinType::Unit),
+        },
     }
 }
 

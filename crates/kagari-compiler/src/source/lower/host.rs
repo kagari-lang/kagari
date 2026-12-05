@@ -5,11 +5,11 @@ use crate::source::{
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_contract::host as module_host;
 
-use kagari_mir::function::MirModule;
-use kagari_types::declaration::{
+use kagari_contract::declarations::{
     TypeDeclaration,
     path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
+use kagari_mir::function::MirModule;
 use std::{
     collections::{BTreeMap, BTreeSet},
     iter,
@@ -33,10 +33,11 @@ pub(super) fn collect(
     );
     let signatures = mir.abi.native_declarations.iter().flat_map(|decl| {
         decl.function
+            .signature
             .params
             .iter()
             .map(|param| &param.ty)
-            .chain(iter::once(&decl.function.return_type))
+            .chain(iter::once(&decl.function.signature.return_type))
     });
 
     let slots = mir.functions.iter().flat_map(|function| {

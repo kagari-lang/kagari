@@ -15,18 +15,16 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
+use kagari_contract::declarations::{
+    FnDecl, callable::CallableImplementation, conversion::forwarding_expression,
+    module::ModuleDecl, script::ScriptExpr,
+};
 use kagari_contract::types::{
     InterfaceTable, PublicItem, named::NamedContract, proofs::ProofCatalog,
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{
-        FnDecl,
-        conversion::{forwarding_expression, is_library_forwarding_trait},
-        module::ModuleDecl,
-        script::ScriptExpr,
-    },
-    language::Protocol,
+    callable::Signature,
+    language::{Protocol, conversion::is_library_forwarding_trait},
     scalar::BuiltinType,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
@@ -53,7 +51,7 @@ impl NativeRegistry {
         for function in &module.functions {
             functions.push((
                 module
-                    .definition(DefinitionKind::Function, &function.name)
+                    .definition(DefinitionKind::Function, &function.signature.name)
                     .map_err(|_| invalid())?,
                 function,
                 &[][..],
@@ -66,7 +64,8 @@ impl NativeRegistry {
                 .map_err(|_| invalid())?;
             for function in &contract.methods {
                 functions.push((
-                    ModuleDecl::method_id(&owner, &function.name).map_err(|_| invalid())?,
+                    ModuleDecl::method_id(&owner, &function.signature.name)
+                        .map_err(|_| invalid())?,
                     function,
                     &[][..],
                     &[][..],
@@ -77,7 +76,8 @@ impl NativeRegistry {
             let owner = module.implementation_id(index).map_err(|_| invalid())?;
             for function in &implementation.methods {
                 functions.push((
-                    ModuleDecl::method_id(&owner, &function.name).map_err(|_| invalid())?,
+                    ModuleDecl::method_id(&owner, &function.signature.name)
+                        .map_err(|_| invalid())?,
                     function,
                     implementation.generic_params.as_slice(),
                     implementation.bounds.as_slice(),
@@ -167,7 +167,7 @@ impl NativeRegistry {
             } else if let Some(table) = blankets.get(placement) {
                 let method = &table.methods[0];
                 (
-                    forwarding_expression(&table.bounds[0], method.name == "try_into")
+                    forwarding_expression(&table.bounds[0], method.signature.name == "try_into")
                         .ok_or_else(invalid)?,
                     explicit_signature(method, &table.generic_params, &table.bounds)?,
                 )
@@ -224,10 +224,11 @@ impl NativeRegistry {
                 );
             }
             let offset = inherited.map_or(0, |(table, _)| table.generic_params.len());
-            if function_contract.generic_params.len() + offset != arguments.len() {
+            if function_contract.signature.generic_params.len() + offset != arguments.len() {
                 return Err(invalid());
             }
             for (parameter, argument) in function_contract
+                .signature
                 .generic_params
                 .iter()
                 .zip(&arguments[offset..])
@@ -266,14 +267,15 @@ impl NativeRegistry {
                 }
                 expression.fold_identity_calls(&mut body)?;
             }
-            let expected_result = expression.apply_type(&function_contract.return_type)?;
+            let expected_result =
+                expression.apply_type(&function_contract.signature.return_type)?;
             let result = expression
                 .value(&body, Some(&expected_result))
                 .map_err(|error| {
                     if blankets.contains_key(placement) {
                         RuntimeError::module_validation(format!(
                             "{} differs from the required qualified forward call",
-                            function_contract.name
+                            function_contract.signature.name
                         ))
                     } else {
                         error
@@ -295,15 +297,23 @@ fn explicit_signature(
     impl_bounds: &[GenericBound],
 ) -> NativeResult<FnDecl> {
     let mut function = function.clone();
-    if !function.generic_params.starts_with(prefix) {
-        if function.generic_params.iter().any(|p| prefix.contains(p)) {
+    if !function.signature.generic_params.starts_with(prefix) {
+        if function
+            .signature
+            .generic_params
+            .iter()
+            .any(|p| prefix.contains(p))
+        {
             return Err(invalid());
         }
-        function.generic_params.splice(0..0, prefix.iter().cloned());
+        function
+            .signature
+            .generic_params
+            .splice(0..0, prefix.iter().cloned());
     }
     for bound in impl_bounds {
-        if !function.bounds.contains(bound) {
-            function.bounds.push(bound.clone());
+        if !function.signature.bounds.contains(bound) {
+            function.signature.bounds.push(bound.clone());
         }
     }
     Ok(function)
@@ -680,18 +690,25 @@ impl Expression<'_, '_> {
 
     fn value_type(&self, value: &Value) -> NativeResult<Ty> {
         Ok(match value {
-            Value::Parameter(index) => {
-                self.apply_type(&self.function.params.get(*index).ok_or_else(invalid)?.ty)?
-            }
+            Value::Parameter(index) => self.apply_type(
+                &self
+                    .function
+                    .signature
+                    .params
+                    .get(*index)
+                    .ok_or_else(invalid)?
+                    .ty,
+            )?,
             Value::Definition(id) => {
                 let function = self.callable(id.clone())?;
                 self.normalize_type(&Ty::Function {
                     params: function
+                        .signature
                         .params
                         .iter()
                         .map(|parameter| parameter.ty.clone())
                         .collect(),
-                    result: Box::new(function.return_type.clone()),
+                    result: Box::new(function.signature.return_type.clone()),
                 })?
             }
             Value::Result(index) => self.normalize_type(
@@ -716,6 +733,7 @@ impl Expression<'_, '_> {
         apply: impl Fn(&Ty) -> NativeResult<Ty>,
     ) -> NativeResult<Vec<Ty>> {
         let mut template = function
+            .signature
             .params
             .iter()
             .map(|parameter| apply(&parameter.ty))
@@ -725,7 +743,7 @@ impl Expression<'_, '_> {
             .map(|value| self.value_type(value))
             .collect::<NativeResult<Vec<_>>>()?;
         if let Some(expected) = expected {
-            template.push(apply(&function.return_type)?);
+            template.push(apply(&function.signature.return_type)?);
             actual.push(self.normalize_type(expected)?);
         }
         let template = Ty::Tuple(template);
@@ -734,7 +752,7 @@ impl Expression<'_, '_> {
         // matching, not trait search or Runtime type inference. Every omitted
         // argument must be determined by ordinary inputs or the result context.
         let bindings = match_receiver(
-            &function.generic_params,
+            &function.signature.generic_params,
             &template,
             &actual,
             &CancellationToken::default(),
@@ -742,6 +760,7 @@ impl Expression<'_, '_> {
         .map_err(|_| invalid())?
         .ok_or_else(invalid)?;
         function
+            .signature
             .generic_params
             .iter()
             .map(|parameter| {
@@ -758,6 +777,7 @@ impl Expression<'_, '_> {
             ScriptExpr::Name(name) => {
                 if let Some(index) = self
                     .function
+                    .signature
                     .params
                     .iter()
                     .position(|parameter| &parameter.name == name)

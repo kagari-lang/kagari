@@ -11,6 +11,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
 };
+use kagari_contract::declarations::executable::ExecutableModule;
 #[cfg(feature = "stdlib")]
 use kagari_core_source::packaged_modules;
 #[cfg(feature = "stdlib")]
@@ -23,7 +24,6 @@ use kagari_stdlib::{
     io as script_io,
     source::{self, Module},
 };
-use kagari_types::declaration::executable::ExecutableModule;
 use std::{collections::BTreeMap, env, fmt::Write as _, fs, path::Path};
 #[cfg(feature = "stdlib")]
 use std::{

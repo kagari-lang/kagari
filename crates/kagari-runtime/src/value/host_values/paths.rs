@@ -8,13 +8,13 @@ use crate::{
         properties::ValueProperties,
     },
 };
+use kagari_contract::declarations::host::PathAccess;
 use kagari_gc::{
     access::Scope,
     error::GcError,
     object::{Edge, Gc, GcObject, ObjectCharge},
     scan::{EdgeVisitor, ScanBudget, ScanKind, ScanStatus},
 };
-use kagari_types::declaration::host::PathAccess;
 
 /// Inert identity/access facts; HostRegistry validates the complete chain before
 /// access. These fields contain no Rust host state or permission to dereference it.

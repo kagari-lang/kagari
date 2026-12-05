@@ -8,6 +8,10 @@ use kagari_bytecode::{
     },
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::{
+    FnDecl, TypeDeclaration, TypeDefKind, callable::CallableImplementation, module::ModuleDecl,
+    native::NativeStorageLayout,
+};
 use kagari_contract::{
     exports::ProgramExports,
     native_import::NativeImport,
@@ -17,15 +21,9 @@ use kagari_contract::{
     },
     updates::{BodyClassification, SourceRecord, SourceToken, StaticInitializer, UpdateEvidence},
 };
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{
-        FnDecl, Param, TypeDeclaration, TypeDefKind, module::ModuleDecl,
-        native::NativeStorageLayout,
-    },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
+    callable::Signature, declaration::Param, scalar::BuiltinType, ty::Ty, visibility::Visibility,
 };
 use std::collections::HashMap;
 
@@ -79,7 +77,7 @@ fn evidence(modules: &mut [BytecodeModule]) -> UpdateEvidence {
     for module in modules.iter() {
         for declaration in &module.named_declarations {
             assert!(
-                !matches!(&declaration.contract, NamedContract::Function(function) if !function.generic_params.is_empty())
+                !matches!(&declaration.contract, NamedContract::Function(function) if !function.signature.generic_params.is_empty())
                     && !matches!(&declaration.contract, NamedContract::Implementation(header) if !header.generic_params.is_empty() || !header.bounds.is_empty()),
                 "fixture must supply genuine generic/implementation source evidence through its producer"
             );
@@ -168,7 +166,7 @@ fn prepare(
         let (kind, name, contract) = match item {
             PublicItem::Function(function) => (
                 DefinitionKind::Function,
-                &function.name,
+                &function.signature.name,
                 NamedContract::Function(function.clone()),
             ),
             PublicItem::Const(constant) => (
@@ -244,20 +242,22 @@ fn prepare(
                 visibility: Visibility::Private,
                 ambiguous_local_body: None,
                 contract: NamedContract::Function(FnDecl {
-                    name: identity.declaration.name().unwrap().to_owned(),
                     implementation: CallableImplementation::Script,
                     host_policy: None,
                     method_policy: Default::default(),
-                    generic_params: vec![],
-                    bounds: vec![],
-                    params: (0..function.parameter_count as usize)
-                        .map(|index| Param {
-                            name: format!("arg{index}"),
-                            mutable: false,
-                            ty: semantic.params[&index].clone(),
-                        })
-                        .collect(),
-                    return_type: semantic.result.clone().unwrap(),
+                    signature: FnSignatureCore {
+                        name: identity.declaration.name().unwrap().to_owned(),
+                        generic_params: vec![],
+                        bounds: vec![],
+                        params: (0..function.parameter_count as usize)
+                            .map(|index| Param {
+                                name: format!("arg{index}"),
+                                mutable: false,
+                                ty: semantic.params[&index].clone(),
+                            })
+                            .collect(),
+                        return_type: semantic.result.clone().unwrap(),
+                    },
                 }),
             });
         }
@@ -300,7 +300,10 @@ pub fn free_function_program(module: &ModuleDecl) -> BytecodeProgram {
         .iter()
         .map(|declaration| {
             let function = &declaration.function;
-            assert!(function.generic_params.is_empty() && function.bounds.is_empty());
+            assert!(
+                function.signature.generic_params.is_empty()
+                    && function.signature.bounds.is_empty()
+            );
             assert!(declaration.callable_requirements.is_empty());
             let CallableImplementation::Native(binding) = &function.implementation else {
                 panic!("fixture requires an ordinary native entry")
@@ -317,11 +320,12 @@ pub fn free_function_program(module: &ModuleDecl) -> BytecodeProgram {
                 binding: binding.clone(),
                 signature: Signature {
                     params: function
+                        .signature
                         .params
                         .iter()
                         .map(|parameter| parameter.ty.clone())
                         .collect(),
-                    result: function.return_type.clone(),
+                    result: function.signature.return_type.clone(),
                 },
                 requirements: vec![],
                 callables: vec![],

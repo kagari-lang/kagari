@@ -27,13 +27,13 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
+use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects};
 use kagari_contract::ids::FunctionRef;
 use kagari_gc::{
     error::GcError,
     object::GcObject,
     scan::{EdgeVisitor, ScanBudget, ScanKind, ScanStatus},
 };
-use kagari_types::declaration::host::{HostCallPolicy, HostFunctionEffects};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{

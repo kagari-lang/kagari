@@ -12,15 +12,14 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_contract::callable::{
-    construction::wire::ConstructionRequirementRecord, wire::evidence::EvidenceRecord,
-};
-use kagari_contract::types::wire::bridge::InterfaceTableKeyRecord;
 use kagari_contract::{
+    callable::{construction::wire::ConstructionRequirementRecord, wire::evidence::EvidenceRecord},
+    declarations::wire::leaf::NominalTyRecord,
     numeric::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
+    type_wire::WireType,
+    types::wire::bridge::InterfaceTableKeyRecord,
 };
-use kagari_types::{declaration::wire::leaf::NominalTyRecord, ty::wire::WireType};
 use serde::{Deserialize, Serialize};
 
 /// File-local Instruction facts; no verification evidence is serialized.

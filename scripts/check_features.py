@@ -4,6 +4,7 @@ Run with `uv run python scripts/check_features.py`. Generated manifests and logs
 live under target/; Cargo uses the repository's normal target directory and O1.
 Use --core-only for the provider-free Point comparison or --numeric-only for the
 source-free numeric workload. The full CI invocation also runs both once.
+Use --boundaries-only to check dependency graphs without compiling anything.
 """
 from __future__ import annotations
 
@@ -17,13 +18,28 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "target" / "architecture-features"
+BASE_ONLY_FORBIDDEN = {"kagari-types", "kagari-exec", "bincode"}
+
+
+def read_workspace_graph(
+    output: Path, label: str, package: str, *, edges: str = "normal",
+    features: tuple[str, ...] = ("--no-default-features",), offline: bool = True,
+) -> set[str]:
+    graph = subprocess.check_output([
+        "cargo", "tree", "--locked", *(["--offline"] if offline else []), "-p", package,
+        "--edges", edges, "--prefix", "none", *features,
+    ], cwd=ROOT, text=True)
+    (output / f"{label}-graph.log").write_text(graph)
+    packages = {line.split()[0] for line in graph.splitlines() if line.strip()}
+    assert package in packages, (label, f"missing graph root {package}")
+    return packages
 
 
 def check_library_source_boundaries(output: Path) -> None:
     cases = {
         "package": ([], set(), {"kagari-core-source", "kagari-std-source"}),
-        "core-source": ([], {"kagari-source"}, {"kagari-package", "kagari-std-source", "kagari-core-image", "kagari-runtime"}),
-        "std-source": ([], {"kagari-source"}, {"kagari-core-source", "kagari-core-image", "kagari-runtime"}),
+        "core-source": (["--all-features"], {"kagari-source"}, BASE_ONLY_FORBIDDEN | {"kagari-package", "kagari-std-source", "kagari-core-image", "kagari-runtime"}),
+        "std-source": (["--all-features"], {"kagari-source"}, BASE_ONLY_FORBIDDEN | {"kagari-core-source", "kagari-core-image", "kagari-runtime"}),
         "compiler": (["--features", "source"], {"kagari-core-source", "kagari-core-image"}, {"kagari-package", "kagari-std-source", "kagari-stdlib"}),
         "analyzer": ([], {"kagari-core-source", "kagari-std-source"}, {"kagari-runtime", "kagari-stdlib"}),
         "stdlib": ([], {"kagari-runtime"}, {"kagari-source", "kagari-core-source", "kagari-std-source"}),
@@ -32,19 +48,18 @@ def check_library_source_boundaries(output: Path) -> None:
     }
     for name, (features, required, forbidden) in cases.items():
         package = "kagari" if name.startswith("sdk-") else f"kagari-{name}"
-        graph = subprocess.check_output([
-            "cargo", "tree", "--locked", "--offline", "-p", package,
-            "--no-default-features", "--edges", "normal", "--prefix", "none", *features,
-        ], cwd=ROOT, text=True)
-        (output / f"{name}-library-source-graph.log").write_text(graph)
-        packages = {line.split()[0] for line in graph.splitlines() if line}
+        feature_args = tuple(features) if "--all-features" in features else ("--no-default-features", *features)
+        packages = read_workspace_graph(output, f"{name}-library-source", package, features=feature_args)
         assert required <= packages and not forbidden & packages, (name, required - packages, forbidden & packages)
     print("Library source, project acquisition and source-free dependency graphs pass", flush=True)
 
 
 def check_crate_boundaries(output: Path = OUTPUT) -> None:
     check_library_source_boundaries(output)
-    source = {"kagari-core-source", "kagari-std-source", "kagari-source", "kagari-hir", "kagari-syntax", "kagari-package"}
+    source = {
+        "kagari-core-source", "kagari-std-source", "kagari-source", "kagari-hir",
+        "kagari-syntax", "kagari-package", "kagari-analyzer", "kagari-syntax-fuzz",
+    }
     compiling = {"kagari-mir", "kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"}
     execution = {"kagari-runtime", "kagari", "kagari-bytecode", "kagari-core-image"}
     constraints = {

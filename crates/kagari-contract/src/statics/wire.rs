@@ -1,5 +1,6 @@
 //! Portable static records use the enclosing artifact's bounded identity table.
 use crate::statics::{StaticContract, StaticDescriptor};
+use crate::type_wire::WireType;
 use crate::types::identity::wire_error;
 use kagari_common::{
     cancellation::CancellationToken,
@@ -9,7 +10,7 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_types::{ty::wire::WireType, visibility::Visibility};
+use kagari_types::visibility::Visibility;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]

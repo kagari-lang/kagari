@@ -1,7 +1,7 @@
 # Frontend, Identity and Shared-Crate Architecture Plan
 
-Status: FA01 and FA02 implementation and local acceptance complete; CI acceptance
-pending. FA03–FA06 remain queued.
+Status: FA01, FA02, and FA03a implementation and local acceptance complete;
+CI acceptance pending. FA03b is the next checkpoint. FA04–FA06 remain queued.
 Source findings: [review.md](review.md#hir-crate-boundaries-and-data-model-review),
 [hir-model-review.md](hir-model-review.md).
 Target audience: implementing agents executing **one phase per PR/branch**.
@@ -404,78 +404,371 @@ They are not FA02 migration failures. Reproduce with
 Consolidate the 4 overlapping shared crates (`kagari-common`, `kagari-types`,
 `kagari-abi`, `kagari-contract`) into 3 self-documenting, strictly layered
 crates (Option A from [review.md](review.md#shared-crates-boundary-and-consolidation-review)),
-eliminating the 255-line `kagari-abi` fragment, the 3 duplicate `decode_limits.rs`
-files, backend declaration leaks in `kagari-types`, and module name collisions.
+while fixing three concrete boundary defects left behind after FA02:
 
-### Target Crate Topology
+1. **`kagari-types` mixes source semantics with executable/Host contracts:**
+   `FnDecl`, `TypeDef`, `FieldDef`, and `TraitDef` carry both language
+   signatures and execution/installation fields (`CallableImplementation::Native(DefinitionId)`,
+   `HostCallPolicy`, `HostTypePolicy`, `HostFieldPolicy`, `MethodPolicy`,
+   `NativeStorageLayout`). HIR fills placeholder binding IDs and deny-all Host
+   policies, Compiler admission copies provider policies onto HIR expectations
+   just to compare signatures, and Runtime catalog preparation clones checked
+   source records to inject temporary placeholder policies for shape validation.
+   Meanwhile, `kagari-types` drags `WireType`, declaration wire codecs, and
+   `bincode` into every pure frontend crate.
+2. **Bounded decoding is duplicated across three crates:** `kagari-common`,
+   `kagari-types`, and `kagari-contract` each maintain a `decode_limits.rs`
+   implementing the same length-preflight mechanism. Unify the generic
+   preflight primitives in `kagari-base` while keeping artifact-specific limits
+   and reserved wire types in `kagari-exec`.
+3. **`kagari-abi` adds crate fragmentation without isolation:** every workspace
+   crate depending on the 255-line `kagari-abi` crate already depends on
+   `kagari-contract`, while `ValueType` and `semantic_representation` are split
+   across two crates. Absorb `kagari-abi` into `kagari-exec::abi`.
+
+### Prior art and ownership
+
+[Rust 1.91.0's `rustc_type_ir`](https://github.com/rust-lang/rust/blob/f8297e351a40c1439a467bbbb6879088047f50b3/compiler/rustc_type_ir/src/ty_kind.rs#L77)
+separates generic type vocabulary from the storage and query context supplied by
+[`rustc_middle`](https://github.com/rust-lang/rust/blob/f8297e351a40c1439a467bbbb6879088047f50b3/compiler/rustc_middle/src/ty/context.rs#L90).
+Its [ABI query](https://github.com/rust-lang/rust/blob/f8297e351a40c1439a467bbbb6879088047f50b3/compiler/rustc_ty_utils/src/abi.rs#L527)
+combines semantic signatures with physical layout and target rules downstream.
+FA03 follows that ownership direction, not the interner or crate topology: Kagari
+must validate carried contracts and bound decoders without source queries, and its
+physical ABI has no independent consumer within the workspace.
+
+### Semantic vs Executable Declaration Split
+
+FA03 is a data-model boundary split, not a crate rename alone. Separate
+policy-free semantic declarations from complete executable contracts before
+renaming crates:
+
+| Concept | Stays in `kagari-types` (policy-free source semantics) | Moves to `kagari-exec` (complete execution contracts) |
+| --- | --- | --- |
+| Callable target | `CallableKind::{Required, Script, Native}` (no binding ID) | `CallableImplementation::{Required, Script, Native(DefinitionId)}` |
+| Function header | Policy-free semantic `FnDecl` (`FnSignatureCore` + `kind: CallableKind`, no policies or binding ID) | Executable function record (`FnSignatureCore` + `implementation`, `host_policy: Option<HostCallPolicy>`, `method_policy: MethodPolicy`); **derive `kind(&self) -> CallableKind` from `implementation`** instead of storing two tags that can disagree |
+| Type header | Policy-free semantic `TypeDef` / `FieldDef` with `TypeKind::{Struct, Enum, Native(NativeTypeConstructor), NativeStorage, Host}` (no `HostTypePolicy` or `NativeStorageLayout`) | Executable type contract attaching `HostTypePolicy`, `HostFieldPolicy`, and `NativeStorageLayout` |
+| Trait & provider records | Policy-free `TraitDef` (semantic method headers + `ConversionAdapter`) | `NativeDeclaration`, `TypeDeclaration`, `ExecutableModule`, `HostPathDeclaration`, `ScriptExpr` |
+
+Invariants that MUST NOT be weakened when removing placeholders:
+
+1. **Exact binding identity on authored Native admission:** previously,
+   comparing `native.function == expected` implicitly checked
+   `native.function.implementation == CallableImplementation::Native(id.clone())`
+   because HIR populated `expected.implementation` with `id`. Once HIR omits
+   binding IDs, both
+   [source_registration.rs](../crates/kagari-compiler/src/source/admission/source_registration.rs)
+   (`match_callables`) and
+   [installation/source.rs](../crates/kagari-runtime/src/native/installation/source.rs)
+   (`seal_bindings`) MUST explicitly check
+   `native.function.implementation == CallableImplementation::Native(id.clone())`
+   for authored local Native declarations so another function with an identical
+   signature cannot substitute for `id`. Conversely, inherited trait default
+   methods may legitimately point to the originating trait method's
+   `DefinitionId`, so do **not** impose a global `declaration == binding_id`
+   invariant across all executable records. Keep the existing Compiler
+   admission sequence: check exact binding target + declared semantic
+   signature → prove `callable_requirements` and `concrete_result` against the
+   declared signature → normalize the signature and re-run
+   `validate_native_records` if normalization changes the function record.
+2. **Runtime catalog lifecycle, sealing handoff, and storage layout derivation:**
+   - **Pre-seal authoring catalog (`DeclarationCatalog` before sealing):**
+     holds policy-free semantic types, traits, impls, and native signatures
+     (populated either from HIR `project_provider_modules` or from verified
+     source-free images via `verified_provider.rs` without HIR). Authoring
+     shape validation runs here on semantic records only, and SDK pre-seal
+     queries (`type_reference`, trait/impl/target lookup) read these semantic
+     records.
+   - **Sealing (`NativeInstallation::seal_checked_source`):** pairs checked
+     semantic records with `NativeStorageRegistrations` (`seal_native_storage`),
+     `HostRegistrations` (`seal_host`), and configured
+     `(NativeDeclaration, PendingBinding)` entries (`seal_bindings`, checking
+     exact binding ID, semantic signature agreement, and real Host/Method
+     policies) to assemble complete executable records (`ExecutableModule`,
+     sealed registry catalog). Linked application, path, and callable-contract
+     proofs (`validate_contracts`, `metadata.prepare`, `host_types`) MUST
+     complete **before invoking any adapter factory (`target.binding.prepare`)**.
+   - **Independent `NativeStorageLayout` expectation:** do not collapse all
+     non-constructor Native types into a single undifferentiated `NativeOpaque`
+     tag and then trust the registered `storage.layout()` as the expected value.
+     In `kagari-exec` / `kagari-runtime`, independently derive the expected
+     `NativeStorageLayout` from canonical `DefinitionId` (`Future`, `Task`,
+     `TaskScope` vs ordinary `Opaque`) and compare the registered storage
+     descriptor against that derived expectation.
+
+Placeholders and workarounds removed by this split:
+
+- [crates/kagari-hir/src/compile_input/native.rs](../crates/kagari-hir/src/compile_input/native.rs),
+  [provider.rs](../crates/kagari-hir/src/compile_input/provider.rs), and
+  [language/items/projection.rs](../crates/kagari-hir/src/language/items/projection.rs):
+  emit policy-free semantic headers with `CallableKind::Native` and no
+  placeholder binding IDs or fake `HostTypePolicy`.
+- [crates/kagari-compiler/src/source/admission/source_registration.rs](../crates/kagari-compiler/src/source/admission/source_registration.rs):
+  compare HIR's semantic signature directly against the semantic slice of each
+  provider's `NativeDeclaration` alongside the explicit exact-binding-target
+  check, instead of copying `host_policy` / `method_policy` onto HIR output.
+- [crates/kagari-runtime/src/native/catalog/source.rs](../crates/kagari-runtime/src/native/catalog/source.rs):
+  validate policy-free semantic records directly and delete
+  `allow_unconfigured_host` plus temporary placeholder `HostFieldPolicy` /
+  `HostCallPolicy` synthesis.
+
+End-to-end boundary for `pub native fn read(player: Player) -> i32;`:
+
+1. **HIR (`kagari-base` + `kagari-types`):** produces the policy-free semantic
+   signature (`read(player: Player) -> i32`, `CallableKind::Native`,
+   `DefinitionId`) without binding IDs, Host policies, `WireType`, or `bincode`.
+2. **Provider assembly (`kagari-runtime` / `kagari` on `kagari-exec`):** checks
+   the policy-free source declaration shape in the pre-seal catalog (which also
+   serves SDK type/target queries and accepts verified source-free image
+   projections), then seals it with Rust-authored `HostCallPolicy`,
+   `MethodPolicy`, and callback bindings into `NativeDeclaration` /
+   `ExecutableModule`, completing all linked proofs before invoking any adapter
+   factory.
+3. **Compiler admission (`kagari-compiler` bridging `kagari-hir` → `kagari-exec`):**
+   checks exact binding target (`CallableImplementation::Native(id)`) and
+   matches HIR's declared semantic signature against the provider's executable
+   contract, checks callable proofs and policy completeness, re-validates on
+   normalization, and lowers physical slots via `kagari-exec::abi`
+   (`HostHandle` → `I32`).
+4. **Source-free artifact load (`kagari-bytecode` / `kagari-runtime`):** decodes
+   and validates `WireType` and complete executable declarations through
+   `kagari-exec` (calling `kagari-base::decode_limits` preflight primitives)
+   with zero frontend dependencies.
+
+### Target Crate Topology & Exact Module Placement
 
 ```text
-kagari-base  (renamed from kagari-common; ~2.8k LOC; ALL workspace crates)
+kagari-base   (renamed from kagari-common; ALL workspace crates; zero language types/bincode)
   ├── identity       (PackageId, ModuleIdentity, DefinitionId, DefinitionKind, wire)
   ├── span           (Span)
   ├── cancellation   (CancellationToken, Cancelled)
   ├── identifier     (is_identifier)
-  └── decode_limits  (THE single bounded_vec / sequence preflight owner)
+  └── decode_limits  (generic preflight primitives ONLY: bounded_vec, bounded_unique_map)
 
-kagari-types (slimmed; ~6k LOC; frontend + backend; zero ABI/wire/host-path)
-  ├── ty             (Ty, NominalTy, GenericParam, GenericBound, substitution, matching, inheritance)
+kagari-types  (slimmed; frontend + backend; zero ABI/wire/Host-policy/bincode)
+  ├── ty             (Ty, NominalTy, GenericParam, GenericBound, BinderOwner + own semantic
+  │                   tuple-arity limit, shape, references, substitution, matching,
+  │                   inheritance, access + pure type_valid / concrete_type_valid /
+  │                   within_wire_limits / wire_node_count; NO WireType / PortableTypeList)
   ├── scalar         (BuiltinType, IntegerType, error)
-  ├── numeric        (Number, arithmetic, conversion)
+  ├── integer / arithmetic / numeric / conversion
   ├── range          (RangeKind)
   ├── surface        (builtin type specs)
   ├── visibility     (Visibility)
   ├── names          (NameNamespace — promoted out of declaration/)
-  ├── variant        (VariantShape — promoted out of declaration/)
+  ├── variant        (VariantShape — promoted out of declaration/; bounded via kagari-base)
   ├── ownership      (trait_impl_orphan_error — promoted out of declaration/)
-  └── language       (Protocol, LangRole, binding, comparison, requirements, adapter + minimal header DTOs)
+  ├── callable       (Signature, CallableKind, receiver_type_valid — no MethodPolicy/binding ID)
+  ├── declaration    (policy-free semantic FnSignatureCore/FnDecl/TypeDef/FieldDef/TraitDef/ImplDecl + DeclarationError)
+  └── language       (Protocol, LangRole, binding, comparison, iteration, requirements,
+                      schema on policy-free headers, adapter + NativeCallableRequirement,
+                      NativeTypeConstructor, language_type, ConversionAdapter,
+                      is_library_forwarding_trait)
 
-kagari-exec  (renamed from kagari-contract + absorbs kagari-abi; BACKEND/RUNTIME ONLY)
-  ├── abi            (former kagari-abi::{native, native_call, representation::ValueType, version} + semantic_representation)
-  ├── declarations   (former kagari-types::declaration::{executable, host, native, path, verify, wire, requirement})
-  ├── layout         (StructLayout, EnumLayout, slots)
+kagari-exec   (renamed from kagari-contract + absorbs kagari-abi; BACKEND/RUNTIME ONLY)
+  ├── abi            (former kagari-abi::{native, native_call, version, representation::ValueType}
+  │                   + former contract::representation::{builtin_representation, semantic_representation})
+  ├── decode_limits  (thin wrappers over kagari-base::decode_limits + MAX_MODULES, MAX_FUNCTIONS,
+  │                   MAX_INSTRUCTIONS, MAX_TABLE_RECORDS, MAX_NESTED_RECORDS, ReservedZero,
+  │                   associated_type_map, slot_map)
+  ├── declarations   (executable/Host/Native declarations, HostCallPolicy/HostTypePolicy/HostFieldPolicy,
+  │                   MethodPolicy, ReferenceAccess, NativeStorageLayout + derived layout rules,
+  │                   path, script, forwarding_expression, applications, verify, fingerprint,
+  │                   module::input, wire)
+  ├── type_wire      (wire records ONLY: WireType, Node, BinderOwnerRecord, PortableTypeList)
+  ├── layout         (StructLayout, EnumLayout) / slots
   ├── call_contracts (former contract::callable — renamed to avoid colliding with types)
-  ├── effects / exports / host / native / native_bundle / native_import / operations / statics / source
-  ├── proofs         (former contract::types::proofs & verify — renamed to avoid colliding with types)
-  ├── updates        (reload update evidence & demand verification)
-  └── wire_ops       (former contract::{numeric, language, standard} executable helpers — renamed cleanly)
+  ├── exec_types     (former contract::types — renamed to avoid colliding with types; owns proofs/named/verify)
+  ├── numeric_exec   (former contract::numeric + former kagari-types::payload raw u64 scalar ops)
+  ├── protocol_exec  (former contract::language) / builtin_bridges (former contract::standard)
+  ├── effects / exports / host / ids / contracts / native / native_bundle / native_import / operations
+  └── statics / source / updates
 ```
 
-### Execution Logic
+Explicit placement cuts resolving previous audit gaps:
 
-1. Consolidate `kagari-types/src/decode_limits.rs` and
-   `kagari-contract/src/decode_limits.rs` into `kagari-common/src/decode_limits.rs`,
-   then rename crate `crates/kagari-common` → `crates/kagari-base`.
-2. Absorb `crates/kagari-abi` into `crates/kagari-contract/src/abi/` (merge
-   `ValueType` and `semantic_representation` into `abi/representation.rs`),
+- **Exact cut inside `ty/wire.rs`, `ty/binder.rs`, and `ty/identity.rs` (do not
+  move files wholesale):**
+  - Keep `ty/shape.rs`, `ty/references.rs`, `NominalTy::within_wire_limits`,
+    `Ty::within_wire_limits`, `Ty::wire_node_count`, and `BinderOwner`'s
+    semantic tuple-arity limit (decoupled from artifact `MAX_NESTED_RECORDS`)
+    in `kagari-types::ty` — HIR and `ty/substitution.rs` depend on them.
+  - Move ONLY the flat wire records and encode/decode codecs (`WireType`,
+    `Node`, `BinderOwnerRecord`, `PortableTypeList`) to `kagari-exec::type_wire`.
+- **`decode_limits` ownership and active call sites:**
+  - `kagari-base::decode_limits` owns ONLY parameterized preflight primitives:
+    `bounded_vec(de, limit, label)` and `bounded_unique_map(de, limit, label)`
+    (generic over `K: Deserialize + Ord`, covering both `PortableDefinitionRef`
+    associated-type maps and `usize`-keyed slot maps in
+    `kagari-bytecode/src/artifact/wire/slots.rs`).
+  - `VariantShape::Named` keeps its bounded deserialization preflight (calling
+    `kagari_base::decode_limits::bounded_vec` with `kagari-types`'s semantic
+    variant-label limit, or decoding through a dedicated wire record in
+    `kagari-exec`).
+  - `kagari-exec::decode_limits` owns artifact collection limits (`MAX_MODULES`,
+    `MAX_FUNCTIONS`, `MAX_INSTRUCTIONS`, `MAX_TABLE_RECORDS`,
+    `MAX_NESTED_RECORDS`), `ReservedZero`, and thin serde helpers (`modules`,
+    `functions`, `instructions`, `table`, `nested`, `operands`,
+    `associated_type_map`, `slot_map`) delegating to `kagari-base`.
+  - **Working-tree cleanup before FA03a:** revert the uncommitted additions of
+    `MAX_MODULES`, `MAX_FUNCTIONS`, `MAX_INSTRUCTIONS`, `ReservedZero`, and
+    associated-type error strings from `crates/kagari-common/src/decode_limits.rs`;
+    do not land them in `kagari-base`.
+- **Frontend-consumed semantic helpers retained in `kagari-types`:** keep
+  `type_valid` / `concrete_type_valid` (used by `kagari-hir/src/typeck/native_contracts.rs`),
+  `NativeCallableRequirement` (used by `kagari-hir/src/aggregates/protocols.rs`
+  and `kagari-types::language::adapter`), `NativeTypeConstructor` and
+  `language_type` (used by `kagari-hir/src/language/types.rs` and
+  `typeck/asynchronous.rs`), `ConversionAdapter` and
+  `is_library_forwarding_trait` (used by `kagari-hir/src/aggregates/{traits,implementations}.rs`),
+  and `DeclarationError` (used by `kagari-hir/src/analysis/error.rs`).
+- **Execution-only modules relocated out of `kagari-types`:** move `WireType` /
+  `BinderOwnerRecord` / `PortableTypeList`, `reference::ReferenceAccess`
+  (zero frontend consumers), `payload` (raw `u64` scalar-bank execution helpers,
+  zero frontend consumers), `decode_limits`, and `bincode` out of `kagari-types`
+  into `kagari-exec`.
+
+### Execution Logic (Two Checkpoints with Separate Exit Gates)
+
+Split execution into two reviewable checkpoints so semantic-model splitting is
+isolated from workspace-wide crate renames:
+
+#### FA03a — Semantic/Executable Model Split & Boundary Cleanup (keep crate names)
+
+1. Revert artifact-specific constants/`ReservedZero` from
+   `crates/kagari-common/src/decode_limits.rs`, keeping only parameterized
+   `bounded_vec` and `bounded_unique_map`. Replace the duplicated `bounded(...)`
+   in `crates/kagari-contract/src/decode_limits.rs` with thin wrappers over
+   `kagari-common`, keeping artifact limits, `ReservedZero`,
+   `associated_type_map`, and `slot_map` in `kagari-contract`.
+2. Split policy-free semantic declarations (`kagari-types`) from executable
+   policy/binding declarations (`kagari-contract`), deriving `CallableKind`
+   from `CallableImplementation` on executable records. Update
+   `kagari-types::language` shape checks, HIR `compile_input` / `projection`,
+   Compiler `source_registration` (preserving explicit exact-binding-target
+   checks and normalization re-validation), Runtime `catalog/source.rs` +
+   `installation/source.rs` (preserving pre-seal authoring queries, verified
+   image entry, derived `Future`/`Task`/`TaskScope` storage layout checks, and
+   pre-factory linked proofs), and SDK `source_providers` / `source_bindings`.
+   Delete all placeholder policies and `allow_unconfigured_host`.
+3. Apply the surgical cut on `ty/wire.rs` / `ty/binder.rs` / `ty/identity.rs`
+   (keeping shape checks, semantic binder limits, and reference walks in
+   `kagari-types`; moving wire records to `kagari-contract`), move `reference`,
+   `payload`, `decode_limits`, and all executable/Host/path/wire/fingerprint/
+   module-input declaration modules from `kagari-types` into `kagari-contract`,
+   remove `bincode` from `crates/kagari-types/Cargo.toml` normal dependencies,
+   and promote `names`, `variant`, and `ownership` to top-level `kagari-types`
+   modules.
+
+**FA03a exit gate (using old crate names before any rename):**
+- `cargo tree --edges normal` confirms pure frontend crates (`kagari-hir`,
+  `kagari-analyzer`, `kagari-lint`) contain neither `kagari-contract` nor
+  `bincode`, and base-only crates contain neither `kagari-types` nor `bincode`.
+- Placeholder Host policies (`allow_unconfigured_host`, synthetic
+  `HostFieldPolicy` / `HostCallPolicy` / `HostTypePolicy`) and placeholder
+  native binding IDs are absent from HIR and Runtime catalog preparation.
+- Existing Core/Std images and maps pass
+  `cargo run -p kagari --features stdlib --example generate_standard_image -- --check`
+  **without regenerating first**.
+- A pre-migration Host/Native artifact (and its canonical fingerprints) matches
+  byte-for-byte after FA03a, and oversized-collection negative tests confirm
+  rejection **before element allocation/reading**.
+- Local gates (`check_structure`, `fmt`, workspace `clippy`, `git diff --check`)
+  and focused tests across `kagari-common`, `kagari-types`, `kagari-contract`,
+  `kagari-hir`, `kagari-compiler`, `kagari-bytecode`, `kagari-core-image`,
+  `kagari-runtime`, `kagari-analyzer`, and `kagari-lint` pass, plus source-free
+  verification (`uv run python scripts/check_features.py --mixed-only`).
+
+**FA03a checkpoint — implementation and local acceptance complete.**
+[`kagari-types`](../crates/kagari-types/src/lib.rs) owns policy-free signatures,
+shape, and binder checks. Checked HIR returns a declaration ID and its semantic
+signature, not a binding or storage policy. The Compiler matches the exact
+Native binding ID and authored signature before proving callable requirements;
+it revalidates the executable record if normalization changes the signature.
+Runtime keeps checked source facts separate from executable image evidence and
+seals actual registrations before invoking adapter factories. Future and exact
+Task/TaskScope layout checks remain in force. `kagari-contract` owns the
+complete executable records, wire codecs, fingerprints, and artifact-specific
+limits; `kagari-common` supplies only the parameterized bounded collections.
+
+- **Dependency and rejection checks.** `cargo tree --locked --edges normal
+  --all-features --target all -p <package>` passed for HIR, analyzer, lint,
+  and the seven base-only packages listed below. The pure frontend reaches
+  neither `kagari-contract` nor `bincode`; the base-only graph also excludes
+  `kagari-types`. No placeholder Host policies or binding IDs remain in HIR or
+  checked-source catalog preparation. Length-prefix-only decoder tests
+  distinguish rejection before entry reads from errors in decoded shape.
+  Compiler admission rejects changing only the binding ID to another valid
+  callable with the same parameter and result types.
+- **Wire baseline.** Compare against `d435be4a6` using the same toolchain and
+  fixture bytes on both sides. For the mixed Native fixture, apply the current
+  formatted [`feature_artifact.kgr`](../crates/kagari/tests/fixtures/feature_artifact.kgr)
+  to the baseline as well: its explicit `FromStr` import corrects a pre-existing
+  lexical-trait error. Run `cargo run --locked -p kagari --no-default-features
+  --features stdlib --example regenerate_feature_artifact -- --fixture` with
+  that source and a separate output path in each checkout. The KBCs matched
+  byte-for-byte (SHA-256 `3a918c68bd4278c2b3296a15a5d132b38004c43795ab8dbae83585f7ed2ccf67`).
+  For Host/Native, temporarily call `fixtures::readable_program` from the
+  [Compiler Host tests](../crates/kagari-compiler/src/tests/bytecode/host_contracts.rs)
+  with `pub trait Readable<T> { fn get(self) -> T; } pub fn invoke(counter: Counter) -> i32 { counter.get() } fn main() {}`.
+  Use `mem://counter.kgr` for the provider document in both checkouts so debug
+  metadata does not encode different checkout paths. Build with
+  `KbcArtifact::from_program` and default options, validate the decoded KBC,
+  then compare `to_bytes()` and `verification.public_abi_fingerprints`.
+  The full KBC matched (SHA-256 `137dd02c89ca9e1c74c2845e48fd21f967887c1191e3d47b688f0d013f5f424f`);
+  `trait:Readable` and `function:invoke` fingerprints were `5524346620615649637`
+  and `3564745787221612142`. These captures used Rust 1.100.0; rebuild the baseline
+  with the same toolchain when comparing a later checkpoint.
+- **Focused local validation.** Common/Types unit checks, Contract and Bytecode
+  artifact/limit checks, HIR compile-input/import checks, analyzer queries,
+  and lint contract checks passed. Compiler admission and Host contracts
+  passed (17 tests); Runtime checked source, verified providers, and Core
+  execution without Std passed (13). The Runtime and Compiler routes verify
+  the embedded Core image. SDK source registration and authored providers
+  passed (16), as did Std registration and portable Native execution (12).
+  `scripts/check_features.py --mixed-only` passed its graph checks and ten tests
+  in the independent source-free consumer.
+- **Local gates.** Core/Std image and map checks passed without regeneration.
+  Structure, Rust and changed Kagari fixture formatting, workspace all-target
+  Clippy, and `git diff --check` passed. Full-workspace tests and exhaustive
+  feature/backend/platform matrices remain CI-only. No ABI/format or codec
+  change was made; crate renames and the ABI merge are still FA03b work.
+
+#### FA03b — Crate Consolidation, Renames & Boundary Enforcement
+
+4. Absorb `crates/kagari-abi` into `crates/kagari-contract/src/abi/` (merging
+   `ValueType` and `semantic_representation` into `abi/representation.rs`), and
    remove `crates/kagari-abi` from workspace `Cargo.toml`.
-3. Move backend/host/executable declarations (`executable`, `host`, `native`,
-   `path`, `verify`, `wire`, `requirement`, `NativeDeclaration`, `TypeDeclaration`)
-   from `kagari-types` into `kagari-contract/src/declarations/`, including the
-   declaration fingerprint and module input codecs that use `bincode`. Remove
-   `bincode` from `kagari-types`' normal dependencies once those codecs move.
-   Promote `NameNamespace`, `VariantShape`, and `trait_impl_orphan_error` to
-   top-level modules in `kagari-types`.
-4. Rename `crates/kagari-contract` → `crates/kagari-exec`, resolve top-level
-   module name collisions (`callable` → `call_contracts`, `types` → `proofs` /
-   `exec_types`, `language`/`numeric` → executable-specific names), and update
-   all workspace `Cargo.toml` manifests and Rust imports.
-5. Verify dependency graph invariants:
-   - `kagari-syntax`, `kagari-source`, `kagari-package`, `kagari-format`, `fuzz`
-     depend ONLY on `kagari-base` (not `kagari-types` or `kagari-exec`).
+5. Rename `crates/kagari-common` → `crates/kagari-base` and
+   `crates/kagari-contract` → `crates/kagari-exec`, apply the collision-free
+   module names listed in the topology table, and update all workspace
+   `Cargo.toml` manifests (including `crates/kagari-core-image`), Rust imports,
+   [scripts/check_features.py](../scripts/check_features.py), and
+   [scripts/check_aot.py](../scripts/check_aot.py).
+6. Wire `--boundaries-only` in [scripts/check_features.py](../scripts/check_features.py)
+   `argparse` CLI and enforce the final 3-layer dependency invariants:
+   - `kagari-syntax`, `kagari-source`, `kagari-package`, `kagari-format`,
+     `kagari-core-source`, `kagari-std-source`, and `fuzz` depend ONLY on
+     `kagari-base` (never `kagari-types`, `kagari-exec`, or `bincode`).
    - Pure frontend crates (`kagari-hir`, `kagari-analyzer`, `kagari-lint`, and
      later `kagari-sema`) depend on `kagari-base` + `kagari-types`, NEVER
-     `kagari-exec`. (`kagari-web` embeds `kagari-runtime`/`kagari-stdlib` for
-     the browser playground and is an execution consumer, not a pure frontend
-     crate.)
+     `kagari-exec` or `bincode`. (`kagari-web` embeds `kagari-runtime` /
+     `kagari-stdlib` for the browser playground and is an execution consumer,
+     not a pure frontend crate.)
 
-### Validation (`FA03`)
-
-- Verify `cargo tree --edges normal` enforces the 3-layer dependency invariants
-  above and that the pure frontend dependency trees no longer contain `bincode`.
-- Local gates (`check_structure`, `fmt`, workspace `clippy`, `git diff --check`).
-- Focused tests across `kagari-base`, `kagari-types`, `kagari-exec`,
-  `kagari-hir`, `kagari-compiler`, `kagari-bytecode`, `kagari-runtime`,
-  `kagari-analyzer`, `kagari-lint`.
+**FA03b exit gate (final renamed workspace):**
+- `uv run python scripts/check_features.py --boundaries-only` passes and
+  enforces the final `kagari-base` / `kagari-types` / `kagari-exec` 3-layer
+  graph and zero `bincode` in pure frontend trees.
+- Existing Core/Std images and maps still pass
+  `cargo run -p kagari --features stdlib --example generate_standard_image -- --check`
+  without regeneration, and the captured pre-migration Host/Native artifact and
+  fingerprints remain byte-identical.
+- Local gates (`check_structure`, `fmt`, workspace `clippy`, `git diff --check`),
+  focused tests across `kagari-base`, `kagari-types`, `kagari-exec`,
+  `kagari-hir`, `kagari-compiler`, `kagari-bytecode`, `kagari-core-image`,
+  `kagari-runtime`, `kagari-analyzer`, and `kagari-lint`, plus source-free
+  verification (`uv run python scripts/check_features.py --mixed-only`) pass.
 
 ### Follow-up after FA03 — Replace the unmaintained artifact codec
 
@@ -681,7 +974,7 @@ struct TyData {
 ```
 - `size_of::<Ty>() == 8`, `size_of::<Option<Ty>>() == 8`.
 - `ty.is_concrete()` is O(1) (`!flags.intersects(HAS_INFER | HAS_ERROR | HAS_PARAM | HAS_SELF | HAS_PROJECTION)`).
-- Wire serialization (`kagari-exec` / `kagari-types` wire) rejects `HAS_INFER | HAS_ERROR`
+- Wire serialization (`kagari-exec::type_wire`) rejects `HAS_INFER | HAS_ERROR`
   in O(1) before encoding.
 
 #### 2. Split Semantic Tables (`crates/kagari-sema/src/`)

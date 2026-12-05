@@ -1,12 +1,12 @@
 //! External dependencies retain the original common type schema and identity.
 //! Local validation proves shape; linked validation proves the defining provider.
+use crate::declarations::{TypeDeclaration, TypeDef, TypeDefKind};
 use crate::types::identity::last_segment;
 use crate::{
     layout::LayoutValidationError,
     types::{PublicItem, verify},
 };
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_types::declaration::{TypeDeclaration, TypeDef, TypeDefKind};
 use std::{collections::BTreeSet, slice};
 
 /// Check the same TypeDef schema validator used by public declarations, including

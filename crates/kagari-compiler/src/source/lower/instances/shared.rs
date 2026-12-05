@@ -13,7 +13,7 @@ use kagari_hir::{
     types::{GenericParameterType, NominalType, TypeId, TypeSubstitution},
 };
 use kagari_types::{
-    declaration::requirement::NativeCallableRequirement,
+    language::operation::NativeCallableRequirement,
     ty::{GenericParam, Ty},
 };
 
@@ -271,7 +271,7 @@ impl InstancePlanner<'_> {
             .zip(self.catalog.implementation_signature(owner))
             .is_some_and(|(native, implementation)| {
                 let outer = checked_bounds(self.catalog, &implementation.bounds);
-                native.function.bounds.iter().any(|bound| {
+                native.function.signature.bounds.iter().any(|bound| {
                     bound.constraints.iter().any(|constraint| {
                         !outer.iter().any(|assumed| {
                             assumed.ty == bound.ty && assumed.constraints.contains(constraint)
@@ -300,9 +300,9 @@ impl InstancePlanner<'_> {
         if self
             .native_declaration(declaration)
             .is_some_and(|declaration| {
-                declaration.function.generic_params.len() > arguments.len()
-                    && declaration
-                        .function
+                let signature = &declaration.function.signature;
+                signature.generic_params.len() > arguments.len()
+                    && signature
                         .params
                         .first()
                         .is_none_or(|parameter| parameter.name != "self")

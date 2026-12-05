@@ -23,11 +23,8 @@ use crate::{
 use kagari_bytecode::{instruction::ModuleSlot, program::ModuleRef};
 use kagari_common::cancellation::CancellationToken;
 
-use kagari_types::{
-    declaration::host::{HostCallPolicy, HostFunctionEffects},
-    scalar::BuiltinType,
-    ty::Ty,
-};
+use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},

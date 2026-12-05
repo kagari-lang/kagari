@@ -14,10 +14,8 @@ use kagari_common::{
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
-    declaration::{module::DeclarationError, native::NativeTypeConstructor},
-    range::RangeKind,
-    scalar::BuiltinType,
-    visibility::Visibility,
+    declaration::DeclarationError, language::constructors::NativeTypeConstructor, range::RangeKind,
+    scalar::BuiltinType, visibility::Visibility,
 };
 
 /// Inspect the collected identity (including kind and occurrence), not a candidate

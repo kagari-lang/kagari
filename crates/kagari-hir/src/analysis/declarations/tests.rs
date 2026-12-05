@@ -10,7 +10,7 @@ use kagari_source::{
     diagnostic::{DiagnosticKind, Severity},
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 
 fn query(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> DeclarationSnapshot {
     db.declarations(sources.snapshot(), &Default::default())

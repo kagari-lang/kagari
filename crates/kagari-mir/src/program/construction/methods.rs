@@ -7,16 +7,14 @@ use kagari_common::{
 };
 use kagari_contract::{
     callable::construction::ConstructionMethod,
+    declarations::callable::CallableImplementation,
     native_import::NativeImport,
     types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract, PublicItem,
         trait_contract,
     },
 };
-use kagari_types::{
-    callable::CallableImplementation,
-    ty::{GenericParam, Ty, substitution::TypeTransformError},
-};
+use kagari_types::ty::{GenericParam, Ty, substitution::TypeTransformError};
 use std::collections::HashSet;
 
 /// A module view also usable before bridge wrappers receive candidate-local IDs.
@@ -94,17 +92,17 @@ pub fn construction_methods(
                 let Some(slot) = contract
                     .methods
                     .iter()
-                    .position(|required| required.name == method.name)
+                    .position(|required| required.signature.name == method.signature.name)
                 else {
                     continue;
                 };
-                let authored = instance
-                    .key
-                    .authored()
-                    .and_then(|id| id.child(DefinitionKind::Method, &method.name, 0).ok());
+                let authored = instance.key.authored().and_then(|id| {
+                    id.child(DefinitionKind::Method, &method.signature.name, 0)
+                        .ok()
+                });
                 let wrapper = interface
                     .declaration
-                    .child(DefinitionKind::Method, &method.name, 0)
+                    .child(DefinitionKind::Method, &method.signature.name, 0)
                     .ok()
                     .and_then(|member| instance.key.wrapper(&member));
                 let selected = match &method.implementation {
@@ -113,7 +111,7 @@ pub fn construction_methods(
                             return Err(TypeTransformError::InvalidContract);
                         };
                         let shared_receiver = !instance.arguments.is_empty()
-                            && method.bounds.iter().any(|bound| {
+                            && method.signature.bounds.iter().any(|bound| {
                                 bound.constraints.iter().any(|constraint| {
                                     !table.bounds.iter().any(|assumed| {
                                         assumed.ty == bound.ty
@@ -125,7 +123,7 @@ pub fn construction_methods(
                             .arguments
                             .iter()
                             .cloned()
-                            .chain(method.generic_params.iter().map(|p| p.as_type()))
+                            .chain(method.signature.generic_params.iter().map(|p| p.as_type()))
                             .collect();
                         let identity = ConcreteFunctionIdentity {
                             generated: None,
@@ -152,7 +150,12 @@ pub fn construction_methods(
                                 let entry = if shared_receiver {
                                     arguments
                                 } else {
-                                    method.generic_params.iter().map(|p| p.as_type()).collect()
+                                    method
+                                        .signature
+                                        .generic_params
+                                        .iter()
+                                        .map(|p| p.as_type())
+                                        .collect()
                                 };
                                 (target.instance.clone(), entry)
                             })
@@ -186,16 +189,20 @@ pub fn construction_methods(
                                 .generic
                                 .as_ref()
                                 .map_or(0, |body| body.parameters.len());
-                            let mut arguments = if parameter_count == method.generic_params.len() {
+                            let mut arguments = if parameter_count
+                                == method.signature.generic_params.len()
+                            {
                                 Vec::new()
                             } else if parameter_count
-                                == instance.arguments.len() + method.generic_params.len()
+                                == instance.arguments.len() + method.signature.generic_params.len()
                             {
                                 instance.arguments.clone()
                             } else {
                                 return None;
                             };
-                            arguments.extend(method.generic_params.iter().map(|p| p.as_type()));
+                            arguments.extend(
+                                method.signature.generic_params.iter().map(|p| p.as_type()),
+                            );
                             Some((target.instance.clone(), arguments))
                         })
                     }
@@ -208,7 +215,7 @@ pub fn construction_methods(
                     receiver: table.for_type.clone(),
                     slot: slot as u32,
                     body,
-                    parameters: method.generic_params.clone(),
+                    parameters: method.signature.generic_params.clone(),
                     arguments,
                 });
             }

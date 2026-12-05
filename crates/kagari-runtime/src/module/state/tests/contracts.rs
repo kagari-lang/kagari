@@ -12,14 +12,12 @@ use kagari_bytecode::{
 };
 use kagari_common::identity::ModuleIdentity;
 use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::declarations::{TypeDeclaration, TypeDef, TypeDefKind};
 use kagari_contract::{
     effects::EffectSet,
     layout::{EnumLayout, EnumVariantLayout},
 };
-use kagari_types::{
-    declaration::{TypeDeclaration, TypeDef, TypeDefKind, VariantDef},
-    ty::NominalTy,
-};
+use kagari_types::{declaration::VariantDef, ty::NominalTy};
 
 fn imported_program() -> BytecodeProgram {
     let mut supplier = BytecodeModule::default();

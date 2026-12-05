@@ -7,7 +7,7 @@ use crate::hir::{
     writeability::Writeability,
 };
 use kagari_common::{identity::DefinitionKind, span::Span};
-use kagari_types::{declaration::VariantShape, visibility::Visibility};
+use kagari_types::{variant::VariantShape, visibility::Visibility};
 
 /// A `native struct` or `host struct` interface, independent of installed storage.
 ///

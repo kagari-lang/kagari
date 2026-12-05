@@ -1,4 +1,5 @@
 //! Recheck a concrete trait-member selection against carried implementation facts.
+use crate::declarations::callable::CallableImplementation;
 use crate::types::identity::last_segment;
 use crate::{
     callable::{
@@ -20,8 +21,8 @@ use crate::{
 };
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::requirement::NativeCallableRequirement,
+    callable::Signature,
+    language::operation::NativeCallableRequirement,
     ty::{
         GenericBound, GenericParam, Ty,
         substitution::{TypeSubstitution, TypeTransformError},
@@ -176,8 +177,8 @@ impl ProofCatalog<'_> {
                 contract.generic_params.len() == requirement.interface.arguments.len()
                     && contract.methods.iter().any(|method| {
                         last_segment(&requirement.member)
-                            .is_some_and(|member| member.name == method.name)
-                            && method.generic_params.len() == requirement.arguments.len()
+                            .is_some_and(|member| member.name == method.signature.name)
+                            && method.signature.generic_params.len() == requirement.arguments.len()
                     })
             })
     }
@@ -229,16 +230,21 @@ impl ProofCatalog<'_> {
         else {
             return Ok(None);
         };
-        if method.generic_params.len() != requirement.arguments.len()
+        if method.signature.generic_params.len() != requirement.arguments.len()
             || matches!(method.implementation, CallableImplementation::Required)
         {
             return Ok(None);
         }
         let mut substitution = TypeSubstitution::default();
-        for (param, argument) in method.generic_params.iter().zip(&requirement.arguments) {
+        for (param, argument) in method
+            .signature
+            .generic_params
+            .iter()
+            .zip(&requirement.arguments)
+        {
             substitution.bind(&param.owner, param.position, argument);
         }
-        for bound in substitution.apply_bounds(&method.bounds, cancel)? {
+        for bound in substitution.apply_bounds(&method.signature.bounds, cancel)? {
             if !self.constraints_hold(&bound.ty, &bound.constraints, &[], cancel)? {
                 return Ok(None);
             }
@@ -246,11 +252,12 @@ impl ProofCatalog<'_> {
         let normalize = |ty| self.normalize(&substitution.apply(ty, cancel)?, cancel);
         let signature = Signature {
             params: method
+                .signature
                 .params
                 .iter()
                 .map(|param| normalize(&param.ty))
                 .collect::<Result<_, _>>()?,
-            result: normalize(&method.return_type)?,
+            result: normalize(&method.signature.return_type)?,
         };
         let (instance, implementation) = {
             let declaration = table

@@ -3,12 +3,15 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::{
+use kagari_contract::declarations::{
+    FnDecl, TraitDef,
     callable::{CallableImplementation, MethodPolicy},
-    declaration::{
-        AssociatedTypeDef, FnDecl, Param, TraitDef, requirement::NativeCallableRequirement,
-        script::ScriptExpr,
-    },
+    script::ScriptExpr,
+};
+use kagari_types::declaration::FnSignatureCore;
+use kagari_types::{
+    declaration::{AssociatedTypeDef, Param},
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
@@ -150,18 +153,20 @@ fn bound(ty: Ty, interface: NominalTy) -> GenericBound {
 
 fn method(name: &str, receiver: Ty, result: Ty) -> FnDecl {
     FnDecl {
-        name: name.into(),
         host_policy: None,
         method_policy: MethodPolicy::default(),
         implementation: CallableImplementation::Required,
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![Param {
-            name: "self".into(),
-            ty: receiver,
-            mutable: false,
-        }],
-        return_type: result,
+        signature: FnSignatureCore {
+            name: name.into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![Param {
+                name: "self".into(),
+                ty: receiver,
+                mutable: false,
+            }],
+            return_type: result,
+        },
     }
 }
 
@@ -195,14 +200,15 @@ fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
         receiver.clone(),
         Ty::Trait(nominal(list.clone(), vec![item.clone()])),
     );
-    method.generic_params.push(GenericParam {
+    method.signature.generic_params.push(GenericParam {
         owner: method_id.into(),
         position: 0,
     });
     method
+        .signature
         .bounds
         .push(bound(key.clone(), nominal(ord.clone(), vec![])));
-    method.params.push(Param {
+    method.signature.params.push(Param {
         name: "key".into(),
         mutable: false,
         ty: Ty::Function {
@@ -238,13 +244,14 @@ fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
     assert_eq!(
         values,
         &method
+            .signature
             .params
             .iter()
             .map(|parameter| ScriptExpr::Name(parameter.name.clone()))
             .collect::<Vec<_>>()
     );
     assert_eq!(**callee, ScriptExpr::Definition(template.clone()));
-    assert_eq!(lowered.template.name, "list_sorted_by_key");
+    assert_eq!(lowered.template.signature.name, "list_sorted_by_key");
     assert_eq!(
         lowered.template.implementation,
         CallableImplementation::Native(template.clone())
@@ -252,23 +259,24 @@ fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
     assert_eq!(
         lowered
             .template
+            .signature
             .generic_params
             .iter()
             .map(GenericParam::as_type)
             .collect::<Vec<_>>(),
         (0..4).map(p).collect::<Vec<_>>()
     );
-    assert_eq!(lowered.template.params[0].name, "__receiver");
-    assert_eq!(lowered.template.params[0].ty, p(0));
+    assert_eq!(lowered.template.signature.params[0].name, "__receiver");
+    assert_eq!(lowered.template.signature.params[0].ty, p(0));
     assert_eq!(
-        lowered.template.params[1].ty,
+        lowered.template.signature.params[1].ty,
         Ty::Function {
             params: vec![p(1)],
             result: Box::new(p(2))
         }
     );
     assert_eq!(
-        lowered.template.return_type,
+        lowered.template.signature.return_type,
         Ty::Trait(nominal(list.clone(), vec![p(1)]))
     );
     assert_eq!(
@@ -279,6 +287,7 @@ fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
         lowered.binding_signature().params,
         lowered
             .template
+            .signature
             .params
             .iter()
             .map(|param| param.ty.clone())
@@ -293,7 +302,11 @@ fn list_hidden_cursor_preserves_requirements_and_concrete_result() {
         bound(p(0), nominal(list, vec![p(1)])),
         bound(p(2), nominal(ord.clone(), vec![])),
     ]);
-    assert_bounds(&fixture, &lowered.template.bounds, expected_bounds);
+    assert_bounds(
+        &fixture,
+        &lowered.template.signature.bounds,
+        expected_bounds,
+    );
     let mut expected = vec![fixture.call(p(2), nominal(ord, vec![]), "cmp", vec![])];
     expected.extend(expected_calls);
     assert_eq!(lowered.requirements, expected);
@@ -338,16 +351,16 @@ fn paired_iterables_keep_distinct_receivers_items_and_cursors() {
                 vec![item.clone(), right_item.clone()],
             )),
         );
-        method.generic_params.push(GenericParam {
+        method.signature.generic_params.push(GenericParam {
             owner: method_id.into(),
             position: 0,
         });
-        method.params.push(Param {
+        method.signature.params.push(Param {
             name: "other".into(),
             ty: right.clone(),
             mutable: false,
         });
-        method.bounds.push(bound(
+        method.signature.bounds.push(bound(
             right.clone(),
             if paired == "zip" {
                 nominal(fixture.iterable.clone(), vec![])
@@ -397,24 +410,32 @@ fn paired_iterables_keep_distinct_receivers_items_and_cursors() {
         assert_eq!(
             values,
             &method
+                .signature
                 .params
                 .iter()
                 .map(|parameter| ScriptExpr::Name(parameter.name.clone()))
                 .collect::<Vec<_>>()
         );
         assert_eq!(**callee, ScriptExpr::Definition(template.clone()));
-        assert_eq!(lowered.template.generic_params.len(), arguments.len());
-        assert_eq!(lowered.template.params[1].ty, p(2));
         assert_eq!(
-            lowered.template.return_type,
+            lowered.template.signature.generic_params.len(),
+            arguments.len()
+        );
+        assert_eq!(lowered.template.signature.params[1].ty, p(2));
+        assert_eq!(
+            lowered.template.signature.return_type,
             Ty::NativeObject(nominal(adapter, vec![p(1), p(right_item)]))
         );
         assert_eq!(lowered.requirements, expected_calls);
-        assert_bounds(&fixture, &lowered.template.bounds, expected_bounds);
+        assert_bounds(
+            &fixture,
+            &lowered.template.signature.bounds,
+            expected_bounds,
+        );
         assert_eq!(lowered.concrete_result, None);
         assert_eq!(
             lowered.binding_signature().result,
-            lowered.template.return_type
+            lowered.template.signature.return_type
         );
     }
 }
@@ -436,11 +457,14 @@ fn destination_defaults_keep_only_the_destination_requirement() {
         let arguments = vec![receiver.clone(), item.clone(), result.clone()];
         let interface = nominal(destination.clone(), vec![item.clone()]);
         let mut method = method(name, receiver.clone(), result.clone());
-        method.generic_params.push(GenericParam {
+        method.signature.generic_params.push(GenericParam {
             owner: method_id.into(),
             position: 0,
         });
-        method.bounds.push(bound(result.clone(), interface.clone()));
+        method
+            .signature
+            .bounds
+            .push(bound(result.clone(), interface.clone()));
         let assumptions = vec![bound(receiver.clone(), fixture.iterable(item, None))];
         let requirements = vec![fixture.call(result, interface, operation, vec![receiver])];
         let lowered = fixture.lower(DefaultTemplateSpec {
@@ -464,14 +488,15 @@ fn destination_defaults_keep_only_the_destination_requirement() {
         assert_eq!(
             values,
             &method
+                .signature
                 .params
                 .iter()
                 .map(|parameter| ScriptExpr::Name(parameter.name.clone()))
                 .collect::<Vec<_>>()
         );
         assert_eq!(**callee, ScriptExpr::Definition(template.clone()));
-        assert_eq!(lowered.template.generic_params.len(), 3);
-        assert_eq!(lowered.template.return_type, p(2));
+        assert_eq!(lowered.template.signature.generic_params.len(), 3);
+        assert_eq!(lowered.template.signature.return_type, p(2));
         assert_eq!(
             lowered.requirements,
             vec![fixture.call(
@@ -483,7 +508,7 @@ fn destination_defaults_keep_only_the_destination_requirement() {
         );
         assert_bounds(
             &fixture,
-            &lowered.template.bounds,
+            &lowered.template.signature.bounds,
             vec![
                 bound(p(0), fixture.iterable(p(1), None)),
                 bound(p(2), nominal(destination, vec![p(1)])),
@@ -514,7 +539,7 @@ fn ordinary_assumptions_preserve_symbolic_outputs_without_recursive_equalities()
         receiver.clone(),
         Ty::Tuple(vec![output_ty, extra.clone()]),
     );
-    method.generic_params.push(GenericParam {
+    method.signature.generic_params.push(GenericParam {
         owner: method_id.into(),
         position: 0,
     });
@@ -563,12 +588,12 @@ fn ordinary_assumptions_preserve_symbolic_outputs_without_recursive_equalities()
     let p = |index| parameter(template.clone(), index);
     let output = projection(p(0), nominal(owner.clone(), vec![p(1)]), output, vec![]);
     assert_eq!(
-        lowered.template.return_type,
+        lowered.template.signature.return_type,
         Ty::Tuple(vec![output.clone(), p(2)])
     );
     assert_bounds(
         &fixture,
-        &lowered.template.bounds,
+        &lowered.template.signature.bounds,
         vec![
             bound(p(1), nominal(fixture.iterable.clone(), vec![])),
             bound(output, fixture.iterable(p(1), None)),
@@ -624,6 +649,7 @@ fn nested_projection_keys_are_order_independent_and_keep_application_arguments()
     assert_eq!(
         values,
         &method
+            .signature
             .params
             .iter()
             .map(|parameter| ScriptExpr::Name(parameter.name.clone()))
@@ -631,7 +657,7 @@ fn nested_projection_keys_are_order_independent_and_keep_application_arguments()
     );
     assert_eq!(**callee, ScriptExpr::Definition(template.clone()));
     assert_eq!(
-        lowered.template.return_type,
+        lowered.template.signature.return_type,
         Ty::Tuple(vec![
             p(0),
             p(1),
@@ -692,6 +718,7 @@ fn projection_keys_distinguish_interface_and_member_arguments() {
     assert_eq!(
         values,
         &method
+            .signature
             .params
             .iter()
             .map(|parameter| ScriptExpr::Name(parameter.name.clone()))
@@ -699,7 +726,7 @@ fn projection_keys_distinguish_interface_and_member_arguments() {
     );
     assert_eq!(**callee, ScriptExpr::Definition(template.clone()));
     assert_eq!(
-        lowered.template.return_type,
+        lowered.template.signature.return_type,
         Ty::Tuple(
             (1..4)
                 .map(|position| parameter(template.clone(), position))
@@ -813,7 +840,7 @@ fn lowering_is_bounded_and_cancellable() {
         .is_err()
     );
     for _ in 0..=MAX_TYPE_DEPTH {
-        method.return_type = Ty::Array(Box::new(method.return_type));
+        method.signature.return_type = Ty::Array(Box::new(method.signature.return_type));
     }
     assert!(
         lower_default(

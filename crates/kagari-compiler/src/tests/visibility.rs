@@ -2,6 +2,7 @@ use crate::{bytecode::lower_program_to_bytecode, tests::common};
 use kagari_bytecode::{artifact::KbcArtifact, program::verify_program};
 use kagari_common::identity::DefinitionKind;
 use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::declarations::{FnDecl, TraitDef, callable::CallableImplementation};
 use kagari_contract::{
     statics::{StaticContract, StaticDescriptor},
     types::{PublicItem, TraitContract},
@@ -12,11 +13,7 @@ use kagari_mir::{
     program::verify_program as verify_mir_program,
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, TraitDef},
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
+    declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty, visibility::Visibility,
 };
 
 const SOURCE: &str = r#"
@@ -159,12 +156,12 @@ fn inherent_visibility_and_receiver_survive_source_free_artifacts() {
         table
             .methods
             .iter()
-            .map(|method| method.name.as_str())
+            .map(|method| method.signature.name.as_str())
             .collect::<Vec<_>>(),
         ["damage", "create"]
     );
-    assert_eq!(table.methods[0].params[0].ty, table.for_type);
-    assert_eq!(table.methods[1].return_type, table.for_type);
+    assert_eq!(table.methods[0].signature.params[0].ty, table.for_type);
+    assert_eq!(table.methods[1].signature.return_type, table.for_type);
 }
 
 #[test]
@@ -184,7 +181,7 @@ fn inherent_declaration_receiver_and_executable_signature_are_checked() {
         if change_receiver {
             table.for_type = Ty::Builtin(BuiltinType::I32);
         } else {
-            table.methods[0].params[1].ty = Ty::Builtin(BuiltinType::Bool);
+            table.methods[0].signature.params[1].ty = Ty::Builtin(BuiltinType::Bool);
         }
         assert!(verify_program(&forged, &Default::default()).is_err());
         assert!(
@@ -208,7 +205,7 @@ fn inherent_declaration_receiver_and_executable_signature_are_checked() {
             _ => None,
         })
         .unwrap();
-    table.methods[0].return_type = Ty::Builtin(BuiltinType::Bool);
+    table.methods[0].signature.return_type = Ty::Builtin(BuiltinType::Bool);
     assert!(verify_mir_program(modules, &Default::default()).is_err());
 }
 
@@ -353,14 +350,16 @@ fn reject_callable_initializer(trait_default: bool) {
                 associated_types: vec![],
                 conversion_adapter: None,
                 methods: vec![FnDecl {
-                    name: "make".into(),
                     implementation: CallableImplementation::Script,
                     host_policy: None,
                     method_policy: Default::default(),
-                    generic_params: vec![],
-                    bounds: vec![],
-                    params: vec![],
-                    return_type: Ty::Builtin(BuiltinType::I32),
+                    signature: FnSignatureCore {
+                        name: "make".into(),
+                        generic_params: vec![],
+                        bounds: vec![],
+                        params: vec![],
+                        return_type: Ty::Builtin(BuiltinType::I32),
+                    },
                 }],
             },
         };
@@ -498,15 +497,15 @@ fn native_inherent_exports_cannot_redefine_registered_signatures() {
         let method = table
             .methods
             .iter_mut()
-            .find(|method| method.name == "len")
+            .find(|method| method.signature.name == "len")
             .unwrap();
         match corruption {
-            0 => method.return_type = Ty::Builtin(BuiltinType::Bool),
-            1 => method.params[0].name = "ordinary_parameter".into(),
-            2 => method.params[0].mutable = !method.params[0].mutable,
+            0 => method.signature.return_type = Ty::Builtin(BuiltinType::Bool),
+            1 => method.signature.params[0].name = "ordinary_parameter".into(),
+            2 => method.signature.params[0].mutable = !method.signature.params[0].mutable,
             _ => module
                 .native_declarations
-                .retain(|declaration| declaration.function.name != "len"),
+                .retain(|declaration| declaration.function.signature.name != "len"),
         }
         assert!(verify_program(&forged, &Default::default()).is_err());
         assert!(

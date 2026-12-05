@@ -24,7 +24,8 @@ use kagari_mir::{
     instruction::{Instruction, Terminator},
 };
 use kagari_types::{
-    declaration::requirement::NativeCallableRequirement, language::Protocol, scalar::BuiltinType,
+    language::{Protocol, operation::NativeCallableRequirement},
+    scalar::BuiltinType,
 };
 use std::iter;
 

@@ -16,7 +16,8 @@ use kagari_source::{
     source_database::{SourceDatabase, SourceLayer},
 };
 use kagari_types::{
-    declaration::requirement::NativeCallableRequirement,
+    callable::CallableKind,
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -196,15 +197,24 @@ fn authored_native_projects_only_the_exact_checked_declaration() {
         .checked
         .authored_native(&declaration, &cancel)
         .unwrap();
+    assert_eq!(authored.declaration(), &declaration);
     assert_eq!(authored.header().id, authored.signature().id);
     let declared = authored.declared_signature(&cancel).unwrap();
     assert_eq!(
         declared,
         checked_native_signature(&fixture.signatures, &declaration, &cancel).unwrap()
     );
-    let abi = authored.normalized_signature(&cancel).unwrap();
-    assert_eq!(abi.implementation, declared.implementation);
-    assert!(abi.host_policy.is_none());
+    assert_eq!(declared.kind, CallableKind::Native);
+    let normalized = authored.normalized_signature(&cancel).unwrap();
+    assert_eq!(normalized.kind, CallableKind::Native);
+    assert_eq!(
+        normalized.signature.params[0].ty,
+        Ty::SelfType(owner.clone())
+    );
+    assert_eq!(
+        normalized.signature.return_type,
+        Ty::Builtin(BuiltinType::I32)
+    );
     let required = fixture.member(owner, DefinitionKind::Method, "read");
     assert!(matches!(
         fixture.checked.authored_native(&required, &cancel),

@@ -4,6 +4,7 @@ mod requests;
 mod witnesses;
 use crate::types::identity::wire_error;
 
+use crate::declarations::callable::CallableImplementation;
 use crate::{
     callable::{
         construction::ConstructionMethod, generic::GenericBody, interface::InterfaceCallContract,
@@ -24,10 +25,7 @@ use kagari_common::identity::{
     references::DefinitionReferenceError, references::DefinitionReferences,
     wire::PortableDefinitionTable,
 };
-use kagari_types::{
-    callable::CallableImplementation,
-    ty::{Ty, substitution::TypeSubstitution},
-};
+use kagari_types::ty::{Ty, substitution::TypeSubstitution};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// A checked installed native application and optional trusted complete closure.

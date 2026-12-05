@@ -2,6 +2,7 @@ use crate::namespaces;
 use crate::test_library;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 
+use kagari_contract::declarations::module::{ImplDecl, ModuleDecl};
 use kagari_runtime::{
     Runtime,
     native::{
@@ -12,11 +13,7 @@ use kagari_runtime::{
         types::Type,
     },
 };
-use kagari_types::{
-    declaration::module::{ImplDecl, ModuleDecl},
-    scalar::BuiltinType,
-    ty::Ty,
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 fn add(_cx: &mut NativeCall<'_>, left: i32, right: i32) -> NativeResult<i32> {
     Ok(left + right)
@@ -39,10 +36,11 @@ fn ordinary_rust_binding_keeps_explicit_kagari_signature() {
     let [function] = module.declaration().functions.as_slice() else {
         panic!("one registered function")
     };
-    assert_eq!(function.name, "add");
-    assert_eq!(function.return_type, Ty::Builtin(BuiltinType::I32));
+    let signature = &function.signature;
+    assert_eq!(signature.name, "add");
+    assert_eq!(signature.return_type, Ty::Builtin(BuiltinType::I32));
     assert_eq!(
-        function
+        signature
             .params
             .iter()
             .map(|param| (param.name.as_str(), &param.ty))

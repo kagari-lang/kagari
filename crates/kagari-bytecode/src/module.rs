@@ -9,9 +9,9 @@ use kagari_common::{
     span::Span,
 };
 
-use kagari_contract::types::bridges::InterfaceTableKey;
 use kagari_contract::{
     callable::generic::GenericBody,
+    declarations::{NativeDeclaration, TypeDeclaration, path::HostPathDeclaration},
     effects::EffectSet,
     ids::{DebugPointId, FunctionRef},
     layout::{EnumLayout, StructLayout},
@@ -21,12 +21,12 @@ use kagari_contract::{
     statics::StaticDescriptor,
     types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, TraitContract,
+        bridges::InterfaceTableKey,
         named::{FunctionOrigin, NamedDeclaration},
     },
 };
 use kagari_types::{
-    declaration::{NativeDeclaration, TypeDeclaration},
-    declaration::{path::HostPathDeclaration, requirement::NativeCallableRequirement},
+    language::operation::NativeCallableRequirement,
     ty::{NominalTy, Ty},
 };
 use serde::{Deserialize, Serialize};

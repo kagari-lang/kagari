@@ -16,10 +16,8 @@ use kagari_runtime::{
 };
 
 use kagari_common::identity::DefinitionKind;
-use kagari_types::{
-    declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
-    scalar::BuiltinType,
-};
+use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
+use kagari_types::scalar::BuiltinType;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

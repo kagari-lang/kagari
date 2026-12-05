@@ -59,13 +59,13 @@ pub mod loading;
 mod objects;
 mod observer;
 
+use kagari_contract::declarations::path::HostPathDeclaration;
 use kagari_contract::{ids::FunctionRef, standard::RuntimePrimitive};
 use kagari_gc::{
     error::GcError,
     heap::{CollectionReport, HeapStats, Phase},
     root::Root,
 };
-use kagari_types::declaration::path::HostPathDeclaration;
 use std::{
     cell::RefCell,
     sync::{Arc, OnceLock},

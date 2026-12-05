@@ -10,7 +10,7 @@ use crate::{
     },
     resource::ResourceState,
 };
-use kagari_types::{declaration::FnDecl, reference::ReferenceAccess};
+use kagari_contract::declarations::{FnDecl, reference::ReferenceAccess};
 use std::marker::PhantomData;
 
 /// Services available while Rust payload references are alive. A callback may
@@ -61,8 +61,12 @@ pub struct Mutable<T, A>(PhantomData<(T, A)>);
 
 fn check_receiver(declaration: &FnDecl, access: ReferenceAccess, arity: usize) -> NativeResult<()> {
     let valid = declaration.method_policy.receiver_access == Some(access)
-        && declaration.params.first().is_some_and(|p| p.name == "self");
-    if declaration.params.len() != arity || !valid {
+        && declaration
+            .signature
+            .params
+            .first()
+            .is_some_and(|p| p.name == "self");
+    if declaration.signature.params.len() != arity || !valid {
         return Err(RuntimeError::metadata_conflict(
             "borrowed callback differs from declared receiver access or argument count",
         ));
@@ -83,7 +87,7 @@ macro_rules! receiver_adapters {
             fn prepare(self, declaration: &FnDecl, _: &DeclarationCatalog) -> NativeResult<NativeBinding> {
                 check_receiver(declaration, ReferenceAccess::Shared, 1 + $count)?;
                 let mut binding = NativeBinding::contextual(
-                    declaration.params.len(),
+                    declaration.signature.params.len(),
                     move |cx: &mut NativeContext<'_>, LoanArguments(receiver, arguments): LoanArguments<T, ($($argument,)*), false>| {
                         let ($($value,)*) = arguments;
                         cx.conversion.borrow_native_argument(
@@ -107,7 +111,7 @@ macro_rules! receiver_adapters {
             fn prepare(self, declaration: &FnDecl, _: &DeclarationCatalog) -> NativeResult<NativeBinding> {
                 check_receiver(declaration, ReferenceAccess::Mutable, 1 + $count)?;
                 let mut binding = NativeBinding::contextual(
-                    declaration.params.len(),
+                    declaration.signature.params.len(),
                     move |cx: &mut NativeContext<'_>, LoanArguments(receiver, arguments): LoanArguments<T, ($($argument,)*), true>| {
                         let ($($value,)*) = arguments;
                         cx.conversion.borrow_native_argument(

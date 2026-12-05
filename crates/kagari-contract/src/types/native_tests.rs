@@ -1,22 +1,20 @@
+use crate::declarations::{TypeDef, native::NativeStorageLayout};
 use crate::layout::{EnumLayout, EnumVariantLayout, enum_abi_matches, validate_enum_layouts};
+use crate::{
+    declarations::{FieldDef, TypeDefKind},
+    types::{PublicItem, verify},
+};
 use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_types::{
-    declaration::{
-        TypeDef,
-        native::{NativeStorageLayout, NativeTypeConstructor},
-    },
-    language::binding,
+    declaration::VariantDef,
+    scalar::BuiltinType,
+    ty::{GenericParam, NominalTy, Ty},
+};
+use kagari_types::{
+    language::{binding, constructors::NativeTypeConstructor},
     range::RangeKind,
     visibility::Visibility,
-};
-use {
-    crate::types::{PublicItem, verify},
-    kagari_types::{
-        declaration::{FieldDef, TypeDefKind, VariantDef},
-        scalar::BuiltinType,
-        ty::{GenericParam, NominalTy, Ty},
-    },
 };
 
 fn declaration(kind: NativeTypeConstructor) -> (ModuleIdentity, TypeDef) {

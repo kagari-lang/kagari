@@ -14,10 +14,10 @@ use kagari_bytecode::{
     module::{BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord},
     program::ModuleRef,
 };
+use kagari_contract::declarations::{FnDecl, callable::CallableImplementation};
 use kagari_contract::{ids::FunctionRef, types::PublicItem};
-use kagari_types::{
-    callable::CallableImplementation, declaration::FnDecl, scalar::BuiltinType, ty::Ty,
-};
+use kagari_types::declaration::FnSignatureCore;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 fn module_with_public_function(return_type: BuiltinType) -> BytecodeModule {
     BytecodeModule {
@@ -25,11 +25,13 @@ fn module_with_public_function(return_type: BuiltinType) -> BytecodeModule {
             host_policy: None,
             method_policy: Default::default(),
             implementation: CallableImplementation::Script,
-            name: "main".to_owned(),
-            generic_params: Vec::new(),
-            bounds: Vec::new(),
-            params: Vec::new(),
-            return_type: Ty::Builtin(return_type),
+            signature: FnSignatureCore {
+                name: "main".to_owned(),
+                generic_params: Vec::new(),
+                bounds: Vec::new(),
+                params: Vec::new(),
+                return_type: Ty::Builtin(return_type),
+            },
         })],
         ..BytecodeModule::default()
     }

@@ -8,11 +8,9 @@ use crate::source::{
     },
     types::native_representation,
 };
+use kagari_contract::declarations::{FieldDef, TypeDeclaration, TypeDef, TypeDefKind};
 use kagari_hir::{hir::item::Item, resolver::resolved::ResolvedName};
-use kagari_types::{
-    declaration::{FieldDef, TypeDeclaration, TypeDef, TypeDefKind, VariantDef},
-    visibility::Visibility,
-};
+use kagari_types::{declaration::VariantDef, visibility::Visibility};
 
 pub(super) fn lower(
     module: &CheckedModule<'_>,

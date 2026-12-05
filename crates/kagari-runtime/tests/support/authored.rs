@@ -5,6 +5,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
+use kagari_contract::declarations::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
 use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
 use kagari_runtime::native::module::NativeModule;
@@ -13,7 +14,6 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
-use kagari_types::declaration::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
 use std::collections::BTreeMap;
 
 pub(crate) type ProviderSource<'a> = (&'a NativeModule, &'a str);

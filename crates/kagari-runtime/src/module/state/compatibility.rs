@@ -2,13 +2,11 @@
 //! Values (including empty variants) never substitute for declared schema evidence.
 use crate::{frame::types::compatibility::TypeView, module::ExecutableModule};
 use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::declarations::{FnDecl, TraitDef, TypeDef};
 use kagari_contract::types::{trait_contract, type_contract};
-use kagari_types::{
-    declaration::{FnDecl, TraitDef, TypeDef},
-    ty::{
-        GenericBound, NominalTy, Ty,
-        substitution::{MAX_TYPE_NODES, TypeSubstitution, resolve_associated_outputs},
-    },
+use kagari_types::ty::{
+    GenericBound, NominalTy, Ty,
+    substitution::{MAX_TYPE_NODES, TypeSubstitution, resolve_associated_outputs},
 };
 use std::collections::HashSet;
 
@@ -65,9 +63,15 @@ fn bound_types(bounds: &[GenericBound], types: &mut Vec<Ty>) {
 }
 
 fn function_types(function: &FnDecl, types: &mut Vec<Ty>) {
-    types.extend(function.params.iter().map(|param| param.ty.clone()));
-    types.push(function.return_type.clone());
-    bound_types(&function.bounds, types);
+    types.extend(
+        function
+            .signature
+            .params
+            .iter()
+            .map(|param| param.ty.clone()),
+    );
+    types.push(function.signature.return_type.clone());
+    bound_types(&function.signature.bounds, types);
 }
 
 impl Schema {

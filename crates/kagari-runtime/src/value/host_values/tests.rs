@@ -12,8 +12,8 @@ use crate::{
         strings::StringObject,
     },
 };
+use kagari_contract::declarations::host::PathAccess;
 use kagari_gc::{error::GcError, heap::Heap};
-use kagari_types::declaration::host::PathAccess;
 
 #[test]
 fn nested_tuple_fields_keep_gc_edges_and_host_boundary_facts() -> Result<(), GcError> {

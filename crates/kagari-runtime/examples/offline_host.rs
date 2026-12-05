@@ -10,6 +10,12 @@ use kagari_bytecode::{
     },
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_contract::declarations::{
+    FnDecl,
+    callable::{CallableImplementation, MethodPolicy},
+    host::{HostCallPolicy, HostFunctionEffects},
+    module::ModuleDecl,
+};
 use kagari_contract::{
     native_import::NativeImport,
     types::{
@@ -31,17 +37,8 @@ use kagari_runtime::{
     session::TraceValue,
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy, Signature},
-    declaration::{
-        FnDecl,
-        host::{HostCallPolicy, HostFunctionEffects},
-        module::ModuleDecl,
-    },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
-};
+use kagari_types::declaration::FnSignatureCore;
+use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::{collections::BTreeMap, error::Error};
 
 fn cold_declarations() -> Result<ModuleDecl, Box<dyn Error>> {
@@ -50,7 +47,6 @@ fn cold_declarations() -> Result<ModuleDecl, Box<dyn Error>> {
     let limit = (root).child(DefinitionKind::Function, "limit", 0)?;
     let mut declarations = ModuleDecl::new(identity);
     declarations.functions.push(FnDecl {
-        name: "limit".into(),
         implementation: CallableImplementation::Native(limit.clone()),
         host_policy: Some(HostCallPolicy {
             passing: vec![],
@@ -60,10 +56,13 @@ fn cold_declarations() -> Result<ModuleDecl, Box<dyn Error>> {
             },
         }),
         method_policy: MethodPolicy::default(),
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![],
-        return_type: Ty::Builtin(BuiltinType::I32),
+        signature: FnSignatureCore {
+            name: "limit".into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![],
+            return_type: Ty::Builtin(BuiltinType::I32),
+        },
     });
     declarations
         .documentation
@@ -114,7 +113,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         binding: binding.clone(),
         signature: Signature {
             params: vec![],
-            result: limit.function.return_type.clone(),
+            result: limit.function.signature.return_type.clone(),
         },
         requirements: vec![],
         callables: vec![],

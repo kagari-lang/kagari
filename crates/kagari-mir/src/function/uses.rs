@@ -7,11 +7,12 @@ use crate::{
 use kagari_common::cancellation::CancellationToken;
 use kagari_contract::{
     callable::witness::OperationWitness,
+    declarations::callable::CallableImplementation,
     native_import::NativeImport,
     types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::BodyApplication,
 };
-use kagari_types::{callable::CallableImplementation, ty::substitution::TypeTransformError};
+use kagari_types::ty::substitution::TypeTransformError;
 
 /// Scheduling facts, not proof authority or a request to specialize shared code.
 /// Native imports borrow the body; all identity/application records are owned.

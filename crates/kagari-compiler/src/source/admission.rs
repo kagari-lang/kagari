@@ -15,6 +15,9 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
+use kagari_contract::declarations::{
+    NativeDeclaration, TypeDeclaration, executable::ExecutableModule, path::HostPathDeclaration,
+};
 use kagari_core_image as core_image;
 use kagari_hir::{
     collections::HashMap,
@@ -24,9 +27,6 @@ use kagari_hir::{
     },
     imports::SourceUnit,
     program::{CheckedProgram, exports::ProgramExports},
-};
-use kagari_types::declaration::{
-    NativeDeclaration, TypeDeclaration, executable::ExecutableModule, path::HostPathDeclaration,
 };
 use std::{mem, ops::Deref, sync::Arc};
 

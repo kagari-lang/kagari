@@ -7,11 +7,11 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_contract::callable::wire::GenericBodyRecord;
-use kagari_types::{
-    declaration::wire::native::NativeCallableRequirementRecord,
-    ty::{Ty, wire::WireType},
+use kagari_contract::{
+    callable::wire::GenericBodyRecord, declarations::wire::native::NativeCallableRequirementRecord,
+    decode_limits, type_wire::WireType,
 };
+use kagari_types::ty::Ty;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -20,10 +20,10 @@ use std::collections::BTreeMap;
 pub(in crate::artifact) struct BytecodeSemanticSlotsRecord {
     generic: Option<GenericBodyRecord>,
     protocol_adapter: Option<NativeCallableRequirementRecord>,
-    #[serde(deserialize_with = "kagari_types::decode_limits::map")]
+    #[serde(deserialize_with = "decode_limits::slot_map")]
     params: BTreeMap<usize, WireType>,
     result: Option<WireType>,
-    #[serde(deserialize_with = "kagari_types::decode_limits::map")]
+    #[serde(deserialize_with = "decode_limits::slot_map")]
     slots: BTreeMap<usize, WireType>,
 }
 

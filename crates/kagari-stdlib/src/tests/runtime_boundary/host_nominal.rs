@@ -8,6 +8,14 @@ use kagari_bytecode::{
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_common::identity::DefinitionKind;
+use kagari_contract::declarations::{
+    FieldDef, TypeDeclaration,
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
+        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+    },
+    path::{HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration},
+};
 use kagari_runtime::{
     Runtime,
     error::RuntimeErrorKind,
@@ -24,19 +32,7 @@ use kagari_runtime::{
     },
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_types::{
-    declaration::{
-        FieldDef, TypeDeclaration,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration},
-    },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::{
     collections::BTreeMap,
     sync::{

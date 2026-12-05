@@ -1,5 +1,6 @@
 //! Bounded source-independent validation of authored declaration contracts.
 
+use crate::declarations::verify::function_valid;
 use crate::types::identity::last_segment;
 use crate::{
     decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
@@ -16,12 +17,14 @@ use kagari_common::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
-    declaration::{
-        conversion::{is_library_forwarding_trait, library_forwarding_header_valid},
-        ownership::trait_impl_orphan_error,
-        verify::{Parameters, bounds_valid, function_valid, parameters, type_valid},
+    language::conversion::{is_library_forwarding_trait, library_forwarding_header_valid},
+    ownership::trait_impl_orphan_error,
+    ty::{
+        GenericParam, Ty,
+        matching::impl_headers_overlap,
+        substitution::TypeSubstitution,
+        validation::{Parameters, bounds_valid, parameters, type_valid},
     },
-    ty::{GenericParam, Ty, matching::impl_headers_overlap, substitution::TypeSubstitution},
     visibility::Visibility,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -90,16 +93,16 @@ pub fn validate(
         let valid = match &record.contract {
             NamedContract::Function(function) => {
                 let mut owners = BTreeMap::<_, Vec<_>>::new();
-                for parameter in &function.generic_params {
+                for parameter in &function.signature.generic_params {
                     let Some(owner) = parameter.owner.authored() else {
                         return Err(invalid);
                     };
                     owners.entry(owner).or_default().push(parameter.position);
                 }
                 let mut outer = Parameters::new();
-                let mut valid = function.params.len() <= MAX_NESTED_RECORDS
-                    && function.generic_params.len() <= MAX_NESTED_RECORDS
-                    && function.bounds.len() <= MAX_NESTED_RECORDS;
+                let mut valid = function.signature.params.len() <= MAX_NESTED_RECORDS
+                    && function.signature.generic_params.len() <= MAX_NESTED_RECORDS
+                    && function.signature.bounds.len() <= MAX_NESTED_RECORDS;
                 for (owner, positions) in owners {
                     valid &= positions.iter().copied().eq(0..positions.len())
                         && owner.contains(&record.declaration);
@@ -113,6 +116,7 @@ pub fn validate(
                 }
                 let mut signature = function.clone();
                 signature
+                    .signature
                     .generic_params
                     .retain(|param| param.owner.authored() == Some(&record.declaration));
                 let mut parent = (record.declaration).parent();
@@ -213,7 +217,7 @@ pub fn validate(
                 unreachable!()
             };
             locals
-                .entry((parent.unwrap(), function.name.as_str()))
+                .entry((parent.unwrap(), function.signature.name.as_str()))
                 .or_insert_with(Vec::new)
                 .push(record);
         } else if record.ambiguous_local_body.is_some() {
@@ -376,17 +380,18 @@ pub(super) fn signature_matches_with_lookup<'a>(
                 .flat_map(|body| body.parameters.iter().map(GenericParam::as_type)),
         )
         .collect::<Vec<_>>();
-    if arguments.len() != function.generic_params.len()
-        || function.params.len() != semantic.params().len()
+    if arguments.len() != function.signature.generic_params.len()
+        || function.signature.params.len() != semantic.params().len()
     {
         return false;
     }
     let mut substitution = TypeSubstitution::default();
-    for (parameter, argument) in function.generic_params.iter().zip(&arguments) {
+    for (parameter, argument) in function.signature.generic_params.iter().zip(&arguments) {
         substitution.bind(&parameter.owner, parameter.position, argument);
     }
     let apply = |ty| substitution.apply(ty, cancel).ok();
     function
+        .signature
         .params
         .iter()
         .enumerate()
@@ -395,7 +400,7 @@ pub(super) fn signature_matches_with_lookup<'a>(
                 .zip(semantic.params().get(&index))
                 .is_some_and(|(expected, actual)| scope.matches(&expected, actual, cancel))
         })
-        && apply(&function.return_type)
+        && apply(&function.signature.return_type)
             .zip(semantic.result())
             .is_some_and(|(expected, actual)| scope.matches(&expected, actual, cancel))
         && semantic.generic().is_none_or(|body| {

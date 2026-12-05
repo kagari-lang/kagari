@@ -17,22 +17,18 @@ use kagari_runtime::{
 };
 use kagari_runtime::{module::entry::ProgramEntry, value::carriers::RootedValue};
 
-use kagari_types::ty::Ty;
-use kagari_types::{
-    declaration::{
-        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy,
-            HostTypePolicy,
-        },
-        path::{
-            HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
-            HostVirtualSegmentDeclaration,
-        },
+use kagari_contract::declarations::{
+    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy, HostTypePolicy,
     },
-    scalar::BuiltinType,
-    visibility::Visibility,
+    path::{
+        HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
+        HostVirtualSegmentDeclaration,
+    },
 };
+use kagari_types::ty::Ty;
+use kagari_types::{scalar::BuiltinType, visibility::Visibility};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},

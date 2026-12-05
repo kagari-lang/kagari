@@ -22,8 +22,8 @@ use crate::{
     },
     value_check::scoped::CheckError,
 };
+use kagari_contract::declarations::host::PathAccess;
 use kagari_gc::{access::Scope, error::GcError};
-use kagari_types::declaration::host::PathAccess;
 
 impl Runtime {
     /// Wrap a registered external root in one genuine Host-owned value. The heap

@@ -2,6 +2,7 @@
 use crate::test_support as support;
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
+use kagari_types::declaration::FnSignatureCore;
 
 use crate::{
     Runtime,
@@ -16,16 +17,17 @@ use kagari_bytecode::{
     program::BytecodeProgram,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_types::{
+use kagari_contract::declarations::{
+    FnDecl, TypeDef, TypeDefKind,
     callable::{CallableImplementation, MethodPolicy},
-    declaration::{
-        FnDecl, Param, TypeDef, TypeDefKind,
-        host::{
-            HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
-            HostTypePolicy, PathAccess,
-        },
-        module::ModuleDecl,
+    host::{
+        HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+        PathAccess,
     },
+    module::ModuleDecl,
+};
+use kagari_types::{
+    declaration::Param,
     language::binding,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -50,16 +52,18 @@ fn declaration(package: &str) -> ModuleDecl {
             effects: Default::default(),
         }),
         method_policy: MethodPolicy::default(),
-        name: "echo".into(),
         implementation: CallableImplementation::Native(echo),
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![Param {
-            name: "value".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
-            mutable: false,
-        }],
-        return_type: Ty::Builtin(BuiltinType::I32),
+        signature: FnSignatureCore {
+            name: "echo".into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![Param {
+                name: "value".into(),
+                ty: Ty::Builtin(BuiltinType::I32),
+                mutable: false,
+            }],
+            return_type: Ty::Builtin(BuiltinType::I32),
+        },
     });
 
     module
@@ -265,8 +269,8 @@ fn linking_checks_identity_signature_borrow_and_effects() {
         let mut records = original.clone();
         let function = &mut records.functions[0];
         match change {
-            0 => function.params[0].ty = Ty::Builtin(BuiltinType::Bool),
-            1 => function.return_type = Ty::Builtin(BuiltinType::String),
+            0 => function.signature.params[0].ty = Ty::Builtin(BuiltinType::Bool),
+            1 => function.signature.return_type = Ty::Builtin(BuiltinType::String),
             2 => {
                 function
                     .host_policy
@@ -284,7 +288,7 @@ fn linking_checks_identity_signature_borrow_and_effects() {
         assert!(load_bytecode(&mut runtime, "mismatch", free_function_program(&expected)).is_err());
     }
     let mut text = declaration("text");
-    text.functions[0].params[0].ty = Ty::Builtin(BuiltinType::String);
+    text.functions[0].signature.params[0].ty = Ty::Builtin(BuiltinType::String);
 
     bound(text.clone(), |_, _| panic!("linking must not invoke Rust"))
         .unwrap()
@@ -426,13 +430,14 @@ fn immutable_configuration_contracts_are_portable_and_reject_shared_objects() {
         option_of(Ty::Host(object)),
     ] {
         let mut invalid = records.clone();
-        invalid.functions[0].return_type = result;
+        invalid.functions[0].signature.return_type = result;
         assert!(invalid.validate(&|_| None).is_err());
     }
     let mut invalid = records.clone();
-    invalid.functions[0].params[0].ty = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
+    invalid.functions[0].signature.params[0].ty =
+        Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
     assert!(invalid.validate(&|_| None).is_err());
-    records.functions[0].return_type = option_of(Ty::Tuple(vec![
+    records.functions[0].signature.return_type = option_of(Ty::Tuple(vec![
         Ty::Builtin(BuiltinType::String),
         Ty::Builtin(BuiltinType::I32),
     ]));

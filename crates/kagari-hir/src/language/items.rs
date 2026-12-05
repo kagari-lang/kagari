@@ -28,8 +28,8 @@ use kagari_source::{
     literal::decode_string_literal,
 };
 use kagari_types::{
-    declaration::names::NameNamespace,
     language::{self, Protocol, requirements, role::LangRole, schema::CoreEnum},
+    names::NameNamespace,
     visibility::Visibility,
 };
 use std::collections::{BTreeMap, btree_map::Entry};

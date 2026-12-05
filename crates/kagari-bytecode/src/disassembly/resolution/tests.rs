@@ -19,6 +19,7 @@ use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_contract::{
     callable::interface::InterfaceCallContract,
+    declarations::{FnDecl, NativeDeclaration, TraitDef, callable::CallableImplementation},
     effects::EffectSet,
     ids::FunctionRef,
     layout::StructLayout,
@@ -32,10 +33,9 @@ use kagari_contract::{
     },
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{
-        FnDecl, NativeDeclaration, Param, TraitDef, requirement::NativeCallableRequirement,
-    },
+    callable::Signature,
+    declaration::{FnSignatureCore, Param},
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
 };
@@ -55,16 +55,18 @@ fn method(name: &str, receiver: Ty) -> FnDecl {
     FnDecl {
         host_policy: None,
         method_policy: Default::default(),
-        name: name.into(),
         implementation: CallableImplementation::Required,
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![Param {
-            name: "self".into(),
-            ty: receiver,
-            mutable: false,
-        }],
-        return_type: integer(),
+        signature: FnSignatureCore {
+            name: name.into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![Param {
+                name: "self".into(),
+                ty: receiver,
+                mutable: false,
+            }],
+            return_type: integer(),
+        },
     }
 }
 
@@ -285,9 +287,8 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
         concrete_result: None,
         callable_requirements: vec![],
         function: FnDecl {
-            name: "entry".into(),
             implementation: CallableImplementation::Native(entry.clone()),
-            ..method("read", integer())
+            ..method("entry", integer())
         },
     });
     let parameter = GenericParam {

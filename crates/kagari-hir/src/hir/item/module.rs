@@ -5,7 +5,7 @@ use crate::hir::{
     origin::NodeOrigin,
 };
 use kagari_common::span::Span;
-use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
+use kagari_types::{names::NameNamespace, visibility::Visibility};
 use std::ops::Range;
 
 /// A child module header stored in its parent's Module.modules, not the child HIR.

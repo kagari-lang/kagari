@@ -9,7 +9,8 @@ use crate::{
     },
     native::{binding::NativeResult, storage::NativeStorage},
 };
-use kagari_types::{declaration::native::NativeStorageLayout, ty::Ty};
+use kagari_contract::declarations::native::NativeStorageLayout;
+use kagari_types::ty::Ty;
 use std::marker::PhantomData;
 
 /// A checked Rust representation of one applied nominal type and generation.

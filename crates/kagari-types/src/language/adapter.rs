@@ -2,8 +2,10 @@
 use crate::{
     callable::Signature,
     conversion::lossless_from,
-    declaration::requirement::NativeCallableRequirement,
-    language::{Protocol, binding, comparison, requirements::HASH_METHOD},
+    language::{
+        Protocol, binding, comparison, operation::NativeCallableRequirement,
+        requirements::HASH_METHOD,
+    },
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };

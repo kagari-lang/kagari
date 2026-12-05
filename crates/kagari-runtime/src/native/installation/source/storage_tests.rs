@@ -21,6 +21,7 @@ use kagari_compiler::{
         program::lower_program_to_mir,
     },
 };
+use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
 use kagari_contract::types::PublicItem;
 use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
@@ -28,7 +29,6 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase},
 };
-use kagari_types::declaration::{TypeDefKind, native::NativeStorageLayout};
 use std::task::{Context, Poll, Waker};
 
 const SOURCE: &str =
@@ -83,7 +83,7 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
         &cancel,
     )
     .unwrap();
-    let local = catalog.named_type(&owner, "Local").unwrap();
+    let local = catalog.checked_named_type(&owner, "Local").unwrap();
     let types = || vec![(local.clone(), NativeStorage::data::<i32>())];
     let prepare = |types| {
         NativeInstallation::prepare_checked_source(
@@ -102,7 +102,7 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
     let mut duplicate = types();
     duplicate.extend(types());
     let mut managed = ManagedStorage::<i32>::new();
-    let arity = local.declaration.generic_params.len();
+    let arity = local.header().generic_params.len();
     managed
         .type_parameter_field::<ScriptValue>("value", arity)
         .unwrap();

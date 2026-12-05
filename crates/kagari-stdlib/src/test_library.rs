@@ -1,5 +1,5 @@
-//! Checked catalogs for independent Runtime registrations.
-use crate::{identity, portable};
+//! Built-in executable contracts for independent Runtime registrations.
+use crate::identity;
 use kagari_common::identity::DefinitionKind;
 use kagari_runtime::native::{
     catalog::DeclarationCatalog,
@@ -14,8 +14,7 @@ pub(crate) fn seed() -> DeclarationCatalog {
 }
 
 pub(crate) fn catalog() -> &'static DeclarationCatalog {
-    static CATALOG: LazyLock<DeclarationCatalog> =
-        LazyLock::new(|| portable::catalog(&Default::default()).unwrap());
+    static CATALOG: LazyLock<DeclarationCatalog> = LazyLock::new(seed);
     &CATALOG
 }
 

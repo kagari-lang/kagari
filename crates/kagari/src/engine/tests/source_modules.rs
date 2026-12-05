@@ -13,6 +13,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
+use kagari_contract::declarations::host::{HostCallPolicy, HostPassingStyle};
 use kagari_runtime::{
     host::HostError,
     native::{assembly::authoring::PendingBinding, host},
@@ -21,7 +22,6 @@ use kagari_source::{
     identity::FileId,
     source_database::{SourceLayer, SourceSnapshot},
 };
-use kagari_types::declaration::host::{HostCallPolicy, HostPassingStyle};
 use std::sync::{Arc, Mutex};
 
 fn compile(engine: &KagariEngine, root: FileId) -> BytecodeArtifact {

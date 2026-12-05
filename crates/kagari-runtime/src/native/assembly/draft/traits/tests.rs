@@ -16,8 +16,9 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
 use kagari_types::{
-    declaration::{AssociatedTypeDef, TypeDefKind, native::NativeStorageLayout},
+    declaration::AssociatedTypeDef,
     ty::{GenericBound, GenericParam, Ty},
 };
 use rstest::rstest;
@@ -94,7 +95,7 @@ fn contracts(fault: Fault) -> ModuleDefinition {
                 .parameter("salt", refs.hash_method.parameter(0)?)
                 .returns(Type::u64()),
         )?;
-        hash.generic_params.push(GenericParam {
+        hash.signature.generic_params.push(GenericParam {
             owner: refs.hash_method.id().into(),
             position: 0,
         });
@@ -114,12 +115,15 @@ fn contracts(fault: Fault) -> ModuleDefinition {
                 .parameter("key", key.clone())
                 .returns(refs.view.apply([output])?),
         )?;
-        project.generic_params.push(GenericParam {
+        project.signature.generic_params.push(GenericParam {
             owner: refs.project_method.id().into(),
             position: 0,
         });
         if !matches!(fault, Fault::MethodBound) {
-            project.bounds.push(bound(&key, refs.hash.apply([])?));
+            project
+                .signature
+                .bounds
+                .push(bound(&key, refs.hash.apply([])?));
         }
         module.define_trait("Project", 1, |record| {
             record.methods.push(project);
@@ -184,7 +188,7 @@ fn assembly(
                 assert_eq!(declaration.callable_requirements.len(), 3);
                 assert_eq!(
                     declaration.concrete_result.as_ref(),
-                    Some(&declaration.function.params[0].ty)
+                    Some(&declaration.function.signature.params[0].ty)
                 );
                 Ok(project_binding())
             });
@@ -273,13 +277,13 @@ fn same_batch_generic_override_facts_and_inherent_requirements_are_order_indepen
         let module = metadata;
         let implementation = &module.implementations[1];
         let method = &implementation.methods[0];
-        let id = method.generic_params[1].owner.authored().unwrap();
+        let id = method.signature.generic_params[1].owner.authored().unwrap();
         assert_eq!(
-            method.generic_params[0].owner,
+            method.signature.generic_params[0].owner,
             implementation.generic_params[0].owner
         );
-        let item = method.generic_params[0].as_type();
-        let key = method.generic_params[1].as_type();
+        let item = method.signature.generic_params[0].as_type();
+        let key = method.signature.generic_params[1].as_type();
         let requirements = &module.callable_requirements[id];
         assert_eq!(
             requirements

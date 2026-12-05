@@ -18,7 +18,7 @@ use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
 };
-use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
+use kagari_types::{names::NameNamespace, visibility::Visibility};
 
 /// A transparent target template with canonical declaration-owned binders.
 ///

@@ -9,6 +9,14 @@ use crate::{
     runtime::tests::embedding::providers::{bind_host, declaration},
 };
 use kagari_common::identity::{DefinitionKind, PackageId, definition::DefinitionId};
+use kagari_contract::declarations::{
+    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy,
+        HostTypeOwnership, HostTypePolicy, PathAccess,
+    },
+    path::{HostPathDeclaration, HostPathSegmentDeclaration},
+};
 use kagari_runtime::{
     host::{HostError, HostObjectId, HostPathAdapter},
     native::{host, installation::source::HostRegistrations},
@@ -18,19 +26,7 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{SourceLayer, SourceSnapshot},
 };
-use kagari_types::{
-    declaration::{
-        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy,
-            HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
-    },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::sync::{Arc, Mutex};
 
 pub(super) struct NominalSchema {

@@ -7,6 +7,11 @@ use crate::{
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::instruction::BytecodeInstruction;
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::{
+    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+    host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    path::{HostPathDeclaration, HostPathSegmentDeclaration},
+};
 use kagari_gc::heap::HeapStats;
 use kagari_runtime::{
     error::{RuntimeErrorKind, reason::ErrorReason},
@@ -25,13 +30,6 @@ use kagari_runtime::{
 };
 use kagari_types::{
     arithmetic::ArithmeticError,
-    declaration::{
-        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{
-            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
-    },
     scalar::{BuiltinType, error::ScalarError},
     ty::Ty,
     visibility::Visibility,

@@ -22,7 +22,8 @@ use crate::{
 };
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
-use kagari_types::{callable::CallableImplementation, ty::Ty};
+use kagari_contract::declarations::callable::CallableImplementation;
+use kagari_types::ty::Ty;
 
 // One Rust function, not two per-scalar implementations or a spelling dispatcher.
 // The binding for each declaration still states its own exact conversion contract.
@@ -90,9 +91,9 @@ fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_
     assert_eq!(declarations.len(), 2);
     assert_ne!(declarations[0].declaration, declarations[1].declaration);
     for (declaration, scalar) in declarations.iter().zip([Type::i32(), Type::i64()]) {
-        assert_eq!(declaration.function.name, "identity");
-        assert_eq!(declaration.function.params[0].ty, *scalar.abi());
-        assert_eq!(declaration.function.return_type, *scalar.abi());
+        assert_eq!(declaration.function.signature.name, "identity");
+        assert_eq!(declaration.function.signature.params[0].ty, *scalar.abi());
+        assert_eq!(declaration.function.signature.return_type, *scalar.abi());
         assert_eq!(
             declaration.function.implementation,
             CallableImplementation::Native(declaration.declaration.clone()),
@@ -145,21 +146,30 @@ fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_
         assert_eq!(import.binding, import.instance.declaration);
         assert_eq!(
             import.signature.params,
-            [declaration.function.params[0].ty.clone()]
+            [declaration.function.signature.params[0].ty.clone()]
         );
-        assert_eq!(import.signature.result, declaration.function.return_type);
+        assert_eq!(
+            import.signature.result,
+            declaration.function.signature.return_type
+        );
         assert!(import.structurally_valid());
         let linked = runtime.modules.native_binding(owner, slot).unwrap();
         assert_eq!(linked.declaration, import.instance.declaration);
         assert_eq!(linked.signature, import.signature);
         let signature = linked.type_signature().unwrap();
-        assert_eq!(signature.params[0].ty(), &declaration.function.params[0].ty);
-        assert_eq!(signature.result.ty(), &declaration.function.return_type);
-        assert!(
-            matches!(&linked.binding.arguments[0], Codec::Exact(ty) if ty.abi() == &declaration.function.params[0].ty)
+        assert_eq!(
+            signature.params[0].ty(),
+            &declaration.function.signature.params[0].ty
+        );
+        assert_eq!(
+            signature.result.ty(),
+            &declaration.function.signature.return_type
         );
         assert!(
-            matches!(&linked.binding.result, Codec::Exact(ty) if ty.abi() == &declaration.function.return_type)
+            matches!(&linked.binding.arguments[0], Codec::Exact(ty) if ty.abi() == &declaration.function.signature.params[0].ty)
+        );
+        assert!(
+            matches!(&linked.binding.result, Codec::Exact(ty) if ty.abi() == &declaration.function.signature.return_type)
         );
         applied.push((import.instance.clone(), import.binding.clone()));
         let mut stack_activation = runtime.enter_execution_stack(owner).unwrap();

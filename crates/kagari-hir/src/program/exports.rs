@@ -20,7 +20,7 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
+use kagari_types::{names::NameNamespace, visibility::Visibility};
 use std::collections::BTreeMap;
 
 const MAX_EXPORT_RECORDS: usize = 65_536;

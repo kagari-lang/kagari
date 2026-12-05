@@ -1,7 +1,6 @@
 use crate::ids::{BlockId, InstanceId, LocalId, ModuleSlotId, TempId};
 use kagari_abi::representation::ValueType;
 use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::types::bridges::InterfaceTableKey;
 use kagari_contract::{
     callable::{
         construction::evidence::{ConstructionRequirement, ConstructionWitness},
@@ -9,16 +8,15 @@ use kagari_contract::{
         shared::SharedCall,
         witness::OperationWitness,
     },
+    declarations::path::HostPathDeclaration,
     effects::{EffectSet, runtime_primitive_effects},
     native_import::NativeImport,
     numeric::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
     standard::RuntimePrimitive,
+    types::bridges::InterfaceTableKey,
 };
-use kagari_types::{
-    declaration::path::HostPathDeclaration,
-    ty::{NominalTy, Ty},
-};
+use kagari_types::ty::{NominalTy, Ty};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 

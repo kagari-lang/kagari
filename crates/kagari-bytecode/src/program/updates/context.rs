@@ -6,10 +6,11 @@ use kagari_common::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_contract::{
+    declarations::callable::CallableImplementation,
     types::{ConcreteFunctionIdentity, PublicItem, named::NamedContract, trait_contract},
     updates::limits::{Budget, UpdateError},
 };
-use kagari_types::{callable::CallableImplementation, ty::Ty};
+use kagari_types::ty::Ty;
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct Creation {
@@ -152,7 +153,7 @@ impl<'a> Context<'a> {
                     if table.key.is_bridge() {
                         let member = interface
                             .declaration
-                            .child(DefinitionKind::Method, &method.name, 0)
+                            .child(DefinitionKind::Method, &method.signature.name, 0)
                             .map_err(|_| UpdateError::InvalidEvidence)?;
                         let instance = table
                             .key
@@ -168,7 +169,7 @@ impl<'a> Context<'a> {
                         .key
                         .authored()
                         .ok_or(UpdateError::InvalidEvidence)?
-                        .child(DefinitionKind::Method, &method.name, 0)
+                        .child(DefinitionKind::Method, &method.signature.name, 0)
                         .map_err(|_| UpdateError::InvalidEvidence)?;
                     if self.named.contains(&declaration) {
                         continue;
@@ -190,14 +191,14 @@ impl<'a> Context<'a> {
                     let mut has_default = false;
                     for required in &contract.methods {
                         budget.visit()?;
-                        if required.name == method.name {
+                        if required.signature.name == method.signature.name {
                             has_default = required.implementation == CallableImplementation::Script;
                             break;
                         }
                     }
                     let source = interface
                         .declaration
-                        .child(DefinitionKind::Method, &method.name, 0)
+                        .child(DefinitionKind::Method, &method.signature.name, 0)
                         .map_err(|_| UpdateError::InvalidEvidence)?;
                     if !has_default || !self.named.contains(&source) {
                         return Err(UpdateError::InvalidEvidence);

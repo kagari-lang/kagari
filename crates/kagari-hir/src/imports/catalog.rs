@@ -18,7 +18,7 @@ use kagari_common::{
     identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
 use kagari_source::package::PackageEnvironment;
-use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
+use kagari_types::{names::NameNamespace, visibility::Visibility};
 use smallvec::SmallVec;
 use std::{
     cell::RefCell,

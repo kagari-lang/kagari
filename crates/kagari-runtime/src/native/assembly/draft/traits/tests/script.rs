@@ -10,9 +10,11 @@ use crate::native::{
     declarations::MethodDecl,
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::{
+    callable::CallableImplementation, module::ModuleDecl, script::ScriptExpr,
+};
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{AssociatedTypeDef, module::ModuleDecl, script::ScriptExpr},
+    declaration::AssociatedTypeDef,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
 
@@ -37,7 +39,7 @@ fn contract(
             .parameter("tag", member.parameter(0)?)
             .returns(result),
     )?;
-    signature.generic_params.push(GenericParam {
+    signature.signature.generic_params.push(GenericParam {
         owner: member.id().into(),
         position: 0,
     });
@@ -128,8 +130,8 @@ fn script_override_forwards_with_distinct_impl_and_method_binders() {
         .unwrap();
     assert_eq!(reverse.associated_types[&output], expected_output);
     let method = &implementation.methods[0];
-    assert_eq!(method.return_type, expected_output);
-    assert_eq!(method.params[1].ty, tag);
+    assert_eq!(method.signature.return_type, expected_output);
+    assert_eq!(method.signature.params[1].ty, tag);
     assert_eq!(method.implementation, CallableImplementation::Script);
     assert_eq!(
         module.script_bodies[&method_id],

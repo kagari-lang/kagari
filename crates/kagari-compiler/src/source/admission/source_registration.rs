@@ -9,8 +9,17 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_contract::native_import::foundation::FoundationNative;
-
+use kagari_contract::{
+    declarations::{
+        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+        callable::CallableImplementation,
+        executable::ExecutableModule,
+        native::NativeStorageLayout,
+        path::{HostPathDeclaration, HostPathSegmentDeclaration},
+        verify::{DeclarationValidationError, type_definition_valid, validate_native_declarations},
+    },
+    native_import::foundation::FoundationNative,
+};
 use kagari_hir::{
     CheckedAnalysis,
     collections::{HashMap, HashSet},
@@ -21,14 +30,11 @@ use kagari_hir::{
     types::semantic::{lower_nominal_type, lower_type},
 };
 use kagari_types::{
-    declaration::{
-        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
-        executable::ExecutableModule,
-        native::{NativeStorageLayout, NativeTypeConstructor, language_type},
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
-        verify::{DeclarationValidationError, type_definition_valid, validate_native_declarations},
+    callable::CallableKind,
+    language::{
+        binding::future_declaration,
+        constructors::{NativeTypeConstructor, language_type},
     },
-    language::binding::future_declaration,
     ty::{GenericBound, Ty, substitution::TypeTransformError},
     visibility::Visibility,
 };
@@ -395,25 +401,23 @@ fn match_callables(
         }
         let authored = module.authored_native(id, cancel)?;
         let expected = authored.declared_signature(cancel)?;
-        if native.function
-            != (FnDecl {
-                host_policy: native.function.host_policy.clone(),
-                method_policy: native.function.method_policy,
-                ..expected
-            })
+        if native.function.implementation != CallableImplementation::Native(id.clone())
+            || native.function.signature != expected.signature
+            || native.function.kind() != expected.kind
         {
             return Err(AdmissionError::InvalidModule(
                 "Native declaration and provider signature disagree",
             ));
         }
         validate_callable_proofs(&authored, &native, cancel)?;
-        let abi = FnDecl {
-            host_policy: native.function.host_policy.clone(),
-            method_policy: native.function.method_policy,
-            ..authored.normalized_signature(cancel)?
-        };
-        if abi != native.function {
-            native.function = abi;
+        let abi = authored.normalized_signature(cancel)?;
+        if abi.kind != expected.kind {
+            return Err(AdmissionError::InvalidModule(
+                "normalized Native declaration changed callable kind",
+            ));
+        }
+        if abi.signature != native.function.signature {
+            native.function.signature = abi.signature;
             validate_native_records(module, slice::from_ref(&native), cancel)?;
         }
         result.insert(id.clone(), native);
@@ -486,14 +490,21 @@ fn validate_foundation_native(
     // A reserved name alone grants nothing. Compare the actual checked source
     // signature with the independent runtime contract, even for packaged source.
     let authored = module.authored_native(id, cancel)?;
+    let abi = authored.normalized_signature(cancel)?;
     let declaration = NativeDeclaration {
         declaration: id.clone(),
-        function: authored.normalized_signature(cancel)?,
+        function: FnDecl {
+            host_policy: None,
+            method_policy: Default::default(),
+            implementation: CallableImplementation::Native(authored.declaration().clone()),
+            signature: abi.signature,
+        },
         path_operation: None,
         concrete_result: None,
         callable_requirements: Vec::new(),
     };
-    if authored.header().visibility != Visibility::Private
+    if abi.kind != CallableKind::Native
+        || authored.header().visibility != Visibility::Private
         || !reserved.declaration_matches(&declaration)
     {
         return Err(AdmissionError::InvalidModule(

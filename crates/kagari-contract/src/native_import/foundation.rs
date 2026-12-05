@@ -1,13 +1,12 @@
 //! Binding identities and contracts reserved by the core Runtime, not by a product.
-use crate::types::identity::last_segment;
 use crate::{
+    declarations::{NativeDeclaration, callable::CallableImplementation},
     native_import::NativeImport,
-    types::{PublicItem, type_contract},
+    types::{PublicItem, identity::last_segment, type_contract},
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::NativeDeclaration,
+    callable::Signature,
     language::{binding, schema::CoreEnum},
     range::RangeKind,
     scalar::BuiltinType,
@@ -73,23 +72,29 @@ impl FoundationNative {
         function.implementation == CallableImplementation::Native(id.clone())
             && {
                 let view = id;
-                last_segment(view).is_some_and(|part| part.name == function.name)
+                last_segment(view).is_some_and(|part| part.name == function.signature.name)
             }
             && function
+                .signature
                 .generic_params
                 .iter()
                 .map(|parameter| (parameter.owner.authored(), parameter.position))
                 .eq((0..arity).map(|position| (Some(id), position)))
-            && function.bounds.is_empty()
+            && function.signature.bounds.is_empty()
             && function.host_policy.is_none()
             && function.method_policy == Default::default()
-            && function.params.iter().all(|parameter| !parameter.mutable)
             && function
+                .signature
+                .params
+                .iter()
+                .all(|parameter| !parameter.mutable)
+            && function
+                .signature
                 .params
                 .iter()
                 .map(|parameter| &parameter.ty)
                 .eq(&signature.params)
-            && function.return_type == signature.result
+            && function.signature.return_type == signature.result
             && declaration.concrete_result.is_none()
             && declaration.callable_requirements.is_empty()
     }
@@ -100,7 +105,7 @@ impl FoundationNative {
         }
         let id = binding::result_declaration();
         type_contract(owner, items, &id)
-            .is_some_and(|schema| CoreEnum::Result.shape_valid(&id, schema))
+            .is_some_and(|schema| CoreEnum::Result.shape_valid(&id, &schema.semantic()))
     }
 
     fn signature(self, id: &DefinitionId) -> (usize, Signature) {

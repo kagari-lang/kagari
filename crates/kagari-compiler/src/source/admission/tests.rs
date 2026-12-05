@@ -11,21 +11,23 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_contract::declarations::{
+    FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+    callable::CallableImplementation,
+    executable::ExecutableModule,
+    host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    path::{HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration},
+};
 use kagari_core_source::include_foundation;
-use kagari_hir::{analysis::AnalysisDatabase, resolver::resolved::ResolvedName};
+use kagari_hir::{
+    analysis::AnalysisDatabase, compile_input::native::checked_native_signature,
+    resolver::resolved::ResolvedName,
+};
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
 };
 use kagari_types::{
-    declaration::{
-        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-        executable::ExecutableModule,
-        host::{
-            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration},
-    },
     language::Protocol,
     scalar::BuiltinType,
     ty::{GenericParam, Ty},
@@ -306,6 +308,71 @@ fn host_evidence_matches_the_checked_schema_and_path_scope() {
             Some(AdmissionError::InvalidModule(reason)),
         );
     }
+}
+
+#[test]
+fn source_native_requires_the_exact_binding_identity_even_with_matching_types() {
+    let cancel = CancellationToken::default();
+    let owner = ModuleIdentity::root("provider");
+    let mut sources = SourceDatabase::default();
+    let file = document(
+        &mut sources,
+        "bindings.kgr",
+        &owner,
+        "pub native fn first(x: i32) -> i32; pub native fn other(x: i32) -> i32;",
+    );
+    let source = sources.snapshot();
+    let mut database = AnalysisDatabase::default();
+    let signatures = database.signatures(source.clone(), &cancel).unwrap();
+    let signatures = signatures.file(file).unwrap();
+    let module = DefinitionId::root(owner.clone()).unwrap();
+    let native_declarations = ["first", "other"]
+        .map(|name| {
+            let id = module.child(DefinitionKind::Function, name, 0).unwrap();
+            let checked = checked_native_signature(signatures, &id, &cancel).unwrap();
+            NativeDeclaration {
+                declaration: id.clone(),
+                function: FnDecl {
+                    signature: checked.signature,
+                    implementation: CallableImplementation::Native(id),
+                    host_policy: None,
+                    method_policy: Default::default(),
+                },
+                path_operation: None,
+                concrete_result: None,
+                callable_requirements: vec![],
+            }
+        })
+        .into();
+    let mut provider = ExecutableModule {
+        identity: owner.clone(),
+        native_declarations,
+        native_storage: vec![],
+        host_paths: vec![],
+        host_schemas: vec![],
+    };
+    let snapshot = database.snapshot(source, &cancel).unwrap();
+    let checked = snapshot.check_program(file, &cancel).unwrap();
+    let admission_error = |provider: &ExecutableModule| {
+        CheckedCompilation::from_program_with_provider_evidence(
+            &checked,
+            &[(&owner, provider)],
+            &cancel,
+        )
+        .err()
+    };
+    assert_eq!(admission_error(&provider), None);
+
+    provider.native_declarations[0].function.implementation = provider.native_declarations[1]
+        .function
+        .implementation
+        .clone();
+    assert_eq!(
+        admission_error(&provider),
+        Some(AdmissionError::InvalidModule(
+            "Native declaration and provider signature disagree",
+        )),
+    );
 }
 
 #[test]

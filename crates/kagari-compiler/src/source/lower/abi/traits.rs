@@ -2,6 +2,10 @@
 
 use super::{abi_parameters, checked_bounds, const_abi_value, constraint_abi, method_abi};
 use crate::source::admission::CheckedModule;
+use kagari_contract::declarations::{
+    AssociatedConstDef, FnDecl, TraitDef,
+    callable::{CallableImplementation, MethodPolicy},
+};
 use kagari_contract::types::TraitContract;
 use kagari_hir::{
     aggregates::traits::{MethodDefault, MethodSignature},
@@ -11,8 +15,7 @@ use kagari_hir::{
     types::semantic::lower_type,
 };
 use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy},
-    declaration::{AssociatedConstDef, AssociatedTypeDef, FnDecl, Param, TraitDef},
+    declaration::{AssociatedTypeDef, FnSignatureCore, Param},
     ty::NominalTy,
 };
 
@@ -31,22 +34,24 @@ pub(super) fn declared_method(module: &CheckedModule<'_>, method: &MethodSignatu
         Some(MethodDefault::Native) => CallableImplementation::Native(method.id.clone()),
     };
     FnDecl {
-        name: method.name.clone(),
         implementation,
         host_policy: None,
         method_policy: MethodPolicy::default(),
-        generic_params: abi_parameters(&method.generic_params),
-        bounds: checked_bounds(catalog, &method.bounds),
-        params: method
-            .params
-            .iter()
-            .map(|param| Param {
-                name: param.name.clone(),
-                mutable: param.writeability.is_var(),
-                ty: value_type(&param.ty),
-            })
-            .collect(),
-        return_type: value_type(&method.return_type),
+        signature: FnSignatureCore {
+            name: method.name.clone(),
+            generic_params: abi_parameters(&method.generic_params),
+            bounds: checked_bounds(catalog, &method.bounds),
+            params: method
+                .params
+                .iter()
+                .map(|param| Param {
+                    name: param.name.clone(),
+                    mutable: param.writeability.is_var(),
+                    ty: value_type(&param.ty),
+                })
+                .collect(),
+            return_type: value_type(&method.return_type),
+        },
     }
 }
 

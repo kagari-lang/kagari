@@ -10,21 +10,23 @@ use crate::{
     },
     types::wire::module::{ConcreteFunctionIdentityRecord, InterfaceTableApplicationRecord},
 };
+use crate::{
+    declarations::{
+        reference::ReferenceAccess,
+        wire::{
+            leaf::CallableImplementationRecord,
+            native::{NativeCallableRequirementRecord, SignatureRecord},
+            signature::GenericBoundRecord,
+        },
+    },
+    type_wire::WireType,
+};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
-};
-use kagari_types::{
-    declaration::wire::{
-        leaf::CallableImplementationRecord,
-        native::{NativeCallableRequirementRecord, SignatureRecord},
-        signature::GenericBoundRecord,
-    },
-    reference::ReferenceAccess,
-    ty::wire::WireType,
 };
 use serde::{Deserialize, Serialize};
 

@@ -24,7 +24,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_types::{declaration::names::NameNamespace, language::Protocol, scalar::BuiltinType};
+use kagari_types::{language::Protocol, names::NameNamespace, scalar::BuiltinType};
 use std::iter;
 
 /// Borrowed declaration environment for resolving one written type.

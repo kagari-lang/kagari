@@ -3,11 +3,13 @@ use super::{NativeRegistry, dependencies::implementation_matches};
 use crate::{error::RuntimeError, native::binding::NativeResult};
 use kagari_bytecode::module::BytecodeModule;
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::callable::{CallableImplementation, MethodPolicy};
 use kagari_contract::types::{InterfaceTable, PublicItem, named::NamedContract};
 use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy},
-    declaration::conversion::{is_library_forwarding_trait, library_forwarding_header_valid},
-    language::Protocol,
+    language::{
+        Protocol,
+        conversion::{is_library_forwarding_trait, library_forwarding_header_valid},
+    },
     ty::Ty,
 };
 use std::collections::HashSet;
@@ -30,13 +32,13 @@ pub(super) fn source_member(table: &InterfaceTable) -> Option<DefinitionId> {
     if !table.associated_consts.is_empty()
         || !table.associated_type_families.is_empty()
         || !table.method_origins.is_empty()
-        || method.name != name
-        || !matches!(method.params.as_slice(), [receiver] if receiver.name == "self" && !receiver.mutable && receiver.ty == table.for_type)
+        || method.signature.name != name
+        || !matches!(method.signature.params.as_slice(), [receiver] if receiver.name == "self" && !receiver.mutable && receiver.ty == table.for_type)
         || method.implementation != CallableImplementation::Script
         || method.host_policy.is_some()
         || method.method_policy != MethodPolicy::default()
-        || !method.bounds.is_empty()
-        || !method.generic_params.is_empty()
+        || !method.signature.bounds.is_empty()
+        || !method.signature.generic_params.is_empty()
         || !library_forwarding_header_valid(
             declaration,
             &table.generic_params,
@@ -91,7 +93,7 @@ impl NativeRegistry {
                 return Err(invalid());
             };
             let member = declaration
-                .child(DefinitionKind::Method, &method.name, 0)
+                .child(DefinitionKind::Method, &method.signature.name, 0)
                 .map_err(|_| invalid())?;
             if !implementation_matches(declaration, expected, table)
                 || !self.owned_traits.contains(&interface.declaration)

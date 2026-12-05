@@ -1,11 +1,11 @@
 use super::{ContractError, verify_native_call};
+use crate::declarations::reference::ReferenceAccess;
 use crate::{native_import::NativeImport, types::ConcreteFunctionIdentity};
 use kagari_abi::representation::ValueType;
 use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_types::{
     callable::Signature,
-    reference::ReferenceAccess,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };

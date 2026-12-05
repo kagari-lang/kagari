@@ -1,13 +1,12 @@
 use crate::{module::BytecodeModule, trait_bounds::contract};
 use kagari_common::cancellation::CancellationToken;
-use kagari_contract::types::{InterfaceTable, proofs::ProofCatalog, type_contract};
-use kagari_types::{
-    declaration::TypeDefKind,
-    declaration::{TraitDef, applications::ApplicationValidator},
-    ty::{
-        GenericBound, GenericParam, NominalTy, Ty,
-        substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
-    },
+use kagari_contract::{
+    declarations::{TraitDef, TypeDefKind, applications::ApplicationValidator},
+    types::{InterfaceTable, proofs::ProofCatalog, type_contract},
+};
+use kagari_types::ty::{
+    GenericBound, GenericParam, NominalTy, Ty,
+    substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
 };
 
 /// Discharge family parameter bounds after validating the carried applications.

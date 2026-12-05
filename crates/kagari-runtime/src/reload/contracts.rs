@@ -6,14 +6,12 @@ use crate::reload::{
 };
 use kagari_bytecode::module::BytecodeModule;
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_contract::declarations::{FnDecl, TypeDeclaration};
 use kagari_contract::types::{
     InterfaceTable, PublicItem,
     named::{NamedContract, NamedDeclaration, correspondence::DeclarationCorrespondence},
 };
-use kagari_types::{
-    declaration::{FnDecl, TypeDeclaration},
-    ty::Ty,
-};
+use kagari_types::ty::Ty;
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn validate(

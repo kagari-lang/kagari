@@ -1,4 +1,5 @@
 use super::*;
+use crate::declarations::TraitDef;
 use crate::{
     callable::witness::OperationWitness,
     effects::EffectSet,
@@ -7,9 +8,10 @@ use crate::{
     updates::admission::validate_semantics,
 };
 use kagari_common::identity::definition::DefinitionId;
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::{Param, TraitDef, requirement::NativeCallableRequirement},
-    language::Protocol,
+    declaration::Param,
+    language::{Protocol, operation::NativeCallableRequirement},
 };
 use std::slice;
 
@@ -39,18 +41,20 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
         associated_types: vec![],
         associated_consts: vec![],
         methods: vec![FnDecl {
-            name: "hash".into(),
             host_policy: None,
             method_policy: MethodPolicy::default(),
             implementation: CallableImplementation::Required,
-            generic_params: vec![],
-            bounds: vec![],
-            params: vec![Param {
-                name: "self".into(),
-                ty: Ty::SelfType(hash.clone()),
-                mutable: false,
-            }],
-            return_type: result.clone(),
+            signature: FnSignatureCore {
+                name: "hash".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![Param {
+                    name: "self".into(),
+                    ty: Ty::SelfType(hash.clone()),
+                    mutable: false,
+                }],
+                return_type: result.clone(),
+            },
         }],
     };
     let binding = f.identity("native_binding").declaration;
@@ -60,14 +64,16 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
         concrete_result: None,
         declaration: instance.declaration.clone(),
         function: FnDecl {
-            name: "native".into(),
             host_policy: None,
             method_policy: MethodPolicy::default(),
             implementation: CallableImplementation::Native(binding.clone()),
-            generic_params: vec![],
-            bounds: vec![],
-            params: vec![],
-            return_type: Ty::Builtin(BuiltinType::I32),
+            signature: FnSignatureCore {
+                name: "native".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![],
+                return_type: Ty::Builtin(BuiltinType::I32),
+            },
         },
         callable_requirements: vec![required.clone()],
     };
@@ -105,7 +111,7 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
             binding: binding.clone(),
             signature: Signature {
                 params: vec![],
-                result: declaration.function.return_type.clone(),
+                result: declaration.function.signature.return_type.clone(),
             },
             requirements: vec![],
             callables: vec![OperationWitness::Selected(Box::new(

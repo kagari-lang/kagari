@@ -8,15 +8,18 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_contract::declarations::{
+    TypeDef, TypeDefKind,
+    module::{ImplDecl, ModuleDecl},
+    names::ExportName,
+};
 use kagari_types::{
-    declaration::{
-        TypeDef, TypeDefKind, VariantDef, VariantShape,
-        module::{ImplDecl, ModuleDecl},
-        names::{ExportName, NameNamespace},
-        native::NativeTypeConstructor,
-    },
+    declaration::VariantDef,
+    language::constructors::NativeTypeConstructor,
+    names::NameNamespace,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
+    variant::VariantShape,
 };
 use std::collections::BTreeMap;
 

@@ -5,13 +5,17 @@ use crate::test_support::bytecode::load_bytecode;
 use crate::test_support::native::program::ProgramFixture;
 use kagari_bytecode::verifier::BytecodeVerificationError;
 use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::declarations::{
+    FieldDef, FnDecl, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
+    callable::CallableImplementation,
+};
 use kagari_contract::{
     layout::{StructFieldLayout, StructLayout},
     types::TraitContract,
 };
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FieldDef, FnDecl, Param, TraitDef, TypeDeclaration, TypeDef, TypeDefKind},
+    declaration::Param,
     ty::{GenericParam, NominalTy},
 };
 
@@ -166,18 +170,20 @@ fn private_interface_signatures_follow_applied_payloads_not_layout_inventory() {
             associated_types: vec![],
             conversion_adapter: None,
             methods: vec![FnDecl {
-                name: "make".into(),
                 implementation: CallableImplementation::Required,
                 host_policy: None,
                 method_policy: Default::default(),
-                generic_params: vec![],
-                bounds: vec![],
-                params: vec![Param {
-                    name: "self".into(),
-                    ty: Ty::SelfType(declaration.clone()),
-                    mutable: false,
-                }],
-                return_type: output,
+                signature: FnSignatureCore {
+                    name: "make".into(),
+                    generic_params: vec![],
+                    bounds: vec![],
+                    params: vec![Param {
+                        name: "self".into(),
+                        ty: Ty::SelfType(declaration.clone()),
+                        mutable: false,
+                    }],
+                    return_type: output,
+                },
             }],
         },
     });
@@ -199,8 +205,9 @@ fn private_interface_signatures_follow_applied_payloads_not_layout_inventory() {
     for contract in [false, true] {
         let mut changed = code.clone();
         if contract {
-            changed.modules[0].trait_contracts[0].abi.methods[0].return_type =
-                Ty::Builtin(BuiltinType::Bool);
+            changed.modules[0].trait_contracts[0].abi.methods[0]
+                .signature
+                .return_type = Ty::Builtin(BuiltinType::Bool);
         } else {
             let module = &mut changed.modules[0];
             module.private_types[0].definition.fields[0].mutable = false;

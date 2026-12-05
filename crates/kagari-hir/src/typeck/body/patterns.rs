@@ -16,7 +16,7 @@ use crate::{
 };
 use kagari_common::span::Span;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::{declaration::names::NameNamespace, scalar::BuiltinType};
+use kagari_types::{names::NameNamespace, scalar::BuiltinType};
 use std::collections::BTreeMap;
 
 mod declarations;

@@ -1,10 +1,12 @@
 use crate::{numeric::NumericOperation, representation::semantic_representation};
 use kagari_abi::representation::ValueType;
 use kagari_types::{
-    declaration::verify::{concrete_type_valid, types_in_scope},
     language::binding,
     range::RangeKind,
-    ty::Ty,
+    ty::{
+        Ty,
+        validation::{concrete_type_valid, types_in_scope},
+    },
 };
 use serde::{Deserialize, Serialize};
 

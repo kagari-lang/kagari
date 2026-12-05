@@ -6,7 +6,7 @@ use crate::types::{
     semantic::{lower_nominal_type, lower_type},
 };
 use kagari_types::{
-    declaration::conversion::library_forwarding_header_valid,
+    language::conversion::library_forwarding_header_valid,
     ty::{GenericBound, GenericParam},
 };
 

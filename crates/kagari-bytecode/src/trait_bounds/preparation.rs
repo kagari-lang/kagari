@@ -8,15 +8,17 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::types::{
-    InterfaceTable, PublicItem,
-    proofs::{
-        ProofCatalog,
-        implementation::Implementation,
-        resources::{ProgramProofs, ProofModule},
+use kagari_contract::{
+    declarations::{TraitDef, ownership::ReceiverOwners},
+    types::{
+        InterfaceTable, PublicItem,
+        proofs::{
+            ProofCatalog,
+            implementation::Implementation,
+            resources::{ProgramProofs, ProofModule},
+        },
     },
 };
-use kagari_types::declaration::{TraitDef, ownership::ReceiverOwners};
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) struct VerificationResources<'a> {

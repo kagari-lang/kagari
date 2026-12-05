@@ -13,10 +13,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::{
-    declaration::{TypeDefKind, VariantDef},
-    scalar::BuiltinType,
-};
+use kagari_contract::declarations::TypeDefKind;
+use kagari_types::{declaration::VariantDef, scalar::BuiltinType};
 
 fn owner(name: &str) -> ModuleIdentity {
     ModuleIdentity::new("proof-test", [name]).unwrap()
@@ -63,11 +61,12 @@ fn interface(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
                 let signature = &declaration.function;
                 Ok(NativeBinding::new(
                     signature
+                        .signature
                         .params
                         .iter()
                         .map(|parameter| Codec::Exact(Type::from_semantic(parameter.ty.clone())))
                         .collect::<Vec<_>>(),
-                    Codec::Exact(Type::from_semantic(signature.return_type.clone())),
+                    Codec::Exact(Type::from_semantic(signature.signature.return_type.clone())),
                     |_| panic!("default body must not execute"),
                 ))
             }),

@@ -1,3 +1,4 @@
+use crate::declarations::{FnDecl, callable::CallableImplementation};
 use crate::{
     callable::generic::GenericBody,
     layout::LayoutValidationError,
@@ -12,9 +13,9 @@ use crate::{
     },
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, Param},
+    declaration::Param,
     scalar::BuiltinType,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
@@ -46,18 +47,20 @@ fn function(
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Function(FnDecl {
-            name: name.into(),
             implementation: CallableImplementation::Script,
             host_policy: None,
             method_policy: Default::default(),
-            params: vec![Param {
-                name: "inputs".into(),
-                ty: Ty::Tuple(parameters.iter().map(GenericParam::as_type).collect()),
-                mutable: false,
-            }],
-            return_type: Ty::Builtin(BuiltinType::I32),
-            generic_params: parameters,
-            bounds,
+            signature: FnSignatureCore {
+                name: name.into(),
+                params: vec![Param {
+                    name: "inputs".into(),
+                    ty: Ty::Tuple(parameters.iter().map(GenericParam::as_type).collect()),
+                    mutable: false,
+                }],
+                return_type: Ty::Builtin(BuiltinType::I32),
+                generic_params: parameters,
+                bounds,
+            },
         }),
     }
 }
@@ -77,7 +80,7 @@ fn authored_function_rejects_even_an_unused_tuple_binder() {
     let NamedContract::Function(signature) = &mut record.contract else {
         unreachable!()
     };
-    signature.params.clear();
+    signature.signature.params.clear();
     let cancel = Default::default();
     validate(slice::from_ref(&record), &[], &module, &cancel).unwrap();
 
@@ -91,7 +94,7 @@ fn authored_function_rejects_even_an_unused_tuple_binder() {
         role: TupleBinderRole::Helper,
     }));
     assert!(owner.within_limits());
-    signature.generic_params[0].owner = owner;
+    signature.signature.generic_params[0].owner = owner;
     assert_eq!(
         validate(&[record], &[], &module, &cancel),
         Err(LayoutValidationError::Invalid)
@@ -294,9 +297,11 @@ fn imported_local_signature_resolves_authored_ancestors_not_placement_scope() {
     let NamedContract::Function(local) = &mut fixture.records[2].contract else {
         unreachable!()
     };
-    local.generic_params = body.parameters.clone();
-    local.params[0].ty = Ty::Tuple(vec![parameter.clone()]);
-    semantic.params.insert(0, local.params[0].ty.clone());
+    local.signature.generic_params = body.parameters.clone();
+    local.signature.params[0].ty = Ty::Tuple(vec![parameter.clone()]);
+    semantic
+        .params
+        .insert(0, local.signature.params[0].ty.clone());
     body.bounds
         .retain(|bound| bound.ty == concrete || bound.ty == parameter);
     assert_eq!(body.bounds.len(), 2);

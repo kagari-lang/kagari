@@ -7,7 +7,7 @@ use kagari_hir::{
     resolver::{resolved::ResolvedName, table::NameResolution},
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{declaration::names::NameNamespace, scalar::BuiltinType};
+use kagari_types::{names::NameNamespace, scalar::BuiltinType};
 
 #[test]
 fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {

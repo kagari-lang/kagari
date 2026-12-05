@@ -19,6 +19,13 @@ use kagari_abi::representation::ValueType;
 use kagari_common::identity::definition::DefinitionId;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
 use kagari_contract::{
+    declarations::{
+        FnDecl, TypeDeclaration, TypeDef, TypeDefKind,
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+        module::ModuleDecl,
+        native::NativeStorageLayout,
+        path::{HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration},
+    },
     ids::FunctionRef,
     types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, MAX_EXECUTABLE_NESTING, PublicItem,
@@ -27,13 +34,6 @@ use kagari_contract::{
     updates::BodyClassification,
 };
 use kagari_types::{
-    declaration::{
-        TypeDeclaration, TypeDef, TypeDefKind,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-        module::ModuleDecl,
-        native::NativeStorageLayout,
-        path::{HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration},
-    },
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
 };
@@ -713,7 +713,7 @@ fn async_factory_artifact_contract() {
     factory.identity = Some(factory_identity.clone());
     let declaration = &mut module.named_declarations[0];
     declaration.declaration = factory_identity.declaration.clone();
-    let NamedContract::Function(signature) = &mut declaration.contract else {
+    let NamedContract::Function(FnDecl { signature, .. }) = &mut declaration.contract else {
         unreachable!()
     };
     signature.name = factory.name.clone();

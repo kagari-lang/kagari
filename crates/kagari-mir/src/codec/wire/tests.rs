@@ -19,18 +19,20 @@ use kagari_common::identity::{
 };
 use kagari_contract::{
     contracts::ContractError,
+    declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind,
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    },
     exports::wire::ProgramExportsRecord,
     layout::{EnumLayout, EnumVariantLayout},
     numeric::NumericConversion,
     operations::BinaryOp,
     statics::{StaticContract, StaticDescriptor},
     types::{ConcreteFunctionIdentity, PublicItem},
+    updates::{limits::Budget, wire::UpdateEvidenceRecord},
 };
 use kagari_types::{
-    declaration::{
-        TypeDeclaration, TypeDef, TypeDefKind, VariantDef,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-    },
+    declaration::VariantDef,
     range::RangeKind,
     scalar::BuiltinType,
     ty::{GenericParam, Ty},
@@ -114,11 +116,10 @@ fn forged(modules: &[MirModule]) -> Vec<u8> {
             .map(|module| MirModuleRecord::encode(module, &encoding, &cancel).unwrap())
             .collect(),
         exports: ProgramExportsRecord::encode(&Default::default(), &encoding, &cancel).unwrap(),
-        update_evidence: kagari_contract::updates::wire::UpdateEvidenceRecord::encode(
+        update_evidence: UpdateEvidenceRecord::encode(
             &update_evidence,
             &encoding,
-            &mut kagari_contract::updates::limits::Budget::new(Default::default(), &cancel)
-                .unwrap(),
+            &mut Budget::new(Default::default(), &cancel).unwrap(),
         )
         .unwrap(),
         definitions: encoding.table,

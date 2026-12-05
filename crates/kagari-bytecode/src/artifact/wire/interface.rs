@@ -11,10 +11,11 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_contract::types::wire::{
-    bridge::InterfaceTableKeyRecord, module::InterfaceTableApplicationRecord,
+use kagari_contract::{
+    declarations::wire::leaf::NominalTyRecord,
+    type_wire::WireType,
+    types::wire::{bridge::InterfaceTableKeyRecord, module::InterfaceTableApplicationRecord},
 };
-use kagari_types::{declaration::wire::leaf::NominalTyRecord, ty::wire::WireType};
 use serde::{Deserialize, Serialize};
 
 /// File-local InterfaceTableRecord facts; no verification evidence is serialized.

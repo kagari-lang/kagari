@@ -15,13 +15,13 @@ use crate::{
         native::NativeObject,
     },
 };
+use kagari_contract::declarations::native::NativeStorageLayout;
 use kagari_gc::{
     access::Scope,
     error::GcError,
     heap::Phase,
     object::{Gc, GcObject},
 };
-use kagari_types::declaration::native::NativeStorageLayout;
 use std::{sync::Arc, task::Poll};
 
 pub(crate) enum TaskCachePublication {

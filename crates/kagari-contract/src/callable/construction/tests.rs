@@ -1,4 +1,8 @@
 use crate::callable::construction::{ConstructionBody, ConstructionStep, closed_constructions};
+use crate::declarations::{
+    FnDecl, TraitDef,
+    callable::{CallableImplementation, MethodPolicy},
+};
 use crate::{
     callable::{
         construction::{
@@ -17,9 +21,9 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy},
-    declaration::{AssociatedTypeDef, FnDecl, Param, TraitDef},
+    declaration::{AssociatedTypeDef, Param},
     language::Protocol,
     scalar::BuiltinType,
     ty::{
@@ -278,17 +282,19 @@ fn construction_capabilities_preserve_outputs_and_skip_static_only_traits() {
         .unwrap();
     fixture.contract.methods.push(FnDecl {
         host_policy: None,
-        name: "copy".into(),
         implementation: CallableImplementation::Required,
         method_policy: MethodPolicy::default(),
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![Param {
-            name: "self".into(),
-            ty: Ty::SelfType(fixture.marker.clone()),
-            mutable: false,
-        }],
-        return_type: Ty::SelfType(fixture.marker.clone()),
+        signature: FnSignatureCore {
+            name: "copy".into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![Param {
+                name: "self".into(),
+                ty: Ty::SelfType(fixture.marker.clone()),
+                mutable: false,
+            }],
+            return_type: Ty::SelfType(fixture.marker.clone()),
+        },
     });
     assert!(
         required_constructions(
@@ -300,7 +306,7 @@ fn construction_capabilities_preserve_outputs_and_skip_static_only_traits() {
         .unwrap()
         .is_empty()
     );
-    fixture.contract.methods[0].params.clear();
+    fixture.contract.methods[0].signature.params.clear();
     assert!(
         required_constructions(
             &[bound],

@@ -14,6 +14,7 @@ use kagari_common::{
         references::DefinitionReferenceError,
     },
 };
+use kagari_contract::declarations::NativeDeclaration;
 use kagari_contract::{
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
@@ -30,7 +31,6 @@ use kagari_mir::{
     verify::{MirVerificationError, MirVerificationErrorKind, VerifiedMirModule},
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::declaration::NativeDeclaration;
 use std::collections::HashMap;
 
 mod abi;

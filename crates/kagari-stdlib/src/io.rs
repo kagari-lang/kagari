@@ -1,10 +1,10 @@
 //! Optional text output backed by an explicitly supplied host sink.
+use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use kagari_runtime::{
     host::{HostCallContext, HostError},
     native::{assembly::authoring::PendingBinding, host},
     value::view::ValueView,
 };
-use kagari_types::declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use std::sync::Arc;
 
 /// Ordinary Kagari declarations for the optional `std::io` module.

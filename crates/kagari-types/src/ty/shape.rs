@@ -5,16 +5,19 @@ use crate::ty::{
 };
 use kagari_common::cancellation::CancellationToken;
 
-pub(super) struct ShapeBudget {
+/// Incremental semantic shape validation for a caller visiting a type tree.
+#[derive(Default)]
+pub struct ShapeBudget {
     visited: usize,
 }
 
 impl ShapeBudget {
     pub(super) fn new() -> Self {
-        Self { visited: 0 }
+        Self::default()
     }
 
-    pub(super) fn enter(&mut self, ty: &Ty, depth: usize) -> Result<(), TypeTransformError> {
+    /// Validate and count one node before visiting its children (root depth is 1).
+    pub fn enter(&mut self, ty: &Ty, depth: usize) -> Result<(), TypeTransformError> {
         if depth > MAX_TYPE_DEPTH || self.visited >= MAX_TYPE_NODES {
             return Err(TypeTransformError::LimitExceeded);
         }
@@ -151,4 +154,26 @@ pub(super) fn validate_nominal(
     let mut budget = ShapeBudget::new();
     budget.enter_children(nominal_children(nominal), 1)?;
     budget.nominal_children(nominal, 2, Some(cancel))
+}
+
+impl NominalTy {
+    /// Check arguments and associated types using the limits of a full trait type.
+    pub fn within_wire_limits(&self, cancel: &CancellationToken) -> bool {
+        validate_nominal(self, cancel).is_ok()
+    }
+}
+
+impl Ty {
+    pub fn within_wire_limits(&self) -> bool {
+        self.wire_node_count(None).is_ok()
+    }
+
+    /// Count the nodes of the flat wire type without encoding or allocating it.
+    /// Returns a shape error if the type cannot be encoded within wire limits.
+    pub fn wire_node_count(
+        &self,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<usize, TypeTransformError> {
+        validate(self, cancel)
+    }
 }

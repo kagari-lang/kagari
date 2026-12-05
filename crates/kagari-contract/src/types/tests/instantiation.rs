@@ -1,11 +1,12 @@
+use crate::declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation};
 use crate::types::{
     InterfaceTable, PublicItem,
     inherent::{InherentTable, native_signatures_match},
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, NativeDeclaration, Param},
+    declaration::Param,
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
@@ -59,23 +60,25 @@ fn impl_instantiation_preserves_method_generics_and_substitutes_their_bounds() {
         methods: vec![FnDecl {
             host_policy: None,
             method_policy: Default::default(),
-            name: "construct".into(),
             implementation: CallableImplementation::Script,
-            generic_params: vec![local.clone()],
-            bounds: vec![GenericBound {
-                ty: source.clone(),
-                constraints: vec![NominalTy {
-                    declaration: interface,
-                    arguments: vec![],
-                    associated_types: BTreeMap::from([(item.clone(), input.clone())]),
+            signature: FnSignatureCore {
+                name: "construct".into(),
+                generic_params: vec![local.clone()],
+                bounds: vec![GenericBound {
+                    ty: source.clone(),
+                    constraints: vec![NominalTy {
+                        declaration: interface,
+                        arguments: vec![],
+                        associated_types: BTreeMap::from([(item.clone(), input.clone())]),
+                    }],
                 }],
-            }],
-            params: vec![Param {
-                name: "source".into(),
-                mutable: false,
-                ty: source.clone(),
-            }],
-            return_type: Ty::Tuple(vec![input]),
+                params: vec![Param {
+                    name: "source".into(),
+                    mutable: false,
+                    ty: source.clone(),
+                }],
+                return_type: Ty::Tuple(vec![input]),
+            },
         }],
     };
     let number = Ty::Builtin(BuiltinType::I32);
@@ -85,11 +88,14 @@ fn impl_instantiation_preserves_method_generics_and_substitutes_their_bounds() {
     assert_eq!(applied.for_type, Ty::Tuple(vec![number.clone()]));
     assert!(applied.generic_params.is_empty());
     let method = &applied.methods[0];
-    assert_eq!(method.generic_params, [local]);
-    assert_eq!(method.params[0].ty, source);
-    assert_eq!(method.return_type, Ty::Tuple(vec![number.clone()]));
-    assert_eq!(method.bounds[0].ty, source);
-    let bound = &method.bounds[0].constraints[0];
+    assert_eq!(method.signature.generic_params, [local]);
+    assert_eq!(method.signature.params[0].ty, source);
+    assert_eq!(
+        method.signature.return_type,
+        Ty::Tuple(vec![number.clone()])
+    );
+    assert_eq!(method.signature.bounds[0].ty, source);
+    let bound = &method.signature.bounds[0].constraints[0];
     assert_eq!(bound.associated_types[&item], number);
 }
 
@@ -128,19 +134,21 @@ fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_cont
     let function = FnDecl {
         host_policy: None,
         method_policy: Default::default(),
-        name: "map".into(),
         implementation: CallableImplementation::Native(method.clone()),
-        generic_params: vec![local.clone()],
-        bounds: vec![GenericBound {
-            ty: outer.as_type(),
-            constraints: vec![omega.clone(), alpha.clone()],
-        }],
-        params: vec![Param {
-            name: "self".into(),
-            ty: receiver.clone(),
-            mutable: false,
-        }],
-        return_type: local.as_type(),
+        signature: FnSignatureCore {
+            name: "map".into(),
+            generic_params: vec![local.clone()],
+            bounds: vec![GenericBound {
+                ty: outer.as_type(),
+                constraints: vec![omega.clone(), alpha.clone()],
+            }],
+            params: vec![Param {
+                name: "self".into(),
+                ty: receiver.clone(),
+                mutable: false,
+            }],
+            return_type: local.as_type(),
+        },
     };
     let items = [PublicItem::InherentTable(Box::new(InherentTable {
         declaration: implementation,
@@ -160,25 +168,30 @@ fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_cont
         callable_requirements: vec![],
         concrete_result: None,
     };
-    installed.function.generic_params = vec![outer, local];
-    installed.function.bounds[0].constraints = vec![alpha, omega.clone()];
+    installed.function.signature.generic_params = vec![outer, local];
+    installed.function.signature.bounds[0].constraints = vec![alpha, omega.clone()];
     let matches = |declaration| native_signatures_match(&items, &[declaration]);
     assert!(matches(installed.clone()));
     for mutation in 0..8 {
         let mut changed = installed.clone();
         match mutation {
-            0 => changed.function.bounds[0].constraints.reverse(),
-            1 => changed.function.bounds[0].constraints.clear(),
-            2 => changed.function.bounds[0].constraints[0].arguments.clear(),
+            0 => changed.function.signature.bounds[0].constraints.reverse(),
+            1 => changed.function.signature.bounds[0].constraints.clear(),
+            2 => changed.function.signature.bounds[0].constraints[0]
+                .arguments
+                .clear(),
             3 => {
-                changed.function.bounds[0].constraints[0]
+                changed.function.signature.bounds[0].constraints[0]
                     .associated_types
                     .insert(output.clone(), Ty::Builtin(BuiltinType::Bool));
             }
-            4 => changed.function.bounds[0].constraints[0].declaration = omega.declaration.clone(),
-            5 => changed.function.generic_params.reverse(),
-            6 => changed.function.params[0].mutable = true,
-            7 => changed.function.return_type = Ty::Builtin(BuiltinType::Bool),
+            4 => {
+                changed.function.signature.bounds[0].constraints[0].declaration =
+                    omega.declaration.clone()
+            }
+            5 => changed.function.signature.generic_params.reverse(),
+            6 => changed.function.signature.params[0].mutable = true,
+            7 => changed.function.signature.return_type = Ty::Builtin(BuiltinType::Bool),
             _ => unreachable!(),
         }
         assert!(!matches(changed), "mutation {mutation}");

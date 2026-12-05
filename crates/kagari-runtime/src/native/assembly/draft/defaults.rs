@@ -17,9 +17,9 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
+use kagari_contract::declarations::callable::CallableImplementation;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::requirement::NativeCallableRequirement,
+    language::operation::NativeCallableRequirement,
     ty::{GenericBound, GenericParam, Ty},
 };
 use std::{collections::BTreeMap, mem};
@@ -144,7 +144,7 @@ impl ModuleDraft<'_> {
         if self.state.declaration.traits[index]
             .methods
             .iter()
-            .any(|method| method.name == declaration.signature.name)
+            .any(|method| method.signature.name == declaration.signature.name)
         {
             return Err(conflict("duplicate trait method declaration"));
         }
@@ -173,7 +173,7 @@ impl ModuleDraft<'_> {
         if let Some(configure) = configure {
             configure(&mut function)?;
         }
-        signature.bounds.extend(bounds);
+        signature.signature.bounds.extend(bounds);
         normalize_bounds(&mut signature)?;
         let arguments =
             arguments.map(|arguments| arguments.iter().map(|ty| ty.abi().clone()).collect());
@@ -218,7 +218,7 @@ pub(crate) fn lower_defaults(draft: &mut DraftState) -> NativeResult<()> {
         let index = contract
             .methods
             .iter()
-            .position(|method| method.name == method_name)
+            .position(|method| method.signature.name == method_name)
             .ok_or_else(|| conflict("missing authored default method"))?;
         let authored = contract.methods[index].clone();
         let arguments = intent.arguments.unwrap_or_else(|| {
@@ -228,7 +228,7 @@ pub(crate) fn lower_defaults(draft: &mut DraftState) -> NativeResult<()> {
                     contract
                         .generic_params
                         .iter()
-                        .chain(&authored.generic_params)
+                        .chain(&authored.signature.generic_params)
                         .map(GenericParam::as_type),
                 )
                 .collect()
@@ -258,7 +258,7 @@ pub(crate) fn lower_defaults(draft: &mut DraftState) -> NativeResult<()> {
             .declaration
             .functions
             .iter()
-            .any(|function| function.name == name)
+            .any(|function| function.signature.name == name)
         {
             return Err(conflict("duplicate native default template"));
         }

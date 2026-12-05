@@ -11,12 +11,12 @@ authored-source = ["dep:kagari-std-source"]
 [dependencies]
 kagari-std-source = { workspace = true, optional = true }
 kagari-common.workspace = true
+kagari-contract.workspace = true
 kagari-types.workspace = true
 kagari-runtime.workspace = true
 
 [dev-dependencies]
 kagari-bytecode.workspace = true
-kagari-contract.workspace = true
 kagari-gc.workspace = true
 kagari-core-source.workspace = true
 kagari-std-source.workspace = true

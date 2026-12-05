@@ -375,7 +375,7 @@ fn public_abi_distinguishes_same_named_imported_types_and_constraints() {
     else {
         panic!("trait")
     };
-    let bound = &interface.methods[0].bounds[0].constraints[0];
+    let bound = &interface.methods[0].signature.bounds[0].constraints[0];
     let declaration = &bound.declaration.clone();
     assert!(declaration.module().path_eq(&["root"]));
     assert_eq!(declaration.name().unwrap(), "LeftMarker");

@@ -10,11 +10,8 @@ use crate::{
     },
 };
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::module::ModuleDecl,
-    ty::{GenericParam, Ty},
-};
+use kagari_contract::declarations::{callable::CallableImplementation, module::ModuleDecl};
+use kagari_types::ty::{GenericParam, Ty};
 
 impl TraitBuilder<'_> {
     pub(super) fn lower_defaults(&mut self) -> NativeResult<()> {
@@ -23,7 +20,7 @@ impl TraitBuilder<'_> {
         let assumptions = trait_default_assumptions(self.id.clone(), &self.declaration);
         let mut lowered = vec![];
         for (index, method) in self.declaration.methods.iter().enumerate() {
-            let method_id = ModuleDecl::method_id(&self.id, &method.name)
+            let method_id = ModuleDecl::method_id(&self.id, &method.signature.name)
                 .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
             let Some(binding) = self.defaults.get(&method_id) else {
                 if self
@@ -42,7 +39,7 @@ impl TraitBuilder<'_> {
                 "__default_{}_{}_{}",
                 self.declaration.name.len(),
                 self.declaration.name,
-                method.name
+                method.signature.name
             );
             let id = self.module.definition(DefinitionKind::Function, &name)?;
             if self
@@ -50,7 +47,7 @@ impl TraitBuilder<'_> {
                 .declaration
                 .functions
                 .iter()
-                .any(|function| function.name == name)
+                .any(|function| function.signature.name == name)
             {
                 return Err(RuntimeError::metadata_conflict(
                     "duplicate native default template",
@@ -62,7 +59,7 @@ impl TraitBuilder<'_> {
                     self.declaration
                         .generic_params
                         .iter()
-                        .chain(&method.generic_params)
+                        .chain(&method.signature.generic_params)
                         .map(GenericParam::as_type),
                 )
                 .collect();
@@ -86,8 +83,9 @@ impl TraitBuilder<'_> {
                 CallableImplementation::Native(id) => id.clone(),
                 _ => unreachable!("lowered helper is Native"),
             };
-            let method_id = ModuleDecl::method_id(&self.id, &self.declaration.methods[index].name)
-                .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
+            let method_id =
+                ModuleDecl::method_id(&self.id, &self.declaration.methods[index].signature.name)
+                    .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
             self.module
                 .declaration
                 .script_bodies

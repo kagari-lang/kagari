@@ -1,4 +1,5 @@
 //! Visit the existing checked witness graph; forwarding retains its binder authority.
+use crate::declarations::callable::CallableImplementation;
 use crate::{
     callable::{
         construction::evidence::{ConstructionSelection, ConstructionWitness},
@@ -12,7 +13,7 @@ use crate::{
         limits::{Budget, UpdateError},
     },
 };
-use kagari_types::{callable::CallableImplementation, ty::substitution::TypeSubstitution};
+use kagari_types::ty::substitution::TypeSubstitution;
 
 impl Walker<'_> {
     pub(super) fn operation(

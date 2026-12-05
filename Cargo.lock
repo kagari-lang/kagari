@@ -755,7 +755,6 @@ dependencies = [
  "kagari-core-source",
  "kagari-source",
  "kagari-std-source",
- "kagari-stdlib",
  "kagari-syntax",
  "kagari-types",
  "rstest",
@@ -916,7 +915,6 @@ dependencies = [
 name = "kagari-types"
 version = "0.1.0"
 dependencies = [
- "bincode",
  "kagari-common",
  "rstest",
  "serde",

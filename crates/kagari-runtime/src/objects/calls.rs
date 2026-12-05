@@ -21,14 +21,13 @@ use crate::{
 use std::sync::Arc;
 
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
+use kagari_contract::declarations::callable::CallableImplementation;
 use kagari_contract::{
     callable::witness::{OperationWitness, SharedMethodWitness},
     types as abi,
     types::{InterfaceTableApplication, PublicItem},
 };
-use kagari_types::{
-    callable::CallableImplementation, declaration::requirement::NativeCallableRequirement, ty::Ty,
-};
+use kagari_types::{language::operation::NativeCallableRequirement, ty::Ty};
 
 pub(super) fn interface_binding(
     implementation: &ExecutableModule,
@@ -218,7 +217,8 @@ impl Runtime {
                             )
                             .and_then(|contract| {
                                 contract.methods.iter().position(|method| {
-                                    selected.requirement.member.name() == Some(method.name.as_str())
+                                    selected.requirement.member.name()
+                                        == Some(method.signature.name.as_str())
                                 })
                             })
                         })

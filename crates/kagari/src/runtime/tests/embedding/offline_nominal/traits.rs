@@ -10,6 +10,7 @@ use kagari_bytecode::{
     artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram,
     verifier::BytecodeVerificationError,
 };
+use kagari_contract::declarations::callable::CallableImplementation;
 use kagari_contract::types::PublicItem;
 use kagari_runtime::native::{builder::ModuleBuilder, declarations::FunctionDecl, types::Type};
 use kagari_runtime::{
@@ -24,7 +25,6 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::SourceSnapshot,
 };
-use kagari_types::callable::CallableImplementation;
 use std::sync::{Arc, Mutex};
 
 fn verified_owner(
@@ -289,7 +289,7 @@ fn source_trait_reference_uses_explicit_binding_and_portable_abi() {
         .abi
         .methods
         .iter()
-        .position(|m| m.name == "extra")
+        .position(|m| m.signature.name == "extra")
         .unwrap();
     requirement.abi.methods.remove(extra);
     assert!(matches!(
@@ -423,7 +423,9 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
     };
     validate(table.clone()).unwrap();
     let mut wrong_result = table.clone();
-    wrong_result.implementations[0].methods[0].return_type = Ty::Builtin(BuiltinType::Bool);
+    wrong_result.implementations[0].methods[0]
+        .signature
+        .return_type = Ty::Builtin(BuiltinType::Bool);
     assert!(
         validate(wrong_result)
             .unwrap_err()
@@ -439,7 +441,10 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
             .contains("missing method")
     );
     let mut wrong_argument = table.clone();
-    wrong_argument.implementations[0].methods[0].params[1].ty = Ty::Builtin(BuiltinType::Bool);
+    wrong_argument.implementations[0].methods[0]
+        .signature
+        .params[1]
+        .ty = Ty::Builtin(BuiltinType::Bool);
     assert!(
         validate(wrong_argument)
             .unwrap_err()
@@ -456,7 +461,7 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
     assert!(validate(wrong_arity).is_err());
     let mut extra = table.clone();
     let mut method = extra.implementations[0].methods[0].clone();
-    method.name = "extra".into();
+    method.signature.name = "extra".into();
     extra.implementations[0].methods.push(method);
     assert!(validate(extra).is_err());
 

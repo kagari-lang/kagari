@@ -208,11 +208,15 @@ pub(super) fn verify(
                 let Some(method_slot) = contract
                     .methods
                     .iter()
-                    .position(|method| method.name == name)
+                    .position(|method| method.signature.name == name)
                 else {
                     continue;
                 };
-                let Some(method) = table.methods.iter().find(|method| method.name == name) else {
+                let Some(method) = table
+                    .methods
+                    .iter()
+                    .find(|method| method.signature.name == name)
+                else {
                     continue;
                 };
                 let arguments = if matches!(slot.target, CallableTarget::Native(id) if module.native_imports[id.index()].generic.is_none())
@@ -229,7 +233,7 @@ pub(super) fn verify(
                     receiver: table.for_type.clone(),
                     slot: method_slot as u32,
                     body: identity.clone(),
-                    parameters: method.generic_params.clone(),
+                    parameters: method.signature.generic_params.clone(),
                     arguments,
                 });
             }

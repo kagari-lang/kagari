@@ -1,13 +1,11 @@
 //! Immutable proof resources and dependency-visible views of one program.
+use crate::declarations::{NativeDeclaration, TraitDef};
 use crate::{
     layout::EnumLayout,
     types::proofs::{ProofCatalog, implementation::Implementation},
 };
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_types::{
-    declaration::{NativeDeclaration, TraitDef},
-    ty::substitution::TypeTransformError,
-};
+use kagari_types::ty::substitution::TypeTransformError;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Records physically carried by one executable module, before linked queries.

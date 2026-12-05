@@ -10,6 +10,10 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_contract::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind,
+    host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+};
 use kagari_contract::{
     exports::{ExportNamespace, TypeExport},
     types::PublicItem,
@@ -28,14 +32,7 @@ use kagari_runtime::native::{
     storage::NativeStorage,
 };
 use kagari_source::source_database::SourceDatabase;
-use kagari_types::{
-    declaration::{
-        TypeDeclaration, TypeDef, TypeDefKind,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-    },
-    scalar::BuiltinType,
-    ty::Ty,
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 fn compiled() -> VerifiedMirProgram {
     let cancel = CancellationToken::default();
@@ -77,7 +74,7 @@ fn compiled() -> VerifiedMirProgram {
             variants: vec![],
         },
     };
-    let payload = catalog.named_type(&owner, "Payload").unwrap();
+    let payload = catalog.checked_named_type(&owner, "Payload").unwrap();
     let installation = NativeInstallation::prepare_checked_source(
         &[],
         catalog,
@@ -404,8 +401,10 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
                     .public_items
                     .iter_mut()
                     .find_map(|item| match item {
-                        PublicItem::Function(function) if function.name == "calculate" => {
-                            Some(function)
+                        PublicItem::Function(function)
+                            if function.signature.name == "calculate" =>
+                        {
+                            Some(&mut function.signature)
                         }
                         _ => None,
                     })
@@ -455,8 +454,8 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
                 .public_items
                 .iter_mut()
                 .find_map(|item| match item {
-                    PublicItem::Function(function) if function.name == "calculate" => {
-                        Some(function)
+                    PublicItem::Function(function) if function.signature.name == "calculate" => {
+                        Some(&mut function.signature)
                     }
                     _ => None,
                 })

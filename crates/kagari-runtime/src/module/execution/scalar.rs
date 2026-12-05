@@ -12,15 +12,12 @@ use kagari_bytecode::{
     instruction::{BinaryOp, BytecodeInstruction, JumpTarget, ScalarOperand, Slot, UnaryOp},
     module::{BytecodeFunction, BytecodeModule},
 };
-use kagari_contract::representation::builtin_representation;
-use kagari_types::{
-    integer::IntegerOp,
-    payload::{
-        comparison::ComparisonDomain,
-        operation::{FloatOperation, FloatType, ScalarOperation, ShiftKind},
-    },
-    scalar::IntegerType,
+use kagari_contract::payload::{
+    comparison::ComparisonDomain,
+    operation::{FloatOperation, FloatType, ScalarOperation, ShiftKind},
 };
+use kagari_contract::representation::builtin_representation;
+use kagari_types::{integer::IntegerOp, scalar::IntegerType};
 
 #[derive(Clone, Copy)]
 pub(super) enum ScalarInput {

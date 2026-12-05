@@ -10,11 +10,9 @@ use crate::{
     },
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::TypeDefKind;
 use kagari_contract::types::PublicItem;
-use kagari_types::{
-    declaration::TypeDefKind,
-    ty::{NominalTy, Ty},
-};
+use kagari_types::ty::{NominalTy, Ty};
 use std::{marker::PhantomData, slice, sync::Arc};
 
 impl Runtime {

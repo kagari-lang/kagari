@@ -4,14 +4,8 @@ use crate::native::{
     catalog::DeclarationCatalog,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_types::{
-    declaration::{
-        TraitDef,
-        module::ModuleDecl,
-        names::{ExportName, NameNamespace},
-    },
-    ty::NominalTy,
-};
+use kagari_contract::declarations::{TraitDef, module::ModuleDecl, names::ExportName};
+use kagari_types::{names::NameNamespace, ty::NominalTy};
 
 fn owner(name: &str) -> ModuleIdentity {
     ModuleIdentity::single_file(name)

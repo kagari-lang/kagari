@@ -9,8 +9,10 @@ use kagari_runtime::native::{
 const IMAGE: &[u8] = include_bytes!("../image/standard.kbc");
 const BINDING_MAP: &str = include_str!("../image/standard.map");
 
-/// Read checked Core and standard nominal contracts for authoring custom Native modules.
-/// This does not install callbacks, storage or the optional `std::io` provider.
+/// Read Core and Alloc contracts and standard source headers for pre-seal authoring.
+/// Use the `checked_*` queries for standard types and traits. The catalog is not
+/// an executable dependency for structured registration and installs no callbacks or storage.
+/// The optional `std::io` provider is omitted.
 pub fn catalog(cancel: &CancellationToken) -> NativeResult<DeclarationCatalog> {
     let mut image = OptionalImage::load(IMAGE, BINDING_MAP, cancel)?;
     image.omit(&namespaces::module("std", "io").expect("bundled I/O owner"));

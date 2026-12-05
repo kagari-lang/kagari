@@ -205,7 +205,7 @@ impl Runtime {
             !trait_contract
                 .methods
                 .iter()
-                .any(|declared| declared.name == method.name)
+                .any(|declared| declared.signature.name == method.signature.name)
         }) {
             return Err(invalid());
         }
@@ -220,12 +220,12 @@ impl Runtime {
             let method = template
                 .methods
                 .iter()
-                .find(|method| method.name == declared.name);
+                .find(|method| method.signature.name == declared.signature.name);
             let Some(method) = method else {
                 return Err(invalid());
             };
             let method_id = interface_declaration
-                .child(DefinitionKind::Method, &method.name, 0)
+                .child(DefinitionKind::Method, &method.signature.name, 0)
                 .map_err(|_| invalid())?;
             let mut candidates = linked
                 .methods
@@ -257,7 +257,7 @@ impl Runtime {
                     implementation,
                     slot.target,
                 ),
-                parameters: method.generic_params.clone(),
+                parameters: method.signature.generic_params.clone(),
                 entry_parameters: match slot.target {
                     CallableTarget::Script(target) => implementation.bytecode.functions
                         [target.index()]
@@ -276,8 +276,13 @@ impl Runtime {
                 result_adapter,
                 method: method_id,
                 target: slot.target,
-                parameter_types: method.params.iter().map(|param| param.ty.clone()).collect(),
-                return_type: method.return_type.clone(),
+                parameter_types: method
+                    .signature
+                    .params
+                    .iter()
+                    .map(|param| param.ty.clone())
+                    .collect(),
+                return_type: method.signature.return_type.clone(),
             }));
         }
         let receiver_table = InterfaceResultBinding {

@@ -4,10 +4,10 @@ use crate::{
     native::binding::{Codec, NativeResult},
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::{TraitDef, TypeDef, TypeDefKind, module::ModuleDecl};
 use kagari_types::{
-    declaration::{
-        TraitDef, TypeDef, TypeDefKind, module::ModuleDecl, native::NativeTypeConstructor,
-    },
+    declaration::{TraitDef as TraitHeader, TypeDef as TypeHeader, TypeKind},
+    language::constructors::NativeTypeConstructor,
     range::RangeKind,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -178,31 +178,19 @@ impl TypeRef {
     }
 
     pub fn apply(&self, arguments: impl IntoIterator<Item = Type>) -> NativeResult<Type> {
-        let arguments = arguments
-            .into_iter()
-            .map(|argument| argument.ty)
-            .collect::<Vec<_>>();
-        if arguments.len() != self.declaration.generic_params.len() {
-            return Err(conflict("native type argument count"));
-        }
-        if let TypeDefKind::Native(constructor) = self.declaration.kind {
-            return constructor_type(constructor, arguments).map(Type::from_semantic);
-        }
-        let empty = arguments.is_empty();
-        let nominal = NominalTy {
-            declaration: self.id.clone(),
+        let kind = match self.declaration.kind {
+            TypeDefKind::Struct => TypeKind::Struct,
+            TypeDefKind::Enum => TypeKind::Enum,
+            TypeDefKind::Native(constructor) => TypeKind::Native(constructor),
+            TypeDefKind::NativeStorage(_) => TypeKind::NativeStorage,
+            TypeDefKind::Host(_) => TypeKind::Host,
+        };
+        apply_nominal(
+            &self.id,
+            kind,
+            self.declaration.generic_params.len(),
             arguments,
-            associated_types: BTreeMap::new(),
-        };
-        let ty = match self.declaration.kind {
-            TypeDefKind::Struct => Ty::Struct(nominal),
-            TypeDefKind::Enum => Ty::Enum(nominal),
-            TypeDefKind::NativeStorage(_) => Ty::NativeObject(nominal),
-            TypeDefKind::Host(_) if empty => Ty::Host(self.id.clone()),
-            TypeDefKind::Host(_) => return Err(conflict("external identities cannot be generic")),
-            _ => return Err(conflict("unsupported authoring type kind")),
-        };
-        Ok(Type::from_semantic(ty))
+        )
     }
 
     /// Resolve a declared member of this enum.
@@ -220,6 +208,99 @@ impl TypeRef {
             id: ModuleDecl::variant_id(&self.id, name).map_err(conflict)?,
         })
     }
+}
+
+/// A type reference for source authoring. It supplies no executable policy or storage.
+#[derive(Debug, Clone)]
+pub struct CheckedTypeRef {
+    id: DefinitionId,
+    header: Arc<TypeHeader>,
+}
+
+impl CheckedTypeRef {
+    pub(crate) fn new(id: DefinitionId, header: TypeHeader) -> Self {
+        Self {
+            id,
+            header: Arc::new(header),
+        }
+    }
+
+    pub fn id(&self) -> DefinitionId {
+        self.id.clone()
+    }
+
+    pub fn header(&self) -> &TypeHeader {
+        &self.header
+    }
+
+    pub fn codec(&self) -> Codec {
+        match self.header.kind {
+            TypeKind::Enum | TypeKind::Host | TypeKind::Native(_) => Codec::Value,
+            _ => Codec::Object {
+                declaration: self.id.clone(),
+            },
+        }
+    }
+
+    pub fn apply(&self, arguments: impl IntoIterator<Item = Type>) -> NativeResult<Type> {
+        apply_nominal(
+            &self.id,
+            self.header.kind,
+            self.header.generic_params.len(),
+            arguments,
+        )
+    }
+
+    pub fn variant(&self, name: &str) -> NativeResult<VariantRef> {
+        if self.header.kind != TypeKind::Enum
+            || !self
+                .header
+                .variants
+                .iter()
+                .any(|variant| variant.name == name)
+        {
+            return Err(conflict("unknown enum variant"));
+        }
+        Ok(VariantRef {
+            id: ModuleDecl::variant_id(&self.id, name).map_err(conflict)?,
+        })
+    }
+}
+
+fn apply_nominal(
+    id: &DefinitionId,
+    kind: TypeKind,
+    arity: usize,
+    arguments: impl IntoIterator<Item = Type>,
+) -> NativeResult<Type> {
+    let arguments = arguments
+        .into_iter()
+        .map(|argument| argument.ty)
+        .collect::<Vec<_>>();
+    if arguments.len() != arity {
+        return Err(conflict("native type argument count"));
+    }
+    if let TypeKind::Native(constructor) = kind {
+        return constructor_type(constructor, arguments).map(Type::from_semantic);
+    }
+    if kind == TypeKind::Host {
+        if !arguments.is_empty() {
+            return Err(conflict("external identities cannot be generic"));
+        }
+        return Ok(Type::from_semantic(Ty::Host(id.clone())));
+    }
+    let nominal = NominalTy {
+        declaration: id.clone(),
+        arguments,
+        associated_types: BTreeMap::new(),
+    };
+    let ty = match kind {
+        TypeKind::Struct => Ty::Struct(nominal),
+        TypeKind::Enum => Ty::Enum(nominal),
+        TypeKind::NativeStorage => Ty::NativeObject(nominal),
+        _ => return Err(conflict("unsupported authoring type kind")),
+    };
+    Ok(Type::from_semantic(ty))
 }
 
 /// Execution still validates the selected generation, owner and payload layout.
@@ -274,7 +355,7 @@ impl TraitRef {
             .contract
             .methods
             .iter()
-            .any(|method| method.name == name)
+            .any(|method| method.signature.name == name)
         {
             return Err(conflict("unknown Kagari trait method"));
         }
@@ -292,6 +373,58 @@ impl TraitRef {
 
     pub fn id(&self) -> DefinitionId {
         self.id.clone()
+    }
+}
+
+/// A trait reference for source authoring, without executable default selectors.
+#[derive(Debug, Clone)]
+pub struct CheckedTraitRef {
+    id: DefinitionId,
+    header: Arc<TraitHeader>,
+}
+
+impl CheckedTraitRef {
+    pub(crate) fn new(id: DefinitionId, header: TraitHeader) -> Self {
+        Self {
+            id,
+            header: Arc::new(header),
+        }
+    }
+
+    pub fn id(&self) -> DefinitionId {
+        self.id.clone()
+    }
+
+    pub fn header(&self) -> &TraitHeader {
+        &self.header
+    }
+
+    pub fn method(&self, name: &str) -> NativeResult<DefinitionId> {
+        if !self
+            .header
+            .methods
+            .iter()
+            .any(|method| method.signature.name == name)
+        {
+            return Err(conflict("unknown Kagari trait method"));
+        }
+        ModuleDecl::method_id(&self.id, name).map_err(conflict)
+    }
+
+    pub fn associated_type(&self, name: &str) -> NativeResult<DefinitionId> {
+        let id = self
+            .id
+            .child(DefinitionKind::AssociatedType, name, 0)
+            .map_err(conflict)?;
+        if !self
+            .header
+            .associated_types
+            .iter()
+            .any(|member| member.declaration == id)
+        {
+            return Err(conflict("unknown associated type"));
+        }
+        Ok(id)
     }
 }
 

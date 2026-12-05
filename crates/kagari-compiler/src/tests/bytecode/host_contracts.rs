@@ -2,16 +2,12 @@ use crate::tests::{bytecode::*, standard};
 use kagari_bytecode::program::{ModuleRef, verify_program};
 use kagari_common::identity::ModuleIdentity;
 use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::types::{named::NamedContract, verify};
-use kagari_types::{
-    declaration::{
-        TypeDeclaration, TypeDefKind,
-        host::{HostPassingStyle, HostTypeOwnership},
-        native::NativeTypeConstructor,
-    },
-    scalar::BuiltinType,
-    ty::Ty,
+use kagari_contract::declarations::{
+    TypeDeclaration, TypeDefKind,
+    host::{HostPassingStyle, HostTypeOwnership},
 };
+use kagari_contract::types::{named::NamedContract, verify};
+use kagari_types::{language::constructors::NativeTypeConstructor, scalar::BuiltinType, ty::Ty};
 
 mod fixtures;
 
@@ -76,12 +72,12 @@ fn host_imports_are_interned_and_checked_before_execution() {
             }
             1 => {
                 let function = &mut declarations[print].function;
-                function.params[0].ty = Ty::Builtin(BuiltinType::Bool);
+                function.signature.params[0].ty = Ty::Builtin(BuiltinType::Bool);
                 function.host_policy.as_mut().unwrap().passing[0] = HostPassingStyle::Owned;
             }
             2 => {
                 let function = &mut declarations[print].function;
-                function.params.clear();
+                function.signature.params.clear();
                 function.host_policy.as_mut().unwrap().passing.clear();
             }
             _ => declarations.push(declarations[print].clone()),
@@ -163,7 +159,7 @@ fn public_host_trait_tables_are_rechecked_after_artifact_decode() {
                 trait_type.arguments = vec![Ty::Builtin(BuiltinType::Bool)];
             }
             "return" => {
-                host.methods[0].return_type = Ty::Builtin(BuiltinType::Bool);
+                host.methods[0].signature.return_type = Ty::Builtin(BuiltinType::Bool);
             }
             "method" => host.methods.clear(),
             _ => unreachable!(),
@@ -205,7 +201,9 @@ fn public_host_trait_tables_are_rechecked_after_artifact_decode() {
         program
     };
     verify_program(&imported(importer.clone()), &Default::default()).unwrap();
-    importer.trait_references[0].abi.methods[0].return_type = Ty::Builtin(BuiltinType::Bool);
+    importer.trait_references[0].abi.methods[0]
+        .signature
+        .return_type = Ty::Builtin(BuiltinType::Bool);
     assert!(matches!(
         verify_program(&imported(importer), &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)
@@ -259,8 +257,9 @@ fn private_host_trait_contracts_survive_encoding_and_reject_tampering() {
         match corruption {
             "missing" => module.trait_contracts.clear(),
             "signature" => {
-                module.trait_contracts[0].abi.methods[0].return_type =
-                    Ty::Builtin(BuiltinType::Bool)
+                module.trait_contracts[0].abi.methods[0]
+                    .signature
+                    .return_type = Ty::Builtin(BuiltinType::Bool)
             }
             _ => unreachable!(),
         }
@@ -364,7 +363,7 @@ fn host_trait_bounds_accept_host_implementation_evidence() {
         .find(|module| module.identity == fixtures::provider_owner())
         .unwrap();
     provider.public_items.retain(|item| !matches!(item,
-        PublicItem::InterfaceTable(table) if table.methods.iter().any(|method| method.name == "mark")
+        PublicItem::InterfaceTable(table) if table.methods.iter().any(|method| method.signature.name == "mark")
     ));
     assert!(matches!(
         verify_program(&module, &Default::default()),

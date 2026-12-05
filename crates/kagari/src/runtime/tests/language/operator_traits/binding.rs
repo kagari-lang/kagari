@@ -2,10 +2,11 @@ use crate::runtime::tests::language::library_namespaces::standard_engine;
 
 use kagari_bytecode::instruction::{BinaryOp, BytecodeInstruction, CallTarget};
 use kagari_common::identity::DefinitionKind;
+
 use kagari_hir::compile_input::provider::project_provider_modules;
 use kagari_source::source::SourceFile;
 use kagari_stdlib::{identity as library, namespaces};
-use kagari_types::{callable::CallableImplementation, scalar::BuiltinType, ty::Ty};
+use kagari_types::{callable::CallableKind, scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
@@ -84,8 +85,7 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
     let implementations = provider
         .implementations
         .iter()
-        .map(|(_, implementation)| implementation)
-        .filter(|implementation| {
+        .filter(|(_, implementation)| {
             let [parameter] = implementation.generic_params.as_slice() else {
                 return false;
             };
@@ -102,7 +102,7 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
         1,
         "unique [T] as core::ops::Index<u64> implementation"
     );
-    let implementation = implementations[0];
+    let (impl_id, implementation) = implementations[0];
     let interface = implementation.trait_type.as_ref().unwrap();
     let output = interface
         .declaration
@@ -114,16 +114,15 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
     let methods = implementation
         .methods
         .iter()
-        .filter(|method| method.name == "index")
+        .filter(|method| method.signature.name == "index")
         .collect::<Vec<_>>();
     assert_eq!(methods.len(), 1);
-    assert_eq!(methods[0].return_type, item);
-    let CallableImplementation::Native(expected) = &methods[0].implementation else {
-        panic!("native array Index binding")
-    };
+    assert_eq!(methods[0].signature.return_type, item);
+    assert_eq!(methods[0].kind, CallableKind::Native);
+    let expected = impl_id.child(DefinitionKind::Method, "index", 0).unwrap();
     assert_eq!(
         expected.module(),
         &namespaces::module("core", "array").unwrap()
     );
-    assert_eq!(&module.native_imports[index.index()].binding, expected,);
+    assert_eq!(module.native_imports[index.index()].binding, expected);
 }

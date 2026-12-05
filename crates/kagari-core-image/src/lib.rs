@@ -4,12 +4,15 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::{native_import::foundation::FoundationNative, types::PublicItem};
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{TypeDeclaration, TypeDefKind, executable::ExecutableModule},
-    language::binding::future_declaration,
+use kagari_contract::{
+    declarations::{
+        TypeDeclaration, TypeDefKind, callable::CallableImplementation,
+        executable::ExecutableModule,
+    },
+    native_import::foundation::FoundationNative,
+    types::PublicItem,
 };
+use kagari_types::language::binding::future_declaration;
 use std::sync::LazyLock;
 
 const IMAGE: &[u8] = include_bytes!("../core.kbc");

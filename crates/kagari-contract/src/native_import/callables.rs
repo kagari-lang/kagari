@@ -1,13 +1,13 @@
 //! Declared native dependencies and their concrete checked trait-member targets.
+use crate::declarations::callable::CallableImplementation;
 use crate::{
     effects::EffectSet,
     types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
 };
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::requirement::NativeCallableRequirement,
-    language::Protocol,
+    callable::Signature,
+    language::{Protocol, operation::NativeCallableRequirement},
     ty::{Ty, substitution::TypeTransformError},
 };
 use serde::{Deserialize, Serialize};

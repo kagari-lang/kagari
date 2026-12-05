@@ -8,11 +8,10 @@ use crate::native::{
     types::Type,
 };
 use kagari_common::identity::definition::DefinitionId;
-use kagari_types::{
-    callable::Signature,
-    declaration::{FnDecl, NativeDeclaration, host::HostCallPolicy},
-    reference::ReferenceAccess,
+use kagari_contract::declarations::{
+    FnDecl, NativeDeclaration, host::HostCallPolicy, reference::ReferenceAccess,
 };
+use kagari_types::callable::Signature;
 
 type Prepare = Box<dyn FnOnce(&FnDecl, &SealedPreparation<'_>) -> NativeResult<NativeBinding>>;
 pub(crate) type SendPrepare =

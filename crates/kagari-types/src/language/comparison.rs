@@ -77,9 +77,8 @@ pub fn trait_shape_valid(owner: &DefinitionId, actual: &TraitDef) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        callable::{CallableImplementation, MethodPolicy},
-        declaration::{FnDecl, Param},
-        reference::ReferenceAccess,
+        callable::CallableKind,
+        declaration::{FnDecl, FnSignatureCore, Param},
     };
 
     #[test]
@@ -97,36 +96,33 @@ mod tests {
             associated_types: vec![],
             conversion_adapter: None,
             methods: vec![FnDecl {
-                name: "partial_cmp".into(),
-                params: ["self", "other"]
-                    .map(|name| Param {
-                        name: name.into(),
-                        ty: Ty::SelfType(owner.clone()),
-                        mutable: false,
-                    })
-                    .into(),
-                return_type: Ty::Enum(NominalTy {
-                    arguments: vec![Ty::Enum(bare(ordering.clone()))],
-                    ..bare(option)
-                }),
-                generic_params: vec![],
-                bounds: vec![],
-                method_policy: MethodPolicy::default(),
-                host_policy: None,
-                implementation: CallableImplementation::Required,
+                signature: FnSignatureCore {
+                    name: "partial_cmp".into(),
+                    params: ["self", "other"]
+                        .map(|name| Param {
+                            name: name.into(),
+                            ty: Ty::SelfType(owner.clone()),
+                            mutable: false,
+                        })
+                        .into(),
+                    return_type: Ty::Enum(NominalTy {
+                        arguments: vec![Ty::Enum(bare(ordering.clone()))],
+                        ..bare(option)
+                    }),
+                    generic_params: vec![],
+                    bounds: vec![],
+                },
+                kind: CallableKind::Required,
             }],
         };
         assert!(trait_shape_valid(&owner, &contract));
-        contract.methods[0].name = "cmp".into();
+        contract.methods[0].signature.name = "cmp".into();
         assert!(!trait_shape_valid(&owner, &contract));
-        contract.methods[0].name = "partial_cmp".into();
-        contract.methods[0].method_policy.receiver_access = Some(ReferenceAccess::Shared);
+        contract.methods[0].signature.name = "partial_cmp".into();
+        contract.methods[0].kind = CallableKind::Script;
         assert!(!trait_shape_valid(&owner, &contract));
-        contract.methods[0].method_policy.receiver_access = None;
-        contract.methods[0].implementation = CallableImplementation::Script;
-        assert!(!trait_shape_valid(&owner, &contract));
-        contract.methods[0].implementation = CallableImplementation::Required;
-        contract.methods[0].return_type = Ty::Enum(bare(ordering.clone()));
+        contract.methods[0].kind = CallableKind::Required;
+        contract.methods[0].signature.return_type = Ty::Enum(bare(ordering));
         assert!(!trait_shape_valid(&owner, &contract));
     }
 }

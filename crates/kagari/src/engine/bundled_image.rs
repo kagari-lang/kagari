@@ -15,7 +15,9 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_contract::native_import::foundation::FoundationNative;
+use kagari_contract::{
+    declarations::executable::ExecutableModule, native_import::foundation::FoundationNative,
+};
 use kagari_core_source::{include_foundation, packaged_modules};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_runtime::native::{
@@ -24,7 +26,6 @@ use kagari_runtime::native::{
     installation::NativeInstallation,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{callable::CallableImplementation, declaration::executable::ExecutableModule};
 use std::{fmt::Debug, sync::Arc};
 
 pub struct CoreImageSource {
@@ -82,12 +83,15 @@ pub fn compile_core(cancel: &CancellationToken) -> CompileResult<CoreImageSource
             types: module.types,
             traits: module.traits,
             implementations: module.implementations,
-            native_signatures: module.native_signatures.into_iter().filter(|function| {
-                !matches!(&function.implementation, CallableImplementation::Native(id) if FoundationNative::for_id(id).is_some())
-            }).collect(),
+            native_signatures: module
+                .native_signatures
+                .into_iter()
+                .filter(|(id, _)| FoundationNative::for_id(id).is_none())
+                .collect(),
         }),
         cancel,
-    ).map_err(runtime)?;
+    )
+    .map_err(runtime)?;
     let configured = checked
         .into_iter()
         .map(|binding| {

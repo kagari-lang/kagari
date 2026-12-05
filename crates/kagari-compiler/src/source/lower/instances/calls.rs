@@ -1,6 +1,7 @@
 //! Plan ordinary calls into canonical shared entries when caller types are symbolic.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_common::{identity::definition::DefinitionId, span::Span};
+use kagari_contract::declarations::callable::CallableImplementation;
 use kagari_contract::{callable::shared::SharedCall, types::ConcreteFunctionIdentity};
 use kagari_hir::{
     aggregates::traits::MethodDefault,
@@ -10,7 +11,7 @@ use kagari_hir::{
     types::{GenericParameterType, TypeId, TypeSubstitution},
 };
 use kagari_mir::instruction::{CallTarget, SourceFunctionContract};
-use kagari_types::callable::{CallableImplementation, Signature};
+use kagari_types::callable::Signature;
 use std::slice;
 
 impl InstancePlanner<'_> {

@@ -11,6 +11,7 @@ use kagari_common::{
     identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
+use kagari_contract::declarations::NativeDeclaration;
 use kagari_contract::{
     native_import::NativeImport,
     representation::semantic_representation,
@@ -42,7 +43,6 @@ use kagari_hir::{
 use kagari_mir::{ids::InstanceId, passes::PassOptions};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
-    declaration::NativeDeclaration,
     language::Protocol,
     ty::{
         GenericParam, NominalTy, Ty,

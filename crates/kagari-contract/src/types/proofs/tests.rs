@@ -1,12 +1,12 @@
 use super::*;
+use crate::declarations::{
+    FnDecl, callable::CallableImplementation, module::ImplDecl, ownership::ReceiverOwners,
+};
 use crate::{language::primitive as intrinsic, layout::EnumVariantLayout, types::InterfaceTable};
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
-        AssociatedTypeDef, AssociatedTypeFamily, FnDecl, Param, module::ImplDecl,
-        ownership::ReceiverOwners,
-    },
+    declaration::{AssociatedTypeDef, AssociatedTypeFamily, Param},
     language::{Protocol, binding},
     scalar::BuiltinType,
     ty::GenericParam,
@@ -263,18 +263,23 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
         .child(DefinitionKind::Method, "try_into", 0)
         .unwrap();
     blanket.methods.push(FnDecl {
-        name: "try_into".into(),
         implementation: CallableImplementation::Script,
         method_policy: Default::default(),
         host_policy: None,
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![Param {
-            name: "self".into(),
-            mutable: false,
-            ty: s.as_type(),
-        }],
-        return_type: binding::result(d.as_type(), implemented.associated_types[&output].clone()),
+        signature: FnSignatureCore {
+            name: "try_into".into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![Param {
+                name: "self".into(),
+                mutable: false,
+                ty: s.as_type(),
+            }],
+            return_type: binding::result(
+                d.as_type(),
+                implemented.associated_types[&output].clone(),
+            ),
+        },
     });
     blanket.bounds.push(bound(d.as_type(), required));
     blanket.trait_type = Ty::Trait(implemented);

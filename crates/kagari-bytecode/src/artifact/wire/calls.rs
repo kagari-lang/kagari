@@ -14,10 +14,11 @@ use kagari_common::{
 };
 use kagari_contract::{
     callable::wire::{InterfaceCallContractRecord, SharedCallRecord},
+    decode_limits::ReservedZero,
     ids::FunctionRef,
     standard::RuntimePrimitive,
+    type_wire::WireType,
 };
-use kagari_types::{decode_limits::ReservedZero, ty::wire::WireType};
 use serde::{Deserialize, Serialize};
 
 /// File-local FieldRef facts; no verification evidence is serialized.

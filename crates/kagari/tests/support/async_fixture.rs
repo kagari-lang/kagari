@@ -1,5 +1,4 @@
 //! Shared native-wait fixture for unit and standalone consumer contracts.
-#[cfg(feature = "source")]
 use super::KagariEngine;
 use super::{Compilation, Runtime};
 use kagari_abi::representation::ValueType;
@@ -15,6 +14,7 @@ use kagari_bytecode::{
     program::ModuleRef,
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::{FnDecl, callable::CallableImplementation, module::ModuleDecl};
 use kagari_contract::{
     exports::{ExportNamespace, ProgramExports},
     ids::FunctionRef,
@@ -39,12 +39,10 @@ use kagari_runtime::{
 };
 #[cfg(feature = "source")]
 use kagari_source::source::SourceFile;
+#[cfg(feature = "source")]
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{FnDecl, Param, module::ModuleDecl},
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
+    callable::Signature, declaration::Param, scalar::BuiltinType, ty::Ty, visibility::Visibility,
 };
 #[cfg(not(feature = "source"))]
 use std::{fs, path::Path};
@@ -218,22 +216,24 @@ fn synthetic_program(
         public_items.push(PublicItem::Function(FnDecl {
             host_policy: None,
             method_policy: Default::default(),
-            name: function.name.clone(),
             implementation: CallableImplementation::Script,
-            generic_params: vec![],
-            bounds: vec![],
-            params: function
-                .metadata
-                .semantic
-                .params
-                .iter()
-                .map(|(slot, ty)| Param {
-                    name: format!("argument{slot}"),
-                    ty: ty.clone(),
-                    mutable: false,
-                })
-                .collect(),
-            return_type: function.metadata.semantic.result.clone().unwrap(),
+            signature: FnSignatureCore {
+                name: function.name.clone(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: function
+                    .metadata
+                    .semantic
+                    .params
+                    .iter()
+                    .map(|(slot, ty)| Param {
+                        name: format!("argument{slot}"),
+                        ty: ty.clone(),
+                        mutable: false,
+                    })
+                    .collect(),
+                return_type: function.metadata.semantic.result.clone().unwrap(),
+            },
         }));
     }
     let exports = ProgramExports {

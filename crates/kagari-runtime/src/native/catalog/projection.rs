@@ -7,15 +7,13 @@ use kagari_common::{
         references::DefinitionReferences,
     },
 };
-use kagari_contract::types::{InterfaceTable, PublicItem};
-use kagari_types::{
+use kagari_contract::declarations::{
+    FnDecl, TypeDefKind,
     callable::CallableImplementation,
-    declaration::{FnDecl, TypeDefKind},
-    language::{
-        Protocol, requirements,
-        schema::{constructor_shape_valid, future_shape_valid},
-    },
+    schema::{constructor_shape_valid, future_shape_valid, operation_trait_shape_valid},
 };
+use kagari_contract::types::{InterfaceTable, PublicItem};
+use kagari_types::language::Protocol;
 use std::collections::HashSet;
 
 fn script_signature(method: &FnDecl) -> bool {
@@ -40,7 +38,7 @@ pub(super) fn nominal(item: &PublicItem, root: &DefinitionId) -> Option<Definiti
         PublicItem::Trait(tr) => {
             let id = root.child(DefinitionKind::Trait, &tr.name, 0).ok()?;
             let relation = if tr.name == "TryFrom" && root.module() == &Protocol::From.module() {
-                requirements::trait_shape_valid(&id, tr)
+                operation_trait_shape_valid(&id, tr)
             } else {
                 tr.conversion_adapter.is_none()
             };

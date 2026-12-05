@@ -1,7 +1,7 @@
 //! Resolve portable path requirements through their original shared schema owner.
 use crate::module::BytecodeModule;
 use kagari_common::identity::references::DefinitionReferenceError;
-use kagari_types::declaration::path::{HostPathContract, HostPathDeclaration};
+use kagari_contract::declarations::path::{HostPathContract, HostPathDeclaration};
 use std::collections::HashSet;
 
 impl BytecodeModule {

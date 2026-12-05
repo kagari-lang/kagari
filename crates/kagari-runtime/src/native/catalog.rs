@@ -14,7 +14,8 @@ mod verified_provider;
 use crate::{
     error::{RuntimeError, reason::CancellationReason},
     native::{
-        bundled::installation::builtin as builtin_installation, catalog::rust_types::RustTypes,
+        bundled::installation::builtin as builtin_installation,
+        catalog::{rust_types::RustTypes, source::CheckedSource},
     },
 };
 use kagari_bytecode::program::verified::VerifiedProductIdentity;
@@ -22,10 +23,10 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
+use kagari_contract::declarations::path::HostPathDeclaration;
+use kagari_contract::declarations::{NativeDeclaration, TraitDef, TypeDef, module::ImplDecl};
 use kagari_contract::types::InterfaceTable;
 use kagari_core_image::owns as is_builtin_owner;
-use kagari_types::declaration::path::HostPathDeclaration;
-use kagari_types::declaration::{NativeDeclaration, TraitDef, TypeDef, module::ImplDecl};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -44,6 +45,8 @@ pub struct DeclarationCatalog {
     /// Public source value types in mixed built-in modules. Evidence is per type:
     /// sibling private types, Native storage and bindings keep their own authority.
     authored_types: Arc<BTreeMap<DefinitionId, VerifiedProductIdentity>>,
+    /// Unsealed provider headers. Never used as executable dependency evidence.
+    pub(in crate::native) checked: Option<Arc<CheckedSource>>,
     pub(crate) rust_types: RustTypes,
     /// Authoring-only Markdown; excluded from executable contract comparisons.
     pub(crate) documentation: Arc<BTreeMap<DefinitionId, String>>,
@@ -93,6 +96,11 @@ impl DeclarationCatalog {
     }
 
     pub(crate) fn foreign_to(mut self, owned: &Self) -> Result<Self, RuntimeError> {
+        if self.checked.is_some() || owned.checked.is_some() {
+            return Err(RuntimeError::metadata_conflict(
+                "checked source headers are not executable dependencies",
+            ));
+        }
         remove_owned(&mut self.types, &owned.types);
         if !self.authored_types.is_empty() && !owned.types.is_empty() {
             Arc::make_mut(&mut self.authored_types).retain(|id, _| !owned.types.contains_key(id));

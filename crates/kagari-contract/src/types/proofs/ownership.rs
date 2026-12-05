@@ -1,15 +1,15 @@
+use crate::declarations::callable::CallableImplementation;
 use crate::{
     language::primitive as intrinsic,
     types::proofs::{Budget, ProofCatalog, implementation::Implementation},
 };
 use kagari_common::cancellation::CancellationToken;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
+    language::{
+        Protocol,
         conversion::{is_library_forwarding_trait, library_forwarding_header_valid},
-        ownership::trait_impl_orphan_error,
     },
-    language::Protocol,
+    ownership::trait_impl_orphan_error,
     ty::{Ty, substitution::TypeTransformError},
 };
 
@@ -80,7 +80,7 @@ impl ProofCatalog<'_> {
             } else {
                 "try_into"
             };
-            return Ok(method.name == name
+            return Ok(method.signature.name == name
                 && method.implementation == CallableImplementation::Script
                 && library_forwarding_header_valid(
                     declaration,

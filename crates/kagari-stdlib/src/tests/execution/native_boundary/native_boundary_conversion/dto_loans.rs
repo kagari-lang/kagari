@@ -1,13 +1,13 @@
 use crate::test_library;
 use kagari_derive::KagariValue;
 
+use kagari_contract::declarations::reference::ReferenceAccess;
 use kagari_runtime::{
     error::RuntimeErrorKind,
     native::{
         builder::ModuleBuilder, declarations::MethodDecl, typed::loans::LoanContext, types::Type,
     },
 };
-use kagari_types::reference::ReferenceAccess;
 
 #[derive(KagariValue)]
 struct Player {

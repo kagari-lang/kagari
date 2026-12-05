@@ -7,15 +7,15 @@ use crate::{
 
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::instruction::{BinaryOp, UnaryOp};
+use kagari_contract::payload::{self, ScalarBinaryOp, operation::ScalarOperation};
 use kagari_contract::{
     numeric::{NumericConversion, NumericOperation, method::IntegerMethodContract},
     representation::builtin_representation,
 };
 use kagari_types::{
     arithmetic::{self, ArithmeticError, IntegerBinaryOp},
-    conversion, integer,
-    integer::IntegerMethod,
-    payload::{self, ScalarBinaryOp, operation::ScalarOperation},
+    conversion,
+    integer::{self, IntegerMethod},
     scalar::{BuiltinType, error::ScalarError},
 };
 

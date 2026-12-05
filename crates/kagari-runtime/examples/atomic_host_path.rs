@@ -1,5 +1,10 @@
 //! Declare and bind manual paths once; prepare updates before committing them.
 use kagari_common::identity::DefinitionKind;
+use kagari_contract::declarations::{
+    FieldDef,
+    host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    path::{HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration},
+};
 use kagari_runtime::{
     Runtime,
     error::RuntimeErrorKind,
@@ -7,20 +12,7 @@ use kagari_runtime::{
     native::builder::ModuleBuilder,
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_types::{
-    declaration::path::{
-        HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration,
-    },
-    declaration::{
-        FieldDef,
-        host::{
-            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-    },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::sync::{
     Arc,
     atomic::{AtomicI32, Ordering},

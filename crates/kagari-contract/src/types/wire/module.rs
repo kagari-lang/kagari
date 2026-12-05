@@ -1,15 +1,24 @@
 //! File-local module ABI facts, function identities and interface table applications.
-use crate::types::{
-    CallableAdapterKey, ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
-    InterfaceTableApplication, MAX_EXECUTABLE_NESTING, ModuleContract, TraitContract,
-    bridges::{BridgeWrapper, ProtocolHelper},
-    key_limits::{visit_identity_nodes, visit_node_resources},
-    named::wire::{FunctionOriginRecord, NamedDeclarationRecord},
-    wire::{PublicItemRecord, bridge::InterfaceTableKeyRecord},
+use crate::{
+    declarations::wire::{
+        declarations::{TraitDefRecord, TypeDeclarationRecord},
+        leaf::NominalTyRecord,
+        native::NativeDeclarationRecord,
+    },
+    type_wire::WireType,
+    types::{
+        CallableAdapterKey, ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
+        InterfaceTableApplication, MAX_EXECUTABLE_NESTING, ModuleContract, TraitContract,
+        bridges::{BridgeWrapper, ProtocolHelper},
+        identity::wire_error,
+        key_limits::{visit_identity_nodes, visit_node_resources},
+        named::wire::{FunctionOriginRecord, NamedDeclarationRecord},
+        wire::{PublicItemRecord, bridge::InterfaceTableKeyRecord},
+    },
 };
-use crate::{decode_limits::bounded, types::identity::wire_error};
 use kagari_common::{
     cancellation::CancellationToken,
+    decode_limits::bounded_vec,
     identity::{
         definition::DefinitionId,
         references::{DefinitionReferenceError, check_cancel},
@@ -17,13 +26,8 @@ use kagari_common::{
     },
 };
 use kagari_types::{
-    declaration::wire::{
-        declarations::{TraitDefRecord, TypeDeclarationRecord},
-        leaf::NominalTyRecord,
-        native::NativeDeclarationRecord,
-    },
     language::Protocol,
-    ty::{Ty, binder::TupleProtocol, wire::WireType},
+    ty::{Ty, binder::TupleProtocol},
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{num::NonZeroU32, sync::Arc};
@@ -434,7 +438,7 @@ impl ConcreteFunctionIdentityRecord {
 fn deserialize_identity_nodes<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<FunctionIdentityNode>, D::Error> {
-    bounded(
+    bounded_vec(
         deserializer,
         MAX_EXECUTABLE_NESTING,
         "function identity node",

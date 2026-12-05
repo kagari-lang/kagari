@@ -26,10 +26,12 @@ pub(super) fn bindings(declaration: &ModuleDecl) -> NativeBindings<'_> {
             name,
             PendingBinding::implementation_with(move |preparation| {
                 let catalog = preparation.catalog();
-                let event = catalog.named_type(&owner, "Event")?;
+                let event = catalog.checked_named_type(&owner, "Event")?;
                 let data = event.variant("Data")?;
                 let closed = event.variant("Closed")?;
-                let foreign = catalog.named_type(&owner, "Other")?.variant("Data")?;
+                let foreign = catalog
+                    .checked_named_type(&owner, "Other")?
+                    .variant("Data")?;
                 Ok(NativeBinding::new(
                     [Codec::Value, Codec::Exact(Type::i32())],
                     event.codec(),
@@ -62,7 +64,7 @@ pub(super) fn bindings(declaration: &ModuleDecl) -> NativeBindings<'_> {
             &mut bindings,
             name,
             PendingBinding::implementation_with(move |preparation| {
-                let event = preparation.catalog().named_type(&owner, "Event")?;
+                let event = preparation.catalog().checked_named_type(&owner, "Event")?;
                 let data = event.variant("Data")?;
                 let closed = event.variant("Closed")?;
                 Ok(NativeBinding::new(

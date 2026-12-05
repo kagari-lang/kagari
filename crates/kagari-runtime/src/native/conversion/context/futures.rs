@@ -28,8 +28,9 @@ use crate::{
     },
     value_check::data::check_captures,
 };
+use kagari_contract::declarations::native::NativeStorageLayout;
 use kagari_gc::root::Root;
-use kagari_types::{declaration::native::NativeStorageLayout, ty::Ty};
+use kagari_types::ty::Ty;
 
 impl<'call> ConversionContext<'call> {
     pub(in crate::native) fn for_cold_future(

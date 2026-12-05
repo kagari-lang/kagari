@@ -19,6 +19,9 @@ use kagari_common::{
     span::Span,
 };
 use kagari_contract::{
+    declarations::{
+        FnDecl, callable::CallableImplementation, host::HostCallPolicy, module::ModuleDecl,
+    },
     ids::FunctionRef,
     native_import::NativeImport,
     statics::{StaticContract, StaticDescriptor},
@@ -28,10 +31,7 @@ use kagari_contract::{
     },
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{FnDecl, host::HostCallPolicy, module::ModuleDecl},
-    scalar::BuiltinType,
-    ty::Ty,
+    callable::Signature, declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty,
     visibility::Visibility,
 };
 use std::io::{self, Write};
@@ -573,17 +573,19 @@ fn custom_native_calls_render_verified_offline_contracts_without_providers() {
         .unwrap();
     let mut declarations = ModuleDecl::new(module_identity.clone());
     declarations.functions.push(FnDecl {
-        name: "limit".into(),
         implementation: CallableImplementation::Native(binding.clone()),
         host_policy: Some(HostCallPolicy {
             passing: vec![],
             effects: Default::default(),
         }),
         method_policy: Default::default(),
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![],
-        return_type: Ty::Builtin(BuiltinType::I32),
+        signature: FnSignatureCore {
+            name: "limit".into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![],
+            return_type: Ty::Builtin(BuiltinType::I32),
+        },
     });
     let required = declarations.native_declarations().unwrap();
     let import = NativeImport {

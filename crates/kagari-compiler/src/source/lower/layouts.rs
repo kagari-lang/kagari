@@ -10,7 +10,7 @@ use kagari_contract::{
 use kagari_hir::types::{NominalType, TypeId, TypeSubstitution, semantic::raise_type};
 use kagari_mir::function::MirFunction;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::{declaration::verify::types_in_scope, ty::GenericParam};
+use kagari_types::ty::{GenericParam, validation::types_in_scope};
 use std::{
     collections::{HashSet, VecDeque},
     mem, slice,

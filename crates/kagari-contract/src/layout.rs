@@ -1,5 +1,6 @@
 //! Nominal aggregate layouts used to verify field operands before bytecode emission.
 
+use crate::declarations::{TypeDef, TypeDefKind, verify::DeclarationValidationError};
 use crate::types::PublicItem;
 use crate::types::identity::last_segment;
 use kagari_common::{
@@ -7,9 +8,9 @@ use kagari_common::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
-    declaration::{TypeDef, TypeDefKind, VariantShape, verify::DeclarationValidationError},
     language::binding,
     ty::{Ty, substitution::TypeSubstitution},
+    variant::VariantShape,
     visibility::Visibility,
 };
 use std::{

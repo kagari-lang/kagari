@@ -11,6 +11,10 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
+use kagari_contract::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind,
+    host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+};
 use kagari_hir::typeck::const_budget::ConstLimits;
 use kagari_runtime::native::installation::source::HostRegistrations;
 use kagari_source::package::{PackageEnvironment, PackageScope};
@@ -21,10 +25,6 @@ use kagari_source::{
 };
 use kagari_std_source::{LIBRARY, add_standard};
 use kagari_syntax::parser::ParseLimits;
-use kagari_types::declaration::{
-    TypeDeclaration, TypeDef, TypeDefKind,
-    host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-};
 use std::{
     slice,
     sync::Arc,

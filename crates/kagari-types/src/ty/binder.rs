@@ -1,13 +1,12 @@
 //! Scoped type parameter identities, independent of executable instances.
-pub mod wire;
-
 use crate::{
-    decode_limits::MAX_NESTED_RECORDS,
     language::{Protocol, comparison, requirements::HASH_METHOD},
     ty::substitution::TypeTransformError,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use serde::{Deserialize, Serialize};
+
+const MAX_TUPLE_BINDER_ARITY: u32 = 4_096;
 
 /// Identity of an authored declaration's or generated tuple template's parameters.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -62,13 +61,14 @@ impl BinderOwner {
         self.validate().is_ok()
     }
 
-    pub(crate) fn validate(&self) -> Result<(), TypeTransformError> {
+    /// Validate the owner shape without checking declaration membership.
+    pub fn validate(&self) -> Result<(), TypeTransformError> {
         let tuple = match self {
             Self::Authored(id) if id.within_path_limit() => return Ok(()),
             Self::Authored(_) => return Err(TypeTransformError::LimitExceeded),
             Self::Tuple(tuple) => tuple,
         };
-        if !tuple.module.within_path_limit() || tuple.arity as usize > MAX_NESTED_RECORDS {
+        if !tuple.module.within_path_limit() || tuple.arity > MAX_TUPLE_BINDER_ARITY {
             return Err(TypeTransformError::LimitExceeded);
         }
         if tuple.arity == 0
@@ -83,7 +83,8 @@ impl BinderOwner {
         Ok(())
     }
 
-    pub(crate) fn validate_position(&self, position: usize) -> Result<(), TypeTransformError> {
+    /// Check a generated tuple's parameter position; authored arity is checked separately.
+    pub fn validate_position(&self, position: usize) -> Result<(), TypeTransformError> {
         if matches!(self, Self::Tuple(tuple) if position >= tuple.arity as usize) {
             return Err(TypeTransformError::InvalidContract);
         }
@@ -125,5 +126,80 @@ impl From<&DefinitionId> for BinderOwner {
 impl From<&BinderOwner> for BinderOwner {
     fn from(owner: &BinderOwner) -> Self {
         owner.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        scalar::BuiltinType,
+        ty::{GenericParam, Ty, substitution::TypeSubstitution},
+    };
+    use kagari_common::{
+        cancellation::CancellationToken, identity::references::DefinitionReferences,
+    };
+
+    #[test]
+    fn table_binder_references_its_module_and_bounds_parameter_positions() {
+        let module = ModuleIdentity::single_file("table.kgr");
+        let mut parameter = GenericParam {
+            owner: BinderOwner::Tuple(Box::new(TupleBinder {
+                module: module.clone(),
+                protocol: TupleProtocol::Eq,
+                arity: MAX_TUPLE_BINDER_ARITY,
+                role: TupleBinderRole::Table,
+            })),
+            position: MAX_TUPLE_BINDER_ARITY as usize - 1,
+        };
+        let cancel = CancellationToken::default();
+        let mut references = Vec::new();
+        parameter
+            .visit_definition_ids(
+                &mut |id| {
+                    references.push(id.clone());
+                    Ok(())
+                },
+                &cancel,
+            )
+            .unwrap();
+        assert_eq!(parameter.owner.authored(), None);
+        assert_eq!(parameter.owner.module(), &module);
+        assert_eq!(references, [DefinitionId::root(module).unwrap()]);
+        parameter.position += 1;
+        assert!(!parameter.as_type().within_wire_limits());
+    }
+
+    #[test]
+    fn substitution_matches_independently_constructed_binders_but_not_other_owners() {
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(size_of::<GenericParam>(), 24);
+        let path = |name| {
+            DefinitionId::root(ModuleIdentity::single_file("types.kgr"))
+                .unwrap()
+                .child(DefinitionKind::Function, name, 0)
+                .unwrap()
+        };
+        let owner = path("run");
+        let binder = GenericParam {
+            owner: path("run").into(),
+            position: 0,
+        };
+        let arguments = [Ty::Builtin(BuiltinType::I64)];
+        let substitution = TypeSubstitution::for_owner(&owner, &arguments);
+        let other = GenericParam {
+            owner: path("other").into(),
+            position: 0,
+        }
+        .as_type();
+        assert_eq!(
+            substitution
+                .apply(
+                    &Ty::Tuple(vec![binder.as_type(), other.clone()]),
+                    &Default::default()
+                )
+                .unwrap(),
+            Ty::Tuple(vec![arguments[0].clone(), other]),
+        );
     }
 }

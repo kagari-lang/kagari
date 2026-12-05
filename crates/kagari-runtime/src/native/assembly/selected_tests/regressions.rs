@@ -23,20 +23,22 @@ use kagari_bytecode::{
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_contract::declarations::{
+    FnDecl, TraitDef,
+    callable::CallableImplementation,
+    module::{ImplDecl, ModuleDecl},
+    script::ScriptExpr,
+};
 use kagari_contract::types::PublicItem;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
-        AssociatedTypeDef, FnDecl, Param, TraitDef,
-        module::{ImplDecl, ModuleDecl},
-        requirement::NativeCallableRequirement,
-        script::ScriptExpr,
-    },
+    declaration::{AssociatedTypeDef, Param},
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
 };
@@ -56,14 +58,16 @@ fn function(
     result: Ty,
 ) -> FnDecl {
     FnDecl {
-        name: name.into(),
         implementation,
-        params,
-        return_type: result,
-        generic_params: vec![],
-        bounds: vec![],
         method_policy: Default::default(),
         host_policy: None,
+        signature: FnSignatureCore {
+            name: name.into(),
+            params,
+            return_type: result,
+            generic_params: vec![],
+            bounds: vec![],
+        },
     }
 }
 
@@ -182,7 +186,7 @@ fn explicit_definition_calls_the_module_helper_even_when_a_parameter_shadows_it(
         vec![parameter("value", generic.as_type())],
         generic.as_type(),
     );
-    identity_function.generic_params.push(generic);
+    identity_function.signature.generic_params.push(generic);
     declaration.functions.push(identity_function);
     declaration.functions.push(function(
         "helper",
@@ -270,7 +274,7 @@ fn inherited_generic_native_defaults_execute_direct_and_interface_calls() {
         ],
         method_parameter.as_type(),
     );
-    echo.generic_params.push(method_parameter);
+    echo.signature.generic_params.push(method_parameter);
     declaration.traits.push(TraitDef {
         name: "Echo".into(),
         generic_params: vec![trait_parameter],
@@ -641,7 +645,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
         vec![parameter("value", helper_method.as_type())],
         scalar(),
     );
-    helper_function.generic_params = vec![helper_item, helper_method];
+    helper_function.signature.generic_params = vec![helper_item, helper_method];
     declaration.functions.push(helper_function);
     let mut identity_function = function(
         "identity",
@@ -649,7 +653,10 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
         vec![parameter("value", identity_parameter.as_type())],
         identity_parameter.as_type(),
     );
-    identity_function.generic_params.push(identity_parameter);
+    identity_function
+        .signature
+        .generic_params
+        .push(identity_parameter);
     declaration.functions.push(identity_function);
     declaration
         .private_functions
@@ -664,7 +671,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
         ],
         projection.clone(),
     );
-    item_function.generic_params.push(item_parameter);
+    item_function.signature.generic_params.push(item_parameter);
     declaration.script_bodies.insert(
         item_method,
         ScriptExpr::Call {
@@ -682,7 +689,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
         ],
         scalar(),
     );
-    read.generic_params.push(read_parameter.clone());
+    read.signature.generic_params.push(read_parameter.clone());
     declaration.traits.push(TraitDef {
         name: "Read".into(),
         methods: vec![read, item_function],

@@ -1,10 +1,7 @@
 //! Public value declarations consumed by core language operations.
-use super::binding;
+use super::{binding, constructors::NativeTypeConstructor};
 use crate::{
-    declaration::{
-        TypeDef, TypeDefKind,
-        native::{NativeStorageLayout, NativeTypeConstructor},
-    },
+    declaration::{TypeDef, TypeKind},
     ty::GenericParam,
 };
 use kagari_common::identity::definition::DefinitionId;
@@ -15,7 +12,6 @@ pub fn constructor_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
         return false;
     };
     owner.name() == Some(actual.name.as_str())
-        && actual.kind == TypeDefKind::Native(constructor)
         && constructor.shape_valid(actual)
         && actual
             .generic_params
@@ -24,11 +20,11 @@ pub fn constructor_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
             .all(|(i, p)| p.owner.authored() == Some(owner) && p.position == i)
 }
 
-/// Validate the public declaration that may use the Runtime's core Future storage.
+/// Validate the public Future header; execution checks its installed layout separately.
 pub fn future_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
     binding::matches(owner, &binding::future_declaration())
         && actual.name == "Future"
-        && actual.kind == TypeDefKind::NativeStorage(NativeStorageLayout::Future)
+        && actual.kind == TypeKind::NativeStorage
         && actual.generic_params
             == [GenericParam {
                 owner: owner.into(),
@@ -94,7 +90,7 @@ impl CoreEnum {
         };
         binding::matches(owner, &declaration)
             && Some(actual.name.as_str()) == declaration.name()
-            && actual.kind == TypeDefKind::Enum
+            && actual.kind == TypeKind::Enum
             && actual.bounds.is_empty()
             && actual.fields.is_empty()
             && actual

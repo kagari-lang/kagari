@@ -11,8 +11,8 @@ use crate::{
         properties::ValueProperties,
     },
 };
+use kagari_contract::declarations::host::PathAccess;
 use kagari_gc::{access::Scope, error::GcError, object::Gc};
-use kagari_types::declaration::host::PathAccess;
 
 impl HostRegistry {
     /// Validate a live Host path before creating an immutable shared

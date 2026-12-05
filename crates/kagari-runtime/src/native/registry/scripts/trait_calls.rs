@@ -6,6 +6,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
+use kagari_contract::declarations::{FnDecl, script::ScriptExpr};
 use kagari_contract::{
     callable::interface::InterfaceCallContract,
     types::{
@@ -16,8 +17,7 @@ use kagari_contract::{
 };
 use kagari_types::{
     callable::Signature,
-    declaration::{FnDecl, requirement::NativeCallableRequirement, script::ScriptExpr},
-    language::Protocol,
+    language::{Protocol, operation::NativeCallableRequirement},
     ty::{
         NominalTy, Ty,
         substitution::{TypeSubstitution, resolve_associated_outputs},
@@ -121,7 +121,7 @@ impl QualifiedMethod {
             .ok_or_else(invalid)?;
         let member = interface
             .declaration
-            .child(DefinitionKind::Method, &method.name, 0)
+            .child(DefinitionKind::Method, &method.signature.name, 0)
             .map_err(|_| invalid())?;
         let signature = call
             .signature(contract, &Default::default())
@@ -152,7 +152,7 @@ impl QualifiedMethod {
         values: &[Value],
         expected: Option<&Ty>,
     ) -> NativeResult<Vec<Ty>> {
-        if explicit.len() == method.generic_params.len() {
+        if explicit.len() == method.signature.generic_params.len() {
             return Ok(explicit.to_vec());
         }
         if !explicit.is_empty() {
@@ -182,7 +182,7 @@ impl Expression<'_, '_> {
         let cancel = CancellationToken::default();
         for bound in self
             .application
-            .apply_bounds(&self.function.bounds, &cancel)
+            .apply_bounds(&self.function.signature.bounds, &cancel)
             .map_err(|_| invalid())?
         {
             if !catalog
@@ -199,11 +199,14 @@ impl Expression<'_, '_> {
         };
         let params = self
             .function
+            .signature
             .params
             .iter()
             .map(|param| applied(&param.ty))
             .collect::<NativeResult<Vec<_>>>()?;
-        if actual.params != params || actual.result != applied(&self.function.return_type)? {
+        if actual.params != params
+            || actual.result != applied(&self.function.signature.return_type)?
+        {
             return Err(invalid());
         }
         Ok(())
@@ -280,7 +283,7 @@ impl Expression<'_, '_> {
                 method
                     .interface
                     .declaration
-                    .child(DefinitionKind::Method, &candidate.name, 0)
+                    .child(DefinitionKind::Method, &candidate.signature.name, 0)
                     .as_ref()
                     == Ok(&method.member)
             })

@@ -13,10 +13,7 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{TypeDefKind, native::NativeStorageLayout, verify::trait_valid},
-    scalar::BuiltinType,
-    ty::Ty,
+    callable::CallableKind, declaration::TypeKind, scalar::BuiltinType, ty::Ty,
     visibility::Visibility,
 };
 
@@ -102,10 +99,7 @@ fn projects_dependency_types_and_explicit_methods_at_their_owners() {
     let [counter] = api.types.as_slice() else {
         panic!("expected only the local Native type")
     };
-    assert_eq!(
-        counter.kind,
-        TypeDefKind::NativeStorage(NativeStorageLayout::Opaque)
-    );
+    assert_eq!(counter.kind, TypeKind::NativeStorage);
     let [value, member, secret] = counter.fields.as_slice() else {
         panic!("expected checked fields")
     };
@@ -124,7 +118,7 @@ fn projects_dependency_types_and_explicit_methods_at_their_owners() {
         inherent
             .methods
             .iter()
-            .map(|m| m.name.as_str())
+            .map(|m| m.signature.name.as_str())
             .collect::<Vec<_>>(),
         ["new", "echo"]
     );
@@ -138,14 +132,20 @@ fn projects_dependency_types_and_explicit_methods_at_their_owners() {
     let native_id = override_id
         .child(DefinitionKind::Method, "read", 0)
         .unwrap();
-    assert_eq!(
-        method.implementation,
-        CallableImplementation::Native(native_id)
-    );
+    assert_eq!(method.kind, CallableKind::Native);
     let declarations = &api.native_signatures;
     assert_eq!(declarations.len(), 5);
-    assert!(declarations.contains(method));
-    let bounded = declarations.iter().find(|f| f.name == "bounded").unwrap();
+    assert!(
+        declarations
+            .iter()
+            .any(|(id, signature)| id == &native_id && signature == method)
+    );
+    let bounded_id = local(&api, DefinitionKind::Function, "bounded");
+    let (_, bounded) = declarations
+        .iter()
+        .find(|(id, _)| id == &bounded_id)
+        .unwrap();
+    let bounded = &bounded.signature;
     assert_eq!(bounded.bounds[0].constraints[0].declaration, read);
     assert_eq!(bounded.params[0].ty, bounded.generic_params[0].as_type());
     assert!(support.native_signatures.is_empty());
@@ -156,32 +156,45 @@ fn projects_dependency_types_and_explicit_methods_at_their_owners() {
         .find(|item| item.name == "Operation")
         .unwrap();
     let operation = local(&support, DefinitionKind::Trait, "Operation");
-    assert!(trait_valid(contract, &operation, &cancel));
+    assert_eq!(
+        contract.generic_params[0].owner.authored(),
+        Some(&operation)
+    );
+    let output = operation
+        .child(DefinitionKind::AssociatedType, "Output", 0)
+        .unwrap();
+    assert_eq!(contract.associated_types[0].declaration, output);
+    let [apply, again] = contract.methods.as_slice() else {
+        panic!("expected both required methods")
+    };
+    for (name, method) in [("apply", apply), ("again", again)] {
+        let owner = operation.child(DefinitionKind::Method, name, 0).unwrap();
+        let signature = &method.signature;
+        assert_eq!(method.kind, CallableKind::Required);
+        assert_eq!(signature.name, name);
+        assert_eq!(signature.generic_params.len(), 1);
+        assert_eq!(signature.generic_params[0].owner.authored(), Some(&owner));
+        assert_eq!(signature.params[0].ty, Ty::SelfType(operation.clone()));
+        assert_eq!(signature.params[1].ty, contract.generic_params[0].as_type());
+        assert_eq!(
+            signature.params[2].ty,
+            signature.generic_params[0].as_type()
+        );
+        assert_eq!(signature.return_type, signature.generic_params[0].as_type());
+    }
     let [operation_impl] = support.implementations.as_slice() else {
         panic!("expected Script implementation")
     };
     let applied = operation_impl.1.trait_type.as_ref().unwrap();
     assert_eq!(applied.arguments, [I32]);
-    assert_eq!(
-        applied.associated_types[&contract.associated_types[0].declaration],
-        I32
-    );
-    assert_eq!(
-        operation_impl.1.methods[0].implementation,
-        CallableImplementation::Script
-    );
+    assert_eq!(applied.associated_types[&output], I32);
+    assert_eq!(operation_impl.1.methods[0].kind, CallableKind::Script);
 }
 
 #[test]
 fn native_defaults_are_local_templates_not_inherited_placements() {
-    let (snapshot, id) = single(concat!(
-        "pub host struct Player { pub var hp: i32 }\n",
-        "trait Mark {}\n",
-        "trait Read<T: Mark> { native fn read<U: Mark>(self, value: T, extra: U) -> U; }\n",
-        "struct Cell<T: Mark> {}\n",
-        "impl<T: Mark> Read<T> for Cell<T> {}\n",
-        "impl<T: Mark> Cell<T> { native fn echo<U>(self, extra: U) -> U; }\n",
-        "enum Envelope<T> { Named { value: T }, Positional(T) }\n",
+    let (snapshot, id) = single(include_str!(
+        "../../../tests/fixtures/native/provider_scope.kgr"
     ));
     let cancel = CancellationToken::default();
     let modules = project_provider_modules(&snapshot, [id], &cancel).unwrap_or_else(|error| {
@@ -194,17 +207,37 @@ fn native_defaults_are_local_templates_not_inherited_placements() {
         .iter()
         .find(|item| item.name == "Read")
         .unwrap();
-    assert!(trait_valid(contract, &read, &cancel));
+    let mark = local(module, DefinitionKind::Trait, "Mark");
+    let marker = module
+        .traits
+        .iter()
+        .find(|item| item.name == "Mark")
+        .unwrap();
+    let [level] = marker.associated_consts.as_slice() else {
+        panic!("expected the required associated constant")
+    };
+    assert_eq!(
+        level.declaration,
+        mark.child(DefinitionKind::Const, "LEVEL", 0).unwrap()
+    );
+    assert_eq!(level.ty, I32);
+
     let default = read.child(DefinitionKind::Method, "read", 0).unwrap();
     let method = &contract.methods[0];
-    assert_eq!(
-        method.implementation,
-        CallableImplementation::Native(default.clone())
-    );
-    assert_eq!(method.params[0].ty, Ty::SelfType(read));
+    assert_eq!(method.kind, CallableKind::Native);
+    let method = &method.signature;
+    assert_eq!(method.name, "read");
+    assert_eq!(method.params[0].ty, Ty::SelfType(read.clone()));
+    assert_eq!(method.params[1].ty, contract.generic_params[0].as_type());
+    assert_eq!(contract.generic_params[0].owner.authored(), Some(&read));
+    assert_eq!(contract.bounds[0].ty, contract.generic_params[0].as_type());
+    assert_eq!(contract.bounds[0].constraints[0].declaration, mark);
     assert_eq!(method.generic_params.len(), 1);
+    assert_eq!(method.generic_params[0].owner.authored(), Some(&default));
     assert_eq!(method.bounds.len(), 1);
     assert_eq!(method.bounds[0].ty, method.generic_params[0].as_type());
+    assert_eq!(method.bounds[0].constraints[0].declaration, mark);
+    assert_eq!(method.return_type, method.generic_params[0].as_type());
 
     let [(inherited_id, inherited), (inherent_id, inherent)] = module.implementations.as_slice()
     else {
@@ -220,32 +253,70 @@ fn native_defaults_are_local_templates_not_inherited_placements() {
         inherited.generic_params[0].as_type()
     );
     let echo = &inherent.methods[0];
-    assert_eq!(echo.generic_params[0].owner.authored(), Some(inherent_id));
-    assert_eq!(echo.bounds, inherent.bounds);
-    assert_eq!(echo.return_type, echo.generic_params[1].as_type());
-    assert_eq!(module.native_signatures.len(), 2);
-    let native = module
+    let echo_id = inherent_id
+        .child(DefinitionKind::Method, "echo", 0)
+        .unwrap();
+    assert_eq!(echo.kind, CallableKind::Native);
+    assert_eq!(
+        echo.signature.generic_params[0].owner.authored(),
+        Some(inherent_id)
+    );
+    assert_eq!(
+        echo.signature.generic_params[1].owner.authored(),
+        Some(&echo_id)
+    );
+    assert_eq!(echo.signature.bounds, inherent.bounds);
+    assert_eq!(
+        echo.signature.return_type,
+        echo.signature.generic_params[1].as_type()
+    );
+    assert_eq!(module.native_signatures.len(), 3);
+    let (_, native) = module
         .native_signatures
         .iter()
-        .find(|f| f.name == "read")
+        .find(|(id, _)| id == &default)
         .unwrap();
     assert_eq!(
         *native,
         checked_native_signature(snapshot.file(id).unwrap(), &default, &cancel).unwrap()
     );
-    assert_eq!(native.generic_params.len(), 2);
-    assert_eq!(native.bounds.len(), 2);
-    assert!(module.native_signatures.contains(echo));
+    assert_eq!(
+        native.signature.generic_params,
+        [
+            contract.generic_params[0].clone(),
+            method.generic_params[0].clone()
+        ]
+    );
+    assert_eq!(native.signature.bounds.len(), 2);
+    assert!(native.signature.bounds.contains(&contract.bounds[0]));
+    assert!(native.signature.bounds.contains(&method.bounds[0]));
+    assert!(
+        module
+            .native_signatures
+            .iter()
+            .any(|(id, signature)| id == &echo_id && signature == echo)
+    );
 
     let host = module
         .types
         .iter()
         .find(|item| item.name == "Player")
         .unwrap();
-    assert!(matches!(host.kind, TypeDefKind::Host(_)));
+    assert_eq!(host.kind, TypeKind::Host);
     assert_eq!(host.fields[0].ty, I32);
     assert!(host.fields[0].mutable);
-    assert!(host.fields[0].host_policy.is_none());
+    assert_eq!(host.fields[0].visibility, Visibility::Public);
+    let hp = local(module, DefinitionKind::Function, "hp");
+    let player = local(module, DefinitionKind::HostType, "Player");
+    let (_, read_hp) = module
+        .native_signatures
+        .iter()
+        .find(|(id, _)| id == &hp)
+        .unwrap();
+    assert_eq!(read_hp.kind, CallableKind::Native);
+    assert_eq!(read_hp.signature.params[0].ty, Ty::Host(player));
+    assert_eq!(read_hp.signature.return_type, I32);
+
     let envelope = module
         .types
         .iter()

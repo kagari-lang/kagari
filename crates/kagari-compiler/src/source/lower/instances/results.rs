@@ -33,6 +33,7 @@ impl InstancePlanner<'_> {
         let mut substitution = TypeSubstitution::default();
         for (parameter, argument) in declaration
             .function
+            .signature
             .generic_params
             .iter()
             .zip(&import.instance.arguments)

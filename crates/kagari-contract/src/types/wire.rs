@@ -1,6 +1,13 @@
 //! Public ABI file records shared by artifact codecs and ABI fingerprints.
 use crate::types::identity::wire_error;
 use crate::{
+    declarations::wire::{
+        declarations::{AssociatedTypeFamilyRecord, ConstDefRecord, TraitDefRecord, TypeDefRecord},
+        signature::{FnDeclRecord, GenericBoundRecord, GenericParamRecord},
+    },
+    type_wire::WireType,
+};
+use crate::{
     decode_limits,
     statics::wire::StaticContractRecord,
     types::{
@@ -14,13 +21,6 @@ use kagari_common::{
         references::{DefinitionReferenceError, check_cancel},
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
-};
-use kagari_types::{
-    declaration::wire::{
-        declarations::{AssociatedTypeFamilyRecord, ConstDefRecord, TraitDefRecord, TypeDefRecord},
-        signature::{FnDeclRecord, GenericBoundRecord, GenericParamRecord},
-    },
-    ty::wire::WireType,
 };
 use serde::{Deserialize, Serialize};
 

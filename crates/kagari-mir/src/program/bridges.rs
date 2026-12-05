@@ -9,7 +9,7 @@ use kagari_contract::{
     types::{GeneratedEntry, PublicItem},
 };
 use kagari_types::{
-    declaration::requirement::NativeCallableRequirement,
+    language::operation::NativeCallableRequirement,
     ty::{
         GenericParam, Ty,
         binder::{BinderOwner, TupleBinderRole},
@@ -35,9 +35,10 @@ pub(crate) fn valid(
             return Ok(false);
         };
         for method in &table.methods {
-            let Ok(member) = interface
-                .declaration
-                .child(DefinitionKind::Method, &method.name, 0)
+            let Ok(member) =
+                interface
+                    .declaration
+                    .child(DefinitionKind::Method, &method.signature.name, 0)
             else {
                 return Ok(false);
             };

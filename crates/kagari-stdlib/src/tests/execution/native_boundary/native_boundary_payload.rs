@@ -26,12 +26,13 @@ use kagari_runtime::{
     value::{carriers::StoredValue, view::ValueView},
 };
 
+use kagari_contract::declarations::reference::ReferenceAccess;
 use kagari_gc::{
     error::GcError,
     object::{Gc, GcObject, ObjectCharge},
     scan::{EdgeVisitor, ScanBudget, ScanKind, ScanStatus},
 };
-use kagari_types::{reference::ReferenceAccess, scalar::BuiltinType, ty::Ty};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     slice,

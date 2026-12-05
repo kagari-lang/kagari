@@ -10,6 +10,10 @@ use crate::{
 use kagari_common::identity::{
     DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId,
 };
+use kagari_contract::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind,
+    host::{HostCallPolicy, HostTypePolicy},
+};
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding, binding::NativeBinding,
     installation::source::HostRegistrations,
@@ -17,10 +21,6 @@ use kagari_runtime::native::{
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::SourceLayer,
-};
-use kagari_types::declaration::{
-    TypeDeclaration, TypeDef, TypeDefKind,
-    host::{HostCallPolicy, HostTypePolicy},
 };
 
 pub(super) fn declaration(package: &str, path: &[&str], text: &str) -> ModuleDecl {

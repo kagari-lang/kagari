@@ -2,16 +2,14 @@
 pub mod access;
 pub mod binder;
 mod bounds;
-pub mod identity;
 pub mod inheritance;
 pub mod matching;
 mod order;
 mod references;
-
-mod shape;
-pub mod substitution;
 #[doc(hidden)]
-pub mod wire;
+pub mod shape;
+pub mod substitution;
+pub mod validation;
 
 use crate::{
     range::RangeKind,

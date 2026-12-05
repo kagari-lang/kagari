@@ -4,10 +4,10 @@ use kagari_common::cancellation::CancellationToken;
 use kagari_contract::types::{ConcreteFunctionIdentity, PublicItem, proofs::ProofCatalog};
 use kagari_types::{
     callable::Signature,
-    declaration::verify::types_in_scope,
     ty::{
         Ty,
         substitution::{TypeSubstitution, TypeTransformError},
+        validation::types_in_scope,
     },
 };
 
@@ -62,13 +62,17 @@ pub(super) fn valid(
             let Some(name) = slot.method.name() else {
                 return Ok(false);
             };
-            let Some(method) = abi.methods.iter().find(|method| method.name == name) else {
+            let Some(method) = abi
+                .methods
+                .iter()
+                .find(|method| method.signature.name == name)
+            else {
                 return Ok(false);
             };
             let scope: Vec<_> = abi
                 .generic_params
                 .iter()
-                .chain(&method.generic_params)
+                .chain(&method.signature.generic_params)
                 .cloned()
                 .collect();
             let parameters = body.map_or(&[][..], |body| body.parameters.as_slice());
@@ -93,11 +97,12 @@ pub(super) fn valid(
             };
             let expected = Signature {
                 params: method
+                    .signature
                     .params
                     .iter()
                     .map(|param| normalize(&param.ty, &applied))
                     .collect::<Result<_, _>>()?,
-                result: normalize(&method.return_type, &applied)?,
+                result: normalize(&method.signature.return_type, &applied)?,
             };
             let actual = Signature {
                 params: signature
@@ -111,7 +116,7 @@ pub(super) fn valid(
                 return Ok(false);
             }
             let mut assumptions = applied.apply_bounds(&abi.bounds, cancel)?;
-            assumptions.extend(applied.apply_bounds(&method.bounds, cancel)?);
+            assumptions.extend(applied.apply_bounds(&method.signature.bounds, cancel)?);
             if let Some(body) = body {
                 for bound in entry.apply_bounds(&body.bounds, cancel)? {
                     if !catalog.constraints_hold(
@@ -137,7 +142,7 @@ pub(super) fn valid(
                 .arguments
                 .iter()
                 .cloned()
-                .chain(method.generic_params.iter().map(|p| p.as_type()))
+                .chain(method.signature.generic_params.iter().map(|p| p.as_type()))
                 .collect();
             let mut actual_arguments = target.arguments;
             if matches!(slot.target, CallableTarget::Script(_)) {

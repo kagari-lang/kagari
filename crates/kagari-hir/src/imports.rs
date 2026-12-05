@@ -14,7 +14,7 @@ use kagari_source::{
     diagnostic::Diagnostic,
     identity::{FileId, FileSpan, Revision},
 };
-use kagari_types::{declaration::names::NameNamespace, visibility::Visibility};
+use kagari_types::{names::NameNamespace, visibility::Visibility};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

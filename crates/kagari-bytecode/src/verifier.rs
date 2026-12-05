@@ -19,6 +19,9 @@ use kagari_contract::{
     callable::adapter::SharedAdapterWitness,
     contracts,
     contracts::ContractError,
+    declarations::{
+        callable::CallableImplementation, host::PathAccess, verify::validate_native_declarations,
+    },
     decode_limits::{MAX_INSTRUCTIONS, MAX_TABLE_RECORDS},
     host,
     ids::FunctionRef,
@@ -35,15 +38,11 @@ use kagari_contract::{
     updates::limits::UpdateError,
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
-        host::PathAccess,
-        requirement::NativeCallableRequirement,
-        verify::{concrete_type_valid, validate_native_declarations},
-    },
+    language::operation::NativeCallableRequirement,
     ty::{
         GenericParam, Ty,
         binder::{BinderOwner, TupleBinderRole},
+        validation::concrete_type_valid,
     },
 };
 use std::{collections::HashSet, iter};
@@ -375,10 +374,11 @@ pub(super) fn verify_module_with_program(
             .flat_map(|declaration| {
                 declaration
                     .function
+                    .signature
                     .params
                     .iter()
                     .map(|param| &param.ty)
-                    .chain(iter::once(&declaration.function.return_type))
+                    .chain(iter::once(&declaration.function.signature.return_type))
             })
             .chain(module.native_imports.iter().flat_map(|import| {
                 import
@@ -554,7 +554,11 @@ fn verify_interface_tables(
             {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
-            let Some(method) = abi.methods.iter().find(|method| method.name == name) else {
+            let Some(method) = abi
+                .methods
+                .iter()
+                .find(|method| method.signature.name == name)
+            else {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             };
             let identity = match slot.target {
@@ -622,7 +626,7 @@ fn verify_interface_tables(
                     } else {
                         0
                     }
-                    != abi.generic_params.len() + method.generic_params.len()
+                    != abi.generic_params.len() + method.signature.generic_params.len()
             {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
@@ -632,8 +636,9 @@ fn verify_interface_tables(
                 .methods
                 .iter()
                 .filter(|method| {
-                    method.generic_params.is_empty()
+                    method.signature.generic_params.is_empty()
                         || method
+                            .signature
                             .params
                             .first()
                             .is_some_and(|parameter| parameter.name == "self")
@@ -642,7 +647,7 @@ fn verify_interface_tables(
                     table
                         .methods
                         .iter()
-                        .filter(|slot| slot.method.name() == Some(method.name.as_str()))
+                        .filter(|slot| slot.method.name() == Some(method.signature.name.as_str()))
                         .count()
                         != 1
                 })

@@ -16,10 +16,8 @@ use crate::{
     },
     value::carriers::RootedValue,
 };
-use kagari_types::{
-    declaration::native::NativeStorageLayout,
-    ty::{NominalTy, Ty},
-};
+use kagari_contract::declarations::native::NativeStorageLayout;
+use kagari_types::ty::{NominalTy, Ty};
 use std::{
     slice,
     sync::{Arc, atomic::Ordering},

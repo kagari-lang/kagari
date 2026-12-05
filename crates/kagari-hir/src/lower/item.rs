@@ -42,7 +42,7 @@ use kagari_syntax::ast::{
     module::ModuleSyntax,
     views::ItemView,
 };
-use kagari_types::{declaration::VariantShape, visibility::Visibility};
+use kagari_types::{variant::VariantShape, visibility::Visibility};
 
 use kagari_common::span::Span;
 

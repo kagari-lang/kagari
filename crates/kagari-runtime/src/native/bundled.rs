@@ -9,8 +9,10 @@ use crate::native::{
     assembly::authoring::PendingBinding, binding::NativeResult, catalog::DeclarationCatalog,
 };
 use kagari_common::identity::ModuleIdentity;
+use kagari_contract::declarations::host::HostCallPolicy;
 use kagari_types::{
-    declaration::{FnDecl, host::HostCallPolicy, requirement::NativeCallableRequirement},
+    declaration::FnSignatureCore,
+    language::operation::NativeCallableRequirement,
     ty::{NominalTy, Ty},
 };
 
@@ -20,8 +22,12 @@ pub enum Target {
     Method { header: String, method: String },
 }
 
-pub type Requirements =
-    Box<dyn FnOnce(&FnDecl, &DeclarationCatalog) -> NativeResult<Vec<NativeCallableRequirement>>>;
+pub type Requirements = Box<
+    dyn FnOnce(
+        &FnSignatureCore,
+        &DeclarationCatalog,
+    ) -> NativeResult<Vec<NativeCallableRequirement>>,
+>;
 
 pub struct Binding {
     pub target: Target,
@@ -61,7 +67,7 @@ impl Binding {
     pub fn with_requirements(
         mut self,
         configure: impl FnOnce(
-            &FnDecl,
+            &FnSignatureCore,
             &DeclarationCatalog,
         ) -> NativeResult<Vec<NativeCallableRequirement>>
         + 'static,
@@ -76,8 +82,8 @@ pub fn partial_eq_requirements(
     catalog: &DeclarationCatalog,
     receivers: Vec<Ty>,
 ) -> NativeResult<Vec<NativeCallableRequirement>> {
-    let equal = catalog.trait_reference(&trait_id("PartialEq"))?;
-    let member = equal.method("eq")?.id();
+    let equal = catalog.checked_trait_reference(&trait_id("PartialEq"))?;
+    let member = equal.method("eq")?;
     let interface = NominalTy {
         declaration: equal.id(),
         arguments: vec![],

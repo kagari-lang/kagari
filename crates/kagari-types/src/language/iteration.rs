@@ -1,7 +1,7 @@
 //! Portable signatures consumed by loop lowering and source-free admission.
 use super::{Protocol, binding, requirements::required_method};
 use crate::{
-    callable::{CallableImplementation, MethodPolicy},
+    callable::CallableKind,
     declaration::{Param, TraitDef},
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
@@ -43,16 +43,15 @@ pub(super) fn valid(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
                 .into(),
             position: 0,
         };
+        let signature = &method.signature;
         return Some(
             actual.associated_types.is_empty()
                 && actual.methods.len() == 1
                 && actual.generic_params == [parameter.clone()]
-                && method.name == selector
-                && method.implementation == CallableImplementation::Required
-                && method.method_policy == MethodPolicy::default()
-                && method.host_policy.is_none()
-                && method.generic_params == [input.clone()]
-                && method.bounds
+                && method.kind == CallableKind::Required
+                && signature.name == selector
+                && signature.generic_params == [input.clone()]
+                && signature.bounds
                     == [GenericBound {
                         ty: input.as_type(),
                         constraints: vec![bound(
@@ -61,13 +60,13 @@ pub(super) fn valid(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
                             parameter.as_type(),
                         )],
                     }]
-                && method.params
+                && signature.params
                     == [Param {
                         name: "source".into(),
                         mutable: false,
                         ty: input.as_type(),
                     }]
-                && method.return_type == this,
+                && signature.return_type == this,
         );
     }
     if !actual.generic_params.is_empty()
@@ -100,11 +99,9 @@ pub(super) fn valid(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
     };
     let (name, result) = if owner == &iterator {
         if actual.associated_types.len() != 1
-            || actual.methods[1..].iter().any(|m| {
-                m.implementation != CallableImplementation::Script
-                    || m.host_policy.is_some()
-                    || m.method_policy != MethodPolicy::default()
-            })
+            || actual.methods[1..]
+                .iter()
+                .any(|method| method.kind != CallableKind::Script)
         {
             return None;
         }

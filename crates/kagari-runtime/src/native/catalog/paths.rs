@@ -1,6 +1,6 @@
 //! Explicit path capabilities consume the same installed external schema closure.
 use crate::{error::RuntimeError, native::catalog::DeclarationCatalog};
-use kagari_types::declaration::{TypeDeclaration, TypeDefKind};
+use kagari_contract::declarations::{TypeDeclaration, TypeDefKind};
 
 impl DeclarationCatalog {
     pub(crate) fn validate_paths(&self) -> Result<(), RuntimeError> {

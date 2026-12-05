@@ -1,4 +1,6 @@
-use std::num::{ TryFromIntError };
+use std::num::TryFromIntError;
+
+use std::str::FromStr;
 
 fn main() -> i32 {
     42
@@ -54,7 +56,7 @@ pub async fn answer_async() -> i32 {
     -1
 }
 
-use self::alias_facade::{ SharedCell, SharedEvent };
+use self::alias_facade::{SharedCell, SharedEvent};
 
 fn alias_roundtrip(value: SharedCell) -> alias_model::Cell<i32> {
     value
@@ -301,24 +303,29 @@ pub fn fixed_array_construction() -> i32 {
     alias[0] + alias[1] + 1
 }
 
-use std::ops::{ Neg, Add, Sub, Mul, Div, Rem };
+use std::ops::{Neg, Add, Sub, Mul, Div, Rem};
 
 trait SharedArithmetic {
     fn negate<T: Neg<Output = T>>(self, value: T) -> T {
         -value
     }
+
     fn add<T: Add<T, Output = T>>(self, left: T, right: T) -> T {
         left + right
     }
+
     fn subtract<T: Sub<T, Output = T>>(self, left: T, right: T) -> T {
         left - right
     }
+
     fn multiply<T: Mul<T, Output = T>>(self, left: T, right: T) -> T {
         left * right
     }
+
     fn divide<T: Div<T, Output = T>>(self, left: T, right: T) -> T {
         left / right
     }
+
     fn remainder<T: Rem<T, Output = T>>(self, left: T, right: T) -> T {
         left % right
     }
@@ -369,6 +376,7 @@ trait FeatureErase {
     fn erase<T: FeatureRead>(self, value: T) -> FeatureRead {
         value
     }
+
     fn mark<T: FeatureMarker>(self, value: T) -> FeatureMarker {
         value
     }

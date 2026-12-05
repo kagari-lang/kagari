@@ -13,15 +13,11 @@ use kagari_contract::{
         shared::SharedCall,
         witness::{OperationWitness, SharedMethodWitness},
     },
+    declarations::{callable::CallableImplementation, reference::ReferenceAccess},
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
     types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
-use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::requirement::NativeCallableRequirement,
-    reference::ReferenceAccess,
-    ty::Ty,
-};
+use kagari_types::{callable::Signature, language::operation::NativeCallableRequirement, ty::Ty};
 use std::io::{self, Write};
 
 pub(in crate::disassembly) fn types(

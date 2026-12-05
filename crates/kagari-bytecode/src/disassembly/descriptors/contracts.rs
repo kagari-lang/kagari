@@ -7,12 +7,12 @@ use crate::disassembly::{
 use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::{
     callable::witness::OperationWitness,
+    declarations::{callable::CallableImplementation, reference::ReferenceAccess},
     types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::requirement::NativeCallableRequirement,
-    reference::ReferenceAccess,
+    callable::Signature,
+    language::operation::NativeCallableRequirement,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
 use std::io::{self, Write};

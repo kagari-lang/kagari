@@ -18,11 +18,9 @@ use crate::{
     source::FunctionSourceTarget,
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::TraitDef;
 use kagari_contract::{callable::interface::InterfaceCallContract, types::PublicItem};
-use kagari_types::{
-    declaration::TraitDef,
-    ty::{Ty, inheritance::interface_views},
-};
+use kagari_types::ty::{Ty, inheritance::interface_views};
 use std::{
     any::TypeId,
     collections::BTreeMap,
@@ -168,7 +166,7 @@ fn resolve_member(
     {
         return Err(invalid());
     }
-    let lookup = |id: &DefinitionId| contracts.get(id).map(|(contract, _)| *contract);
+    let lookup = |id: &DefinitionId| contracts.get(id).map(|(contract, _)| contract.ancestry());
     let ancestry = interface_views(root, &Ty::Trait(root.clone()), &Default::default(), &lookup)
         .map_err(|_| invalid())?;
     let mut found = None;
@@ -180,9 +178,9 @@ fn resolve_member(
         for (slot, method) in contract.methods.iter().enumerate() {
             let declaration = interface
                 .declaration
-                .child(DefinitionKind::Method, &method.name, 0)
+                .child(DefinitionKind::Method, &method.signature.name, 0)
                 .map_err(|_| invalid())?;
-            if !accepts(declaration.clone(), &method.name) {
+            if !accepts(declaration.clone(), &method.signature.name) {
                 continue;
             }
             if found.is_some() {
@@ -269,7 +267,12 @@ impl Runtime {
     ) -> NativeResult<InterfaceMethod<A, R>> {
         self.validate_executable_module(&member.owner)?;
         member.source.validate(self)?;
-        if member.contract.methods[member.slot].generic_params.len() != arguments.len() {
+        if member.contract.methods[member.slot]
+            .signature
+            .generic_params
+            .len()
+            != arguments.len()
+        {
             return Err(invalid());
         }
         let evidence = if arguments.is_empty() {

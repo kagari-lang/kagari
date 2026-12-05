@@ -17,7 +17,8 @@ use crate::{
     value::view::ValueView,
 };
 use kagari_common::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError};
-use kagari_types::{declaration::module::ModuleDecl, scalar::BuiltinType};
+use kagari_contract::declarations::module::ModuleDecl;
+use kagari_types::scalar::BuiltinType;
 
 fn count(_cx: &mut NativeCall<'_>) -> NativeResult<u64> {
     Ok(1)
@@ -262,23 +263,23 @@ fn generic_receiver_groups_emit_independent_impl_binders() {
         second.generic_params[0].owner
     );
     assert_eq!(
-        first.methods[0].return_type,
+        first.methods[0].signature.return_type,
         first.generic_params[0].as_type()
     );
     assert_eq!(
-        second.methods[0].params[1].ty,
+        second.methods[0].signature.params[1].ty,
         second.generic_params[0].as_type()
     );
     let write_method = &second.methods[0];
     let implementation = second.generic_params[0].owner.authored().unwrap();
     let method_id = ModuleDecl::method_id(implementation, "write").unwrap();
     assert_eq!(
-        write_method.generic_params[1].owner.authored(),
+        write_method.signature.generic_params[1].owner.authored(),
         Some(&method_id)
     );
     assert_eq!(
-        write_method.params[2].ty,
-        write_method.generic_params[1].as_type()
+        write_method.signature.params[2].ty,
+        write_method.signature.generic_params[1].as_type()
     );
     module.install(&mut Runtime::default()).unwrap();
 }
@@ -516,10 +517,19 @@ fn generic_default_is_derived_from_the_method_contract() {
     let module = module.finish().unwrap();
     let declarations = module.declaration();
     let template = &declarations.functions[0];
-    assert_eq!(template.generic_params.len(), 3);
-    assert_eq!(template.params[0].ty, template.generic_params[0].as_type());
-    assert_eq!(template.params[1].ty, template.generic_params[1].as_type());
-    assert_eq!(template.return_type, template.generic_params[2].as_type());
+    assert_eq!(template.signature.generic_params.len(), 3);
+    assert_eq!(
+        template.signature.params[0].ty,
+        template.signature.generic_params[0].as_type()
+    );
+    assert_eq!(
+        template.signature.params[1].ty,
+        template.signature.generic_params[1].as_type()
+    );
+    assert_eq!(
+        template.signature.return_type,
+        template.signature.generic_params[2].as_type()
+    );
     let mut runtime = Runtime::default();
     provider.install(&mut runtime).unwrap();
     module.install(&mut runtime).unwrap();

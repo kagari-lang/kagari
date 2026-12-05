@@ -1,7 +1,8 @@
-//! Scoped identity traversal for semantic declarations.
-use crate::declaration::{
-    AssociatedConstDef, AssociatedTypeDef, AssociatedTypeFamily, ConstDef, FieldDef, FnDecl,
-    NativeDeclaration, Param, TraitDef, TypeDeclaration, TypeDef, VariantDef,
+//! Scoped identity traversal for semantic declaration headers.
+
+use super::{
+    AssociatedConstDef, AssociatedTypeDef, AssociatedTypeFamily, FieldDef, FnDecl, FnSignatureCore,
+    ImplDecl, Param, TraitDef, TypeDef, VariantDef,
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -11,25 +12,33 @@ use kagari_common::{
     },
 };
 
-impl DefinitionReferences for FnDecl {
+impl DefinitionReferences for FnSignatureCore {
     fn visit_definition_ids(
         &self,
         visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        self.implementation.visit_definition_ids(visit, cancel)?;
-        for value0 in &self.generic_params {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for parameter in &self.generic_params {
+            parameter.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.bounds {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for bound in &self.bounds {
+            bound.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.params {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for param in &self.params {
+            param.visit_definition_ids(visit, cancel)?;
         }
-        self.return_type.visit_definition_ids(visit, cancel)?;
-        Ok(())
+        self.return_type.visit_definition_ids(visit, cancel)
+    }
+}
+
+impl DefinitionReferences for FnDecl {
+    fn visit_definition_ids(
+        &self,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        self.signature.visit_definition_ids(visit, cancel)
     }
 }
 
@@ -40,20 +49,7 @@ impl DefinitionReferences for Param {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        self.ty.visit_definition_ids(visit, cancel)?;
-        Ok(())
-    }
-}
-
-impl DefinitionReferences for ConstDef {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        self.ty.visit_definition_ids(visit, cancel)?;
-        Ok(())
+        self.ty.visit_definition_ids(visit, cancel)
     }
 }
 
@@ -64,17 +60,17 @@ impl DefinitionReferences for TypeDef {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        for value0 in &self.generic_params {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for parameter in &self.generic_params {
+            parameter.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.bounds {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for bound in &self.bounds {
+            bound.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.fields {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for field in &self.fields {
+            field.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.variants {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for variant in &self.variants {
+            variant.visit_definition_ids(visit, cancel)?;
         }
         Ok(())
     }
@@ -87,8 +83,7 @@ impl DefinitionReferences for FieldDef {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        self.ty.visit_definition_ids(visit, cancel)?;
-        Ok(())
+        self.ty.visit_definition_ids(visit, cancel)
     }
 }
 
@@ -99,8 +94,8 @@ impl DefinitionReferences for VariantDef {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        for value0 in &self.payload {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for ty in &self.payload {
+            ty.visit_definition_ids(visit, cancel)?;
         }
         Ok(())
     }
@@ -116,25 +111,42 @@ impl DefinitionReferences for TraitDef {
         if let Some(adapter) = &self.conversion_adapter {
             adapter.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.associated_consts {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for constant in &self.associated_consts {
+            constant.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.supertraits {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for supertrait in &self.supertraits {
+            supertrait.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.generic_params {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for parameter in &self.generic_params {
+            parameter.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.bounds {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for bound in &self.bounds {
+            bound.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.methods {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for method in &self.methods {
+            method.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.associated_types {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for associated_type in &self.associated_types {
+            associated_type.visit_definition_ids(visit, cancel)?;
         }
         Ok(())
+    }
+}
+
+impl DefinitionReferences for ImplDecl {
+    fn visit_definition_ids(
+        &self,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        check_cancel(cancel)?;
+        self.generic_params.visit_definition_ids(visit, cancel)?;
+        self.bounds.visit_definition_ids(visit, cancel)?;
+        if let Some(interface) = &self.trait_type {
+            interface.visit_definition_ids(visit, cancel)?;
+        }
+        self.for_type.visit_definition_ids(visit, cancel)?;
+        self.methods.visit_definition_ids(visit, cancel)
     }
 }
 
@@ -146,8 +158,7 @@ impl DefinitionReferences for AssociatedConstDef {
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         visit(&self.declaration)?;
-        self.ty.visit_definition_ids(visit, cancel)?;
-        Ok(())
+        self.ty.visit_definition_ids(visit, cancel)
     }
 }
 
@@ -158,16 +169,16 @@ impl DefinitionReferences for AssociatedTypeDef {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        for value0 in &self.generic_params {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for parameter in &self.generic_params {
+            parameter.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.parameter_bounds {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for bound in &self.parameter_bounds {
+            bound.visit_definition_ids(visit, cancel)?;
         }
         check_cancel(cancel)?;
         visit(&self.declaration)?;
-        for value0 in &self.bounds {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for bound in &self.bounds {
+            bound.visit_definition_ids(visit, cancel)?;
         }
         Ok(())
     }
@@ -181,48 +192,12 @@ impl DefinitionReferences for AssociatedTypeFamily {
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         visit(&self.declaration)?;
-        for value0 in &self.generic_params {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for parameter in &self.generic_params {
+            parameter.visit_definition_ids(visit, cancel)?;
         }
-        for value0 in &self.bounds {
-            (value0).visit_definition_ids(visit, cancel)?;
+        for bound in &self.bounds {
+            bound.visit_definition_ids(visit, cancel)?;
         }
-        self.value.visit_definition_ids(visit, cancel)?;
-        Ok(())
-    }
-}
-
-impl DefinitionReferences for NativeDeclaration {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        if let Some(op) = &self.path_operation {
-            op.visit_definition_ids(visit, cancel)?;
-        }
-        if let Some(value0) = self.concrete_result.as_ref() {
-            (value0).visit_definition_ids(visit, cancel)?;
-        }
-        check_cancel(cancel)?;
-        visit(&self.declaration)?;
-        self.function.visit_definition_ids(visit, cancel)?;
-        for value0 in &self.callable_requirements {
-            (value0).visit_definition_ids(visit, cancel)?;
-        }
-        Ok(())
-    }
-}
-
-impl DefinitionReferences for TypeDeclaration {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        visit(&self.declaration)?;
-        self.definition.visit_definition_ids(visit, cancel)
+        self.value.visit_definition_ids(visit, cancel)
     }
 }

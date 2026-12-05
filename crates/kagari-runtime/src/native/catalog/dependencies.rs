@@ -7,12 +7,14 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferences},
 };
+use kagari_contract::declarations::{
+    FnDecl, NativeDeclaration, TypeDef, TypeDefKind, callable::CallableImplementation,
+    module::ModuleDecl, path::HostPathSegmentDeclaration,
+};
 use kagari_contract::decode_limits::MAX_NESTED_RECORDS;
+
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::native::NativeTypeConstructor,
-    declaration::path::HostPathSegmentDeclaration,
-    declaration::{FnDecl, NativeDeclaration, TypeDef, TypeDefKind, module::ModuleDecl},
+    language::constructors::NativeTypeConstructor,
     scalar::BuiltinType,
     ty::{
         GenericBound, NominalTy, Ty,
@@ -143,12 +145,13 @@ impl References {
     }
 
     fn function(&mut self, function: &FnDecl) -> Result<(), RuntimeError> {
-        self.bounds(&function.bounds)?;
+        self.bounds(&function.signature.bounds)?;
         for ty in function
+            .signature
             .params
             .iter()
             .map(|param| &param.ty)
-            .chain(iter::once(&function.return_type))
+            .chain(iter::once(&function.signature.return_type))
         {
             self.ty(ty)?;
         }
@@ -159,7 +162,7 @@ impl References {
         self.function(&declaration.function)?;
         if let Some(receiver) = &declaration.concrete_result {
             self.ty(receiver)?;
-            if let Ty::Trait(interface) = &declaration.function.return_type {
+            if let Ty::Trait(interface) = &declaration.function.signature.return_type {
                 self.pending
                     .push(Reference::Obligation(receiver.clone(), interface.clone()));
             }
@@ -510,7 +513,7 @@ impl DeclarationCatalog {
                             continue;
                         }
                         references.pending.push(Reference::Template(
-                            id.child(DefinitionKind::Method, &method.name, 0)
+                            id.child(DefinitionKind::Method, &method.signature.name, 0)
                                 .map_err(|error| {
                                     RuntimeError::metadata_conflict(error.to_string())
                                 })?,
@@ -580,16 +583,17 @@ impl DeclarationCatalog {
 mod tests {
     use super::DeclarationCatalog;
     use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-    use kagari_types::{
+    use kagari_contract::declarations::{
+        FieldDef, FnDecl, TypeDef, TypeDefKind,
         callable::{CallableImplementation, MethodPolicy},
-        declaration::{
-            FieldDef, FnDecl, Param, TypeDef, TypeDefKind,
-            host::{
-                HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy,
-                HostTypeOwnership, HostTypePolicy, PathAccess,
-            },
-            module::ModuleDecl,
+        host::{
+            HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy,
+            HostTypeOwnership, HostTypePolicy, PathAccess,
         },
+        module::ModuleDecl,
+    };
+    use kagari_types::{
+        declaration::{FnSignatureCore, Param},
         scalar::BuiltinType,
         ty::Ty,
         visibility::Visibility,
@@ -640,21 +644,23 @@ mod tests {
             });
         }
         module.functions.push(FnDecl {
-            name: "identity".into(),
             implementation: CallableImplementation::Native(entry),
-            generic_params: vec![],
-            bounds: vec![],
             host_policy: Some(HostCallPolicy {
                 passing: vec![HostPassingStyle::Owned],
                 effects: Default::default(),
             }),
             method_policy: MethodPolicy::default(),
-            params: vec![Param {
-                name: "player".into(),
-                ty: Ty::Host(player),
-                mutable: false,
-            }],
-            return_type: Ty::Builtin(BuiltinType::Unit),
+            signature: FnSignatureCore {
+                name: "identity".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![Param {
+                    name: "player".into(),
+                    ty: Ty::Host(player),
+                    mutable: false,
+                }],
+                return_type: Ty::Builtin(BuiltinType::Unit),
+            },
         });
 
         let metadata = module;
@@ -680,7 +686,7 @@ mod tests {
             .find(|(_, schema)| schema.name == "Dto")
             .unwrap();
         let mut forged = declaration.clone();
-        forged.function.params[0].ty = Ty::Host(dto.clone());
+        forged.function.signature.params[0].ty = Ty::Host(dto.clone());
         let empty = catalog.dependency_closure([], [], []).unwrap();
         assert!(
             catalog

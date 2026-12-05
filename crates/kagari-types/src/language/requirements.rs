@@ -2,7 +2,7 @@
 //! membership and reachability independently of these shape checks.
 use super::{Protocol, binding, iteration};
 use crate::{
-    callable::{CallableImplementation, MethodPolicy},
+    callable::CallableKind,
     declaration::{FnDecl, TraitDef},
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
@@ -17,19 +17,18 @@ pub(super) fn required_method(
     params: &[(&str, Ty)],
     result: &Ty,
 ) -> bool {
-    method.name == name
-        && method.implementation == CallableImplementation::Required
-        && method.method_policy == MethodPolicy::default()
-        && method.host_policy.is_none()
-        && method.generic_params.is_empty()
-        && method.bounds.is_empty()
-        && method.params.len() == params.len()
-        && method
+    let signature = &method.signature;
+    method.kind == CallableKind::Required
+        && signature.name == name
+        && signature.generic_params.is_empty()
+        && signature.bounds.is_empty()
+        && signature.params.len() == params.len()
+        && signature
             .params
             .iter()
             .zip(params)
             .all(|(actual, (name, ty))| !actual.mutable && actual.name == *name && actual.ty == *ty)
-        && method.return_type == *result
+        && signature.return_type == *result
 }
 
 /// Ordinary library traits whose contracts are required alongside the language roles.
@@ -201,7 +200,7 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
             (
                 "try_from",
                 vec![("value", argument)],
-                actual.methods.first()?.return_type.clone(),
+                actual.methods.first()?.signature.return_type.clone(),
             )
         }
         "TryInto" => (

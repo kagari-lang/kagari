@@ -18,7 +18,7 @@ use crate::{
         layout_admission::NominalAdmission,
     },
 };
-use kagari_types::{declaration::verify::types_in_scope, ty::Ty};
+use kagari_types::ty::{Ty, validation::types_in_scope};
 use std::{
     slice,
     sync::{Arc, OnceLock},

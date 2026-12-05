@@ -16,7 +16,7 @@ use crate::{
     },
     resolver::table::NameTable,
 };
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 use std::sync::Arc;
 
 /// One canonical lexical declaration in the matching lowering, including unused binders.

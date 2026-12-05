@@ -1,20 +1,18 @@
 //! Validate generated protocol functions against carried declarations and bounds.
 use crate::types::identity::last_segment;
+use crate::{
+    declarations::callable::CallableImplementation,
+    effects::EffectSet,
+    native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
+    types::{GeneratedEntry, proofs::ProofCatalog},
+};
 use kagari_common::cancellation::CancellationToken;
-use {
-    crate::{
-        effects::EffectSet,
-        native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
-        types::{GeneratedEntry, proofs::ProofCatalog},
-    },
-    kagari_types::{
-        callable::{CallableImplementation, Signature},
-        declaration::requirement::NativeCallableRequirement,
-        language::adapter::adapter_contract,
-        ty::{
-            GenericBound,
-            substitution::{TypeSubstitution, TypeTransformError},
-        },
+use kagari_types::{
+    callable::Signature,
+    language::{adapter::adapter_contract, operation::NativeCallableRequirement},
+    ty::{
+        GenericBound,
+        substitution::{TypeSubstitution, TypeTransformError},
     },
 };
 
@@ -40,12 +38,13 @@ impl ProofCatalog<'_> {
             return Ok(None);
         };
         let Some(method) = contract.methods.iter().find(|method| {
-            last_segment(&required.member).is_some_and(|member| member.name == method.name)
+            last_segment(&required.member)
+                .is_some_and(|member| member.name == method.signature.name)
         }) else {
             return Ok(None);
         };
         if contract.generic_params.len() != required.interface.arguments.len()
-            || !method.generic_params.is_empty()
+            || !method.signature.generic_params.is_empty()
         {
             return Ok(None);
         }
@@ -58,7 +57,7 @@ impl ProofCatalog<'_> {
             substitution.bind(&parameter.owner, parameter.position, argument);
         }
         substitution.bind_receiver(&required.interface.declaration, &required.receiver);
-        for bound in substitution.apply_bounds(&method.bounds, cancel)? {
+        for bound in substitution.apply_bounds(&method.signature.bounds, cancel)? {
             if !self.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)? {
                 return Ok(None);
             }
@@ -66,11 +65,12 @@ impl ProofCatalog<'_> {
         let normalize = |ty| self.normalize(&substitution.apply(ty, cancel)?, cancel);
         let applied = Signature {
             params: method
+                .signature
                 .params
                 .iter()
                 .map(|param| normalize(&param.ty))
                 .collect::<Result<_, _>>()?,
-            result: normalize(&method.return_type)?,
+            result: normalize(&method.signature.return_type)?,
         };
         Ok((applied == expected).then_some(applied))
     }

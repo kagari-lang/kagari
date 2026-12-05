@@ -1,4 +1,5 @@
 //! A flat heterogeneous tree bounds method/construction dependencies before decoding.
+use crate::declarations::wire::native::NativeCallableRequirementRecord;
 use crate::{
     callable::{
         adapter::SharedAdapterWitness,
@@ -20,7 +21,6 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_types::declaration::wire::native::NativeCallableRequirementRecord;
 use serde::{Deserialize, Serialize};
 
 /// File-local facts only. The requested root kind and all linked proofs are checked

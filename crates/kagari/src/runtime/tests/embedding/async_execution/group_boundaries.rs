@@ -35,7 +35,7 @@ use kagari_runtime::{
     value::view::ValueView,
 };
 
-use kagari_types::declaration::host::{HostCallPolicy, HostFunctionEffects};
+use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects};
 use std::{
     sync::{
         Arc, Mutex,

@@ -7,6 +7,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_contract::declarations::FnDecl;
 use kagari_contract::{
     decode_limits::MAX_TABLE_RECORDS,
     exports::{ProgramExports, TypeExport},
@@ -15,7 +16,7 @@ use kagari_contract::{
         correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
     },
 };
-use kagari_types::{callable::Signature, declaration::FnDecl, ty::GenericBound};
+use kagari_types::{callable::Signature, ty::GenericBound};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[cfg(test)]
@@ -75,7 +76,9 @@ impl<'a> Comparison<'a> {
             .iter()
             .flat_map(|module| &module.named_declarations)
             .filter_map(|record| match &record.contract {
-                NamedContract::Function(function) if !function.generic_params.is_empty() => {
+                NamedContract::Function(function)
+                    if !function.signature.generic_params.is_empty() =>
+                {
                     Some((record.declaration.clone(), function))
                 }
                 _ => None,
@@ -171,6 +174,7 @@ impl<'a> Comparison<'a> {
     ) -> Result<FunctionContract, ReloadValidationError> {
         let cancel = CancellationToken::default();
         let owners = function
+            .signature
             .generic_params
             .iter()
             .map(|parameter| parameter.owner.authored().ok_or_else(invalid))
@@ -190,14 +194,15 @@ impl<'a> Comparison<'a> {
         Ok(FunctionContract {
             signature: Signature {
                 params: function
+                    .signature
                     .params
                     .into_iter()
                     .map(|parameter| parameter.ty)
                     .collect(),
-                result: function.return_type,
+                result: function.signature.return_type,
             },
-            parameters: function.generic_params.len(),
-            bounds: function.bounds,
+            parameters: function.signature.generic_params.len(),
+            bounds: function.signature.bounds,
         })
     }
 

@@ -1,5 +1,6 @@
 //! File-local table keys; generated placements never encode impl declarations.
 use crate::types::{bridges::InterfaceTableKey, identity::wire_error};
+use crate::{declarations::wire::leaf::NominalTyRecord, type_wire::WireType};
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{
@@ -8,10 +9,7 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_types::{
-    declaration::wire::leaf::NominalTyRecord,
-    ty::{binder::TupleProtocol, wire::WireType},
-};
+use kagari_types::ty::binder::TupleProtocol;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 

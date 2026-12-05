@@ -12,12 +12,13 @@ use crate::{
     },
     value::{native::data::DataObject, view::ValueView},
 };
+use kagari_contract::declarations::native::NativeStorageLayout;
 use kagari_gc::{
     access::Scope,
     error::GcError,
     object::{AnyObject, Gc, GcObject},
 };
-use kagari_types::{declaration::native::NativeStorageLayout, ty::Ty};
+use kagari_types::ty::Ty;
 use std::{
     any::{Any, TypeId},
     fmt::{self, Debug},

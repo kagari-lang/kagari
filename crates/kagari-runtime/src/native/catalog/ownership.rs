@@ -4,14 +4,14 @@ use crate::{
     native::{
         catalog::DeclarationCatalog,
         module::NativeModule,
-        types::{TraitRef, TypeRef},
+        types::{CheckedTraitRef, CheckedTypeRef, TraitRef, TypeRef},
     },
 };
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::declaration::{
+use kagari_contract::declarations::{
     NativeDeclaration, TraitDef, TypeDef,
     module::{ImplDecl, ModuleDecl},
     ownership::ReceiverOwners,
@@ -66,11 +66,23 @@ impl DeclarationCatalog {
         .map_err(conflict)
     }
 
-    /// Select a real module's type contracts for independent declaration export.
-    /// This does not publish that module or grant visibility to its names.
+    /// Select a real module's complete type contracts for independent declaration export.
+    /// Source headers are not executable contracts; query those through `type_header`
+    /// and `trait_header`. This does not publish a module or grant visibility to names.
     pub fn module_types(&self, owner: &ModuleIdentity) -> Result<ModuleTypeCatalog, RuntimeError> {
         if !self.contains_module(owner) {
             return Err(conflict(format!("no selected module owner {owner}")));
+        }
+        if self.checked.as_ref().is_some_and(|checked| {
+            checked
+                .types
+                .keys()
+                .chain(checked.traits.keys())
+                .any(|id| id.module() == owner)
+        }) {
+            return Err(conflict(
+                "checked source headers are not complete type contracts",
+            ));
         }
         ModuleTypeCatalog::select(
             owner,
@@ -81,7 +93,7 @@ impl DeclarationCatalog {
         .map_err(conflict)
     }
 
-    /// Resolve a checked trait by its portable declaration identity.
+    /// Resolve a complete trait contract by its portable declaration identity.
     pub fn trait_reference(&self, declaration: &DefinitionId) -> Result<TraitRef, RuntimeError> {
         let contract = self
             .traits
@@ -96,21 +108,8 @@ impl DeclarationCatalog {
     /// Resolve a nominal by its owner's name. Consult declared records, not merely
     /// references (which can be stale or unprovided).
     pub fn named_type(&self, owner: &ModuleIdentity, name: &str) -> Result<TypeRef, RuntimeError> {
-        let root = DefinitionId::root(owner.clone()).map_err(conflict)?;
-        let mut matches = NOMINAL_KINDS
-            .into_iter()
-            .filter_map(|kind| root.child(kind, name, 0).ok())
-            .filter(|id| self.types.contains_key(id));
-        let id = matches
-            .next()
-            .ok_or_else(|| conflict(format!("unknown type {owner}::{name}")))?;
-        if matches.next().is_some() {
-            return Err(conflict(format!("ambiguous type {owner}::{name}")));
-        }
-        Ok(TypeRef::from_record(
-            id.clone(),
-            self.types.get(&id).expect("selected type"),
-        ))
+        let id = named_nominal(owner, name, |id| self.types.contains_key(id))?;
+        self.type_reference(&id)
     }
 
     /// Resolve a canonical name only if this catalog selected its nominal contract.
@@ -120,6 +119,38 @@ impl DeclarationCatalog {
             .get(declaration)
             .ok_or_else(|| conflict("unknown native type declaration"))?;
         Ok(TypeRef::from_record(declaration.clone(), contract))
+    }
+
+    /// Resolve a type for pre-seal authoring, without requiring installation policy.
+    pub fn checked_type_reference(
+        &self,
+        id: &DefinitionId,
+    ) -> Result<CheckedTypeRef, RuntimeError> {
+        Ok(CheckedTypeRef::new(id.clone(), self.type_header(id)?))
+    }
+
+    /// Resolve a nominal for pre-seal authoring, excluding mere references.
+    pub fn checked_named_type(
+        &self,
+        owner: &ModuleIdentity,
+        name: &str,
+    ) -> Result<CheckedTypeRef, RuntimeError> {
+        let id = named_nominal(owner, name, |id| {
+            self.types.contains_key(id)
+                || self
+                    .checked
+                    .as_ref()
+                    .is_some_and(|checked| checked.types.contains_key(id))
+        })?;
+        self.checked_type_reference(&id)
+    }
+
+    /// Resolve a trait for pre-seal authoring, without selecting a default binding.
+    pub fn checked_trait_reference(
+        &self,
+        id: &DefinitionId,
+    ) -> Result<CheckedTraitRef, RuntimeError> {
+        Ok(CheckedTraitRef::new(id.clone(), self.trait_header(id)?))
     }
 
     /// Reconstruct a native authoring view, including the original verified public seeds.
@@ -249,7 +280,7 @@ impl DeclarationCatalog {
         )
     }
 
-    pub(super) fn insert_implementation(
+    pub(in crate::native) fn insert_implementation(
         &mut self,
         id: DefinitionId,
         implementation: &ImplDecl,
@@ -269,6 +300,11 @@ impl DeclarationCatalog {
     }
 
     pub(crate) fn merge(&mut self, other: &Self) -> Result<(), RuntimeError> {
+        if other.checked.is_some() {
+            return Err(conflict(
+                "checked source headers are not executable dependencies",
+            ));
+        }
         self.check_authored_origins(other)?;
         other.check_authored_origins(self)?;
         self.check_type_namespace(other)?;
@@ -335,12 +371,14 @@ impl DeclarationCatalog {
     // Exact contracts may be shared by providers, but different kinds cannot
     // claim the same type name. References alone do not occupy names.
     fn check_type_namespace(&self, other: &Self) -> Result<(), RuntimeError> {
-        if (self.types.is_empty() && self.traits.is_empty())
-            || (other.types.is_empty() && other.traits.is_empty())
-        {
-            return Ok(());
-        }
         for id in other.types.keys().chain(other.traits.keys()) {
+            if self.checked.as_ref().is_some_and(|checked| {
+                checked.types.contains_key(id) || checked.traits.contains_key(id)
+            }) {
+                return Err(conflict(
+                    "complete contract overlaps a checked source declaration",
+                ));
+            }
             let owner = id.module();
             let root = id.parent().expect("type namespace entry has an owner");
             let name = id.name().expect("type namespace entry has a name");
@@ -349,7 +387,13 @@ impl DeclarationCatalog {
                 .chain([DefinitionKind::Trait])
                 .filter(|kind| Some(*kind) != id.kind())
                 .filter_map(|kind| root.child(kind, name, 0).ok())
-                .any(|id| self.types.contains_key(&id) || self.traits.contains_key(&id));
+                .any(|id| {
+                    self.types.contains_key(&id)
+                        || self.traits.contains_key(&id)
+                        || self.checked.as_ref().is_some_and(|checked| {
+                            checked.types.contains_key(&id) || checked.traits.contains_key(&id)
+                        })
+                });
             if collision {
                 return Err(conflict(format!(
                     "conflicting type namespace declarations for {owner}::{}",
@@ -365,7 +409,9 @@ impl DeclarationCatalog {
     /// Compatible ABI may come from a different compiled product. This metadata check neither
     /// validates a program for execution nor installs bindings or grants access to host state.
     pub fn satisfied_by(&self, installed: &Self) -> Result<bool, RuntimeError> {
-        Ok(self.origins_satisfied_by(installed)?
+        Ok(self.checked.is_none()
+            && installed.checked.is_none()
+            && self.origins_satisfied_by(installed)?
             && subset(&self.types, &installed.types)
             && subset(&self.traits, &installed.traits)
             && subset(&self.declarations, &installed.declarations)
@@ -390,6 +436,25 @@ impl DeclarationCatalog {
         }
         Ok(())
     }
+}
+
+fn named_nominal(
+    owner: &ModuleIdentity,
+    name: &str,
+    contains: impl FnMut(&DefinitionId) -> bool,
+) -> Result<DefinitionId, RuntimeError> {
+    let root = DefinitionId::root(owner.clone()).map_err(conflict)?;
+    let mut matches = NOMINAL_KINDS
+        .into_iter()
+        .filter_map(|kind| root.child(kind, name, 0).ok())
+        .filter(contains);
+    let id = matches
+        .next()
+        .ok_or_else(|| conflict(format!("unknown type {owner}::{name}")))?;
+    if matches.next().is_some() {
+        return Err(conflict(format!("ambiguous type {owner}::{name}")));
+    }
+    Ok(id)
 }
 
 pub(super) fn insert_contract<T: Clone + PartialEq>(

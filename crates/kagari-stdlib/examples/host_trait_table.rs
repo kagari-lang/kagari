@@ -6,7 +6,15 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_contract::types::PublicItem;
+use kagari_contract::{
+    declarations::{
+        FnDecl, NativeDeclaration,
+        callable::{CallableImplementation, MethodPolicy},
+        module::ModuleDecl,
+        reference::ReferenceAccess,
+    },
+    types::PublicItem,
+};
 use kagari_hir::{
     analysis::{AnalysisDatabase, signatures::SignatureSnapshot},
     compile_input::provider::project_provider_modules,
@@ -31,10 +39,7 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase},
 };
-use kagari_types::{
-    callable::CallableImplementation, declaration::NativeDeclaration, reference::ReferenceAccess,
-    ty::Ty,
-};
+use kagari_types::ty::Ty;
 use std::error::Error;
 
 kagari_runtime::native_data! { struct Counter { value: i32 } }
@@ -58,18 +63,20 @@ fn prepare_provider(
         .expect("checked Readable provider")
         .try_into()
         .expect("one provider module");
-    let [get] = provider.native_signatures.as_slice() else {
+    let [(declaration, get)] = provider.native_signatures.as_slice() else {
         panic!("one Native method")
     };
-    let mut get = get.clone();
-    assert_eq!(get.name, "get");
-    let CallableImplementation::Native(declaration) = &get.implementation else {
-        unreachable!("projected Native method")
-    };
-    get.method_policy.receiver_access = Some(ReferenceAccess::Shared);
+    assert_eq!(get.signature.name, "get");
     let binding = NativeDeclaration {
         declaration: declaration.clone(),
-        function: get,
+        function: FnDecl {
+            host_policy: None,
+            method_policy: MethodPolicy {
+                receiver_access: Some(ReferenceAccess::Shared),
+            },
+            implementation: CallableImplementation::Native(declaration.clone()),
+            signature: get.signature.clone(),
+        },
         path_operation: None,
         concrete_result: None,
         callable_requirements: vec![],
@@ -85,7 +92,7 @@ fn prepare_provider(
         }],
         cancel,
     )?;
-    let counter = catalog.named_type(&demo, "Counter")?;
+    let counter = catalog.checked_named_type(&demo, "Counter")?;
     // The authored impl exposes `get`; Rust supplies only storage and the checked loan callback.
     let read =
         PendingBinding::implementation(|_: &mut LoanContext<'_>, (counter,): (&Counter,)| {
@@ -97,12 +104,22 @@ fn prepare_provider(
         [(binding, read)],
         SourceRegistrations {
             storage: NativeStorageRegistrations {
-                types: vec![(counter.clone(), NativeStorage::data::<Counter>())],
+                types: vec![(counter, NativeStorage::data::<Counter>())],
             },
             ..Default::default()
         },
         cancel,
     )?;
+    // Runtime binding requires the sealed storage contract, not the authoring header.
+    let [provider] = installation.executable_modules().as_ref() else {
+        panic!("one executable provider")
+    };
+    let [storage] = provider.native_storage.as_slice() else {
+        panic!("one sealed Native storage contract")
+    };
+    let mut declarations = ModuleDecl::new(demo);
+    declarations.types.push(storage.definition.clone());
+    let counter = TypeRef::from_module(&declarations, "Counter")?;
     Ok((installation, counter))
 }
 
@@ -207,7 +224,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let [get] = table.methods.as_slice() else {
                         panic!("one Readable method")
                     };
-                    assert_eq!(get.name, "get");
+                    assert_eq!(get.signature.name, "get");
                     let CallableImplementation::Native(declaration) = &get.implementation else {
                         panic!("get must link to a Native callback")
                     };

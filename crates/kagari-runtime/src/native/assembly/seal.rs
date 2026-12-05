@@ -12,9 +12,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, references::DefinitionReferences},
 };
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{TypeDefKind, module::ModuleDecl},
+use kagari_contract::declarations::{
+    TypeDefKind, callable::CallableImplementation, module::ModuleDecl,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -210,10 +209,11 @@ fn inherit_documentation(drafts: &mut [DraftState]) -> NativeResult<()> {
             };
             let owner = module.implementation_id(index).map_err(conflict)?;
             for method in &implementation.methods {
-                let source = ModuleDecl::method_id(&interface.declaration, &method.name)
+                let source = ModuleDecl::method_id(&interface.declaration, &method.signature.name)
                     .map_err(conflict)?;
                 if let Some(text) = documents.get(&source) {
-                    let target = ModuleDecl::method_id(&owner, &method.name).map_err(conflict)?;
+                    let target =
+                        ModuleDecl::method_id(&owner, &method.signature.name).map_err(conflict)?;
                     module
                         .documentation
                         .entry(target)

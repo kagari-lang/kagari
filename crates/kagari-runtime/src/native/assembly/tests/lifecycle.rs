@@ -9,7 +9,7 @@ use crate::native::{
     types::Type,
 };
 use kagari_common::cancellation::CancellationToken;
-use kagari_types::declaration::FnDecl;
+use kagari_contract::declarations::FnDecl;
 use std::{
     cell::RefCell,
     rc::Rc,

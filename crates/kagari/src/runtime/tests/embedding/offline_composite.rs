@@ -9,6 +9,7 @@ use crate::{
 };
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_codegen_cranelift::CraneliftBackend;
+use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use kagari_runtime::execution::reentry::reenter;
 use kagari_runtime::{
     host::HostError,
@@ -16,7 +17,6 @@ use kagari_runtime::{
     native::{conversion::context::ConversionContext, host},
     value::view::ValueView,
 };
-use kagari_types::declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use std::sync::{Arc, Mutex};
 
 #[test]

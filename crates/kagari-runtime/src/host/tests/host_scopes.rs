@@ -21,14 +21,11 @@ use crate::{
 
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
 use kagari_common::identity::ModuleIdentity;
-use kagari_types::{
-    declaration::host::{
-        HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-        HostTypeOwnership, HostTypePolicy, PathAccess,
-    },
-    scalar::BuiltinType,
-    ty::Ty,
+use kagari_contract::declarations::host::{
+    HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
+    HostTypePolicy, PathAccess,
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},

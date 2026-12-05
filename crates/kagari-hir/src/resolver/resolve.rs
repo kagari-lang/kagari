@@ -23,7 +23,7 @@ use crate::{
         table::{NameResolution, NameTable},
     },
 };
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 
 use kagari_common::cancellation::{CancellationToken, Cancelled};
 

@@ -7,8 +7,9 @@ use crate::{
     },
 };
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_contract::declarations::module::ImplDecl;
 use kagari_types::{
-    declaration::{module::ImplDecl, requirement::NativeCallableRequirement},
+    language::operation::NativeCallableRequirement,
     ty::{GenericBound, GenericParam, Ty, substitution::TypeSubstitution},
 };
 use std::collections::BTreeMap;
@@ -59,22 +60,22 @@ impl InherentMethodsBuilder {
         let mut signatures = Vec::new();
         for mut signature in self.methods.into_values() {
             let mut combined = parameters.clone();
-            combined.append(&mut signature.generic_params);
-            signature.generic_params = combined;
-            signature.bounds = substitution
-                .apply_bounds(&signature.bounds, &cancel)
+            combined.append(&mut signature.signature.generic_params);
+            signature.signature.generic_params = combined;
+            signature.signature.bounds = substitution
+                .apply_bounds(&signature.signature.bounds, &cancel)
                 .map_err(|_| conflict("invalid inherent bounds substitution"))?;
-            for parameter in &mut signature.params {
+            for parameter in &mut signature.signature.params {
                 parameter.ty = substitution
                     .apply(&parameter.ty, &cancel)
                     .map_err(|_| conflict("invalid inherent argument substitution"))?;
             }
-            signature.return_type = substitution
-                .apply(&signature.return_type, &cancel)
+            signature.signature.return_type = substitution
+                .apply(&signature.signature.return_type, &cancel)
                 .map_err(|_| conflict("invalid inherent result substitution"))?;
             signatures.push(signature);
         }
-        signatures.sort_by(|left, right| left.name.cmp(&right.name));
+        signatures.sort_by(|left, right| left.signature.name.cmp(&right.signature.name));
         let concrete_results = self
             .concrete_results
             .into_iter()

@@ -9,13 +9,9 @@ use kagari_bytecode::{
     module::{FunctionRecord, LocalLiveRange, RootSlotLayout},
     program::verify_program,
 };
+use kagari_contract::declarations::host::PathAccess;
 use kagari_contract::effects::EffectSet;
-use kagari_types::{
-    declaration::{VariantShape, host::PathAccess},
-    range::RangeKind,
-    scalar::BuiltinType,
-    ty::Ty,
-};
+use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::Ty, variant::VariantShape};
 
 fn replace_fixture_code(function: &mut BytecodeFunction, instructions: Vec<BytecodeInstruction>) {
     function.metadata.origins = (0..instructions.len())

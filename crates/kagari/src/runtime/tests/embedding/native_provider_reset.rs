@@ -23,6 +23,7 @@ use kagari_bytecode::{
     verifier::BytecodeVerificationError,
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_contract::declarations::FnDecl;
 use kagari_contract::types::{PublicItem, named::NamedContract};
 use kagari_gc::heap::HeapStats;
 use kagari_runtime::{
@@ -31,7 +32,7 @@ use kagari_runtime::{
     module::{InstalledProgram, entry::ProgramEntry},
     native::{binding::NativeResult, context::NativeCall},
 };
-use kagari_types::{declaration::FnDecl, scalar::BuiltinType, ty::Ty};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 fn engine(config: EngineConfig) -> KagariEngine {
     let decl = declaration(
@@ -249,10 +250,11 @@ fn native_bindings_require_a_declared_name_and_the_exact_installed_contract() {
 #[test]
 fn a_forged_source_signature_cannot_change_the_installed_native_signature() {
     fn change_result(function: &mut FnDecl) {
-        if matches!(function.name.as_str(), "number" | "main")
-            && function.return_type == Ty::Builtin(BuiltinType::U8)
+        let signature = &mut function.signature;
+        if matches!(signature.name.as_str(), "number" | "main")
+            && signature.return_type == Ty::Builtin(BuiltinType::U8)
         {
-            function.return_type = Ty::Builtin(BuiltinType::U16);
+            signature.return_type = Ty::Builtin(BuiltinType::U16);
         }
     }
     let decl = declaration(

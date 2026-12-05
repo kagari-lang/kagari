@@ -418,7 +418,7 @@ fn retained_method_transports_binders_witnesses_and_constructions_after_impl_reo
             PublicItem::InterfaceTable(template)
             if template.key == table.key
                 && template.for_type == Ty::Builtin(BuiltinType::I32)
-                && template.methods.iter().any(|method| method.name == "forward"))
+                && template.methods.iter().any(|method| method.signature.name == "forward"))
             })
         })
         .unwrap();

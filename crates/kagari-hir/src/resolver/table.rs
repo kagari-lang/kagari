@@ -7,7 +7,7 @@ use crate::{
     },
     resolver::resolved::ResolvedName,
 };
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 use std::collections::BTreeMap;
 
 /// Compact module-binding outcome used by the body resolver.

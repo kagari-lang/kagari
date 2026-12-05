@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 kagari-common.workspace = true
 serde.workspace = true
-bincode.workspace = true
+
 thiserror.workspace = true
 
 [dev-dependencies]

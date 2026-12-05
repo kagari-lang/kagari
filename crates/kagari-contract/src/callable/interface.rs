@@ -1,13 +1,15 @@
 //! Applied interface method signatures retain separate receiver and method binders.
-use crate::types::identity::last_segment;
 use crate::{
     callable::{
         construction::{evidence::ConstructionWitness, requirements::constructions_valid},
         witness::{OperationWitness, required_operations},
     },
+    declarations::TraitDef,
     native_import::callables::normalize_requirement,
     representation::semantic_representation,
-    types::{PublicItem, TraitContract, proofs::ProofCatalog, trait_contract},
+    types::{
+        PublicItem, TraitContract, identity::last_segment, proofs::ProofCatalog, trait_contract,
+    },
 };
 use kagari_abi::representation::ValueType;
 use kagari_common::{
@@ -15,11 +17,12 @@ use kagari_common::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
-    declaration::{TraitDef, requirement::NativeCallableRequirement, verify::types_in_scope},
+    language::operation::NativeCallableRequirement,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
         inheritance::{interface_views, trait_closure},
         substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
+        validation::types_in_scope,
     },
 };
 use std::slice;
@@ -174,10 +177,10 @@ impl InterfaceCallContract {
             .methods
             .get(self.method_slot as usize)
             .ok_or(invalid)?;
-        let has_receiver = method.params.first().is_some_and(|parameter| {
+        let has_receiver = method.signature.params.first().is_some_and(|parameter| {
             parameter.name == "self" && parameter.ty == Ty::SelfType(interface.declaration.clone())
         });
-        if method.generic_params.len() != self.arguments.len()
+        if method.signature.generic_params.len() != self.arguments.len()
             || (self.receiver.is_none() && !has_receiver)
         {
             return Err(invalid);
@@ -187,7 +190,7 @@ impl InterfaceCallContract {
             .generic_params
             .iter()
             .zip(&interface.arguments)
-            .chain(method.generic_params.iter().zip(&self.arguments))
+            .chain(method.signature.generic_params.iter().zip(&self.arguments))
         {
             substitution.bind(&parameter.owner, parameter.position, argument);
         }
@@ -215,11 +218,16 @@ impl InterfaceCallContract {
         } else {
             vec![]
         };
-        for parameter in method.params.iter().skip(usize::from(has_receiver)) {
+        for parameter in method
+            .signature
+            .params
+            .iter()
+            .skip(usize::from(has_receiver))
+        {
             params.push(apply(&parameter.ty)?);
         }
         let mut bounds = substitution.apply_bounds(&contract.bounds, cancel)?;
-        bounds.extend(substitution.apply_bounds(&method.bounds, cancel)?);
+        bounds.extend(substitution.apply_bounds(&method.signature.bounds, cancel)?);
         let bounds = resolve_interface_bounds(
             bounds,
             interface,
@@ -230,7 +238,7 @@ impl InterfaceCallContract {
         Ok(InterfaceMethodSignature {
             has_receiver,
             params,
-            result: apply(&method.return_type)?,
+            result: apply(&method.signature.return_type)?,
             bounds,
         })
     }
@@ -332,7 +340,7 @@ impl InterfaceCallContract {
                 member: (self.interface.declaration)
                     .child(
                         DefinitionKind::Method,
-                        &contract.methods[self.method_slot as usize].name,
+                        &contract.methods[self.method_slot as usize].signature.name,
                         0,
                     )
                     .ok()
@@ -375,17 +383,19 @@ pub fn dynamic_interface_valid<'a>(
     if !types_in_scope([&Ty::Trait(interface.clone())], parameters, cancel) {
         return Ok(false);
     }
+    let ancestry = |id: &DefinitionId| lookup(id).map(TraitDef::ancestry);
+    let erased_receiver = Ty::Trait(interface.clone());
     let preserved = trait_closure(
         interface,
         &Ty::SelfType(interface.declaration.clone()),
         cancel,
-        lookup,
+        &ancestry,
     )?;
-    let erased = trait_closure(interface, &Ty::Trait(interface.clone()), cancel, lookup)?;
+    let erased = trait_closure(interface, &erased_receiver, cancel, &ancestry)?;
     if preserved != erased {
         return Ok(false);
     }
-    for view in interface_views(interface, &Ty::Trait(interface.clone()), cancel, lookup)? {
+    for view in interface_views(interface, &erased_receiver, cancel, &ancestry)? {
         let Some(contract) = lookup(&view.declaration) else {
             return Ok(false);
         };
@@ -421,7 +431,7 @@ pub fn dynamic_interface_valid<'a>(
         for (slot, method) in contract.methods.iter().enumerate() {
             // Static methods remain valid bounds, but have no interface receiver.
             // Capability enumeration must skip them rather than reject the caller.
-            if !method.params.first().is_some_and(|parameter| {
+            if !method.signature.params.first().is_some_and(|parameter| {
                 parameter.name == "self" && parameter.ty == Ty::SelfType(view.declaration.clone())
             }) {
                 return Ok(false);
@@ -434,6 +444,7 @@ pub fn dynamic_interface_valid<'a>(
                 interface: view.clone(),
                 method_slot: slot as u32,
                 arguments: method
+                    .signature
                     .generic_params
                     .iter()
                     .map(GenericParam::as_type)
@@ -442,7 +453,7 @@ pub fn dynamic_interface_valid<'a>(
             let signature = call.declared_signature(contract, cancel)?;
             let scope = parameters
                 .iter()
-                .chain(&method.generic_params)
+                .chain(&method.signature.generic_params)
                 .cloned()
                 .collect::<Vec<_>>();
             if !signature.value_types_valid(&scope, cancel)

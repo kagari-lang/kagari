@@ -13,8 +13,8 @@ use kagari_bytecode::{
     verifier::{BytecodeVerificationError, verify_module},
 };
 use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_contract::declarations::TypeDefKind;
 use kagari_contract::{ids::FunctionRef, types::PublicItem};
-use kagari_types::declaration::TypeDefKind;
 
 mod artifacts;
 mod byte_literals;

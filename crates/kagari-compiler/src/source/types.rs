@@ -1,14 +1,14 @@
 //! Encode checked source types at the compiler boundary.
 use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
 use kagari_contract::numeric::NumericOperation;
 use kagari_hir::hir::expr::ops::BinaryOp;
 use kagari_types::{
-    declaration::{
-        TypeDefKind,
-        native::{NativeStorageLayout, NativeTypeConstructor, language_type},
-    },
     integer::IntegerOp,
-    language::binding,
+    language::{
+        binding,
+        constructors::{NativeTypeConstructor, language_type},
+    },
     scalar::BuiltinType,
 };
 

@@ -7,15 +7,14 @@ use crate::disassembly::{
 };
 use kagari_contract::{
     callable::generic::GenericBody,
-    native_import::{NativeImport, result::NativeResultAdapter},
-};
-use kagari_types::{
-    callable::MethodPolicy,
-    declaration::{
-        FnDecl, NativeDeclaration, Param,
+    declarations::{
+        FnDecl, NativeDeclaration,
+        callable::MethodPolicy,
         host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
     },
+    native_import::{NativeImport, result::NativeResultAdapter},
 };
+use kagari_types::declaration::{FnSignatureCore, Param};
 use std::io::{self, Write};
 
 pub(super) fn write(
@@ -112,12 +111,15 @@ fn write_declaration(
     let FnDecl {
         host_policy,
         method_policy,
-        name,
         implementation,
-        generic_params,
-        bounds,
-        params,
-        return_type,
+        signature:
+            FnSignatureCore {
+                name,
+                generic_params,
+                bounds,
+                params,
+                return_type,
+            },
     } = function;
     writeln!(
         writer,

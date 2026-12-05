@@ -21,6 +21,7 @@ use kagari_common::{
 };
 
 use kagari_contract::{
+    declarations::wire::declarations::TypeDeclarationRecord,
     effects::EffectSet,
     layout::wire::{EnumLayoutRecord, StructLayoutRecord},
     native_import::wire::NativeImportRecord,
@@ -30,7 +31,6 @@ use kagari_contract::{
         ConcreteFunctionIdentityRecord, InterfaceTableApplicationRecord, ModuleContractRecord,
     },
 };
-use kagari_types::declaration::wire::declarations::TypeDeclarationRecord;
 use serde::{Deserialize, Serialize};
 
 /// File-local MirModule facts; no verification evidence is serialized.

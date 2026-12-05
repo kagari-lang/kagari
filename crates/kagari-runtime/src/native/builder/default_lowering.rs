@@ -3,12 +3,13 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferences},
 };
+use kagari_contract::declarations::{
+    FnDecl, TraitDef, callable::CallableImplementation, script::ScriptExpr,
+};
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{
-        FnDecl, TraitDef, module::DeclarationError, requirement::NativeCallableRequirement,
-        script::ScriptExpr,
-    },
+    callable::Signature,
+    declaration::DeclarationError,
+    language::operation::NativeCallableRequirement,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
         substitution::{
@@ -59,6 +60,7 @@ impl LoweredDefault {
         Signature {
             params: self
                 .template
+                .signature
                 .params
                 .iter()
                 .map(|param| param.ty.clone())
@@ -66,7 +68,7 @@ impl LoweredDefault {
             result: self
                 .concrete_result
                 .clone()
-                .unwrap_or_else(|| self.template.return_type.clone()),
+                .unwrap_or_else(|| self.template.signature.return_type.clone()),
         }
     }
 }
@@ -182,7 +184,7 @@ pub fn lower_default(
         cancel,
     };
     let mut bounds = Vec::new();
-    for bound in spec.assumptions.iter().chain(&spec.method.bounds) {
+    for bound in spec.assumptions.iter().chain(&spec.method.signature.bounds) {
         bounds.push(GenericBound {
             ty: lowering.ty(&bound.ty).map_err(transform_error)?,
             constraints: bound
@@ -194,18 +196,18 @@ pub fn lower_default(
         });
     }
     let mut template = spec.method.clone();
-    template.name = name.to_owned();
+    template.signature.name = name.to_owned();
     template.implementation = CallableImplementation::Native(spec.template.clone());
-    template.generic_params = parameters;
-    template.bounds = GenericBound::normalize(bounds, cancel).map_err(transform_error)?;
-    for parameter in &mut template.params {
+    template.signature.generic_params = parameters;
+    template.signature.bounds = GenericBound::normalize(bounds, cancel).map_err(transform_error)?;
+    for parameter in &mut template.signature.params {
         if parameter.name == "self" {
             parameter.name = "__receiver".into();
         }
         parameter.ty = lowering.ty(&parameter.ty).map_err(transform_error)?;
     }
-    template.return_type = lowering
-        .ty(&template.return_type)
+    template.signature.return_type = lowering
+        .ty(&template.signature.return_type)
         .map_err(transform_error)?;
     let requirements = spec
         .requirements
@@ -239,6 +241,7 @@ pub fn lower_default(
             type_arguments: spec.arguments.to_vec(),
             arguments: spec
                 .method
+                .signature
                 .params
                 .iter()
                 .map(|parameter| ScriptExpr::Name(parameter.name.clone()))
@@ -261,10 +264,10 @@ fn validate_inputs(
         spec.arguments.len(),
         spec.assumptions
             .len()
-            .saturating_add(spec.method.bounds.len()),
+            .saturating_add(spec.method.signature.bounds.len()),
         spec.requirements.len(),
-        spec.method.params.len(),
-        spec.method.generic_params.len(),
+        spec.method.signature.params.len(),
+        spec.method.signature.generic_params.len(),
     ] {
         check_count(count)?;
     }
@@ -272,7 +275,7 @@ fn validate_inputs(
     for argument in spec.arguments {
         check_input(argument, cancel)?;
     }
-    for bound in spec.assumptions.iter().chain(&spec.method.bounds) {
+    for bound in spec.assumptions.iter().chain(&spec.method.signature.bounds) {
         check_count(bound.constraints.len())?;
         check_input(bound, cancel)?;
     }

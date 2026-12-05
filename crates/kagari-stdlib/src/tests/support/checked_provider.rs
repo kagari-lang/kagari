@@ -5,6 +5,10 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_contract::declarations::{
+    FnDecl, NativeDeclaration,
+    callable::{CallableImplementation, MethodPolicy},
+};
 use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_runtime::native::{
@@ -18,8 +22,8 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, NativeDeclaration, requirement::NativeCallableRequirement},
+    declaration::FnSignatureCore,
+    language::operation::NativeCallableRequirement,
     ty::{NominalTy, Ty},
 };
 
@@ -51,7 +55,10 @@ pub(crate) fn compile(
     provider: ModuleIdentity,
     provider_text: &str,
     text: &str,
-    binding: impl FnMut(&DefinitionId, &FnDecl) -> (Vec<NativeCallableRequirement>, PendingBinding),
+    binding: impl FnMut(
+        &DefinitionId,
+        &FnSignatureCore,
+    ) -> (Vec<NativeCallableRequirement>, PendingBinding),
 ) -> (NativeInstallation, BytecodeProgram) {
     let fixture = prepare(provider, provider_text, binding);
     let program = fixture.compile(text);
@@ -61,7 +68,10 @@ pub(crate) fn compile(
 pub(crate) fn prepare(
     provider: ModuleIdentity,
     provider_text: &str,
-    mut binding: impl FnMut(&DefinitionId, &FnDecl) -> (Vec<NativeCallableRequirement>, PendingBinding),
+    mut binding: impl FnMut(
+        &DefinitionId,
+        &FnSignatureCore,
+    ) -> (Vec<NativeCallableRequirement>, PendingBinding),
 ) -> Provider<'_> {
     let cancel = CancellationToken::default();
     let (input, _) = capture(&provider, provider_text, "", &cancel);
@@ -76,15 +86,16 @@ pub(crate) fn prepare(
     let bindings: Vec<_> = projection
         .native_signatures
         .iter()
-        .cloned()
-        .map(|function| {
-            let CallableImplementation::Native(declaration) = &function.implementation else {
-                panic!("checked Native declaration");
-            };
-            let (callable_requirements, callback) = binding(declaration, &function);
+        .map(|(id, function)| {
+            let (callable_requirements, callback) = binding(id, &function.signature);
             let declaration = NativeDeclaration {
-                declaration: declaration.clone(),
-                function,
+                declaration: id.clone(),
+                function: FnDecl {
+                    host_policy: None,
+                    method_policy: MethodPolicy::default(),
+                    implementation: CallableImplementation::Native(id.clone()),
+                    signature: function.signature.clone(),
+                },
                 callable_requirements,
                 concrete_result: None,
                 path_operation: None,
@@ -182,7 +193,10 @@ pub(crate) fn requirement(
     }
 }
 
-pub(crate) fn receiver_requirement(signature: &FnDecl, method: &str) -> NativeCallableRequirement {
+pub(crate) fn receiver_requirement(
+    signature: &FnSignatureCore,
+    method: &str,
+) -> NativeCallableRequirement {
     let receiver = signature.params[0].ty.clone();
     let Ty::SelfType(interface) = &receiver else {
         panic!("checked default receiver")

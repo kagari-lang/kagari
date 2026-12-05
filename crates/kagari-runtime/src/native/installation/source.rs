@@ -1,6 +1,7 @@
 //! Seal a checked source provider batch before preparing any Rust adapter.
 
 mod defaults;
+mod records;
 #[cfg(test)]
 mod storage_tests;
 #[cfg(test)]
@@ -14,13 +15,13 @@ use crate::{
         bundled::installation::core_storage,
         catalog::{
             DeclarationCatalog,
-            source::{check_cancel, check_record_limits, conflict},
+            source::{CheckedSource, check_cancel, check_record_limits, conflict},
         },
         installation::{NativeInstallation, PreparedInstallation},
         module::NativeModule,
         registry::{BindingRegistration, NativeRegistry},
         storage::NativeStorage,
-        types::TypeRef,
+        types::CheckedTypeRef,
     },
 };
 use defaults::{PreparedTarget, TargetOwner};
@@ -28,22 +29,20 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_contract::declarations::{
+    NativeDeclaration, TypeDeclaration,
+    applications::ApplicationValidator,
+    executable::ExecutableModule,
+    native::NativeStorageLayout,
+    path::{HostPathDeclaration, HostPathSegmentDeclaration},
+    verify::type_definition_valid,
+};
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
-        FnDecl, NativeDeclaration, TypeDeclaration, TypeDefKind,
-        applications::ApplicationValidator,
-        executable::ExecutableModule,
-        ownership::owns_inherent_methods,
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
-        verify::{type_definition_valid, validate_native_declarations},
-    },
-    language::{binding::future_declaration, schema::future_shape_valid},
+    declaration::TypeKind, language::binding::future_declaration, ownership::owns_inherent_methods,
     ty::substitution::TypeTransformError,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    mem, slice,
     sync::Arc,
 };
 
@@ -61,13 +60,13 @@ pub struct HostRegistrations {
 
 /// Physical storage for checked source Native types, separate from Host schemas.
 ///
-/// Use a `TypeRef` from the checked provider catalog. Each local
+/// Use a `CheckedTypeRef` from the checked provider catalog. Each local
 /// `NativeStorage` declaration needs one matching descriptor, except the
 /// built-in core Future. Language constructors such as String and Range are
 /// not storage registration targets.
 #[derive(Default)]
 pub struct NativeStorageRegistrations {
-    pub types: Vec<(TypeRef, NativeStorage)>,
+    pub types: Vec<(CheckedTypeRef, NativeStorage)>,
 }
 
 /// Additional Runtime facts for the selected checked source providers.
@@ -153,15 +152,40 @@ impl NativeInstallation {
     ) -> NativeResult<Self> {
         check_cancel(cancel)?;
         let SourceRegistrations { host, storage } = registrations;
-        if registry.catalog.overlaps_module_owners(&catalog) {
+        if registry.catalog.overlaps_module_owners(&catalog)
+            || registry
+                .source_validation
+                .as_ref()
+                .is_some_and(|base| base.overlaps_module_owners(&catalog))
+        {
             return Err(conflict(
                 "conflicting checked source and structured Native owners",
             ));
         }
+        let checked = catalog
+            .checked
+            .take()
+            .ok_or_else(|| conflict("installation requires a checked source provider batch"))?;
+        let bindings = records::select_bindings(&checked, bindings, cancel)?;
         let mut evidence = BTreeMap::new();
-        seal_native_storage(&catalog, &mut registry, &mut evidence, storage, cancel)?;
-        seal_host(&mut catalog, &mut registry, &mut evidence, host, cancel)?;
-        let targets = seal_bindings(&mut catalog, &mut evidence, bindings, cancel)?;
+        seal_native_storage(
+            &mut catalog,
+            &checked,
+            &mut registry,
+            &mut evidence,
+            storage,
+            cancel,
+        )?;
+        seal_host(
+            &mut catalog,
+            &checked,
+            &mut registry,
+            &mut evidence,
+            host,
+            cancel,
+        )?;
+        records::complete_members(&mut catalog, &checked, &bindings, cancel)?;
+        let targets = seal_bindings(&mut catalog, &checked, &mut evidence, bindings, cancel)?;
         if let Some(base) = &registry.source_validation {
             catalog.merge(base)?;
         }
@@ -215,37 +239,50 @@ impl NativeInstallation {
 
 fn seal_bindings(
     catalog: &mut DeclarationCatalog,
+    checked: &CheckedSource,
     evidence: &mut BTreeMap<ModuleIdentity, ExecutableModule>,
-    bindings: impl IntoIterator<Item = (NativeDeclaration, PendingBinding)>,
+    bindings: Vec<(NativeDeclaration, PendingBinding)>,
     cancel: &CancellationToken,
 ) -> NativeResult<Vec<PreparedTarget>> {
-    let checked = mem::take(&mut catalog.declarations);
-    let mut seen = BTreeSet::new();
+    let receiver_owners = catalog.receiver_owners(None)?;
     let mut targets = Vec::new();
     for (authored, binding) in bindings {
         check_cancel(cancel)?;
         let id = authored.declaration.clone();
         let owner = id.module().clone();
-        let expected = checked
-            .get(&id)
-            .filter(|_| seen.insert(id.clone()))
-            .ok_or_else(|| conflict("unknown or duplicate checked Native binding target"))?;
-        let mut signature = authored.function.clone();
-        signature
-            .host_policy
-            .clone_from(&expected.function.host_policy);
-        signature.method_policy = expected.function.method_policy;
-        if signature != expected.function {
-            return Err(conflict(
-                "configured Native binding differs from its checked signature",
-            ));
-        }
-        validate_native_declarations(slice::from_ref(&authored), &owner, cancel)
-            .map_err(|error| conflict(format!("invalid authored Native contract: {error:?}")))?;
-        let target_owner = check_target(catalog, &authored)?;
+        let parent = id
+            .parent()
+            .ok_or_else(|| conflict("missing Native target owner"))?;
+        // Member identity and signature were matched when completing the owner.
+        let target_owner = match (id.kind(), parent.kind()) {
+            (Some(DefinitionKind::Function), None) => TargetOwner::Module,
+            (Some(DefinitionKind::Method), Some(DefinitionKind::Trait)) => {
+                TargetOwner::Trait(parent.clone())
+            }
+            (Some(DefinitionKind::Method), Some(DefinitionKind::Impl)) => {
+                let implementation = catalog
+                    .implementations
+                    .get(parent)
+                    .ok_or_else(|| conflict("missing checked Native method impl"))?;
+                if implementation.trait_type.is_none()
+                    && !owns_inherent_methods(
+                        id.module(),
+                        receiver_owners.owner(&implementation.for_type),
+                    )
+                {
+                    return Err(conflict(
+                        "inherent Native method is outside its receiver owner",
+                    ));
+                }
+                TargetOwner::Impl(parent.clone())
+            }
+            _ => return Err(conflict("invalid checked source Native target owner")),
+        };
         let target = PreparedTarget::new(catalog, authored, binding, target_owner, cancel)?;
         if target.preparation.declaration != id
-            && checked.get(&target.preparation.declaration).is_some()
+            && checked
+                .native_signatures
+                .contains_key(&target.preparation.declaration)
         {
             return Err(conflict(
                 "private Native default template conflicts with a checked declaration",
@@ -257,80 +294,7 @@ fn seal_bindings(
         catalog.insert_declaration(target.authored.clone())?;
         targets.push(target);
     }
-    if checked.len() != seen.len() {
-        return Err(conflict("missing binding for a checked Native declaration"));
-    }
     Ok(targets)
-}
-
-fn check_target(
-    catalog: &mut DeclarationCatalog,
-    authored: &NativeDeclaration,
-) -> NativeResult<TargetOwner> {
-    let id = &authored.declaration;
-    let name = id
-        .name()
-        .ok_or_else(|| conflict("missing Native target name"))?;
-    let parent = id
-        .parent()
-        .ok_or_else(|| conflict("missing Native target owner"))?;
-    let name_matches = |method: &&mut FnDecl| method.name == name;
-    let update = |method: &mut FnDecl| -> NativeResult<()> {
-        if method.implementation != CallableImplementation::Native(id.clone()) {
-            return Err(conflict("target is not a local authored Native method"));
-        }
-        method
-            .host_policy
-            .clone_from(&authored.function.host_policy);
-        method.method_policy = authored.function.method_policy;
-        Ok(())
-    };
-    match (id.kind(), parent.kind()) {
-        (Some(DefinitionKind::Function), None) => Ok(TargetOwner::Module),
-        (Some(DefinitionKind::Method), Some(DefinitionKind::Trait)) => {
-            let mut contract = catalog
-                .traits
-                .get(parent)
-                .cloned()
-                .ok_or_else(|| conflict("missing checked Native default trait"))?;
-            let method = contract
-                .methods
-                .iter_mut()
-                .find(name_matches)
-                .ok_or_else(|| conflict("missing checked Native default method"))?;
-            update(method)?;
-            Arc::make_mut(&mut catalog.traits).insert(parent.clone(), contract);
-            Ok(TargetOwner::Trait(parent.clone()))
-        }
-        (Some(DefinitionKind::Method), Some(DefinitionKind::Impl)) => {
-            let mut implementation = catalog
-                .implementations
-                .get(parent)
-                .cloned()
-                .ok_or_else(|| conflict("missing checked Native method impl"))?;
-            if implementation.trait_type.is_none()
-                && !owns_inherent_methods(
-                    id.module(),
-                    catalog
-                        .receiver_owners(None)?
-                        .owner(&implementation.for_type),
-                )
-            {
-                return Err(conflict(
-                    "inherent Native method is outside its receiver owner",
-                ));
-            }
-            let method = implementation
-                .methods
-                .iter_mut()
-                .find(name_matches)
-                .ok_or_else(|| conflict("missing checked explicit Native method"))?;
-            update(method)?;
-            Arc::make_mut(&mut catalog.implementations).insert(parent.clone(), implementation);
-            Ok(TargetOwner::Impl(parent.clone()))
-        }
-        _ => Err(conflict("invalid checked source Native target owner")),
-    }
 }
 
 fn validate_contracts(
@@ -374,7 +338,8 @@ fn validate_contracts(
 }
 
 fn seal_native_storage(
-    catalog: &DeclarationCatalog,
+    catalog: &mut DeclarationCatalog,
+    checked: &CheckedSource,
     registry: &mut NativeRegistry,
     evidence: &mut BTreeMap<ModuleIdentity, ExecutableModule>,
     registrations: NativeStorageRegistrations,
@@ -382,26 +347,19 @@ fn seal_native_storage(
 ) -> NativeResult<()> {
     let future = future_declaration();
     let mut expected = BTreeSet::new();
-    for (id, ty) in catalog.types.iter() {
+    for (id, ty) in &checked.types {
         check_cancel(cancel)?;
-        if &future == id {
-            if !future_shape_valid(id, ty) {
-                return Err(conflict("invalid checked core Future declaration"));
-            }
-        } else if matches!(ty.kind, TypeDefKind::NativeStorage(_)) {
-            let owner = id.module();
-            if catalog.authored_origin(owner).is_none() {
-                expected.insert(id.clone());
-            }
+        let Some(definition) = records::non_host_type(id, ty) else {
+            continue;
+        };
+        if ty.kind == TypeKind::NativeStorage && id != &future {
+            expected.insert(id.clone());
         }
+        catalog.insert_type(id.clone(), definition)?;
     }
     for (target, storage) in registrations.types {
         check_cancel(cancel)?;
         let id = target.id();
-        let target = TypeDeclaration {
-            declaration: id.clone(),
-            definition: target.declaration.as_ref().clone(),
-        };
         if !expected.remove(&id)
             || registry.storage.contains_key(&id)
             || registry.catalog.types.get(&id).is_some()
@@ -410,26 +368,28 @@ fn seal_native_storage(
                 "unknown or duplicate checked Native storage target",
             ));
         }
-        let checked = catalog.types.get(&id).expect("checked Native storage type");
-        if &target.definition != checked
-            || checked.kind != TypeDefKind::NativeStorage(storage.layout())
-            || !checked.fields.is_empty()
+        let definition = catalog.types.get(&id).expect("checked Native storage type");
+        if checked.types.get(&id) != Some(target.header())
+            || storage.layout() != NativeStorageLayout::from_definition(&id)
         {
             return Err(conflict(
                 "Native storage differs from its checked source declaration",
             ));
         }
         if let Some(schema) = storage.managed_schema() {
-            schema.check_parameter_fields(checked.generic_params.len())?;
+            schema.check_parameter_fields(definition.generic_params.len())?;
         }
         let owner = id.module();
         registry
             .catalog
-            .insert_type(id.clone(), target.definition.clone())?;
+            .insert_type(id.clone(), definition.clone())?;
         registry.storage.insert(id.clone(), storage);
         executable_module(evidence, owner)
             .native_storage
-            .push(target);
+            .push(TypeDeclaration {
+                declaration: id.clone(),
+                definition: definition.clone(),
+            });
     }
     if !expected.is_empty() {
         return Err(conflict("missing storage for a checked source Native type"));
@@ -439,15 +399,16 @@ fn seal_native_storage(
 
 fn seal_host(
     catalog: &mut DeclarationCatalog,
+    checked: &CheckedSource,
     registry: &mut NativeRegistry,
     evidence: &mut BTreeMap<ModuleIdentity, ExecutableModule>,
     host: HostRegistrations,
     cancel: &CancellationToken,
 ) -> NativeResult<()> {
-    let mut expected = catalog
+    let mut expected = checked
         .types
         .iter()
-        .filter_map(|(id, ty)| matches!(ty.kind, TypeDefKind::Host(_)).then_some(id.clone()))
+        .filter_map(|(id, ty)| (ty.kind == TypeKind::Host).then_some(id.clone()))
         .collect::<BTreeSet<_>>();
     for schema in host.types {
         check_record_limits(&schema, cancel)?;
@@ -456,21 +417,15 @@ fn seal_host(
         if !expected.remove(id) || registry.catalog.types.get(id).is_some() {
             return Err(conflict("unknown or duplicate Host type registration"));
         }
-        let mut shape = schema.definition.clone();
-        let checked = catalog.types.get(id).expect("checked Host type");
-        shape.kind = checked.kind;
-        for field in &mut shape.fields {
-            field.host_policy = None;
-        }
-        if !matches!(schema.definition.kind, TypeDefKind::Host(_))
-            || &shape != checked
+        if checked.types.get(id) != Some(&schema.definition.semantic())
             || !type_definition_valid(&schema.definition, id, cancel)
         {
+            check_cancel(cancel)?;
             return Err(conflict(
                 "Host schema differs from its checked source declaration",
             ));
         }
-        Arc::make_mut(&mut catalog.types).insert(id.clone(), schema.definition.clone());
+        catalog.insert_type(id.clone(), schema.definition.clone())?;
         registry
             .catalog
             .insert_type(id.clone(), schema.definition.clone())?;

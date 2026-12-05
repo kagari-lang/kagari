@@ -126,7 +126,10 @@ impl ApplicationEvidence {
         member: &InterfaceMember,
     ) -> NativeResult<AppliedMethod> {
         let arguments = runtime.resolve_type_arguments(&self.owner, &self.contract.arguments)?;
-        let parameters = member.contract.methods[member.slot].generic_params.clone();
+        let parameters = member.contract.methods[member.slot]
+            .signature
+            .generic_params
+            .clone();
         let mut conversion = ConversionContext::new(runtime, &self.owner)?;
         let execution = conversion.execution_id()?;
         let mut protected = vec![MetadataSource::Revision {

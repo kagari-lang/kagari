@@ -1,4 +1,5 @@
 //! Intrinsic tuple tables carry a fixed protocol template, not an authored impl.
+use crate::declarations::callable::CallableImplementation;
 use crate::{
     callable::generic::tuple_parameters_match,
     types::{InterfaceTable, bridges::InterfaceTableKey},
@@ -8,12 +9,11 @@ use kagari_common::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{requirement::NativeCallableRequirement, verify::types_in_scope},
-    language::{Protocol, adapter::adapter_contract},
+    language::{Protocol, adapter::adapter_contract, operation::NativeCallableRequirement},
     ty::{
         Ty,
         binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
+        validation::types_in_scope,
     },
 };
 use std::slice;
@@ -103,7 +103,7 @@ fn template(table: &InterfaceTable, cancel: &CancellationToken) -> Option<TupleT
         (TupleProtocol::PartialEq | TupleProtocol::Hash, [method]) => {
             let member = interface
                 .declaration
-                .child(DefinitionKind::Method, &method.name, 0)
+                .child(DefinitionKind::Method, &method.signature.name, 0)
                 .ok()?;
             let required = NativeCallableRequirement {
                 receiver: table.for_type.clone(),
@@ -115,18 +115,22 @@ fn template(table: &InterfaceTable, cancel: &CancellationToken) -> Option<TupleT
             if method.implementation != CallableImplementation::Script
                 || method.host_policy.is_some()
                 || method.method_policy != Default::default()
-                || !method.generic_params.is_empty()
-                || !method.bounds.is_empty()
-                || method.params.len() != signature.params.len()
-                || !method.params.iter().zip(&signature.params).enumerate().all(
-                    |(index, (param, ty))| {
+                || !method.signature.generic_params.is_empty()
+                || !method.signature.bounds.is_empty()
+                || method.signature.params.len() != signature.params.len()
+                || !method
+                    .signature
+                    .params
+                    .iter()
+                    .zip(&signature.params)
+                    .enumerate()
+                    .all(|(index, (param, ty))| {
                         param.ty == *ty
                             && !param.name.is_empty()
                             && (param.name == "self") == (index == 0)
                             && !param.mutable
-                    },
-                )
-                || method.return_type != signature.result
+                    })
+                || method.signature.return_type != signature.result
             {
                 return None;
             }

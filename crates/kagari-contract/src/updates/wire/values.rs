@@ -24,17 +24,14 @@ use crate::{
         limits::{Budget, MAX_RECORDS, UpdateError},
     },
 };
+use crate::{declarations::wire::native::SignatureRecord, type_wire::WireType};
 use bincode::{DefaultOptions, Options};
 use kagari_common::identity::{
     definition::DefinitionId,
     references::DefinitionReferenceError,
     wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
 };
-use kagari_types::{
-    callable::Signature,
-    declaration::wire::native::SignatureRecord,
-    ty::{Ty, wire::WireType},
-};
+use kagari_types::{callable::Signature, ty::Ty};
 use serde::{Serialize, de::DeserializeOwned};
 
 pub(super) trait WireValue: Sized {

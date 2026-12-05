@@ -1,3 +1,4 @@
+use crate::declarations::{FnDecl, callable::CallableImplementation};
 use crate::{
     callable::generic::GenericBody,
     layout::LayoutValidationError,
@@ -16,9 +17,9 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, references::DefinitionReferenceError},
 };
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, Param},
+    declaration::Param,
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
     visibility::Visibility,
@@ -108,18 +109,20 @@ fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Function(FnDecl {
-            name: "f".into(),
             implementation: CallableImplementation::Script,
             host_policy: None,
             method_policy: Default::default(),
-            generic_params: vec![parameter.clone()],
-            bounds: vec![],
-            params: vec![Param {
-                name: "x".into(),
-                ty: parameter.as_type(),
-                mutable: false,
-            }],
-            return_type: Ty::Builtin(BuiltinType::I32),
+            signature: FnSignatureCore {
+                name: "f".into(),
+                generic_params: vec![parameter.clone()],
+                bounds: vec![],
+                params: vec![Param {
+                    name: "x".into(),
+                    ty: parameter.as_type(),
+                    mutable: false,
+                }],
+                return_type: Ty::Builtin(BuiltinType::I32),
+            },
         }),
     };
     let identity = ConcreteFunctionIdentity {
@@ -168,11 +171,11 @@ fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
     let NamedContract::Function(function) = &mut record.contract else {
         unreachable!()
     };
-    function.bounds = semantic.generic.as_ref().unwrap().bounds.clone();
+    function.signature.bounds = semantic.generic.as_ref().unwrap().bounds.clone();
     let output = read
         .child(DefinitionKind::AssociatedType, "Output", 0)
         .unwrap();
-    function.bounds[0].constraints[0]
+    function.signature.bounds[0].constraints[0]
         .associated_types
         .insert(output.clone(), Ty::Builtin(BuiltinType::I32));
     let matches = |semantic: &SemanticSlots| {
@@ -236,34 +239,36 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
         visibility: Visibility::Private,
         ambiguous_local_body: None,
         contract: NamedContract::Function(FnDecl {
-            name: "read".into(),
             implementation: CallableImplementation::Script,
             host_policy: None,
             method_policy: Default::default(),
-            generic_params: vec![receiver_parameter.clone(), first.clone(), second.clone()],
-            bounds: vec![],
-            params: vec![
-                Param {
-                    name: "self".into(),
-                    ty: receiver(receiver_parameter.as_type()),
-                    mutable: false,
-                },
-                Param {
-                    name: "first".into(),
-                    ty: first.as_type(),
-                    mutable: false,
-                },
-                Param {
-                    name: "second".into(),
-                    ty: second.as_type(),
-                    mutable: false,
-                },
-            ],
-            return_type: Ty::Tuple(vec![
-                receiver_parameter.as_type(),
-                first.as_type(),
-                second.as_type(),
-            ]),
+            signature: FnSignatureCore {
+                name: "read".into(),
+                generic_params: vec![receiver_parameter.clone(), first.clone(), second.clone()],
+                bounds: vec![],
+                params: vec![
+                    Param {
+                        name: "self".into(),
+                        ty: receiver(receiver_parameter.as_type()),
+                        mutable: false,
+                    },
+                    Param {
+                        name: "first".into(),
+                        ty: first.as_type(),
+                        mutable: false,
+                    },
+                    Param {
+                        name: "second".into(),
+                        ty: second.as_type(),
+                        mutable: false,
+                    },
+                ],
+                return_type: Ty::Tuple(vec![
+                    receiver_parameter.as_type(),
+                    first.as_type(),
+                    second.as_type(),
+                ]),
+            },
         }),
     };
     for specialized in [0, 1, 3] {

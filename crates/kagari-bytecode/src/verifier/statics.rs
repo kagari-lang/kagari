@@ -83,9 +83,9 @@ pub(super) fn verify(
                 return Err(invalid());
             }
             if module.public_items.iter().any(|item| {
-                matches!(item, PublicItem::Function(value) if value.name == initializer.name
+                matches!(item, PublicItem::Function(value) if value.signature.name == initializer.name
                 || initializer.identity.as_ref().is_some_and(|identity| {
-                    identity.declaration.name() == Some(value.name.as_str())
+                    identity.declaration.name() == Some(value.signature.name.as_str())
                 }))
             }) || initializer.identity.as_ref().is_some_and(|identity| {
                 program.is_some_and(|program| {

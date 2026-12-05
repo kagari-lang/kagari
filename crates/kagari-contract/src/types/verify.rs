@@ -4,6 +4,9 @@ use crate::types::bridges::InterfaceTableKey;
 use crate::types::identity::last_segment;
 pub mod private_types;
 mod tuple_bridge;
+use crate::declarations::verify::{
+    function_valid, scalar_const_valid, trait_reference_valid, trait_valid, type_definition_valid,
+};
 use crate::{
     layout::LayoutValidationError,
     types::{InterfaceTable, PublicItem, TraitContract},
@@ -12,18 +15,16 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::declaration::verify::{
-    Parameters, bounds_valid, function_valid, parameters, scalar_const_valid,
-    trait_reference_valid, trait_valid, type_definition_valid, type_valid,
-};
+use kagari_types::ty::validation::{Parameters, bounds_valid, parameters, type_valid};
 
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
-        FnDecl, TraitDef, TypeDefKind,
-        ownership::{ReceiverOwners, owns_inherent_methods},
+use crate::{
+    declarations::{
+        FnDecl, TraitDef, TypeDefKind, callable::CallableImplementation, ownership::ReceiverOwners,
     },
     decode_limits,
+};
+use kagari_types::{
+    ownership::owns_inherent_methods,
     scalar::BuiltinType,
     ty::{
         GenericParam, NominalTy, Ty,
@@ -63,7 +64,7 @@ pub fn validate(
             .map_err(|_| LayoutValidationError::Cancelled)?;
         let valid = match item {
             PublicItem::Function(function) => (root)
-                .child(DefinitionKind::Function, &function.name, 0)
+                .child(DefinitionKind::Function, &function.signature.name, 0)
                 .ok()
                 .is_some_and(|id| function_valid(function, &id, &Parameters::new(), None, cancel)),
             PublicItem::Static(value) => {
@@ -117,12 +118,12 @@ pub fn validate(
                         && bounds_valid(&table.bounds, &params, cancel)
                         && type_valid(&table.for_type, &params, None, cancel)
                         && table.methods.iter().all(|method| {
-                            names.insert(&method.name)
-                                && method.params.first().is_none_or(|receiver| {
+                            names.insert(&method.signature.name)
+                                && method.signature.params.first().is_none_or(|receiver| {
                                     receiver.name != "self" || receiver.ty == table.for_type
                                 })
                                 && (owner)
-                                    .child(DefinitionKind::Method, &method.name, 0)
+                                    .child(DefinitionKind::Method, &method.signature.name, 0)
                                     .ok()
                                     .is_some_and(|id| {
                                         function_valid(method, &id, &params, None, cancel)
@@ -221,10 +222,10 @@ fn closed_bridge_valid(
         && type_valid(&table.trait_type, &params, None, cancel)
         && table.methods.iter().all(|method| {
             method.implementation == CallableImplementation::Script
-                && method.generic_params.is_empty()
+                && method.signature.generic_params.is_empty()
                 && interface
                     .declaration
-                    .child(DefinitionKind::Method, &method.name, 0)
+                    .child(DefinitionKind::Method, &method.signature.name, 0)
                     .ok()
                     .is_some_and(|id| function_valid(method, &id, &params, None, cancel))
         })
@@ -251,9 +252,9 @@ fn authored_interface_valid(
         && type_valid(&table.trait_type, &params, None, cancel)
         && type_valid(&table.for_type, &params, None, cancel)
         && table.methods.iter().all(|method| {
-            methods.insert(&method.name)
+            methods.insert(&method.signature.name)
                 && owner
-                    .child(DefinitionKind::Method, &method.name, 0)
+                    .child(DefinitionKind::Method, &method.signature.name, 0)
                     .ok()
                     .is_some_and(|id| function_valid(method, &id, &params, None, cancel))
         })
@@ -365,7 +366,7 @@ fn required_methods_present(table: &InterfaceTable, interface: &TraitDef) -> boo
         table
             .methods
             .iter()
-            .any(|actual| actual.name == method.name)
+            .any(|actual| actual.signature.name == method.signature.name)
     })
 }
 
@@ -397,9 +398,9 @@ pub fn interface_contract_matches(
         && table.methods.iter().all(|method| {
             cancel.check().is_ok()
                 && interface.methods.iter().any(|declared| {
-                    declared.name == method.name
+                    declared.signature.name == method.signature.name
                         && same_method_contract(declared, method, instance, table, cancel)
-                        && matched.insert(&declared.name)
+                        && matched.insert(&declared.signature.name)
                 })
         })
 }
@@ -527,10 +528,10 @@ fn method_origins_valid(table: &InterfaceTable, interface: &TraitDef) -> bool {
                 .ok()
                 == Some(origin.authored.clone())
             && interface.methods.iter().any(|declared| {
-                declared.name == name.name
+                declared.signature.name == name.name
                     && declared.implementation != CallableImplementation::Required
                     && table.methods.iter().any(|implemented| {
-                        implemented.name == name.name
+                        implemented.signature.name == name.name
                             && implemented.implementation == declared.implementation
                     })
             })
@@ -544,8 +545,8 @@ fn same_method_contract(
     table: &InterfaceTable,
     cancel: &CancellationToken,
 ) -> bool {
-    if declared.generic_params.len() != implemented.generic_params.len()
-        || declared.params.len() != implemented.params.len()
+    if declared.signature.generic_params.len() != implemented.signature.generic_params.len()
+        || declared.signature.params.len() != implemented.signature.params.len()
     {
         return false;
     }
@@ -613,7 +614,7 @@ pub fn interface_methods_match(
             interface
                 .methods
                 .iter()
-                .find(|declared| declared.name == implemented.name)
+                .find(|declared| declared.signature.name == implemented.signature.name)
                 .is_some_and(|declared| {
                     method_contract_matches(
                         declared,
@@ -638,18 +639,24 @@ fn method_contract_matches(
     cancel: &CancellationToken,
 ) -> bool {
     if matches!(implemented.implementation, CallableImplementation::Required)
-        || declared.generic_params.len() != implemented.generic_params.len()
-        || declared.params.len() != implemented.params.len()
+        || declared.signature.generic_params.len() != implemented.signature.generic_params.len()
+        || declared.signature.params.len() != implemented.signature.params.len()
     {
         return false;
     }
     let actual_parameters = implemented
+        .signature
         .generic_params
         .iter()
         .map(GenericParam::as_type)
         .collect::<Vec<_>>();
     let mut parameters = TypeSubstitution::for_owner(&instance.declaration, &instance.arguments);
-    for (expected, actual) in declared.generic_params.iter().zip(&actual_parameters) {
+    for (expected, actual) in declared
+        .signature
+        .generic_params
+        .iter()
+        .zip(&actual_parameters)
+    {
         parameters.bind(&expected.owner, expected.position, actual);
     }
     let mut receiver = TypeSubstitution::default();
@@ -660,10 +667,10 @@ fn method_contract_matches(
         normalize(&ty)
     };
     let actual = |ty: &Ty| normalize(ty);
-    let signatures = iter::once(expected(&declared.return_type))
-        .chain(iter::once(actual(&implemented.return_type)))
-        .chain(declared.params.iter().map(|p| expected(&p.ty)))
-        .chain(implemented.params.iter().map(|p| actual(&p.ty)))
+    let signatures = iter::once(expected(&declared.signature.return_type))
+        .chain(iter::once(actual(&implemented.signature.return_type)))
+        .chain(declared.signature.params.iter().map(|p| expected(&p.ty)))
+        .chain(implemented.signature.params.iter().map(|p| actual(&p.ty)))
         .collect::<Result<Vec<_>, _>>();
     let Ok(signatures) = signatures else {
         return false;
@@ -677,14 +684,16 @@ fn method_contract_matches(
             .is_some_and(|declared| Some(declared) == normalized_bounds(implemented, &actual))
         && signatures[0] == signatures[1]
         && declared
+            .signature
             .params
             .iter()
-            .zip(&implemented.params)
+            .zip(&implemented.signature.params)
             .enumerate()
             .all(|(index, (left, right))| {
                 cancel.check().is_ok()
                     && left.mutable == right.mutable
-                    && signatures[2 + index] == signatures[2 + declared.params.len() + index]
+                    && signatures[2 + index]
+                        == signatures[2 + declared.signature.params.len() + index]
             })
 }
 
@@ -695,6 +704,7 @@ fn normalized_bounds(
     normalize: &impl Fn(&Ty) -> Result<Ty, TypeTransformError>,
 ) -> Option<NormalizedBounds> {
     function
+        .signature
         .bounds
         .iter()
         .map(|bound| {

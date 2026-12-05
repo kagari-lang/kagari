@@ -10,6 +10,7 @@ use kagari::{
 };
 use kagari_bytecode::module::CallableTarget;
 use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use kagari_runtime::{
     Runtime,
     error::RuntimeError,
@@ -26,7 +27,6 @@ use kagari_source::{
     source::SourceFile,
     source_database::SourceSnapshot,
 };
-use kagari_types::declaration::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use std::{
     slice,
     sync::{Arc, Mutex},

@@ -11,6 +11,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
+use kagari_contract::declarations::host::HostCallPolicy;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     host::{HostCallContext, HostError},
@@ -23,7 +24,6 @@ use kagari_source::{
     source_database::SourceSnapshot,
 };
 use kagari_stdlib::io::{self, OutputBindings};
-use kagari_types::declaration::host::HostCallPolicy;
 use std::{
     slice,
     sync::{Mutex, OnceLock},

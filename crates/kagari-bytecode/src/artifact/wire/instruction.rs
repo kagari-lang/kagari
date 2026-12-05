@@ -15,14 +15,13 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_contract::callable::{
-    construction::wire::ConstructionRequirementRecord, wire::evidence::EvidenceRecord,
-};
 use kagari_contract::{
+    callable::{construction::wire::ConstructionRequirementRecord, wire::evidence::EvidenceRecord},
+    declarations::wire::leaf::NominalTyRecord,
     ids::FunctionRef,
     numeric::{NumericConversion, NumericOperation},
+    type_wire::WireType,
 };
-use kagari_types::{declaration::wire::leaf::NominalTyRecord, ty::wire::WireType};
 use serde::{Deserialize, Serialize};
 
 /// Encode an already normalized instruction without exposing editable wire records.

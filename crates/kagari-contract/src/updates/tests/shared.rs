@@ -1,4 +1,8 @@
 use super::*;
+use crate::declarations::{
+    FnDecl, TraitDef,
+    callable::{CallableImplementation, MethodPolicy},
+};
 use crate::types::{ClosureKind, GeneratedEntry};
 use crate::{
     callable::{
@@ -11,10 +15,9 @@ use crate::{
     types::{InterfaceTable, proofs::implementation::Implementation},
     updates::admission::validate_semantics,
 };
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::{CallableImplementation, MethodPolicy},
-    declaration::{FnDecl, Param, TraitDef, requirement::NativeCallableRequirement},
-    ty::GenericBound,
+    declaration::Param, language::operation::NativeCallableRequirement, ty::GenericBound,
 };
 
 struct SharedFixture {
@@ -38,18 +41,20 @@ impl SharedFixture {
             associated_types: Default::default(),
         };
         let method = FnDecl {
-            name: "read".into(),
             host_policy: None,
             method_policy: MethodPolicy::default(),
             implementation: CallableImplementation::Required,
-            generic_params: vec![],
-            bounds: vec![],
-            params: vec![Param {
-                name: "self".into(),
-                ty: Ty::SelfType(declaration),
-                mutable: false,
-            }],
-            return_type: Ty::Builtin(BuiltinType::I32),
+            signature: FnSignatureCore {
+                name: "read".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![Param {
+                    name: "self".into(),
+                    ty: Ty::SelfType(declaration),
+                    mutable: false,
+                }],
+                return_type: Ty::Builtin(BuiltinType::I32),
+            },
         };
         let contract = TraitDef {
             name: "Read".into(),
@@ -77,11 +82,14 @@ impl SharedFixture {
             associated_type_families: vec![],
             methods: vec![FnDecl {
                 implementation: CallableImplementation::Script,
-                params: vec![Param {
-                    name: "self".into(),
-                    ty: Ty::Builtin(BuiltinType::I32),
-                    mutable: false,
-                }],
+                signature: FnSignatureCore {
+                    params: vec![Param {
+                        name: "self".into(),
+                        ty: Ty::Builtin(BuiltinType::I32),
+                        mutable: false,
+                    }],
+                    ..method.signature
+                },
                 ..method
             }],
         };

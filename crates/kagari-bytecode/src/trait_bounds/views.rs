@@ -13,6 +13,7 @@ use kagari_common::{
 };
 use kagari_contract::{
     callable::interface::InterfaceCallContract,
+    declarations::TraitDef,
     native_import::{NativeImport, result::NativeResultAdapter},
     types::{
         InterfaceTable, InterfaceTableApplication, PublicItem, matching::match_implementation,
@@ -49,9 +50,9 @@ pub fn links(
     let Ty::Trait(interface) = &table.trait_type else {
         return Err(invalid);
     };
-    let lookup = |id: &DefinitionId| contract(id, closure);
+    let ancestry = |id: &DefinitionId| contract(id, closure).map(TraitDef::ancestry);
     let mut parents = vec![];
-    for parent in interface_views(interface, &table.for_type, cancel, &lookup)?
+    for parent in interface_views(interface, &table.for_type, cancel, &ancestry)?
         .into_iter()
         .skip(1)
     {
@@ -70,14 +71,14 @@ pub fn links(
         )?);
     }
     let view =
-        if let Some(view) = erased_iterator_view(interface, &table.for_type, cancel, &lookup)? {
-            let declared = lookup(&view.declaration).ok_or(invalid)?;
+        if let Some(view) = erased_iterator_view(interface, &table.for_type, cancel, &ancestry)? {
+            let declared = contract(&view.declaration, closure).ok_or(invalid)?;
             let mut results = vec![];
             for (index, method) in declared.methods.iter().enumerate() {
                 let raw_method = table
                     .methods
                     .iter()
-                    .find(|raw| raw.name == method.name)
+                    .find(|raw| raw.signature.name == method.signature.name)
                     .ok_or(invalid)?;
                 let call = InterfaceCallContract {
                     constructions: vec![],
@@ -86,25 +87,36 @@ pub fn links(
                     operations: vec![],
                     interface: view.clone(),
                     method_slot: index as u32,
-                    arguments: method.generic_params.iter().map(|p| p.as_type()).collect(),
+                    arguments: method
+                        .signature
+                        .generic_params
+                        .iter()
+                        .map(|p| p.as_type())
+                        .collect(),
                 };
                 let signature = call.signature(declared, cancel)?;
-                if raw_method.generic_params.len() != call.arguments.len() {
+                if raw_method.signature.generic_params.len() != call.arguments.len() {
                     return Err(invalid);
                 }
                 // The view and concrete implementation have distinct method
                 // binders. Compare their applied signatures in the view's scope.
                 let mut substitution = TypeSubstitution::default();
-                for (parameter, argument) in raw_method.generic_params.iter().zip(&call.arguments) {
+                for (parameter, argument) in raw_method
+                    .signature
+                    .generic_params
+                    .iter()
+                    .zip(&call.arguments)
+                {
                     substitution.bind(&parameter.owner, parameter.position, argument);
                 }
                 let params = raw_method
+                    .signature
                     .params
                     .iter()
                     .map(|parameter| substitution.apply(&parameter.ty, cancel))
                     .collect::<Result<Vec<_>, _>>()?;
-                let raw_result = substitution.apply(&raw_method.return_type, cancel)?;
-                if signature.params.len() != raw_method.params.len()
+                let raw_result = substitution.apply(&raw_method.signature.return_type, cancel)?;
+                if signature.params.len() != raw_method.signature.params.len()
                     || signature
                         .params
                         .iter()
@@ -134,7 +146,7 @@ pub fn links(
                 }
                 let member = view
                     .declaration
-                    .child(DefinitionKind::Method, &method.name, 0)
+                    .child(DefinitionKind::Method, &method.signature.name, 0)
                     .map_err(|_| invalid)?;
                 results.push(InterfaceResultAdapter {
                     method: member,
@@ -208,8 +220,10 @@ fn select(
             };
             let view = if actual == interface {
                 false
-            } else if erased_iterator_view(actual, receiver, cancel, &|id| contract(id, closure))?
-                .as_ref()
+            } else if erased_iterator_view(actual, receiver, cancel, &|id| {
+                contract(id, closure).map(TraitDef::ancestry)
+            })?
+            .as_ref()
                 == Some(interface)
             {
                 true

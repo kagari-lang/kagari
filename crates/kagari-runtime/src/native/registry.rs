@@ -31,6 +31,10 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_contract::declarations::{
+    NativeDeclaration, TraitDef, callable::CallableImplementation,
+    verify::validate_native_declarations,
+};
 use kagari_contract::{
     callable::witness::OperationWitness,
     native_import::{
@@ -41,8 +45,7 @@ use kagari_contract::{
     standard::RuntimePrimitive,
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{NativeDeclaration, TraitDef, verify::validate_native_declarations},
+    callable::Signature,
     language::{Protocol, binding::future_declaration},
     ty::Ty,
 };
@@ -274,6 +277,7 @@ impl NativeRegistry {
             registration.binding.check(&Signature {
                 params: declaration
                     .function
+                    .signature
                     .params
                     .iter()
                     .map(|p| p.ty.clone())
@@ -281,7 +285,7 @@ impl NativeRegistry {
                 result: declaration
                     .concrete_result
                     .clone()
-                    .unwrap_or_else(|| declaration.function.return_type.clone()),
+                    .unwrap_or_else(|| declaration.function.signature.return_type.clone()),
             })?;
         }
         let mut catalog = self.catalog.clone();

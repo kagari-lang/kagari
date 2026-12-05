@@ -47,7 +47,7 @@ use crate::{
 use kagari_bytecode::{module::CallableTarget, program::ModuleRef};
 use kagari_contract::standard::RuntimePrimitive;
 use kagari_gc::{error::GcError, heap::CollectionReport};
-use kagari_types::{declaration::requirement::NativeCallableRequirement, ty::Ty};
+use kagari_types::{language::operation::NativeCallableRequirement, ty::Ty};
 use std::{
     marker::PhantomData,
     rc::Rc,

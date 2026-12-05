@@ -32,13 +32,14 @@ use kagari_bytecode::{
     program::{BytecodeProgram, ModuleRef, verify_program},
 };
 use kagari_common::identity::DefinitionKind;
+use kagari_contract::declarations::ConstDef;
 use kagari_contract::{
     representation::semantic_representation,
     statics::{StaticContract, StaticDescriptor},
     types::PublicItem,
 };
 use kagari_types::visibility::Visibility;
-use kagari_types::{declaration::ConstDef, scalar::BuiltinType, ty::Ty};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{slice, sync::Arc};
 
 pub(crate) fn add_static(

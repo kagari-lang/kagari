@@ -7,6 +7,7 @@ use crate::{
         },
         witness::required_operations,
     },
+    declarations::TraitDef,
     native_import::callables::normalize_requirement,
     types::{
         InterfaceTableApplication,
@@ -122,7 +123,7 @@ impl ProofCatalog<'_> {
             return Ok(None);
         }
         let views = interface_upcast_targets(&interface, &requirement.receiver, cancel, &|id| {
-            self.trait_contract(id)
+            self.trait_contract(id).map(TraitDef::ancestry)
         })?;
         if !views
             .iter()

@@ -32,7 +32,7 @@ fn malformed_standard_implementations_and_reserved_modules_are_rejected() {
                 })
                 .unwrap();
             match mutation {
-                1 => table.methods[0].return_type = Ty::Builtin(BuiltinType::I32),
+                1 => table.methods[0].signature.return_type = Ty::Builtin(BuiltinType::I32),
                 2 => {
                     let Ty::Trait(trait_type) = &mut table.trait_type else {
                         panic!("trait");

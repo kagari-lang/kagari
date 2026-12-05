@@ -10,6 +10,7 @@ use kagari_compiler::{
         program::lower_program_to_mir,
     },
 };
+use kagari_contract::declarations::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
 use kagari_core_source::include_foundation;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::native::{installation::NativeInstallation, module::NativeModule};
@@ -19,7 +20,6 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use kagari_std_source::{LIBRARY, OUTPUT, add_standard_defaults};
-use kagari_types::declaration::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,

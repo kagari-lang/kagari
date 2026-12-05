@@ -2,12 +2,10 @@
 use crate::types::ConcreteFunctionIdentity;
 use crate::types::identity::last_segment;
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_types::{
-    declaration::verify::{native_bounds_valid, types_in_scope},
-    ty::{
-        GenericBound, GenericParam, Ty,
-        binder::{BinderOwner, TupleBinderRole},
-    },
+use kagari_types::ty::{
+    GenericBound, GenericParam, Ty,
+    binder::{BinderOwner, TupleBinderRole},
+    validation::{native_bounds_valid, types_in_scope},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

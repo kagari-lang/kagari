@@ -19,7 +19,7 @@ use crate::{
     frame::types::{EnvironmentRecord, TypeEnvironment, compatibility::TypeIdentity},
 };
 use kagari_gc::{error::GcError, object::Gc, root::Root};
-use kagari_types::{declaration::requirement::NativeCallableRequirement, ty::NominalTy};
+use kagari_types::{language::operation::NativeCallableRequirement, ty::NominalTy};
 use std::{collections::HashMap, sync::Arc};
 
 /// A never-reused semantic identity, not a table locator or heap capability.

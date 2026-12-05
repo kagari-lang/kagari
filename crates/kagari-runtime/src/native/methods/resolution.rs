@@ -45,11 +45,11 @@ impl AppliedReceiver {
                 for method in &table.methods {
                     let declaration = table
                         .declaration
-                        .child(DefinitionKind::Method, &method.name, 0)
+                        .child(DefinitionKind::Method, &method.signature.name, 0)
                         .map_err(|_| {
                             RuntimeError::module_validation("invalid inherent member identity")
                         })?;
-                    if !matches(&method.name, &declaration) {
+                    if !matches(&method.signature.name, &declaration) {
                         continue;
                     }
                     if found.is_some() {
@@ -60,8 +60,9 @@ impl AppliedReceiver {
                         declaration,
                         receiver: table.for_type.clone(),
                         parameters: table.generic_params.clone(),
-                        method_arity: method.generic_params.len(),
+                        method_arity: method.signature.generic_params.len(),
                         has_receiver: method
+                            .signature
                             .params
                             .first()
                             .is_some_and(|param| param.name == "self"),

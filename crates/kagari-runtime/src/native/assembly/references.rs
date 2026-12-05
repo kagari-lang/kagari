@@ -6,8 +6,9 @@ use crate::native::{
     types::{Type, constructor_type},
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::TypeDefKind;
 use kagari_types::{
-    declaration::{TypeDefKind, requirement::NativeCallableRequirement},
+    language::operation::NativeCallableRequirement,
     ty::{NominalTy, Ty},
 };
 use std::collections::BTreeMap;
@@ -215,7 +216,8 @@ impl DraftMember {
         let contract = catalog.traits.get(&self.owner.id).expect("validated trait");
         let valid = match self.kind {
             DefinitionKind::Method => contract.methods.iter().any(|method| {
-                method.name == self.name && method.generic_params.len() == self.arity
+                method.signature.name == self.name
+                    && method.signature.generic_params.len() == self.arity
             }),
             DefinitionKind::AssociatedType => contract.associated_types.iter().any(|member| {
                 member.declaration == self.id && member.generic_params.len() == self.arity

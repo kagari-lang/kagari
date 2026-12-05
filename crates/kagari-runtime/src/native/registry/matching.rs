@@ -2,14 +2,13 @@
 
 use kagari_bytecode::module::BytecodeModule;
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::{
+    FnDecl, NativeDeclaration, TraitDef, callable::CallableImplementation, module::ImplDecl,
+};
 use kagari_contract::types::{PublicItem, materialization};
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, NativeDeclaration, TraitDef, module::ImplDecl},
-    ty::{
-        GenericBound, Ty,
-        substitution::{TypeTransformError, normalize_projections},
-    },
+use kagari_types::ty::{
+    GenericBound, Ty,
+    substitution::{TypeTransformError, normalize_projections},
 };
 
 /// Drop only projection inputs already stated by the registered function's bounds.
@@ -49,8 +48,9 @@ fn signature(
         )
     };
     let mut result = function.clone();
-    result.bounds = GenericBound::normalize(
+    result.signature.bounds = GenericBound::normalize(
         function
+            .signature
             .bounds
             .iter()
             .map(|bound| {
@@ -72,10 +72,10 @@ fn signature(
             .collect::<Result<Vec<_>, TypeTransformError>>()?,
         &cancel,
     )?;
-    for parameter in &mut result.params {
+    for parameter in &mut result.signature.params {
         parameter.ty = normalize(&parameter.ty)?;
     }
-    result.return_type = normalize(&result.return_type)?;
+    result.signature.return_type = normalize(&result.signature.return_type)?;
     Ok(result)
 }
 
@@ -96,8 +96,8 @@ pub(super) fn declaration(expected: &NativeDeclaration, actual: &NativeDeclarati
 fn same_declaration(expected: &NativeDeclaration, actual: &NativeDeclaration) -> bool {
     let mut expected = expected.clone();
     let (Ok(function), Ok(actual_function)) = (
-        signature(&expected.function, &expected.function.bounds),
-        signature(&actual.function, &actual.function.bounds),
+        signature(&expected.function, &expected.function.signature.bounds),
+        signature(&actual.function, &actual.function.signature.bounds),
     ) else {
         return false;
     };
@@ -111,7 +111,7 @@ fn method(owner: &DefinitionId, expected: &FnDecl, assumptions: &[GenericBound])
     let mut expected = signature(expected, assumptions).ok()?;
     if matches!(expected.implementation, CallableImplementation::Native(_)) {
         let id = owner
-            .child(DefinitionKind::Method, &expected.name, 0)
+            .child(DefinitionKind::Method, &expected.signature.name, 0)
             .ok()?;
         expected.implementation = CallableImplementation::Native(id);
     }
@@ -126,9 +126,12 @@ pub(super) fn implementation_methods(
 ) -> bool {
     expected.methods.iter().all(|registered| {
         let mut local = registered.clone();
-        local.remove_enclosing_scope(&expected.generic_params, &expected.bounds);
+        local
+            .signature
+            .remove_enclosing_scope(&expected.generic_params, &expected.bounds);
         // Projection normalization still uses the original callable's assumptions.
-        method(owner, &local, &registered.bounds).is_some_and(|expected| actual.contains(&expected))
+        method(owner, &local, &registered.signature.bounds)
+            .is_some_and(|expected| actual.contains(&expected))
     })
 }
 
@@ -137,7 +140,7 @@ pub(super) fn trait_contract(owner: &DefinitionId, expected: &TraitDef, actual: 
     let Some(methods) = expected
         .methods
         .iter()
-        .map(|item| method(owner, item, &item.bounds))
+        .map(|item| method(owner, item, &item.signature.bounds))
         .collect()
     else {
         return false;
@@ -147,7 +150,7 @@ pub(super) fn trait_contract(owner: &DefinitionId, expected: &TraitDef, actual: 
     let Some(methods) = actual
         .methods
         .iter()
-        .map(|item| signature(item, &item.bounds).ok())
+        .map(|item| signature(item, &item.signature.bounds).ok())
         .collect()
     else {
         return false;

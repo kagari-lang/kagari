@@ -17,6 +17,8 @@ use kagari_contract::{
         generic::GenericBody,
         witness::OperationWitness,
     },
+    declarations::{FnDecl, TraitDef, callable::CallableImplementation},
+    slots::SemanticSlots,
     types::{
         ClosureKind, GeneratedEntry, InterfaceTable, InterfaceTableApplication, ModuleContract,
         PublicItem,
@@ -27,9 +29,8 @@ use kagari_contract::{
     updates::limits::MAX_APPLICATIONS,
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, Param, TraitDef, requirement::NativeCallableRequirement},
-    language::Protocol,
+    declaration::{FnSignatureCore, Param},
+    language::{Protocol, operation::NativeCallableRequirement},
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
     visibility::Visibility,
@@ -46,7 +47,7 @@ fn fixture() -> MirProgram {
     };
     let result = Ty::Builtin(BuiltinType::I32);
     let function = MirFunction {
-        semantic: kagari_contract::slots::SemanticSlots {
+        semantic: SemanticSlots {
             result: Some(result.clone()),
             registers: [(0, result.clone())].into(),
             ..Default::default()
@@ -102,14 +103,16 @@ fn fixture() -> MirProgram {
                 visibility: Visibility::Private,
                 ambiguous_local_body: None,
                 contract: NamedContract::Function(FnDecl {
-                    name: "answer".into(),
                     host_policy: None,
                     method_policy: Default::default(),
                     implementation: CallableImplementation::Script,
-                    generic_params: vec![],
-                    bounds: vec![],
-                    params: vec![],
-                    return_type: result,
+                    signature: FnSignatureCore {
+                        name: "answer".into(),
+                        generic_params: vec![],
+                        bounds: vec![],
+                        params: vec![],
+                        return_type: result,
+                    },
                 }),
             }],
             ..Default::default()
@@ -212,7 +215,7 @@ fn generated_parent_requires_exact_role_and_immediate_concrete_key() {
     let NamedContract::Function(contract) = &mut module.abi.named_declarations[0].contract else {
         unreachable!()
     };
-    contract.generic_params.push(GenericParam {
+    contract.signature.generic_params.push(GenericParam {
         owner: (&declaration).into(),
         position: 0,
     });
@@ -506,7 +509,7 @@ fn bridge_classification_requires_its_local_table_method_and_exact_body() {
     else {
         unreachable!()
     };
-    method.name = "hash".into();
+    method.signature.name = "hash".into();
     let instance = key.wrapper(&declaration).unwrap();
     module.functions[0].instance = instance.clone();
     module
@@ -610,18 +613,20 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
     };
     let mut read_contract = contract("Read");
     read_contract.methods.push(FnDecl {
-        name: "read".into(),
         host_policy: None,
         method_policy: Default::default(),
         implementation: CallableImplementation::Required,
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![Param {
-            name: "self".into(),
-            ty: Ty::SelfType(read.clone()),
-            mutable: false,
-        }],
-        return_type: Ty::Builtin(BuiltinType::I32),
+        signature: FnSignatureCore {
+            name: "read".into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![Param {
+                name: "self".into(),
+                ty: Ty::SelfType(read.clone()),
+                mutable: false,
+            }],
+            return_type: Ty::Builtin(BuiltinType::I32),
+        },
     });
     let applied = GenericParam {
         owner: (&selected).into(),

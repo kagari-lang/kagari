@@ -22,18 +22,14 @@ use crate::{
 };
 use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
 use kagari_common::identity::DefinitionKind;
-use kagari_types::{
-    declaration::{
-        FieldDef, fingerprint,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
+use kagari_contract::declarations::{
+    FieldDef, fingerprint,
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
+        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
     },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::sync::{Arc, Mutex};
 use support::native::{invoke::invoke, program::free_function_program};
 
@@ -175,7 +171,7 @@ fn registers_host_function_metadata_and_invokes_handler() {
     let loaded_program = load_bytecode(&mut runtime, "heal", program).unwrap();
     let loaded = runtime.select_program(&loaded_program).unwrap();
     let registered = &loaded.bytecode.native_declarations[0];
-    assert_eq!(registered.function.name, "heal");
+    assert_eq!(registered.function.signature.name, "heal");
     assert_eq!(registered.function.host_policy.as_ref(), Some(&policy));
     let identity = &loaded.bytecode.native_imports[0].instance.declaration;
     assert_eq!(identity.module().package().as_str(), "game");

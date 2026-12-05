@@ -2,11 +2,12 @@
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_common::span::Span;
 use kagari_contract::callable::shared::SharedCall;
+use kagari_contract::declarations::callable::CallableImplementation;
 use kagari_hir::types::semantic::{raise_nominal_type, raise_type};
 use kagari_mir::ids::InstanceId;
 use kagari_types::{
-    callable::CallableImplementation, declaration::requirement::NativeCallableRequirement,
-    language::adapter::adapter_contract, ty::Ty,
+    language::{adapter::adapter_contract, operation::NativeCallableRequirement},
+    ty::Ty,
 };
 
 impl InstancePlanner<'_> {

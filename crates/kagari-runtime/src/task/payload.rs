@@ -20,16 +20,14 @@ use crate::{
     },
 };
 use kagari_common::identity::definition::DefinitionId;
+use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
 use kagari_gc::{
     access::Scope,
     error::GcError,
     object::{Gc, GcObject, ObjectCharge},
     scan::{EdgeVisitor, ScanBudget, ScanKind, ScanStatus},
 };
-use kagari_types::{
-    declaration::{TypeDefKind, native::NativeStorageLayout},
-    ty::Ty,
-};
+use kagari_types::ty::Ty;
 use std::{fmt::Debug, sync::Arc};
 
 #[derive(Debug)]

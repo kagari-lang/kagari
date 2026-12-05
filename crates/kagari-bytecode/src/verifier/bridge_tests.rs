@@ -11,6 +11,7 @@ use kagari_abi::representation::ValueType;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_contract::{
     callable::{adapter::SharedAdapterWitness, generic::GenericBody, shared::SharedCall},
+    declarations::{FnDecl, callable::CallableImplementation},
     ids::FunctionRef,
     types::{
         ConcreteFunctionIdentity, GeneratedEntry, InterfaceTable, PublicItem,
@@ -18,9 +19,9 @@ use kagari_contract::{
     },
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{FnDecl, Param, requirement::NativeCallableRequirement},
-    language::Protocol,
+    callable::Signature,
+    declaration::{FnSignatureCore, Param},
+    language::{Protocol, operation::NativeCallableRequirement},
     scalar::BuiltinType,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
@@ -88,16 +89,18 @@ fn tuple_wrapper_requires_the_exact_table_route() {
         methods: vec![FnDecl {
             host_policy: None,
             method_policy: Default::default(),
-            name: "hash".into(),
             implementation: CallableImplementation::Script,
-            generic_params: vec![],
-            bounds: vec![],
-            params: vec![Param {
-                name: "self".into(),
-                mutable: false,
-                ty: table_ty,
-            }],
-            return_type: result.clone(),
+            signature: FnSignatureCore {
+                name: "hash".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![Param {
+                    name: "self".into(),
+                    mutable: false,
+                    ty: table_ty,
+                }],
+                return_type: result.clone(),
+            },
         }],
     };
     let wrapper = FunctionRef::new(0);

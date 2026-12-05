@@ -15,11 +15,8 @@ use kagari_runtime::{
     value::carriers::RootedValue,
 };
 
-use kagari_types::{
-    declaration::host::{HostCallPolicy, HostFunctionEffects},
-    scalar::BuiltinType,
-    ty::Ty,
-};
+use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn host_results_preserve_builtin_array_shape_through_artifacts_and_binding_checks() {

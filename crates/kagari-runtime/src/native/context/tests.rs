@@ -283,7 +283,7 @@ fn stored_selections_select_current_with_frame_roots_and_checked_calls() {
             old.bytecode
                 .native_declarations
                 .iter()
-                .position(|decl| decl.function.name == name)
+                .position(|decl| decl.function.signature.name == name)
                 .unwrap(),
         )
     };

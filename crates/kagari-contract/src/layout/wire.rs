@@ -1,5 +1,6 @@
 //! File-local struct/enum layouts; runtime layout verification remains separate.
 use crate::layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout};
+use crate::type_wire::WireType;
 use crate::types::identity::wire_error;
 use kagari_common::{
     cancellation::CancellationToken,
@@ -8,7 +9,7 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_types::{declaration::VariantShape, ty::wire::WireType, visibility::Visibility};
+use kagari_types::{variant::VariantShape, visibility::Visibility};
 use serde::{Deserialize, Serialize};
 
 /// File-local EnumLayout facts; no verification evidence is serialized.

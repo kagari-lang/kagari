@@ -28,11 +28,10 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::module::ModuleDecl,
-    declaration::path::HostPathDeclaration,
+use kagari_contract::declarations::{
+    callable::CallableImplementation, module::ModuleDecl, path::HostPathDeclaration,
 };
+use kagari_types::callable::Signature;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
@@ -126,7 +125,7 @@ impl ModuleBuilder {
             .declaration
             .functions
             .iter()
-            .any(|function| function.name == name)
+            .any(|function| function.signature.name == name)
         {
             return Err(RuntimeError::metadata_conflict(
                 "unknown function declaration",
@@ -144,7 +143,11 @@ impl ModuleBuilder {
         let Some(group) = self.declaration.implementations.get(implementation) else {
             return Err(conflict("unknown implementation declaration"));
         };
-        if !group.methods.iter().any(|method| method.name == name) {
+        if !group
+            .methods
+            .iter()
+            .any(|method| method.signature.name == name)
+        {
             return Err(conflict("unknown method declaration"));
         }
 
@@ -162,7 +165,7 @@ impl ModuleBuilder {
             .declaration
             .functions
             .iter()
-            .any(|function| function.name == declaration.name)
+            .any(|function| function.signature.name == declaration.name)
         {
             return Err(RuntimeError::metadata_conflict(
                 "duplicate function declaration",
@@ -197,7 +200,7 @@ impl ModuleBuilder {
             .declaration
             .functions
             .iter_mut()
-            .find(|signature| Some(signature.name.as_str()) == function.id.name())
+            .find(|signature| Some(signature.signature.name.as_str()) == function.id.name())
             .ok_or_else(|| RuntimeError::metadata_conflict("unknown function declaration"))?;
         let result = configure(&mut FunctionBuilder {
             id: function.id.clone(),
@@ -239,6 +242,7 @@ impl ModuleBuilder {
         let signature = Signature {
             params: declaration
                 .function
+                .signature
                 .params
                 .iter()
                 .map(|parameter| parameter.ty.clone())
@@ -246,7 +250,7 @@ impl ModuleBuilder {
             result: declaration
                 .concrete_result
                 .clone()
-                .unwrap_or_else(|| declaration.function.return_type.clone()),
+                .unwrap_or_else(|| declaration.function.signature.return_type.clone()),
         };
         binding.check(&signature)?;
         if self.bindings.contains_key(&function.id) {

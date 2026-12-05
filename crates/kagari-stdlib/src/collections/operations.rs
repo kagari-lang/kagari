@@ -1,6 +1,7 @@
 //! Library-authored collection equality and hashing over checked reads and callbacks.
 mod readers;
 use crate::collections::operations::readers::{Cursor, Reader};
+use kagari_contract::declarations::NativeDeclaration;
 use kagari_runtime::{
     error::RuntimeError,
     native::{
@@ -12,7 +13,6 @@ use kagari_runtime::{
         value_handle::ScriptValue,
     },
 };
-use kagari_types::declaration::NativeDeclaration;
 use std::iter;
 
 #[derive(Clone, Copy)]

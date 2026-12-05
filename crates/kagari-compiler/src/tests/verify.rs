@@ -17,6 +17,10 @@ use kagari_contract::{
     operations::BinaryOp,
     types::PublicItem,
 };
+use kagari_contract::{
+    declarations::{FieldDef, TypeDefKind},
+    type_wire::identity::PortableTypes,
+};
 use kagari_hir::types::{NominalType, TypeId, semantic::lower_type};
 use kagari_mir::{
     function::{MirModule, MirTemp},
@@ -26,9 +30,9 @@ use kagari_mir::{
     verify::{MirVerificationErrorKind as Error, verify_mir},
 };
 use kagari_types::{
-    declaration::{FieldDef, TypeDefKind, VariantDef},
+    declaration::VariantDef,
     scalar::BuiltinType,
-    ty::{GenericBound, NominalTy, Ty, identity::PortableTypes},
+    ty::{GenericBound, NominalTy, Ty},
     visibility::Visibility,
 };
 use std::slice;

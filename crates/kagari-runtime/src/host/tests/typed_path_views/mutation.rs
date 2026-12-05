@@ -6,7 +6,7 @@ use crate::test_support::native::program::ProgramFixture;
 use crate::value::{arrays::ArrayObject, carriers::RootedValue, view::ValueView};
 use kagari_abi::representation::ValueType;
 use kagari_common::cancellation::CancellationToken;
-use kagari_types::declaration::path::HostPathDeclaration;
+use kagari_contract::declarations::path::HostPathDeclaration;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},

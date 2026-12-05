@@ -25,22 +25,18 @@ use kagari_runtime::{
 };
 use kagari_source::source_database::SourceLayer;
 
-use kagari_types::{
-    declaration::{
-        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{
-            HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
-            NativePathOperation, NativePathOperationKind,
-        },
+use kagari_contract::declarations::{
+    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
+        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
     },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
+    path::{
+        HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
+        NativePathOperation, NativePathOperationKind,
+    },
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicI32, Ordering},

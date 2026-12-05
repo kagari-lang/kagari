@@ -1,3 +1,6 @@
+use crate::declarations::{
+    ConstDef, FnDecl, NativeDeclaration, TraitDef, TypeDeclaration, TypeDef,
+};
 use crate::types::identity::last_segment;
 use crate::{
     callable::interface::InterfaceCallContract,
@@ -18,12 +21,13 @@ use kagari_common::{
         wire::{PortableDefinitionError, PortableDefinitionTable},
     },
 };
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::{
-        AssociatedTypeFamily, ConstDef, FnDecl, NativeDeclaration, Param, TraitDef,
-        TypeDeclaration, TypeDef, verify::types_in_scope,
+    declaration::{AssociatedTypeFamily, Param},
+    ty::{
+        GenericBound, GenericParam, NominalTy, Ty, substitution::TypeSubstitution,
+        validation::types_in_scope,
     },
-    ty::{GenericBound, GenericParam, NominalTy, Ty, substitution::TypeSubstitution},
 };
 use serde::{Deserialize, Serialize};
 use std::{fmt::Write, sync::Arc};
@@ -72,7 +76,7 @@ pub enum PublicItem {
 impl PublicItem {
     pub fn name(&self) -> &str {
         match self {
-            Self::Function(item) => &item.name,
+            Self::Function(item) => &item.signature.name,
             Self::Const(item) => &item.name,
             Self::Static(item) => &item.name,
             Self::Type(item) => &item.name,
@@ -178,27 +182,35 @@ impl InterfaceTable {
                 Some(FnDecl {
                     host_policy: method.host_policy.clone(),
                     method_policy: method.method_policy,
-                    name: method.name.clone(),
                     implementation: method.implementation.clone(),
-                    generic_params: method
-                        .generic_params
-                        .iter()
-                        .filter(|parameter| !self.generic_params.contains(parameter))
-                        .cloned()
-                        .collect(),
-                    bounds: substitution.apply_bounds(&method.bounds, &cancel).ok()?,
-                    params: method
-                        .params
-                        .iter()
-                        .map(|param| {
-                            Some(Param {
-                                name: param.name.clone(),
-                                mutable: param.mutable,
-                                ty: substitution.apply(&param.ty, &cancel).ok()?,
+                    signature: FnSignatureCore {
+                        name: method.signature.name.clone(),
+                        generic_params: method
+                            .signature
+                            .generic_params
+                            .iter()
+                            .filter(|parameter| !self.generic_params.contains(parameter))
+                            .cloned()
+                            .collect(),
+                        bounds: substitution
+                            .apply_bounds(&method.signature.bounds, &cancel)
+                            .ok()?,
+                        params: method
+                            .signature
+                            .params
+                            .iter()
+                            .map(|param| {
+                                Some(Param {
+                                    name: param.name.clone(),
+                                    mutable: param.mutable,
+                                    ty: substitution.apply(&param.ty, &cancel).ok()?,
+                                })
                             })
-                        })
-                        .collect::<Option<_>>()?,
-                    return_type: substitution.apply(&method.return_type, &cancel).ok()?,
+                            .collect::<Option<_>>()?,
+                        return_type: substitution
+                            .apply(&method.signature.return_type, &cancel)
+                            .ok()?,
+                    },
                 })
             })
             .collect::<Option<Vec<_>>>()?;

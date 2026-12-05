@@ -1,10 +1,8 @@
+use crate::declarations::TraitDef;
 use kagari_common::cancellation::CancellationToken;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::ty::inheritance::*;
-use kagari_types::{
-    declaration::TraitDef,
-    ty::{NominalTy, Ty, substitution::TypeTransformError},
-};
+use kagari_types::ty::{NominalTy, Ty, substitution::TypeTransformError};
 use std::collections::BTreeMap;
 use {
     crate::types::{PublicItem, TraitContract, trait_contract},
@@ -110,7 +108,7 @@ fn applied_ancestry_substitutes_outputs_parameters_and_receiver_before_deduplica
     ]
     .into();
     let closure = trait_closure(&root, &receiver, &CancellationToken::default(), &|id| {
-        records.get(id)
+        records.get(id).map(TraitDef::ancestry)
     })
     .unwrap();
     assert_eq!(closure.len(), 4);
@@ -145,7 +143,7 @@ fn ancestry_rejects_expanding_cycles_missing_contracts_and_wrong_arity() {
     let receiver = Ty::SelfType(recursive.clone());
     assert_eq!(
         trait_closure(&root, &receiver, &CancellationToken::default(), &|_| Some(
-            &record
+            record.ancestry()
         )),
         Err(TypeTransformError::LimitExceeded)
     );
@@ -158,7 +156,7 @@ fn ancestry_rejects_expanding_cycles_missing_contracts_and_wrong_arity() {
             &applied(&recursive, vec![]),
             &receiver,
             &CancellationToken::default(),
-            &|_| Some(&record)
+            &|_| Some(record.ancestry())
         ),
         Err(TypeTransformError::InvalidContract)
     );

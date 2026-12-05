@@ -28,14 +28,14 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::{
+use kagari_contract::declarations::{
+    FnDecl, TraitDef, TypeDef, TypeDefKind,
     callable::CallableImplementation,
-    declaration::{
-        FnDecl, TraitDef, TypeDef, TypeDefKind,
-        module::{ImplDecl, ModuleDecl},
-        names::ExportName,
-        native::NativeTypeConstructor,
-    },
+    module::{ImplDecl, ModuleDecl},
+    names::ExportName,
+};
+use kagari_types::{
+    language::constructors::NativeTypeConstructor,
     ty::{GenericBound, GenericParam, Ty},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -378,7 +378,7 @@ impl<'a> ModuleDraft<'a> {
             .declaration
             .functions
             .iter()
-            .any(|item| item.name == declaration.name)
+            .any(|item| item.signature.name == declaration.name)
         {
             return Err(conflict("duplicate function declaration"));
         }

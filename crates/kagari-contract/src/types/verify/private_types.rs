@@ -1,6 +1,10 @@
 //! Module-owned private nominal evidence, separate from public export authority.
 
 use crate::{
+    declarations::{TypeDeclaration, TypeDef, TypeDefKind, verify::type_definition_valid},
+    decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
+};
+use crate::{
     layout::{EnumLayout, LayoutValidationError, StructLayout},
     types::PublicItem,
 };
@@ -11,11 +15,7 @@ use kagari_common::{
         references::DefinitionReferenceError, references::DefinitionReferences,
     },
 };
-use kagari_types::{
-    declaration::{TypeDeclaration, TypeDef, TypeDefKind, verify::type_definition_valid},
-    decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
-    ty::{Ty, substitution::TypeSubstitution},
-};
+use kagari_types::ty::{Ty, substitution::TypeSubstitution};
 use std::collections::{HashMap, HashSet};
 
 /// Validate private declarations and every carried layout for their exact identities.

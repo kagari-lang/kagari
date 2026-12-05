@@ -3,14 +3,13 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_contract::declarations::callable::CallableImplementation;
 use kagari_contract::types::PublicItem;
 use kagari_core_image as core_image;
 use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_runtime::native::catalog::DeclarationCatalog;
-use kagari_types::{
-    callable::CallableImplementation, language::binding::option_declaration, ty::Ty,
-};
+use kagari_types::{callable::CallableKind, language::binding::option_declaration, ty::Ty};
 use std::collections::BTreeSet;
 
 fn default_declaration() -> DefinitionId {
@@ -66,18 +65,19 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
             let [method] = implementation.methods.as_slice() else {
                 panic!("one default method")
             };
-            assert_eq!(method.name, "default");
-            assert!(method.params.is_empty());
-            assert!(method.bounds.is_empty());
-            assert!(method.generic_params.is_empty());
-            assert_eq!(method.return_type, Ty::Builtin(kind));
-            let CallableImplementation::Native(binding) = &method.implementation else {
-                panic!("Native default")
-            };
-            assert_eq!(
-                &owner.child(DefinitionKind::Method, "default", 0).unwrap(),
-                binding
-            );
+            assert_eq!(method.signature.name, "default");
+            assert!(method.signature.params.is_empty());
+            assert!(method.signature.bounds.is_empty());
+            assert!(method.signature.generic_params.is_empty());
+            assert_eq!(method.signature.return_type, Ty::Builtin(kind));
+            assert_eq!(method.kind, CallableKind::Native);
+            let id = owner.child(DefinitionKind::Method, "default", 0).unwrap();
+            let declared = provider
+                .native_signatures
+                .iter()
+                .find(|(target, _)| target == &id)
+                .map(|(_, signature)| signature);
+            assert_eq!(declared, Some(method));
             assert!(inventory.insert(name));
         }
     }
@@ -117,7 +117,7 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
         panic!("one default method")
     };
     assert_eq!(method.implementation, CallableImplementation::Script);
-    assert_eq!(method.return_type, table.for_type);
+    assert_eq!(method.signature.return_type, table.for_type);
 }
 
 #[test]
@@ -143,12 +143,12 @@ fn core_default_is_one_required_static_method() {
     let [method] = contract.methods.as_slice() else {
         panic!("Default must have exactly one required static method");
     };
-    assert_eq!(method.name, "default");
+    assert_eq!(method.signature.name, "default");
     assert_eq!(method.implementation, CallableImplementation::Required);
-    assert!(method.params.is_empty());
-    assert!(method.generic_params.is_empty());
-    assert!(method.bounds.is_empty());
-    assert_eq!(method.return_type, Ty::SelfType(path.clone()));
+    assert!(method.signature.params.is_empty());
+    assert!(method.signature.generic_params.is_empty());
+    assert!(method.signature.bounds.is_empty());
+    assert_eq!(method.signature.return_type, Ty::SelfType(path.clone()));
     let trusted = DeclarationCatalog::default()
         .with_builtin_core(&CancellationToken::default())
         .unwrap()

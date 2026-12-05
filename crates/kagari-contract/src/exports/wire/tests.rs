@@ -1,11 +1,11 @@
 use super::*;
+use crate::decode_limits::MAX_NESTED_RECORDS;
 use bincode::Options;
 use kagari_common::identity::wire::PortableDefinitionTable;
 use kagari_common::identity::{
     DefinitionKind, definition::DefinitionId, references::DefinitionReferences,
 };
 use kagari_types::{
-    decode_limits::MAX_NESTED_RECORDS,
     scalar::BuiltinType,
     ty::{
         NominalTy, Ty,

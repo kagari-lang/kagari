@@ -7,6 +7,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
 };
+use kagari_contract::declarations::callable::CallableImplementation;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding, binding::NativeResult, catalog::DeclarationCatalog,
@@ -17,8 +18,8 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::requirement::NativeCallableRequirement,
+    callable::CallableKind,
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -92,29 +93,19 @@ fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
     assert_eq!(providers.revision(), source.revision());
     assert_eq!(checked.len(), 4);
 
-    let records = checked
-        .iter()
-        .map(|binding| &binding.declaration)
-        .collect::<Vec<_>>();
-    let signature = |index: usize| records[index];
+    let signature = |index: usize| &checked[index].header.signature;
     let i32_ty = Ty::Builtin(BuiltinType::I32);
     assert_eq!(signature(0).params[0].ty, i32_ty);
-    for record in &records {
-        assert_eq!(record.return_type, i32_ty);
+    for binding in &checked {
+        assert_eq!(binding.header.kind, CallableKind::Native);
+        assert_eq!(binding.header.signature.return_type, i32_ty);
     }
-    let ids = records
-        .iter()
-        .map(|entry| match &entry.implementation {
-            CallableImplementation::Native(id) => id,
-            ref other => panic!("expected direct Native target, got {other:?}"),
-        })
-        .collect::<Vec<_>>();
-    let trait_id = ids[1].parent().unwrap();
+    let trait_id = checked[1].id.parent().unwrap();
     assert_eq!(trait_id.name().unwrap(), "Read");
     assert_eq!(signature(1).params[0].ty, Ty::SelfType(trait_id.clone()));
 
-    let override_impl = ids[2].parent().unwrap();
-    let inherent_impl = ids[3].parent().unwrap();
+    let override_impl = checked[2].id.parent().unwrap();
+    let inherent_impl = checked[3].id.parent().unwrap();
     assert_ne!(override_impl, inherent_impl);
     assert_eq!(signature(2).generic_params.len(), 1);
     assert_eq!(
@@ -322,7 +313,8 @@ fn configuration_runs_only_for_checked_unique_targets_and_keeps_requirement_slot
     let (_, mut checked) =
         check_bindings(&mut analysis, source, vec![bind()], &Default::default()).unwrap();
     let checked = checked.pop().unwrap();
-    let implementation = checked.declaration.implementation.clone();
+    let exact_id = checked.id.clone();
+    let header = checked.header.clone();
     let configured = checked
         .configure(
             &DeclarationCatalog::default(),
@@ -332,7 +324,12 @@ fn configuration_runs_only_for_checked_unique_targets_and_keeps_requirement_slot
     assert_eq!(stages.get(), 1);
 
     let record = &configured.declaration;
-    assert_eq!(record.function.implementation, implementation);
+    assert_eq!(record.declaration, exact_id);
+    assert_eq!(
+        record.function.implementation,
+        CallableImplementation::Native(exact_id)
+    );
+    assert_eq!(record.function.semantic(), header);
     assert_eq!(record.callable_requirements.len(), 2);
     assert_eq!(
         record.callable_requirements[0],
@@ -341,7 +338,7 @@ fn configuration_runs_only_for_checked_unique_targets_and_keeps_requirement_slot
     assert_eq!(record.callable_requirements[0].member, record.declaration);
     assert_eq!(
         record.callable_requirements[0].receiver,
-        record.function.params[0].ty
+        record.function.signature.params[0].ty
     );
     drop(configured.preparation);
 }

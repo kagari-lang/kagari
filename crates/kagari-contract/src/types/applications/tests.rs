@@ -1,13 +1,14 @@
 use super::*;
+use crate::declarations::{
+    ConstDef, FieldDef, FnDecl, TypeDef, TypeDefKind, callable::CallableImplementation,
+    native::NativeStorageLayout,
+};
 use crate::slots::SemanticSlots;
 use crate::types::type_contract;
 use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
-        AssociatedTypeDef, ConstDef, FieldDef, FnDecl, Param, TypeDef, TypeDefKind,
-        native::NativeStorageLayout,
-    },
+    declaration::{AssociatedTypeDef, Param},
     language::binding,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty, substitution::MAX_TYPE_NODES},
@@ -159,12 +160,14 @@ fn unused_declarations_and_semantic_slots_cannot_hide_unknown_traits() {
         PublicItem::Function(FnDecl {
             host_policy: None,
             method_policy: Default::default(),
-            name: "unused".into(),
             implementation: CallableImplementation::Script,
-            generic_params: vec![],
-            bounds: vec![],
-            params: vec![],
-            return_type: unknown.clone(),
+            signature: FnSignatureCore {
+                name: "unused".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![],
+                return_type: unknown.clone(),
+            },
         }),
         PublicItem::Type(TypeDef {
             name: "Unused".into(),
@@ -318,17 +321,19 @@ fn incompatible_traits_remain_static_contracts_but_cannot_hide_in_value_position
     id.child(DefinitionKind::Method, "read", 0).unwrap();
     record.methods.push(FnDecl {
         host_policy: None,
-        name: "read".into(),
         implementation: CallableImplementation::Required,
         method_policy: Default::default(),
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![Param {
-            name: "self".into(),
-            mutable: false,
-            ty: Ty::SelfType(id.clone()),
-        }],
-        return_type: Ty::SelfType(id.clone()),
+        signature: FnSignatureCore {
+            name: "read".into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![Param {
+                name: "self".into(),
+                mutable: false,
+                ty: Ty::SelfType(id.clone()),
+            }],
+            return_type: Ty::SelfType(id.clone()),
+        },
     });
     let cancel = CancellationToken::default();
     let interface = Ty::Trait(NominalTy {
@@ -338,7 +343,7 @@ fn incompatible_traits_remain_static_contracts_but_cannot_hide_in_value_position
     });
     for compatible in [false, true] {
         if compatible {
-            record.methods[0].return_type = Ty::Builtin(BuiltinType::I32);
+            record.methods[0].signature.return_type = Ty::Builtin(BuiltinType::I32);
         }
         let check =
             ApplicationValidator::new(&cancel, |key| (key == &id).then_some(&record), |_| None);

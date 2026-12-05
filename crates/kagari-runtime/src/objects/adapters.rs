@@ -19,7 +19,7 @@ use crate::{
 };
 use kagari_bytecode::module::{BytecodeFunction, CallableTarget};
 use kagari_contract::callable::adapter::SharedAdapterWitness;
-use kagari_types::{callable::Signature, declaration::requirement::NativeCallableRequirement};
+use kagari_types::{callable::Signature, language::operation::NativeCallableRequirement};
 use std::{slice, sync::Arc};
 
 pub(super) struct AdapterApplication {

@@ -17,7 +17,7 @@ use kagari_bytecode::{
 };
 use kagari_common::identity::DefinitionKind;
 use kagari_contract::callable::shared::SharedCall;
-use kagari_types::callable::CallableImplementation;
+use kagari_contract::declarations::callable::CallableImplementation;
 use std::slice;
 
 #[test]

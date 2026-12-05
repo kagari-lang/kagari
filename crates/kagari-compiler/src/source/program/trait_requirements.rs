@@ -10,9 +10,10 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
+use kagari_contract::declarations::{TraitDef, callable::CallableImplementation};
 use kagari_contract::types::{PublicItem, TraitContract};
 use kagari_mir::function::MirModule;
-use kagari_types::{callable::CallableImplementation, declaration::TraitDef, language::Protocol};
+use kagari_types::language::Protocol;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(super) fn attach(

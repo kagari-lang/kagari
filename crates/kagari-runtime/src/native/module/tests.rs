@@ -20,19 +20,15 @@ use crate::{
     value::view::ValueView,
 };
 use kagari_common::identity::DefinitionKind;
-use kagari_types::{
-    declaration::path::{HostPathDeclaration, HostPathSegmentDeclaration},
-    declaration::{
-        FieldDef, TypeDef, TypeDefKind,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy,
-            HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
+use kagari_contract::declarations::{
+    FieldDef, TypeDef, TypeDefKind,
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
+        HostTypePolicy, PathAccess,
     },
-    scalar::BuiltinType,
-    ty::Ty,
-    visibility::Visibility,
+    path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::slice;
 
 crate::native_data! { struct CatalogOnlyPayload {} }
@@ -184,7 +180,7 @@ fn independently_built_catalogs_match_complete_contracts() {
         &expected_declaration
     );
     let mut incompatible = expected;
-    incompatible.functions[0].return_type = Type::bool().abi().clone();
+    incompatible.functions[0].signature.return_type = Type::bool().abi().clone();
     let incompatible = DeclarationCatalog::declared([&incompatible]).unwrap();
     assert!(!incompatible.satisfied_by(&merged).unwrap());
     let mut rejected = merged.clone();
@@ -399,7 +395,7 @@ fn external_authoring_uses_common_type_and_member_binding_policies() {
         .unwrap();
     catalog.validate_callable_contracts().unwrap();
     for declaration in catalog.declarations.values() {
-        assert_eq!(declaration.function.params[0].ty, *receiver.abi());
+        assert_eq!(declaration.function.signature.params[0].ty, *receiver.abi());
         assert!(declaration.function.host_policy.is_some());
     }
     let field = definition

@@ -15,6 +15,17 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
+use kagari_contract::declarations::{
+    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
+        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+    },
+    path::{
+        HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
+        HostVirtualSegmentDeclaration, NativePathOperation, NativePathOperationKind,
+    },
+};
 use kagari_package::{
     filesystem::FilesystemSources,
     host::HostPackage,
@@ -46,20 +57,7 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase},
 };
 use kagari_types::{
-    declaration::{
-        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{
-            HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
-            HostVirtualSegmentDeclaration, NativePathOperation, NativePathOperationKind,
-        },
-        requirement::NativeCallableRequirement,
-    },
-    scalar::BuiltinType,
-    ty::Ty,
+    language::operation::NativeCallableRequirement, scalar::BuiltinType, ty::Ty,
     visibility::Visibility,
 };
 use std::{
@@ -472,21 +470,21 @@ fn bind_produce(bindings: &mut NativeBindings<'_>) {
     bindings
         .bind_contract(
             NativeTarget::Function { name: "produce" },
-            |signature, _| {
+            |signature, catalog| {
                 let receiver = signature.generic_params[0].as_type();
                 let Ty::Trait(interface) = &signature.return_type else {
                     panic!("produce returns an interface")
                 };
 
+                let trait_ref = catalog.checked_trait_reference(&interface.declaration)?;
                 let callable_requirements =
-                    ["baseline", "bonus"].map(|name| NativeCallableRequirement {
-                        receiver: receiver.clone(),
-                        interface: interface.clone(),
-                        member: interface
-                            .declaration
-                            .child(DefinitionKind::Method, name, 0)
-                            .unwrap(),
-                        arguments: vec![],
+                    [trait_ref.method("baseline")?, trait_ref.method("bonus")?].map(|member| {
+                        NativeCallableRequirement {
+                            receiver: receiver.clone(),
+                            interface: interface.clone(),
+                            member,
+                            arguments: vec![],
+                        }
                     });
                 Ok(NativeCallableContract {
                     callable_requirements: callable_requirements.into(),

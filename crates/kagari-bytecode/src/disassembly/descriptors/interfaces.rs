@@ -13,7 +13,7 @@ use crate::{
         InterfaceTableRecord, InterfaceViewRecord,
     },
 };
-use kagari_types::declaration::FnDecl;
+use kagari_contract::declarations::FnDecl;
 use std::io::{self, Write};
 
 pub(super) fn write(
@@ -142,9 +142,9 @@ fn method_signature(
         "      declared_signature receiver_access={}",
         access(method.method_policy.receiver_access)
     )?;
-    parameters(writer, context, "      ", &method.generic_params)?;
-    bounds(writer, context, "      ", &method.bounds)?;
-    for (slot, parameter) in method.params.iter().enumerate() {
+    parameters(writer, context, "      ", &method.signature.generic_params)?;
+    bounds(writer, context, "      ", &method.signature.bounds)?;
+    for (slot, parameter) in method.signature.params.iter().enumerate() {
         writeln!(
             writer,
             "      param#{slot} name={} type={} mutable={}",
@@ -153,5 +153,9 @@ fn method_signature(
             parameter.mutable
         )?;
     }
-    writeln!(writer, "      result={}", context.ty(&method.return_type))
+    writeln!(
+        writer,
+        "      result={}",
+        context.ty(&method.signature.return_type)
+    )
 }

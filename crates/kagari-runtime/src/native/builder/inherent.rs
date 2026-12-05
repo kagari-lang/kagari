@@ -11,11 +11,8 @@ use crate::{
     },
 };
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, requirement::NativeCallableRequirement},
-    ty::Ty,
-};
+use kagari_contract::declarations::{FnDecl, callable::CallableImplementation};
+use kagari_types::{language::operation::NativeCallableRequirement, ty::Ty};
 use std::collections::BTreeMap;
 
 pub struct InherentMethodsBuilder {
@@ -37,7 +34,7 @@ impl InherentMethodsBuilder {
         let mut signature = declaration.lower(self.receiver.clone())?;
         let id = self
             .owner
-            .child(DefinitionKind::Method, &signature.name, 0)
+            .child(DefinitionKind::Method, &signature.signature.name, 0)
             .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
         if self.methods.contains_key(&id) {
             return Err(RuntimeError::metadata_conflict(
@@ -85,6 +82,7 @@ impl InherentMethodsBuilder {
         let binding = entry.prepare(signature, &self.catalog)?;
         binding.check_policies(signature)?;
         if signature
+            .signature
             .params
             .first()
             .is_some_and(|parameter| parameter.name == "self")

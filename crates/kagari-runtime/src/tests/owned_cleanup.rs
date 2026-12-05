@@ -258,12 +258,12 @@ impl Fixture {
         let request = application
             .native_declarations
             .iter()
-            .position(|decl| decl.function.name == "request")
+            .position(|decl| decl.function.signature.name == "request")
             .unwrap();
         let continued = application
             .native_declarations
             .iter()
-            .position(|decl| decl.function.name == "continued")
+            .position(|decl| decl.function.signature.name == "continued")
             .unwrap();
         let future = application.native_imports[request].signature.result.clone();
         let role_module = role_declaration.clone();

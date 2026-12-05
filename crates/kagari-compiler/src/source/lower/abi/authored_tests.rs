@@ -7,6 +7,19 @@ use crate::{
 };
 use kagari_common::identity::definition::DefinitionId;
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_contract::declarations::{
+    FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+    callable::CallableImplementation,
+    executable::ExecutableModule,
+    host::{
+        HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
+        HostTypePolicy, PathAccess,
+    },
+    path::{
+        HostPathDeclaration, HostPathSegmentDeclaration, NativePathOperation,
+        NativePathOperationKind,
+    },
+};
 use kagari_hir::{
     analysis::AnalysisDatabase,
     compile_input::{native::checked_native_signature, program::SourceInputError},
@@ -14,20 +27,7 @@ use kagari_hir::{
 use kagari_mir::codec::{decode_program, encode_program};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
-        FieldDef, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
-        executable::ExecutableModule,
-        host::{
-            HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy,
-            HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{
-            HostPathDeclaration, HostPathSegmentDeclaration, NativePathOperation,
-            NativePathOperationKind,
-        },
-        requirement::NativeCallableRequirement,
-    },
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
     visibility::Visibility,
@@ -107,7 +107,12 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
             let function = checked_native_signature(file, id, &cancel).unwrap();
             let mut native = NativeDeclaration {
                 declaration: id.clone(),
-                function,
+                function: FnDecl {
+                    implementation: CallableImplementation::Native(id.clone()),
+                    signature: function.signature,
+                    host_policy: None,
+                    method_policy: Default::default(),
+                },
                 callable_requirements: vec![],
                 concrete_result: None,
                 path_operation: None,
@@ -117,7 +122,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
                     .callable_requirements
                     .push(requirement(override_type.clone(), baseline.clone()));
             } else if id == &produce {
-                let parameter = native.function.generic_params[0].as_type();
+                let parameter = native.function.signature.generic_params[0].as_type();
                 native.concrete_result = Some(parameter.clone());
                 native.callable_requirements = [&default, &baseline, &default]
                     .map(|member| requirement(parameter.clone(), member.clone()))
@@ -167,11 +172,17 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
         host_paths: vec![path.clone()],
     };
     let mut wrong_signature = records.clone();
-    wrong_signature.native_declarations[2].function.return_type = bool_ty.clone();
+    wrong_signature.native_declarations[2]
+        .function
+        .signature
+        .return_type = bool_ty.clone();
+    let mut wrong_binding = records.clone();
+    wrong_binding.native_declarations[2].function.implementation =
+        CallableImplementation::Native(overridden.clone());
     let mut required_method = records.clone();
     let native = &mut required_method.native_declarations[0];
     native.declaration = baseline.clone();
-    native.function.name = "baseline".into();
+    native.function.signature.name = "baseline".into();
     native.function.implementation = CallableImplementation::Native(baseline.clone());
     let mut wrong_result = records.clone();
     wrong_result.native_declarations[3].concrete_result = Some(bool_ty);
@@ -188,6 +199,10 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     for (records, reason) in [
         (
             wrong_signature,
+            "Native declaration and provider signature disagree",
+        ),
+        (
+            wrong_binding,
             "Native declaration and provider signature disagree",
         ),
         (

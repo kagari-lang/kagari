@@ -9,19 +9,20 @@ use kagari_common::identity::{
     definition::{DefinitionId, DefinitionIdError},
 };
 use kagari_contract::{
-    layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
-    types::{ConcreteFunctionIdentity, PublicItem, TraitContract},
-};
-
-use kagari_contract::native_import::NativeImport;
-use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{
-        AssociatedConstDef, AssociatedTypeDef, ConstDef, FieldDef, FnDecl, NativeDeclaration,
-        TraitDef, TypeDef, TypeDefKind,
+    declarations::{
+        AssociatedConstDef, ConstDef, FieldDef, FnDecl, NativeDeclaration, TraitDef, TypeDef,
+        TypeDefKind,
+        callable::CallableImplementation,
         host::PathAccess,
         path::{HostPathDeclaration, HostPathSegmentDeclaration},
     },
+    layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
+    native_import::NativeImport,
+    types::{ConcreteFunctionIdentity, PublicItem, TraitContract},
+};
+use kagari_types::{
+    callable::Signature,
+    declaration::{AssociatedTypeDef, FnSignatureCore},
     scalar::BuiltinType,
     ty::{GenericBound, NominalTy, Ty},
     visibility::Visibility,
@@ -459,12 +460,14 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
     let function = FnDecl {
         host_policy: None,
         method_policy: Default::default(),
-        name: "deep".into(),
         implementation: CallableImplementation::Native(declaration.clone()),
-        generic_params: vec![],
-        bounds: vec![],
-        params: vec![],
-        return_type: deep.clone(),
+        signature: FnSignatureCore {
+            name: "deep".into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![],
+            return_type: deep.clone(),
+        },
     };
     let mut native = valid.clone();
     native.modules[0]
@@ -497,8 +500,8 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
         };
         let mut generic = valid.clone();
         let mut function = native.modules[0].native_declarations[0].function.clone();
-        function.return_type = Ty::Builtin(BuiltinType::I32);
-        function.bounds.push(GenericBound {
+        function.signature.return_type = Ty::Builtin(BuiltinType::I32);
+        function.signature.bounds.push(GenericBound {
             ty: Ty::Builtin(BuiltinType::I32),
             constraints: vec![required.clone()],
         });

@@ -15,6 +15,7 @@ use crate::{
 
 use kagari_bytecode::instruction::StructId;
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_contract::declarations::TypeDefKind;
 use kagari_contract::{
     exports::{
         TypeExport,
@@ -22,7 +23,7 @@ use kagari_contract::{
     },
     types::PublicItem,
 };
-use kagari_types::{declaration::TypeDefKind, ty::Ty};
+use kagari_types::ty::Ty;
 use std::{
     slice,
     sync::{Arc, Weak},

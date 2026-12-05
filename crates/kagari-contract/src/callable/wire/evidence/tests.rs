@@ -1,4 +1,7 @@
 use super::{EvidenceRecord, Node, Selection};
+use crate::declarations::{
+    callable::CallableImplementation, wire::native::NativeCallableRequirementRecord,
+};
 use crate::{
     callable::{
         construction::{evidence::ConstructionRequirement, wire::ConstructionRequirementRecord},
@@ -17,10 +20,8 @@ use kagari_common::identity::{
     wire::PortableDefinitionTable,
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{
-        requirement::NativeCallableRequirement, wire::native::NativeCallableRequirementRecord,
-    },
+    callable::Signature,
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };

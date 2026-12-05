@@ -18,16 +18,15 @@ use kagari_contract::{
         evidence::EvidenceRef,
         witness::OperationWitness,
     },
+    declarations::{FnDecl, TypeDef, path::HostPathSegmentDeclaration},
     types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, key_limits::KeyResource,
         named::NamedContract,
     },
 };
 use kagari_types::{
-    declaration::{
-        AssociatedTypeDef, FnDecl, TypeDef, path::HostPathSegmentDeclaration,
-        requirement::NativeCallableRequirement,
-    },
+    declaration::AssociatedTypeDef,
+    language::operation::NativeCallableRequirement,
     ty::{GenericBound, Ty},
 };
 
@@ -47,11 +46,11 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
     };
     for record in &module.named_declarations {
         let valid = match &record.contract {
-            NamedContract::Function(value) => {
-                add(value.generic_params.len())
-                    && add(value.bounds.len())
-                    && add(value.params.len())
-                    && add_abi_bounds(&value.bounds, &mut add)
+            NamedContract::Function(FnDecl { signature, .. }) => {
+                add(signature.generic_params.len())
+                    && add(signature.bounds.len())
+                    && add(signature.params.len())
+                    && add_abi_bounds(&signature.bounds, &mut add)
             }
             NamedContract::Constant(_) => true,
             NamedContract::Alias(value) => {
@@ -87,11 +86,11 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
         }
     }
     for declaration in &module.native_declarations {
-        let function = &declaration.function;
-        if !add(function.generic_params.len())
-            || !add(function.bounds.len())
-            || !add_abi_bounds(&function.bounds, &mut add)
-            || !add(function.params.len())
+        let signature = &declaration.function.signature;
+        if !add(signature.generic_params.len())
+            || !add(signature.bounds.len())
+            || !add_abi_bounds(&signature.bounds, &mut add)
+            || !add(signature.params.len())
             || !add(declaration.callable_requirements.len())
             || !declaration
                 .callable_requirements
@@ -257,11 +256,11 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
     }
     for item in &module.public_items {
         let valid = match item {
-            PublicItem::Function(item) => {
-                add(item.generic_params.len())
-                    && add(item.bounds.len())
-                    && add_abi_bounds(&item.bounds, &mut add)
-                    && add(item.params.len())
+            PublicItem::Function(FnDecl { signature, .. }) => {
+                add(signature.generic_params.len())
+                    && add(signature.bounds.len())
+                    && add_abi_bounds(&signature.bounds, &mut add)
+                    && add(signature.params.len())
             }
             PublicItem::Const(_) | PublicItem::Static(_) => true,
             PublicItem::Type(item) => add_type_definition(item, &mut add),
@@ -281,10 +280,10 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
                     })
                     && add(item.methods.len())
                     && item.methods.iter().all(|method| {
-                        add(method.generic_params.len())
-                            && add(method.bounds.len())
-                            && add_abi_bounds(&method.bounds, &mut add)
-                            && add(method.params.len())
+                        add(method.signature.generic_params.len())
+                            && add(method.signature.bounds.len())
+                            && add_abi_bounds(&method.signature.bounds, &mut add)
+                            && add(method.signature.params.len())
                     })
             }
             PublicItem::InherentTable(item) => {
@@ -293,10 +292,10 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
                     && add_abi_bounds(&item.bounds, &mut add)
                     && add(item.methods.len())
                     && item.methods.iter().all(|method| {
-                        add(method.generic_params.len())
-                            && add(method.bounds.len())
-                            && add_abi_bounds(&method.bounds, &mut add)
-                            && add(method.params.len())
+                        add(method.signature.generic_params.len())
+                            && add(method.signature.bounds.len())
+                            && add_abi_bounds(&method.signature.bounds, &mut add)
+                            && add(method.signature.params.len())
                     })
             }
             PublicItem::InterfaceTable(item) => {
@@ -317,10 +316,10 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
                     && add_abi_bounds(&item.bounds, &mut add)
                     && add(item.methods.len())
                     && item.methods.iter().all(|method| {
-                        add(method.generic_params.len())
-                            && add(method.bounds.len())
-                            && add_abi_bounds(&method.bounds, &mut add)
-                            && add(method.params.len())
+                        add(method.signature.generic_params.len())
+                            && add(method.signature.bounds.len())
+                            && add_abi_bounds(&method.signature.bounds, &mut add)
+                            && add(method.signature.params.len())
                     })
             }
         };
@@ -351,10 +350,10 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
             })
             || !add(item.methods.len())
             || !item.methods.iter().all(|method| {
-                add(method.generic_params.len())
-                    && add(method.bounds.len())
-                    && add_abi_bounds(&method.bounds, &mut add)
-                    && add(method.params.len())
+                add(method.signature.generic_params.len())
+                    && add(method.signature.bounds.len())
+                    && add_abi_bounds(&method.signature.bounds, &mut add)
+                    && add(method.signature.params.len())
             })
         {
             return false;
@@ -431,7 +430,7 @@ pub(super) fn associated_type_limit(members: &[AssociatedTypeDef]) -> bool {
 }
 
 pub(super) fn function_abi_type_limit(function: &FnDecl) -> bool {
-    bounds_type_limit(&function.bounds)
+    bounds_type_limit(&function.signature.bounds)
 }
 
 fn add_type_definition(ty: &TypeDef, add: &mut impl FnMut(usize) -> bool) -> bool {
@@ -466,8 +465,8 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
         .all(|record| match &record.contract {
             NamedContract::Function(value) => {
                 function_abi_type_limit(value)
-                    && value.params.iter().all(|param| valid(&param.ty))
-                    && valid(&value.return_type)
+                    && value.signature.params.iter().all(|param| valid(&param.ty))
+                    && valid(&value.signature.return_type)
             }
             NamedContract::Constant(value) => valid(&value.ty),
             NamedContract::Alias(value) => bounds_type_limit(&value.bounds) && valid(&value.target),
@@ -509,8 +508,12 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
         && module.native_declarations.iter().all(|declaration| {
             let function = &declaration.function;
             function_abi_type_limit(function)
-                && function.params.iter().all(|param| valid(&param.ty))
-                && valid(&function.return_type)
+                && function
+                    .signature
+                    .params
+                    .iter()
+                    .all(|param| valid(&param.ty))
+                && valid(&function.signature.return_type)
                 && declaration.concrete_result.as_ref().is_none_or(valid)
                 && declaration.callable_requirements.iter().all(|required| {
                     valid(&required.receiver)
@@ -563,8 +566,8 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
                     && associated_type_limit(&contract.abi.associated_types)
                     && contract.abi.methods.iter().all(|method| {
                         function_abi_type_limit(method)
-                            && method.params.iter().all(|param| valid(&param.ty))
-                            && valid(&method.return_type)
+                            && method.signature.params.iter().all(|param| valid(&param.ty))
+                            && valid(&method.signature.return_type)
                     })
             })
         && module
@@ -578,8 +581,8 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
         && module.public_items.iter().all(|item| match item {
             PublicItem::Function(item) => {
                 function_abi_type_limit(item)
-                    && item.params.iter().all(|param| valid(&param.ty))
-                    && valid(&item.return_type)
+                    && item.signature.params.iter().all(|param| valid(&param.ty))
+                    && valid(&item.signature.return_type)
             }
             PublicItem::Const(item) => valid(&item.ty),
             PublicItem::Static(item) => valid(&item.ty),
@@ -589,8 +592,8 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
                     && bounds_type_limit(&item.bounds)
                     && item.methods.iter().all(|method| {
                         function_abi_type_limit(method)
-                            && method.params.iter().all(|param| valid(&param.ty))
-                            && valid(&method.return_type)
+                            && method.signature.params.iter().all(|param| valid(&param.ty))
+                            && valid(&method.signature.return_type)
                     })
             }
             PublicItem::InherentTable(item) => {
@@ -598,8 +601,8 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
                     && valid(&item.for_type)
                     && item.methods.iter().all(|method| {
                         function_abi_type_limit(method)
-                            && method.params.iter().all(|param| valid(&param.ty))
-                            && valid(&method.return_type)
+                            && method.signature.params.iter().all(|param| valid(&param.ty))
+                            && valid(&method.signature.return_type)
                     })
             }
             PublicItem::InterfaceTable(item) => {
@@ -612,8 +615,8 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
                         .all(|family| bounds_type_limit(&family.bounds) && valid(&family.value))
                     && item.methods.iter().all(|method| {
                         function_abi_type_limit(method)
-                            && method.params.iter().all(|param| valid(&param.ty))
-                            && valid(&method.return_type)
+                            && method.signature.params.iter().all(|param| valid(&param.ty))
+                            && valid(&method.signature.return_type)
                     })
             }
         })

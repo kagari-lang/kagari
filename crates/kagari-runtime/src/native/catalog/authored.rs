@@ -12,11 +12,9 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_contract::declarations::{TypeDefKind, verify::trait_reference_valid};
 use kagari_contract::types::{PublicItem, type_contract};
-use kagari_types::{
-    declaration::{TypeDefKind, verify::trait_reference_valid},
-    language::binding::{future_declaration, option_declaration, result_declaration},
-};
+use kagari_types::language::binding::{future_declaration, option_declaration, result_declaration};
 use std::{
     collections::{BTreeSet, HashSet},
     sync::Arc,
@@ -84,7 +82,7 @@ impl DeclarationCatalog {
                     continue;
                 }
                 if let Some(id) = projection::nominal(item, &root) {
-                    if self.types.get(&id) != Some(ty) {
+                    if self.checked_type_reference(&id)?.header() != &ty.semantic() {
                         return Err(conflict(
                             "built-in source type differs from its verified contract",
                         ));

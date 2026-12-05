@@ -3,6 +3,7 @@ use crate::{bytecode::lower_program_to_bytecode, tests::common};
 use kagari_abi::representation::ValueType;
 use kagari_bytecode::{artifact::KbcArtifact, instruction::BytecodeInstruction};
 use kagari_common::identity::DefinitionKind;
+use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
 use kagari_contract::{
     types::{PublicItem, named::NamedContract},
     updates::UpdateEvidence,
@@ -14,10 +15,7 @@ use kagari_mir::{
     instruction::{Instruction, MirValue},
     program::{VerifiedMirProgram, records::MirProgram, updates, verify_program},
 };
-use kagari_types::{
-    declaration::{TypeDefKind, native::NativeStorageLayout},
-    ty::Ty,
-};
+use kagari_types::ty::Ty;
 
 fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
     let program =
@@ -66,7 +64,7 @@ fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
     let NamedContract::Function(declaration) = &mut declaration.contract else {
         panic!("wait must retain a function contract");
     };
-    declaration.params[0].ty = future.clone();
+    declaration.signature.params[0].ty = future.clone();
     let value = MirValue {
         temp: TempId::new(function.temps.len()),
         ty: ValueType::HeapObject,
@@ -94,7 +92,7 @@ fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
     }
     for item in &mut module.abi.public_items {
         if let PublicItem::Function(declaration) = item {
-            declaration.params[0].ty = function.semantic.params[&0].clone();
+            declaration.signature.params[0].ty = function.semantic.params[&0].clone();
         }
     }
     (modules, index, program.update_evidence)

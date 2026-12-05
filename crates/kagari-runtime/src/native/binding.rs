@@ -22,15 +22,12 @@ use crate::{
 };
 use kagari_common::identity::definition::DefinitionId;
 use kagari_contract::callable::receiver::accepts_owned;
-use kagari_types::{
-    callable::Signature,
-    declaration::{
-        FnDecl,
-        host::{HostCallPolicy, requires_host_policy},
-    },
+use kagari_contract::declarations::{
+    FnDecl,
+    host::{HostCallPolicy, requires_host_policy},
     reference::ReferenceAccess,
-    ty::Ty,
 };
+use kagari_types::{callable::Signature, ty::Ty};
 use std::{
     fmt, slice,
     sync::{Arc, OnceLock},
@@ -164,7 +161,7 @@ impl NativeBinding {
             )
         })?;
         Ok(Self {
-            arguments: vec![Codec::Value; declaration.params.len()].into(),
+            arguments: vec![Codec::Value; declaration.signature.params.len()].into(),
             result: Codec::Value,
             host_policy: Some(policy),
             entry: BindingEntry::PathOperation,
@@ -186,7 +183,7 @@ impl NativeBinding {
             || self
                 .host_policy
                 .as_ref()
-                .is_some_and(|policy| policy.passing.len() != declaration.params.len())
+                .is_some_and(|policy| policy.passing.len() != declaration.signature.params.len())
         {
             return Err(RuntimeError::metadata_conflict(
                 "binding differs from declared native access policy",

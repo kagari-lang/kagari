@@ -4,7 +4,7 @@ use super::{
     BindingError,
     target::{OwnedTarget, SelectedTarget},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_hir::{
     analysis::signatures::FileSignatures,
     compile_input::{native::checked_native_signature, program::SourceInputError},
@@ -18,7 +18,7 @@ pub(super) fn project(
     target: &OwnedTarget,
     selected: &SelectedTarget,
     cancel: &CancellationToken,
-) -> Result<FnDecl, BindingError> {
+) -> Result<(DefinitionId, FnDecl), BindingError> {
     let owner = file.source().module_identity();
     let invalid = || target.invalid_signature(owner);
     let header = file
@@ -41,12 +41,13 @@ pub(super) fn project(
             target: target.to_string(),
         });
     }
-    checked_native_signature(file, id, cancel).map_err(|error| match error {
+    let header = checked_native_signature(file, id, cancel).map_err(|error| match error {
         SourceInputError::Cancelled => BindingError::Cancelled,
         error => BindingError::CheckedSignature {
             module: owner.clone(),
             target: target.to_string(),
             error: Box::new(error),
         },
-    })
+    })?;
+    Ok((id.clone(), header))
 }

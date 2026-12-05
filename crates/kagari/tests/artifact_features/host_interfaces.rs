@@ -18,6 +18,9 @@ use kagari_bytecode::{
     program::{BytecodeProgram, verify_program},
 };
 use kagari_codegen_cranelift::CraneliftBackend;
+use kagari_contract::declarations::host::{
+    HostCallPolicy, HostPassingStyle, HostTypeOwnership, PathAccess,
+};
 use kagari_contract::types::{PublicItem, bridges::InterfaceTableKey};
 use kagari_runtime::{
     error::RuntimeErrorKind,
@@ -27,11 +30,7 @@ use kagari_runtime::{
     native::{conversion::context::ConversionContext, host},
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_types::{
-    declaration::host::{HostCallPolicy, HostPassingStyle, HostTypeOwnership, PathAccess},
-    scalar::BuiltinType,
-    ty::Ty,
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
     slice,
     sync::{Arc, Mutex},

@@ -26,6 +26,7 @@ use kagari_common::{
 };
 use kagari_contract::{
     callable::interface::dynamic_interface_valid,
+    declarations::{TraitDef, callable::CallableImplementation},
     native_import::foundation::FoundationNative,
     representation::builtin_representation,
     standard::RuntimePrimitive,
@@ -33,8 +34,6 @@ use kagari_contract::{
     types::{PublicItem, proofs::ProofCatalog, verify},
 };
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::TraitDef,
     language::Protocol,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty, inheritance as trait_inheritance,
@@ -63,7 +62,7 @@ pub fn interface_ancestors(
     closure: &[&BytecodeModule],
 ) -> Option<Vec<NominalTy>> {
     trait_inheritance::trait_closure(interface, receiver, &CancellationToken::default(), &|id| {
-        contract(id, closure)
+        contract(id, closure).map(TraitDef::ancestry)
     })
     .ok()
 }
@@ -75,7 +74,7 @@ pub fn interface_views(
     closure: &[&BytecodeModule],
 ) -> Option<Vec<NominalTy>> {
     trait_inheritance::interface_views(interface, receiver, &CancellationToken::default(), &|id| {
-        contract(id, closure)
+        contract(id, closure).map(TraitDef::ancestry)
     })
     .ok()
 }
@@ -577,7 +576,7 @@ fn instruction_contracts_match(
                 source,
                 &Ty::Trait(source.clone()),
                 cancel,
-                &|id| contract(id, closure),
+                &|id| contract(id, closure).map(TraitDef::ancestry),
             ) else {
                 return false;
             };

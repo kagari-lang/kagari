@@ -11,8 +11,8 @@ use crate::{
     value::view::ValueView,
 };
 use kagari_common::identity::DefinitionKind;
+use kagari_contract::declarations::TypeDefKind;
 use kagari_types::{
-    declaration::TypeDefKind,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };

@@ -8,6 +8,7 @@ use crate::{
 use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_contract::{
     callable::witness::OperationWitness,
+    declarations::callable::CallableImplementation,
     native_import::{callables::NativeCallableOrigin, foundation::FoundationNative},
     operations::BinaryOp,
     standard::RuntimePrimitive,
@@ -16,7 +17,7 @@ use kagari_contract::{
     },
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
+    callable::Signature,
     language::Protocol,
     ty::{
         GenericParam,
@@ -329,25 +330,26 @@ fn native_slots_valid(
             return Ok(false);
         };
         for method in &table.methods {
-            if !method.generic_params.is_empty() {
+            if !method.signature.generic_params.is_empty() {
                 continue;
             }
             let declaration = instance
                 .key
                 .authored()
                 .ok_or(TypeTransformError::InvalidContract)?
-                .child(DefinitionKind::Method, &method.name, 0)
+                .child(DefinitionKind::Method, &method.signature.name, 0)
                 .map_err(|_| TypeTransformError::InvalidContract)?;
             let signature = Signature {
                 params: method
+                    .signature
                     .params
                     .iter()
                     .map(|param| catalog.normalize(&param.ty, cancel))
                     .collect::<Result<_, _>>()?,
-                result: catalog.normalize(&method.return_type, cancel)?,
+                result: catalog.normalize(&method.signature.return_type, cancel)?,
             };
             let mut assumptions = table.bounds.clone();
-            assumptions.extend(method.bounds.clone());
+            assumptions.extend(method.signature.bounds.clone());
             let (target_instance, binding) = match &method.implementation {
                 CallableImplementation::Native(binding) => (
                     ConcreteFunctionIdentity {

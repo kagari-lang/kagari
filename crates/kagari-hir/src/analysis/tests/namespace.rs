@@ -3,7 +3,7 @@ use crate::types::TypeId;
 use kagari_common::identity::ModuleIdentity;
 use kagari_source::diagnostic::DiagnosticKind;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{declaration::names::NameNamespace, scalar::BuiltinType};
+use kagari_types::{names::NameNamespace, scalar::BuiltinType};
 
 fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
     let mut sources = SourceDatabase::default();

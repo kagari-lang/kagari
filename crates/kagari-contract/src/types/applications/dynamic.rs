@@ -1,12 +1,10 @@
 //! Dynamic admission for value positions, independently of declaration binders.
 use crate::callable::interface::dynamic_interface_valid;
+use crate::declarations::TraitDef;
 use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_types::{
-    declaration::TraitDef,
-    ty::{
-        GenericParam, Ty,
-        substitution::{MAX_TYPE_NODES, TypeTransformError},
-    },
+use kagari_types::ty::{
+    GenericParam, Ty,
+    substitution::{MAX_TYPE_NODES, TypeTransformError},
 };
 
 pub(super) fn validate<'ty, 'declaration>(

@@ -228,7 +228,7 @@ fn static_descriptors_preserve_suppliers_hidden_initializers_and_source_free_pro
             assert_eq!(identity, &slot.contract.declaration);
             assert!(initializer.instance.arguments.is_empty());
             assert!(initializer.instance.generated.is_none());
-            assert!(!owner.abi.public_items.iter().any(|item| matches!(item, PublicItem::Function(function) if function.name == initializer.name)));
+            assert!(!owner.abi.public_items.iter().any(|item| matches!(item, PublicItem::Function(function) if function.signature.name == initializer.name)));
         }
     }
     // Same supplier and result type, but neither initializer may initialize the other static.

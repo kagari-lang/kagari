@@ -7,8 +7,9 @@ use crate::{
     value::{kind::ObjectKind, view::ValueView},
     value_check,
 };
+use kagari_contract::declarations::host::HostPassingStyle;
 use kagari_gc::error::GcError;
-use kagari_types::{declaration::host::HostPassingStyle, ty::Ty};
+use kagari_types::ty::Ty;
 
 impl<'call> NativeCall<'call> {
     pub(crate) fn narrow_host_arguments(&mut self) -> NativeResult<()> {

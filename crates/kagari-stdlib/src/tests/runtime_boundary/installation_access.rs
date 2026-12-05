@@ -14,7 +14,10 @@ use kagari_common::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 
-use kagari_contract::types::{PublicItem, TraitContract};
+use kagari_contract::{
+    declarations::{NativeDeclaration, TraitDef, host::HostCallPolicy},
+    types::{PublicItem, TraitContract},
+};
 
 use kagari_runtime::{
     Runtime,
@@ -34,7 +37,6 @@ use kagari_runtime::{
     value::view::ValueView,
 };
 
-use kagari_types::declaration::{NativeDeclaration, TraitDef, host::HostCallPolicy};
 use support::update_publication::publish_without_execution;
 
 #[test]
@@ -189,7 +191,7 @@ fn ordinary_installed_traits_require_exact_contracts_without_calls(#[case] priva
     let _active_program = active;
     load_bytecode(&mut runtime, "private", program(contract.clone(), true)).unwrap();
     let mut forged = contract;
-    forged.methods[0].params[0].name = "forged_receiver".into();
+    forged.methods[0].signature.params[0].name = "forged_receiver".into();
     let candidate = program(forged.clone(), private);
     VerifiedProgram::new(candidate.clone(), &Default::default()).unwrap();
     assert!(load_bytecode(&mut runtime, "forged", candidate.clone()).is_err());
@@ -215,7 +217,7 @@ fn native_declarations_require_exact_installation_without_calls() {
     let declaration = installed.to_declaration();
     let function = declaration.functions[0].clone();
     let id = declaration
-        .definition(DefinitionKind::Function, &function.name)
+        .definition(DefinitionKind::Function, &function.signature.name)
         .unwrap();
     let contract = NativeDeclaration {
         path_operation: None,
@@ -243,7 +245,7 @@ fn native_declarations_require_exact_installation_without_calls() {
     let active = load_bytecode(&mut runtime, "registered", program(contract.clone())).unwrap();
     let _active_program = active;
     let mut forged = contract;
-    forged.function.return_type = Type::bool().abi().clone();
+    forged.function.signature.return_type = Type::bool().abi().clone();
     VerifiedProgram::new(program(forged.clone()), &Default::default()).unwrap();
     assert!(load_bytecode(&mut runtime, "forged", program(forged.clone())).is_err());
     assert!(
@@ -341,7 +343,7 @@ fn reserved_core_roles_require_exact_installed_declarations_without_calls() {
             _ => None,
         })
         .unwrap();
-    contract.methods[0].params[0].name = "forged_argument".into();
+    contract.methods[0].signature.params[0].name = "forged_argument".into();
     let contract = contract.clone();
     let forged = program(forged);
     VerifiedProgram::new(forged.clone(), &Default::default()).unwrap();

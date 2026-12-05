@@ -9,11 +9,8 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::{FnDecl, requirement::NativeCallableRequirement},
-    ty::Ty,
-};
+use kagari_contract::declarations::{FnDecl, callable::CallableImplementation};
+use kagari_types::{callable::Signature, language::operation::NativeCallableRequirement, ty::Ty};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -51,7 +48,7 @@ impl MethodsBuilder<'_> {
             .contract
             .methods
             .iter()
-            .any(|method| method.name == declaration.name)
+            .any(|method| method.signature.name == declaration.name)
         {
             return Err(conflict("unknown implementation member"));
         }
@@ -79,15 +76,16 @@ impl MethodsBuilder<'_> {
                 .apply(ty, &cancel)
                 .map_err(|_| conflict("invalid implementation type substitution"))
         };
-        for param in &mut method.params {
+        for param in &mut method.signature.params {
             param.ty = rebind(&param.ty)?;
         }
-        method.return_type = rebind(&method.return_type)?;
-        method.bounds = self
+        method.signature.return_type = rebind(&method.signature.return_type)?;
+        method.signature.bounds = self
             .substitution
-            .apply_bounds(&method.bounds, &cancel)
+            .apply_bounds(&method.signature.bounds, &cancel)
             .map_err(|_| conflict("invalid implementation bounds substitution"))?;
         method
+            .signature
             .generic_params
             .splice(..0, self.parameters.iter().cloned());
         let concrete = concrete.get(&id).map(rebind).transpose()?;
@@ -96,7 +94,7 @@ impl MethodsBuilder<'_> {
             .map(|requirement| requirement.apply(self.substitution, &cancel))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| conflict("invalid implementation requirement substitution"))?;
-        if let Some(policy) = self.host_policies.get(&method.name)
+        if let Some(policy) = self.host_policies.get(&method.signature.name)
             && method
                 .host_policy
                 .as_ref()
@@ -107,11 +105,20 @@ impl MethodsBuilder<'_> {
         self.apply_policies(&mut method);
         let binding = self.prepare(&method, entry)?;
         binding.check(&Signature {
-            params: method.params.iter().map(|param| param.ty.clone()).collect(),
-            result: concrete.as_ref().unwrap_or(&method.return_type).clone(),
+            params: method
+                .signature
+                .params
+                .iter()
+                .map(|param| param.ty.clone())
+                .collect(),
+            result: concrete
+                .as_ref()
+                .unwrap_or(&method.signature.return_type)
+                .clone(),
         })?;
         if let Some(text) = documentation {
-            self.documentation.insert(method.name.clone(), text);
+            self.documentation
+                .insert(method.signature.name.clone(), text);
         }
         if let Some(concrete) = concrete {
             self.authored.concrete_results.insert(id.clone(), concrete);
@@ -119,7 +126,7 @@ impl MethodsBuilder<'_> {
         if !requirements.is_empty() {
             self.authored.requirements.insert(id, requirements);
         }
-        self.bindings.insert(method.name.clone(), binding);
+        self.bindings.insert(method.signature.name.clone(), binding);
         self.authored.methods.push(method);
         Ok(())
     }

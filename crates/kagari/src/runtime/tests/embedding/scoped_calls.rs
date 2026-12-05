@@ -9,6 +9,14 @@ use crate::{
     program::Program,
     runtime::Runtime,
 };
+use kagari_contract::declarations::{
+    host::{
+        HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
+        HostTypeOwnership, HostTypePolicy, PathAccess,
+    },
+    module::ModuleDecl as NativeModuleDecl,
+    reference::ReferenceAccess,
+};
 use kagari_runtime::{
     error::{RuntimeError, RuntimeErrorKind},
     frame::ExecutionFrame,
@@ -26,14 +34,7 @@ use kagari_runtime::{
     session::{ExecutionEvent, ExecutionObserver},
     value::view::ValueView,
 };
-use kagari_types::{
-    declaration::host::{
-        HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-        HostTypeOwnership, HostTypePolicy, PathAccess,
-    },
-    declaration::{FnDecl, module::ModuleDecl as NativeModuleDecl},
-    reference::ReferenceAccess,
-};
+use kagari_types::declaration::FnSignatureCore;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -65,7 +66,7 @@ fn opaque_loans_accept_compatible_reloaded_descriptors() {
         .bind_storage("Stats", NativeStorage::data::<Stats>())
         .unwrap();
     let receiver = |access| {
-        move |_: &FnDecl, _: &DeclarationCatalog| {
+        move |_: &FnSignatureCore, _: &DeclarationCatalog| {
             Ok(NativeCallableContract {
                 receiver_access: Some(access),
                 ..Default::default()

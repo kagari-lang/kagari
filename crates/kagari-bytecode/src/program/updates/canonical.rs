@@ -22,6 +22,7 @@ use kagari_contract::{
     callable::construction::evidence::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
+    declarations::wire::path::PathDeclarationRecord,
     ids::FunctionRef,
     types::{ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication},
     updates::{
@@ -32,7 +33,6 @@ use kagari_contract::{
 };
 use kagari_types::{
     callable::Signature,
-    declaration::wire::path::PathDeclarationRecord,
     ty::{NominalTy, Ty},
 };
 use serde::Serialize;

@@ -1,6 +1,6 @@
 //! Independent type/value slots for bindings and import outcomes.
 use crate::imports::ResolvedTarget;
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 use std::ops::{Index, IndexMut};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

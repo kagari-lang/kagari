@@ -1,6 +1,7 @@
 //! Materialize native method contracts while the checked source catalog is available.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_common::{identity::definition::DefinitionId, span::Span};
+use kagari_contract::declarations::callable::CallableImplementation;
 use kagari_contract::{
     callable::generic::GenericBody, native_import::NativeImport, types::ConcreteFunctionIdentity,
 };
@@ -9,7 +10,7 @@ use kagari_hir::{
     types::{TypeId, semantic::raise_type},
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
+    callable::Signature,
     ty::{GenericParam, Ty, substitution::TypeSubstitution},
 };
 
@@ -26,7 +27,7 @@ impl InstancePlanner<'_> {
         let invalid = || MirLoweringError::MissingBinding("checked native method instance");
         // All declared parameters must be supplied, either concretely or by a
         // shared entry's explicitly scoped method binders.
-        if declared.function.generic_params.len() != arguments.len() {
+        if declared.function.signature.generic_params.len() != arguments.len() {
             return Ok(false);
         }
         let mut import = self.native_target_import(declaration, arguments, span)?;
@@ -68,7 +69,8 @@ impl InstancePlanner<'_> {
                 .ok_or(MirLoweringError::MissingBinding(
                     "registered native template",
                 ))?;
-        if declared.function.generic_params.len() != arguments.len() {
+        let signature = &declared.function.signature;
+        if signature.generic_params.len() != arguments.len() {
             return Err(MirLoweringError::MissingBinding(
                 "native template arguments",
             ));
@@ -85,12 +87,7 @@ impl InstancePlanner<'_> {
         };
         let parameters = self.native_parameters(&instance)?;
         let mut substitution = TypeSubstitution::default();
-        for (param, argument) in declared
-            .function
-            .generic_params
-            .iter()
-            .zip(&instance.arguments)
-        {
+        for (param, argument) in signature.generic_params.iter().zip(&instance.arguments) {
             substitution.bind(&param.owner, param.position, argument);
         }
         let normalize = |ty| {
@@ -100,7 +97,7 @@ impl InstancePlanner<'_> {
             Ok(self.encode_type(&self.catalog.normalize_type(&raise_type(&ty))))
         };
         let requirements = substitution
-            .apply_bounds(&declared.function.bounds, &self.options.cancel)
+            .apply_bounds(&signature.bounds, &self.options.cancel)
             .map_err(|_| invalid())?;
         let import = NativeImport {
             receiver_access: declared.function.method_policy.receiver_access,
@@ -110,13 +107,12 @@ impl InstancePlanner<'_> {
                 bounds: requirements.clone(),
             }),
             signature: Signature {
-                params: declared
-                    .function
+                params: signature
                     .params
                     .iter()
                     .map(|param| normalize(&param.ty))
                     .collect::<Result<_, MirLoweringError>>()?,
-                result: normalize(&declared.function.return_type)?,
+                result: normalize(&signature.return_type)?,
             },
             requirements,
             instance,
@@ -246,7 +242,7 @@ impl InstancePlanner<'_> {
                     .checked_sub(contract.generic_params.len())
                     .ok_or_else(invalid)?
         } else if let Some(native) = self.native_declaration(owner) {
-            native.function.generic_params.len()
+            native.function.signature.generic_params.len()
         } else if let Some(module) = self.declaration_module(owner)
             && let Some(ResolvedName::Function(id)) =
                 module.environment().declarations().definition_target(owner)

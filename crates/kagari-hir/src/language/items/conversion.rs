@@ -1,7 +1,7 @@
 //! Identify the forward conversion from its defining scope and resolved method.
 use crate::{aggregates::traits::MethodSignature, types::TypeId};
 use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_types::{declaration::conversion::ConversionAdapter, language::binding};
+use kagari_types::language::{binding, conversion::ConversionAdapter};
 
 pub(crate) fn is_try_from(owner: &DefinitionId) -> bool {
     owner.depth() == 1

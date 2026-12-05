@@ -164,7 +164,7 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
     };
     assert_eq!(table.generic_params, parameters(TupleBinderRole::Table));
     assert_eq!(
-        table.methods[0].params[0].ty,
+        table.methods[0].signature.params[0].ty,
         Ty::Tuple(
             table
                 .generic_params

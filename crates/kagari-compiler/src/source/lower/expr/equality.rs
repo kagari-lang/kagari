@@ -7,14 +7,13 @@ use kagari_common::identity::{
     references::{DefinitionReferenceError, DefinitionReferences},
     wire::{PortableDefinitionError, PortableDefinitionTable},
 };
+use kagari_contract::declarations::wire::leaf::NominalTyRecord;
 use kagari_contract::{operations::BinaryOp, standard::RuntimePrimitive};
 use kagari_hir::types::TypeId;
 use kagari_mir::instruction::{
     CallTarget, Constant, Instruction, MirValue, Terminator, ValueBuffer,
 };
-use kagari_types::{
-    declaration::wire::leaf::NominalTyRecord, language::Protocol, scalar::BuiltinType, ty::Ty,
-};
+use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 use std::{collections::HashSet, fmt::Write};
 
 impl FunctionLowerer<'_, '_> {

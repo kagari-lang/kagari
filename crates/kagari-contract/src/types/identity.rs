@@ -1,4 +1,7 @@
 //! Declaration inventory shared by executable admission boundaries.
+use crate::declarations::{
+    FnDecl, NativeDeclaration, TraitDef, TypeDeclaration, TypeDef, callable::CallableImplementation,
+};
 use crate::types::{ModuleContract, PublicItem, TraitContract, named::NamedDeclaration};
 use kagari_common::{
     cancellation::CancellationToken,
@@ -8,10 +11,6 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
         wire::{MAX_PORTABLE_IDENTITY_RECORDS, PortableDefinitionError},
     },
-};
-use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{FnDecl, NativeDeclaration, TraitDef, TypeDeclaration, TypeDef},
 };
 use std::collections::HashSet;
 
@@ -59,7 +58,7 @@ impl AbiDeclarations<'_> {
             check_cancel(cancel)?;
             match item {
                 PublicItem::Function(function) => {
-                    inventory.child(&root, DefinitionKind::Function, &function.name)?;
+                    inventory.child(&root, DefinitionKind::Function, &function.signature.name)?;
                 }
                 PublicItem::Const(constant) => {
                     inventory.child(&root, DefinitionKind::Const, &constant.name)?;
@@ -203,7 +202,7 @@ impl Inventory<'_> {
         methods: &[FnDecl],
     ) -> Result<(), DefinitionReferenceError> {
         for method in methods {
-            self.child(owner, DefinitionKind::Method, &method.name)?;
+            self.child(owner, DefinitionKind::Method, &method.signature.name)?;
         }
         Ok(())
     }

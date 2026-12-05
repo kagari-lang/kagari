@@ -9,7 +9,7 @@ use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::names::NameNamespace;
 
 fn identity(name: &str) -> ModuleIdentity {
     ModuleIdentity::new("pkg", name.split("::")).unwrap()

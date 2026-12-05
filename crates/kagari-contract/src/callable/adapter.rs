@@ -1,5 +1,6 @@
 //! Structural protocol operations supplied through ordinary shared call contracts.
 
+use crate::declarations::callable::CallableImplementation;
 use crate::types::named::correspondence::normalization::{
     DefinitionNormalization, NormalizeDefinitions,
 };
@@ -17,9 +18,8 @@ use kagari_common::{
     },
 };
 use kagari_types::{
-    callable::{CallableImplementation, Signature},
-    declaration::requirement::NativeCallableRequirement,
-    language::{Protocol, adapter::adapter_contract},
+    callable::Signature,
+    language::{Protocol, adapter::adapter_contract, operation::NativeCallableRequirement},
     ty::{
         GenericBound, GenericParam, Ty,
         binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},

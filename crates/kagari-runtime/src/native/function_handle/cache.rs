@@ -102,11 +102,11 @@ impl Runtime {
             .public_items
             .iter()
             .find_map(|item| match item {
-                PublicItem::Function(function) if function.name == name => Some(function),
+                PublicItem::Function(function) if function.signature.name == name => Some(function),
                 _ => None,
             })
             .ok_or_else(invalid)?;
-        if exported.generic_params.len() != arguments.len() {
+        if exported.signature.generic_params.len() != arguments.len() {
             return Err(invalid());
         }
         let evidence = EntryEvidence::find(self, owner, declaration.clone(), arguments)?;

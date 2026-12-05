@@ -19,11 +19,11 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
+use kagari_contract::declarations::{
+    TraitDef, callable::CallableImplementation, module::ModuleDecl, script::ScriptExpr,
+};
 use kagari_types::{
-    callable::CallableImplementation,
-    declaration::{
-        TraitDef, module::ModuleDecl, requirement::NativeCallableRequirement, script::ScriptExpr,
-    },
+    language::operation::NativeCallableRequirement,
     ty::{
         GenericBound, Ty,
         substitution::{TypeSubstitution, resolve_associated_outputs},
@@ -98,7 +98,7 @@ impl FunctionBuilder<'_> {
         let Ty::Trait(interface) = interface.abi().clone() else {
             return Err(conflict("method bound requires a trait application"));
         };
-        self.signature.bounds.push(GenericBound {
+        self.signature.signature.bounds.push(GenericBound {
             ty,
             constraints: vec![interface],
         });
@@ -265,7 +265,7 @@ pub(crate) fn lower_overrides(
         let target = implementation
             .methods
             .iter_mut()
-            .find(|method| method.name == intent.name)
+            .find(|method| method.signature.name == intent.name)
             .ok_or_else(|| conflict("missing lowered override method"))?;
         let facts = match body {
             OverrideBody::Native(facts) => facts,
@@ -283,21 +283,22 @@ pub(crate) fn lower_overrides(
         let source = contract
             .methods
             .iter()
-            .find(|method| method.name == intent.name)
+            .find(|method| method.signature.name == intent.name)
             .ok_or_else(|| conflict("unknown override method"))?;
         let own_types = target
+            .signature
             .generic_params
             .iter()
             .filter(|parameter| parameter.owner.authored() == Some(&intent.id))
             .map(|parameter| parameter.as_type())
             .collect::<Vec<_>>();
-        if own_types.len() != source.generic_params.len() {
+        if own_types.len() != source.signature.generic_params.len() {
             return Err(conflict("override method binder disagreement"));
         }
         let mut substitution =
             TypeSubstitution::for_owner(&interface.declaration, &interface.arguments);
         substitution.bind_receiver(&interface.declaration, &implementation.for_type);
-        for (parameter, ty) in source.generic_params.iter().zip(&own_types) {
+        for (parameter, ty) in source.signature.generic_params.iter().zip(&own_types) {
             substitution.bind(&parameter.owner, parameter.position, ty);
         }
         let resolve = |ty: &Ty| -> NativeResult<Ty> {
