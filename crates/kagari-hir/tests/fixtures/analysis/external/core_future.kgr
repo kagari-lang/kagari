@@ -1,4 +1,4 @@
-native type Future<T>;
+native struct Future<T>;
 
 async fn drive() -> i32 {
     async {

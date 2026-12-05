@@ -7,7 +7,7 @@ function_item	covered	examples/syntax/expressions.kgr	-
 const_item	covered	examples/standard-library.kgr	-
 static_item	covered	examples/syntax/grammar-witnesses.kgr	Module-only val/var with an explicit closed type and runtime initializer.
 type_alias_item	covered	examples/syntax/grammar-witnesses.kgr	Module-only transparent aliases with generic parameters and either where-clause position.
-native_type_item	partial	-	Parsed and structurally asserted by crates/kagari-syntax/tests/fixtures/declarations/mixed.kgr; no executable source example.
+native_or_host_struct_item	partial	-	Syntax declaration fixtures and structural AST tests own this coverage; no executable source example.
 struct_item	covered	examples/syntax/data-model.kgr	-
 enum_item	covered	examples/syntax/data-model.kgr	-
 trait_item	covered	examples/syntax/where-bounds.kgr	-

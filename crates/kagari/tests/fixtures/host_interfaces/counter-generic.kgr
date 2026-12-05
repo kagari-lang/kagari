@@ -1,6 +1,6 @@
 use interfaces::api::Reader;
 
-pub native host type Counter {}
+pub host struct Counter {}
 
 impl Reader<i32> for Counter {
     type Item = i32;

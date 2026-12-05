@@ -1,6 +1,6 @@
 use core::cmp::PartialEq;
 
-pub native type Cell<T>;
+pub native struct Cell<T>;
 
 impl<T> Cell<T> {
     pub native fn new(value: T) -> Cell<T>;

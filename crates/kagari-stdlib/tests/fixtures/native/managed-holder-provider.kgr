@@ -1,4 +1,4 @@
-pub native type Holder;
+pub native struct Holder;
 
 pub native fn new(hp: i32, name: String, callback: fn() -> i32) -> Holder;
 

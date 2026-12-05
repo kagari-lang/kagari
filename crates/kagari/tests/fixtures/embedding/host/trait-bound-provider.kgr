@@ -1,6 +1,6 @@
 use rules::host_trait::Readable;
 
-pub native host type Counter;
+pub host struct Counter;
 
 pub native fn make() -> Counter;
 

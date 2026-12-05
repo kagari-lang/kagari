@@ -1,8 +1,8 @@
 use interfaces::{Describe, Reader};
 
-pub native host type Counter {}
+pub host struct Counter {}
 
-pub native host type Other {}
+pub host struct Other {}
 
 impl Describe<Counter> for Other {
     native fn number(self) -> i32;

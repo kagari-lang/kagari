@@ -6,8 +6,8 @@ use crate::{
     ast::{
         item::{
             AliasTarget, ConstDef, ConstInitializer, EnumDef, FnDef, FunctionBody, InlineModule,
-            Item, ModuleBody, ModuleDef, ModuleForm, ModuleId, NativeTypeDef, StaticDef, StructDef,
-            Supertraits, TypeAlias, UseDecl, UseSuffix, UseTree, UseTreeList,
+            Item, ModuleBody, ModuleDef, ModuleForm, ModuleId, NativeTypeDef, NativeTypeModifier,
+            StaticDef, StructDef, Supertraits, TypeAlias, UseDecl, UseSuffix, UseTree, UseTreeList,
         },
         misc::{
             Field, FieldList, NamedPayload, PayloadField, TuplePayload, TypeAnnotation, Variant,
@@ -16,7 +16,12 @@ use crate::{
         site::Required,
         tokens,
     },
-    parser::core::{Built, Parser},
+    parser::{
+        core::{Built, Parser},
+        grammar::attributes::AttributedItemKind::{
+            Keyword, ModifiedStruct, UnrecognizedPrefixedItem,
+        },
+    },
     token::TokenKind,
 };
 
@@ -66,7 +71,20 @@ impl Parser<'_> {
     }
 
     fn parse_item(&mut self) -> Option<Item> {
-        match self.attributed_item_kind() {
+        let kind = match self.attributed_item_head() {
+            Some(ModifiedStruct { modifier_index }) => {
+                return Some(self.parse_modified_struct(modifier_index));
+            }
+            Some(UnrecognizedPrefixedItem) => {
+                let mark = self.begin();
+                self.error_here(DiagnosticKind::ExpectedTopLevelItem);
+                self.recover_unrecognized_item();
+                return Some(Item::Error(self.end(mark)));
+            }
+            Some(Keyword(kind)) => Some(kind),
+            None => None,
+        };
+        match kind {
             Some(TokenKind::ModKw) => self
                 .with_nesting(Self::parse_module_def)
                 .map(|node| Item::ModuleDef(Box::new(node))),
@@ -83,7 +101,7 @@ impl Parser<'_> {
             Some(TokenKind::ImplKw) if !self.at(TokenKind::PubKw) => {
                 Some(Item::ImplBlock(Box::new(self.parse_impl())))
             }
-            Some(TokenKind::TypeKw) => Some(self.parse_module_type()),
+            Some(TokenKind::TypeKw) => Some(Item::TypeAlias(Box::new(self.parse_module_type()))),
             _ => {
                 self.error_here(if self.at(TokenKind::Unknown) {
                     DiagnosticKind::UnexpectedToken
@@ -92,6 +110,36 @@ impl Parser<'_> {
                 });
                 self.bump_as_error();
                 None
+            }
+        }
+    }
+
+    fn recover_unrecognized_item(&mut self) {
+        // Once a declaration prefix is found, a keyword in its tail may
+        // still belong to that item. Synchronize at delimiters, not keywords.
+        let mut braces = 0usize;
+        let mut brackets = 0usize;
+        let mut parens = 0usize;
+        while self.continue_parsing() {
+            let kind = self.current_kind();
+            match kind {
+                TokenKind::Eof => break,
+                TokenKind::RBrace if braces == 0 => break,
+                TokenKind::LBrace => braces += 1,
+                TokenKind::RBrace => braces -= 1,
+                TokenKind::LBracket => brackets += 1,
+                TokenKind::RBracket => brackets = brackets.saturating_sub(1),
+                TokenKind::LParen => parens += 1,
+                TokenKind::RParen => parens = parens.saturating_sub(1),
+                _ => {}
+            }
+            self.bump_as_error();
+            if matches!(kind, TokenKind::Semi | TokenKind::RBrace)
+                && braces == 0
+                && brackets == 0
+                && parens == 0
+            {
+                break;
             }
         }
     }
@@ -251,6 +299,7 @@ impl Parser<'_> {
                     TokenKind::PubKw,
                     TokenKind::ModKw,
                     TokenKind::UseKw,
+                    TokenKind::NativeKw,
                     TokenKind::AsyncKw,
                     TokenKind::FnKw,
                     TokenKind::TypeKw,
@@ -260,7 +309,9 @@ impl Parser<'_> {
                     TokenKind::EnumKw,
                     TokenKind::TraitKw,
                     TokenKind::ImplKw,
-                ]) {
+                ]) || (self.at(TokenKind::Ident)
+                    && matches!(self.attributed_item_head(), Some(ModifiedStruct { .. })))
+                {
                     break;
                 }
                 if self.at(TokenKind::Semi) {
@@ -465,79 +516,94 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_module_type(&mut self) -> Item {
+    fn parse_module_type(&mut self) -> TypeAlias {
         let mark = self.begin();
         let attributes = self.parse_attributes();
         let visibility = self.parse_visibility();
-        let native_keyword = self.eat(TokenKind::NativeKw);
-        // Item lookahead admits only `host` as an identifier in this slot.
-        let host_modifier = native_keyword.and_then(|_| self.eat(TokenKind::Ident));
         let keyword = self.expect(TokenKind::TypeKw, DiagnosticKind::UnexpectedToken);
         let name = self.parse_name(DiagnosticKind::ExpectedFunctionName);
         let generics = self.parse_generic_params();
         let bounds = self.eat(TokenKind::Colon).map(|colon| {
-            if native_keyword.is_none() {
-                self.error_here(DiagnosticKind::UnexpectedToken);
-            }
+            self.error_here(DiagnosticKind::UnexpectedToken);
             Supertraits {
                 colon,
                 bounds: self.parse_trait_bound_list().node,
             }
         });
         let where_clause = self.parse_where_clause();
-        match native_keyword {
-            None => {
-                let equal = self.expect(TokenKind::Eq, DiagnosticKind::ExpectedAssignmentOperator);
-                let ty = if matches!(equal, Required::Present(_)) {
-                    self.parse_type_ref().node
-                } else {
-                    Required::Missing { at: self.anchor() }
-                };
-                let target = match where_clause {
-                    Some(clause) => AliasTarget::LeadingWhere { clause, equal, ty },
-                    None => AliasTarget::TrailingWhere {
-                        equal,
-                        ty,
-                        clause: self.parse_where_clause(),
-                    },
-                };
-                let terminator =
-                    self.expect(TokenKind::Semi, DiagnosticKind::ExpectedStatementTerminator);
-                let site = self.end(mark);
-                Item::TypeAlias(Box::new(TypeAlias {
-                    site,
-                    attributes,
-                    visibility,
-                    keyword,
-                    name,
-                    generics,
-                    bounds,
-                    target,
-                    terminator,
-                }))
-            }
-            Some(native_keyword) => {
-                let fields = self.at(TokenKind::LBrace).then(|| self.parse_fields());
-                let terminator = fields.is_none().then(|| {
-                    self.expect(TokenKind::Semi, DiagnosticKind::ExpectedStatementTerminator)
-                });
-                let site = self.end(mark);
-                Item::NativeTypeDef(Box::new(NativeTypeDef {
-                    site,
-                    attributes,
-                    visibility,
-                    keyword,
-                    name,
-                    generics,
-                    bounds,
-                    where_clause,
-                    native_keyword: Required::Present(native_keyword),
-                    host_modifier,
-                    fields,
-                    terminator,
-                }))
-            }
+        let equal = self.expect(TokenKind::Eq, DiagnosticKind::ExpectedAssignmentOperator);
+        let ty = if matches!(equal, Required::Present(_)) {
+            self.parse_type_ref().node
+        } else {
+            Required::Missing { at: self.anchor() }
+        };
+        let target = match where_clause {
+            Some(clause) => AliasTarget::LeadingWhere { clause, equal, ty },
+            None => AliasTarget::TrailingWhere {
+                equal,
+                ty,
+                clause: self.parse_where_clause(),
+            },
+        };
+        let terminator = self.expect(TokenKind::Semi, DiagnosticKind::ExpectedStatementTerminator);
+        let site = self.end(mark);
+        TypeAlias {
+            site,
+            attributes,
+            visibility,
+            keyword,
+            name,
+            generics,
+            bounds,
+            target,
+            terminator,
         }
+    }
+
+    fn parse_modified_struct(&mut self, modifier_index: usize) -> Item {
+        let mark = self.begin();
+        let attributes = self.parse_attributes();
+        let visibility = self.parse_visibility();
+        // Only consume the exact token selected by lookahead. Prefix recovery
+        // can leave us elsewhere or stop with an unparsed suffix.
+        let modifier = match self.current_kind() {
+            TokenKind::NativeKw if self.cursor() == modifier_index => {
+                NativeTypeModifier::Native(self.take())
+            }
+            TokenKind::Ident if self.cursor() == modifier_index => {
+                NativeTypeModifier::Host(self.take())
+            }
+            _ => {
+                self.recover_unrecognized_item();
+                return Item::Error(self.end(mark));
+            }
+        };
+        let keyword = self.expect(TokenKind::StructKw, DiagnosticKind::ExpectedStructKeyword);
+        let name = self.parse_name(DiagnosticKind::ExpectedStructName);
+        let generics = self.parse_generic_params();
+        let bounds = self.eat(TokenKind::Colon).map(|colon| Supertraits {
+            colon,
+            bounds: self.parse_trait_bound_list().node,
+        });
+        let where_clause = self.parse_where_clause();
+        let fields = self.at(TokenKind::LBrace).then(|| self.parse_fields());
+        let terminator = fields
+            .is_none()
+            .then(|| self.expect(TokenKind::Semi, DiagnosticKind::ExpectedStatementTerminator));
+        let site = self.end(mark);
+        Item::NativeTypeDef(Box::new(NativeTypeDef {
+            site,
+            attributes,
+            visibility,
+            modifier,
+            keyword,
+            name,
+            generics,
+            bounds,
+            where_clause,
+            fields,
+            terminator,
+        }))
     }
 
     fn parse_use(&mut self) -> UseDecl {

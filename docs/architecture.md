@@ -851,11 +851,11 @@ emits trait references from checked source and executable operations. See
 [trait admission](spec/host-interop.md#interaction-with-traits).
 
 The editor checks complete Script definitions and Native signatures, fields and
-methods without an installation. `pub native host type Player;` identifies an
-external Host handle; `pub native type Player;` does not. Even a fieldless Host
-type needs matching schema evidence at executable admission. The authored route
-supplies it through `HostRegistrations`; linking independently checks the
-receiving installation.
+methods without an installation. `pub host struct Player;` declares an external
+Host handle; `pub native struct Player;` declares a managed native type. Even a
+fieldless Host type needs matching schema evidence at executable admission. The
+authored route supplies it through `HostRegistrations`; linking independently
+checks the receiving installation.
 
 The shared assembler in `kagari-source` builds the full `SourceSnapshot`
 with packaged core/alloc and one effective

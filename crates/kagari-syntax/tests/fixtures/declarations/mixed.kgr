@@ -1,10 +1,10 @@
 /// A native array.
 #[builtin_type(Array)]
-pub native type List<T>;
+pub native struct List<T>;
 
 pub type Items<T> = List<T>;
 
-pub native type Counter<T>: Resource where T: Read {
+pub native struct Counter<T>: Resource where T: Read {
     #[tag]
     pub val value: T,
     pub var count: i32,
@@ -43,10 +43,22 @@ impl<T> Read for Counter<T> where T: Read {
 pub native fn collect<T: Read<Item = i32>>(value: Counter<T>) -> List<T>;
 
 mod nested {
-    native host type Handle;
-    native type host;
-    pub native host type Player {
-        pub val host: host,
+    #[tag]
+    pub(crate) host struct Handle;
+    native struct host;
+    pub host struct Player {
+        pub var host: Handle,
+    }
+    fn score(host: Player) -> Handle {
+        host.host
     }
     type Count = i32;
+}
+
+mod script {
+    struct host {}
+    fn local() -> i32 {
+        val host = 1;
+        host
+    }
 }

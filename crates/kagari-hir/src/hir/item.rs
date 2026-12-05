@@ -51,8 +51,8 @@ pub mod storage;
 ///
 /// Rows/indices above are illustrative and abbreviated where marked. `items`
 /// contains top-level declaration handles in source order, excluding use leaves.
-/// Each separate collection stores payloads of one declaration kind: enum/trait/
-/// impl/native type/module syntax populates enums/traits/impls/native_types/modules.
+/// Each collection stores payloads for one HIR item kind. Both `native struct`
+/// and `host struct` declarations populate `native_types`.
 /// Trait/impl methods also allocate function rows and associated constant defaults
 /// allocate constant rows, but do not add top-level Item entries for those members.
 ///
@@ -284,7 +284,7 @@ impl Module {
 ///
 /// | Source declaration | Item | Payload lookup |
 /// | --- | --- | --- |
-/// | `native type Handle;` (Native interface) | `NativeType(o)` | `native_types[o.index()]` |
+/// | `native struct Cell;` or `host struct Handle;` | `NativeType(o)` | `native_types[o.index()]` |
 /// | `fn run() {}` | `Function(f)` | `functions[f.index()]` |
 /// | `const N: i32 = 1;` | `Const(c)` | `constant(c)` |
 /// | `mod child;` / `mod child { ... }` | `Module(m)` | `modules[m.index()]`, header only |

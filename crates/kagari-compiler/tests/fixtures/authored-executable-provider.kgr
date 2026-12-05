@@ -1,5 +1,5 @@
 mod api {
-    pub native host type Player {
+    pub host struct Player {
         pub val hp: i32,
     }
     pub native fn read_hp(player: Player) -> i32;

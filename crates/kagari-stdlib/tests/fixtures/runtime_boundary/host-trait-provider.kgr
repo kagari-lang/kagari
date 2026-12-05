@@ -1,4 +1,4 @@
-pub native host type Counter;
+pub host struct Counter;
 
 pub trait Readable {
     fn get(self) -> i32;

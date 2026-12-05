@@ -1,10 +1,10 @@
-pub native type Cell<T> {
+pub native struct Cell<T> {
     pub var value: T,
     pub val child: Child,
     pub val locked: i32,
 }
 
-pub native type Child {
+pub native struct Child {
     pub var count: i32,
 }
 

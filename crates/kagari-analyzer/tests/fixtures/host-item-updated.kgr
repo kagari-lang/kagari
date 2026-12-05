@@ -1,5 +1,5 @@
 /// updated
-pub native host type Item;
+pub host struct Item;
 
 pub native fn make() -> right::Item;
 

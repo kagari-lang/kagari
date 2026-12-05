@@ -22,7 +22,7 @@ item_decl           ::= use_decl
                       | trait_item
                       | impl_block
                       | type_alias_item
-                      | native_type_item ;
+                      | native_or_host_struct_item ;
 
 visibility          ::= "pub" ("(" ("super" | "crate") ")")? ;
 
@@ -39,11 +39,12 @@ static_item         ::= visibility? "static" ("val" | "var") IDENT type_annotati
    declarations. One where clause may precede `=` or follow the target. *)
 type_alias_item     ::= visibility? "type" IDENT generic_param_clause? (where_clause "=" type | "=" type where_clause?) ";" ;
 
-(* Explicit Native declarations share the ordinary grammar regardless of input
-   provenance. `native` is reserved; `host` is an IDENT matched contextually
-   only between `native` and `type`. Host handles cannot have type parameters
-   (checked after parsing). *)
-native_type_item    ::= visibility? "native" ("host")? "type" IDENT generic_param_clause? supertrait_clause? where_clause? (";" | "{" field_list? "}") ;
+(* `native` is reserved. `host` is an IDENT matched contextually only in the
+   item modifier position before `struct`. HIR rejects type parameters on
+   Host declarations after parsing. *)
+native_or_host_struct_item
+                    ::= visibility? ("native" | "host") "struct" IDENT generic_param_clause?
+                        supertrait_clause? where_clause? (";" | "{" field_list? "}") ;
 
 struct_item         ::= visibility? struct_decl ;
 

@@ -17,7 +17,7 @@ use core::option::Option;
 /// `"é!".slice(0, 2)` returns `"é"`. The end offset is exclusive: `slice(0, 1)`
 /// on the same text traps because byte offset 1 falls inside `é`.
 /// `Default::default()` returns an empty `String`.
-pub native type String;
+pub native struct String;
 
 impl Default for String {
     /// Return an empty immutable String.

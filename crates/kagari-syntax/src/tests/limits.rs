@@ -11,12 +11,22 @@ use {
 
 #[test]
 fn exhausted_header_recovery_does_not_consume_following_tokens() {
-    for text in [
-        "pub(/<=type A;",
-        "#[tag(,)] type A;",
-        "#[tag(,)] impl A {}",
-        "trait T { #[tag(,)] type A; }",
-        "use a { b };",
+    for (text, tail, partial_keyword) in [
+        ("pub(/<=type A;", "type A;", Some(true)),
+        ("#[tag(,)] type A;", "type A;", Some(true)),
+        ("#[tag(,)] impl A {}", "impl A {}", Some(true)),
+        ("trait T { #[tag(,)] type A; }", "type A; }", Some(true)),
+        ("use a { b };", "{ b };", Some(true)),
+        (
+            "pub(other) native struct Bad;",
+            "other) native struct Bad;",
+            None,
+        ),
+        (
+            "pub(other) host struct Bad;",
+            "other) host struct Bad;",
+            None,
+        ),
     ] {
         let parsed = parse(
             &SourceFile::new("prefix-limit", text),
@@ -51,7 +61,7 @@ fn exhausted_header_recovery_does_not_consume_following_tokens() {
                     }
                     _ => None,
                 });
-        assert_eq!(missing, Some(true), "{text}");
+        assert_eq!(missing, partial_keyword, "{text}");
         assert!(parsed.diagnostics().iter().any(|diagnostic| matches!(
             diagnostic.kind,
             DiagnosticKind::CompileLimitExceeded { .. }
@@ -61,13 +71,16 @@ fn exhausted_header_recovery_does_not_consume_following_tokens() {
             .unexpected()
             .find(|part| part.position().field == "unparsed_suffix")
             .unwrap();
-        assert!(suffix.text().contains(if text.starts_with("use") {
-            "{"
-        } else if text.contains("impl") {
-            "impl"
-        } else {
-            "type"
-        }));
+        assert!(suffix.text().ends_with(tail), "{text}: {suffix:?}");
+        assert_eq!(
+            common::grammar_text(NodeRef::ModuleBody(module.body())),
+            parsed
+                .tokens()
+                .filter(|token| !token.lexical_kind().is_trivia())
+                .map(|token| token.text())
+                .collect::<String>(),
+            "{text}"
+        );
     }
 }
 

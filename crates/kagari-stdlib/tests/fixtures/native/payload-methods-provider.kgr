@@ -1,6 +1,6 @@
-pub native type Player;
+pub native struct Player;
 
-pub native type Other;
+pub native struct Other;
 
 pub trait Describe {
     fn describe(self) -> String;

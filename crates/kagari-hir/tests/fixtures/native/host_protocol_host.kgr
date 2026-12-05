@@ -1,1 +1,1 @@
-pub native host type Player;
+pub host struct Player;

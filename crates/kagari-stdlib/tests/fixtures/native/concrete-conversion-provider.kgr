@@ -1,4 +1,4 @@
-pub native type FieldCount;
+pub native struct FieldCount;
 
 pub trait Counted {
     fn len(self) -> u64;

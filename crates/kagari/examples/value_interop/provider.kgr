@@ -1,4 +1,4 @@
-pub native type Config;
+pub native struct Config;
 
 pub struct Request {
     pub val damage: i32,

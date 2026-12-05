@@ -3595,6 +3595,58 @@
     }
   },
   {
+    "type": "external_struct_item",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "field_declarations",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "attribute",
+          "named": true
+        },
+        {
+          "type": "generic_parameters",
+          "named": true
+        },
+        {
+          "type": "type_bounds",
+          "named": true
+        },
+        {
+          "type": "visibility",
+          "named": true
+        },
+        {
+          "type": "where_clause",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "field_declaration",
     "named": true,
     "fields": {
@@ -5782,6 +5834,10 @@
           "named": true
         },
         {
+          "type": "external_struct_item",
+          "named": true
+        },
+        {
           "type": "function_item",
           "named": true
         },
@@ -5791,10 +5847,6 @@
         },
         {
           "type": "module_item",
-          "named": true
-        },
-        {
-          "type": "native_type_item",
           "named": true
         },
         {
@@ -5855,58 +5907,6 @@
         },
         {
           "type": "visibility",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
-    "type": "native_type_item",
-    "named": true,
-    "fields": {
-      "body": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "field_declarations",
-            "named": true
-          }
-        ]
-      },
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "type_identifier",
-            "named": true
-          }
-        ]
-      }
-    },
-    "children": {
-      "multiple": true,
-      "required": false,
-      "types": [
-        {
-          "type": "attribute",
-          "named": true
-        },
-        {
-          "type": "generic_parameters",
-          "named": true
-        },
-        {
-          "type": "type_bounds",
-          "named": true
-        },
-        {
-          "type": "visibility",
-          "named": true
-        },
-        {
-          "type": "where_clause",
           "named": true
         }
       ]
@@ -7136,6 +7136,10 @@
           "named": true
         },
         {
+          "type": "external_struct_item",
+          "named": true
+        },
+        {
           "type": "function_item",
           "named": true
         },
@@ -7145,10 +7149,6 @@
         },
         {
           "type": "module_item",
-          "named": true
-        },
-        {
-          "type": "native_type_item",
           "named": true
         },
         {

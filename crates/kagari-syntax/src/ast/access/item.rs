@@ -7,8 +7,8 @@ use crate::ast::{
     item::{
         AliasTarget, AssociatedType, Attribute, AttributeArg, AttributeArgs, AttributePayload,
         AttributeValue, ConstDef, ConstInitializer, EnumDef, FnDef, FunctionBody, ImplBlock,
-        Member, MethodDef, ModuleDef, NativeTypeDef, StaticDef, StructDef, TraitDef, TypeAlias,
-        UseDecl, UseSuffix, UseTree, UseTreeList, VisibilityKind,
+        Member, MethodDef, ModuleDef, NativeTypeDef, NativeTypeModifier, StaticDef, StructDef,
+        TraitDef, TypeAlias, UseDecl, UseSuffix, UseTree, UseTreeList, VisibilityKind,
     },
     misc::{
         Field, FieldList, GenericParamList, Name, ParamList, Path, TraitBoundList, TraitRef,
@@ -264,7 +264,7 @@ impl<'a> Ast<'a, NativeTypeDef> {
     optional_child!(field_list, FieldList, fields);
 
     pub fn is_host(self) -> bool {
-        self.node.host_modifier.is_some()
+        matches!(self.node.modifier, NativeTypeModifier::Host(_))
     }
 
     pub fn bounds(self) -> Option<Ast<'a, TraitBoundList>> {

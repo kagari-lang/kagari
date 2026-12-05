@@ -369,10 +369,11 @@ fn separator(left: &Piece<'_>, right: &Piece<'_>, owner: Context, comments: &Com
         return Doc::text("");
     }
     if b == SyntaxKind::LParen
-        && matches!(
-            owner,
-            Context::Callable | Context::Pattern | Context::AttributeArgs
-        )
+        && (a == SyntaxKind::PubKw
+            || matches!(
+                owner,
+                Context::Callable | Context::Pattern | Context::AttributeArgs
+            ))
     {
         return Doc::text("");
     }

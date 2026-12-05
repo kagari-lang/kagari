@@ -113,7 +113,7 @@ impl<'a> NativeBindings<'a> {
         self.declaration
     }
 
-    /// Register a real storage descriptor for a locally declared managed `native type`.
+    /// Register a real storage descriptor for a locally declared `native struct`.
     /// The descriptor supplies no names, signatures, or permission to run code.
     pub fn bind_storage(&mut self, name: &str, storage: NativeStorage) -> Result<(), BindingError> {
         let target = DefinitionId::root(self.declaration.identity().clone())?.child(

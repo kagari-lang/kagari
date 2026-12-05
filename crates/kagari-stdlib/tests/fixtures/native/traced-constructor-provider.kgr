@@ -1,4 +1,4 @@
-pub native type Counter<T>;
+pub native struct Counter<T>;
 
 pub native fn new(values: [i32]) -> Counter<i32>;
 

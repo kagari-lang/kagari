@@ -55,7 +55,7 @@
         },
         {
           "type": "SYMBOL",
-          "name": "native_type_item"
+          "name": "external_struct_item"
         }
       ]
     },
@@ -1096,7 +1096,7 @@
         }
       ]
     },
-    "native_type_item": {
+    "external_struct_item": {
       "type": "SEQ",
       "members": [
         {
@@ -1119,24 +1119,21 @@
           ]
         },
         {
-          "type": "STRING",
-          "value": "native"
-        },
-        {
           "type": "CHOICE",
           "members": [
             {
               "type": "STRING",
-              "value": "host"
+              "value": "native"
             },
             {
-              "type": "BLANK"
+              "type": "STRING",
+              "value": "host"
             }
           ]
         },
         {
           "type": "STRING",
-          "value": "type"
+          "value": "struct"
         },
         {
           "type": "FIELD",

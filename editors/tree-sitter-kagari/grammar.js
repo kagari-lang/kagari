@@ -58,7 +58,7 @@ module.exports = grammar({
   rules: {
     source_file: $ => repeat($._item),
     _item: $ => choice($.function_item, $.const_item, $.static_item, $.struct_item, $.enum_item,
-      $.trait_item, $.impl_item, $.module_item, $.use_item, $.type_alias_item, $.native_type_item),
+      $.trait_item, $.impl_item, $.module_item, $.use_item, $.type_alias_item, $.external_struct_item),
     visibility: $ => seq('pub', optional(seq('(', choice('super', 'crate'), ')'))),
     attribute: $ => seq('#', '[', field('name', $.path), optional(choice(
       seq('=', $._attribute_value), $.attribute_arguments)), ']'),
@@ -90,7 +90,7 @@ module.exports = grammar({
       field('name', $.type_identifier), optional($.generic_parameters),
       choice(seq($.where_clause, '=', field('type', $._type)),
         seq('=', field('type', $._type), optional($.where_clause))), ';'),
-    native_type_item: $ => seq(repeat($.attribute), optional($.visibility), 'native', optional('host'), 'type',
+    external_struct_item: $ => seq(repeat($.attribute), optional($.visibility), choice('native', 'host'), 'struct',
       field('name', $.type_identifier), optional($.generic_parameters), optional($.type_bounds),
       optional($.where_clause), choice(';', field('body', $.field_declarations))),
     struct_item: $ => seq(repeat($.attribute), optional($.visibility), 'struct',

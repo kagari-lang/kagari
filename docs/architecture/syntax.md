@@ -23,23 +23,27 @@ with their existing owners. Production dependencies are `kagari-common`,
 | `parse(source, options, cancel)` | Recoverable syntax snapshot, or `Err(Cancelled)` when cancellation is observed |
 
 `ParseOptions { limits }` groups per-file resource limits. One parser accepts
-ordinary definitions and `native fn`, `native type` and `native host type` declarations,
-independent of source provenance. Cancellation is a borrowed argument for one
-operation, not reusable configuration. The Engine's `set_parse_limits` supplies
-`ParseLimits` to subsequent requests. This affects parsing physical documents,
-not the preparation of structured registrations, which have no parse.
+ordinary definitions and `native fn`, `native struct` and `host struct`
+declarations, independent of source provenance. Cancellation is a borrowed
+argument for one operation, not reusable configuration. The Engine's
+`set_parse_limits` supplies `ParseLimits` to subsequent requests. This affects
+parsing physical documents, not the preparation of structured registrations,
+which have no parse.
 
 Syntax errors and resource exhaustion remain in `Parse::diagnostics()`. Consumers
 such as the CLI, formatter and package loader decide whether diagnostics prevent
 their operation; there is no separate strict parsing entrypoint. Test helpers may
 assert that a fixture has no diagnostics before taking its retained module view.
 
-A Native function or method retains a `native_keyword`; a Native type uses
-`NativeTypeDef` with an optional field list and `host_modifier` token. In
-`native host type Player;` the modifier is lexically an identifier; in
-`native type host;` that identifier is the name. Both have `SyntaxKind::NativeTypeDef`.
-HIR uses the modifier for the handle category, not as an executable schema. Ordinary source analysis still carries physical syntax
-diagnostics into its strict checked-program gate.
+A Native function or method retains a `native_keyword`. Both `native struct`
+and `host struct` use `NativeTypeDef` with `SyntaxKind::NativeTypeDef`. Its
+`NativeTypeModifier` retains exactly one of the two modifier tokens, and the
+node retains any generic parameters, `:` bounds, `where` clause and field list.
+The lexer returns `host` as an identifier. Item lookahead treats it as the modifier in
+`host struct Player;`, but `native struct host;` retains it as the name. HIR
+uses the modifier to select the handle category, not as an executable schema,
+and rejects Host type parameters separately from parsing. Ordinary source analysis
+still carries physical syntax diagnostics into its strict checked-program gate.
 
 ## Grammar fields and recovered roles
 

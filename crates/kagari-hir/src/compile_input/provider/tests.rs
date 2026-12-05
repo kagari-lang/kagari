@@ -175,7 +175,7 @@ fn projects_dependency_types_and_explicit_methods_at_their_owners() {
 #[test]
 fn native_defaults_are_local_templates_not_inherited_placements() {
     let (snapshot, id) = single(concat!(
-        "pub native host type Player { pub var hp: i32 }\n",
+        "pub host struct Player { pub var hp: i32 }\n",
         "trait Mark {}\n",
         "trait Read<T: Mark> { native fn read<U: Mark>(self, value: T, extra: U) -> U; }\n",
         "struct Cell<T: Mark> {}\n",

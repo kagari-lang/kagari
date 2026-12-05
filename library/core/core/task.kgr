@@ -22,7 +22,7 @@ use core::result::Result;
 /// ```kgr
 /// fn retain(value: Task<i32>) -> core::task::Task<i32> { value }
 /// ```
-pub native type Task<T>;
+pub native struct Task<T>;
 
 /// A host-created capability for admitting independent tasks into one host-owned scope.
 /// Only the host owner controls driving and scope closure.
@@ -32,7 +32,7 @@ pub native type Task<T>;
 /// ```kgr
 /// fn retain(value: TaskScope) -> core::task::TaskScope { value }
 /// ```
-pub native type TaskScope;
+pub native struct TaskScope;
 
 /// A failed Task admission: ScopeClosed, CapacityExceeded or DispatchUnavailable.
 /// No task is admitted on Err. Failures after successful admission belong to the Task outcome.

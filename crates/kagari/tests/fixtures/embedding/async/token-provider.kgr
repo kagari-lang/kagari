@@ -1,4 +1,4 @@
-pub native type Token;
+pub native struct Token;
 
 pub native fn make(seed: i32) -> Token;
 

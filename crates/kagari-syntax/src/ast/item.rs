@@ -624,21 +624,27 @@ pub enum AliasTarget {
     },
 }
 
+/// The single written modifier before `struct` in a provider-owned declaration.
+#[derive(Debug)]
+pub enum NativeTypeModifier {
+    Native(Token<tokens::NativeKw>),
+    Host(Token<tokens::HostModifier>),
+}
+
 node!(
-    /// An explicit Native type with optional declared fields and no alias target.
+    /// A managed Native or external Host struct declaration, with no alias target.
     ///
-    /// For `native type Handle<T>: Resource;`, `name` is `Handle`, `generics` stores
-    /// `<T>`, `bounds` stores `: Resource`, and `terminator` holds `;`. In
-    /// `native type Counter { pub var value: i32 }`, `fields` holds the ordinary
-    /// field list and `terminator` is absent. An optional `where_clause` precedes
-    /// either form. In `native host type Player;`, `host_modifier` retains the
-        /// contextual identifier; it describes handle identity, not a borrow policy.
+    /// In `native struct Cell<T>: Resource;`, `modifier` is `Native`, `keyword`
+    /// retains `struct`, `generics` stores `<T>`, `bounds` stores `: Resource`,
+    /// and `terminator` holds `;`. In `host struct Player { pub var score: i32 }`,
+    /// `modifier` is `Host`, `fields` holds the field list, and `terminator` is absent.
+    /// An optional `where_clause` precedes either form. Semantic restrictions such
+    /// as the prohibition on Host generic parameters are checked separately.
     NativeTypeDef {
         attributes: Attributes,
         visibility: Visibility,
-        native_keyword: Required<Token<tokens::NativeKw>>,
-        host_modifier: Option<Token<tokens::HostModifier>>,
-        keyword: Required<Token<tokens::TypeKw>>,
+        modifier: NativeTypeModifier,
+        keyword: Required<Token<tokens::StructKw>>,
         name: Required<Name>,
         generics: Option<Box<GenericParamList>>,
         bounds: Option<Supertraits>,

@@ -122,7 +122,7 @@ preparation of its `PendingBinding` until the checked signature is available.
 The full batch's contracts are validated before any pending factory runs.
 Every local Native callable needs one binding; an inherited Native default uses
 the trait's binding, not an additional registration. `bind_storage(name, storage)`
-provides a Runtime descriptor for a local managed `native type`. It cannot bind a
+provides a Runtime descriptor for a local managed `native struct`. It cannot bind a
 Host declaration or a built-in constructor. Compilation requires matching sealed
 storage evidence; the descriptor and its tracing remain Runtime-owned.
 

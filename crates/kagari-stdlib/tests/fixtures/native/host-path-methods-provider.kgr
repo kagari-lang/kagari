@@ -1,4 +1,4 @@
-pub native host type Player;
+pub host struct Player;
 
 pub trait HasHp {
     fn hp(self) -> i32;

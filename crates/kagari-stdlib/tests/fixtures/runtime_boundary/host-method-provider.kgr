@@ -1,11 +1,11 @@
 use core::result::Result;
 
-pub native host type Player {
+pub host struct Player {
     pub val team: Team,
     pub var score: i32
 }
 
-pub native host type Team {
+pub host struct Team {
     pub val members: [Player]
 }
 

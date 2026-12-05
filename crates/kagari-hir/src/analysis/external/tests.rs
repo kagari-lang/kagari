@@ -284,30 +284,30 @@ fn reserved_constructors_require_the_declared_shape() {
         (
             "alloc",
             "string",
-            "pub native type String;",
+            "pub native struct String;",
             &[
-                "pub native type String<T>;",
-                "pub native type String { pub val value: i32 }",
-                "native type String;",
+                "pub native struct String<T>;",
+                "pub native struct String { pub val value: i32 }",
+                "native struct String;",
             ][..],
         ),
         (
             "core",
             "ops",
-            "pub native type Range<T>;",
+            "pub native struct Range<T>;",
             &[
-                "pub native type Range;",
-                "pub native type Range<T> { pub val value: i32 }",
-                "pub native type Range<T: RangeBounds<T>>;",
+                "pub native struct Range;",
+                "pub native struct Range<T> { pub val value: i32 }",
+                "pub native struct Range<T: RangeBounds<T>>;",
             ][..],
         ),
         (
             "core",
             "ops",
-            "pub native type RangeFull;",
+            "pub native struct RangeFull;",
             &[
-                "pub native type RangeFull<T>;",
-                "pub native type RangeFull { pub val value: i32 }",
+                "pub native struct RangeFull<T>;",
+                "pub native struct RangeFull { pub val value: i32 }",
             ][..],
         ),
     ] {

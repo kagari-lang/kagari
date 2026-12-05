@@ -315,13 +315,15 @@ failure or cancellation.
 
 ### Source declarations and ordinary defaults
 
-`native fn`, `native type` and `native host type` parse in the same grammar as ordinary
-definitions. Only the last form declares a Host handle; it can declare fields but not
-type parameters. `host` remains a name elsewhere. No spelling creates an executable binding. All input representations use common static rules;
-implementation availability is not a declaration-authoring permission or an LSP-versus-execution
-type system. Library inputs retain complete Script definitions/default bodies, including
-Rust-embedded source; authoring location does not change implementation kind. Missing dependencies
-are errors, not a reason to fabricate stripped traits or fake defaults.
+`native fn`, `native struct` and `host struct` parse in the same grammar as ordinary
+definitions. Only `host struct` declares a Host handle. Both struct forms can declare
+fields, but HIR rejects Host type parameters. `host` remains an identifier outside
+the item modifier position. No spelling creates an executable binding. All input
+representations use common static rules; implementation availability does not change
+those rules between the editor and compiler. Library inputs retain complete Script
+definitions and default bodies, including Rust-embedded source; authoring location
+does not change implementation kind. Missing dependencies are errors, not a reason
+to fabricate stripped traits or fake defaults.
 
 The editor needs only source documents, their module identities and effective import
 scopes. It checks fields, receiver and result types without Rust passing policies.
@@ -932,7 +934,7 @@ file. Embedded data survives in its matching executable. Existing KBC/ABI contra
 
 The SDK publishes authored editor input byte-for-byte, not as the proposed
 private library binaries. Complete Script defaults remain bodies. Publishing
-`native host type Player` does not change its `===` or protocol rules, or install
+`host struct Player;` does not change its `===` or protocol rules, or install
 an adapter.
 
 #### Host build exports, independent editor reads

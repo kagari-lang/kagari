@@ -1,6 +1,6 @@
-pub native type Player;
+pub native struct Player;
 
-pub native type ReadOnlyPayload<T>;
+pub native struct ReadOnlyPayload<T>;
 
 impl<T> ReadOnlyPayload<T> {
     pub native fn edit(self) -> i32;

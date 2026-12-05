@@ -1,3 +1,3 @@
-pub native type Holder;
+pub native struct Holder;
 
-pub native type Wrong;
+pub native struct Wrong;

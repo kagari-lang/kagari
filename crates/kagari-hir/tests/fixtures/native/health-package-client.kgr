@@ -1,6 +1,6 @@
 use rules as health_rules;
 
-pub native host type Player;
+pub host struct Player;
 
 impl health_rules::Health for Player {
     pub native fn hp(self) -> i32;

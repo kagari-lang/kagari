@@ -1,1 +1,1 @@
-pub native host type Other;
+pub host struct Other;

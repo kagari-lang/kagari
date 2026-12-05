@@ -1,6 +1,6 @@
 use alloc::string::String;
 
-pub native type GameConfig;
+pub native struct GameConfig;
 
 pub struct Input {
     pub var label: String,

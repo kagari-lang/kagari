@@ -1,10 +1,10 @@
-pub native host type Player {
+pub host struct Player {
     pub val hp: i32,
 }
 
 pub native fn player() -> Player;
 
-pub native host type Child {
+pub host struct Child {
     pub val score: i32,
 }
 

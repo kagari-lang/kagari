@@ -77,7 +77,7 @@ only when the application chooses to capture shared state. Source analysis inste
 uses authored documents and one `PackageEnvironment`.
 
 `TypeBuilder::external` declares an external object identity. Its Kagari spelling
-is `native host type Player;`, or a field-bearing declaration if the builder adds
+is `host struct Player;`, or a field-bearing declaration if the builder adds
 fields. Each `field` adds a `FieldDef` with `HostFieldPolicy` for execution. Authored
 `.kgr` fields spell their Kagari type, visibility and `val`/`var`, not that policy.
 Neither the text nor the schema contains a Rust pointer to a live player. External
@@ -174,7 +174,7 @@ ordinary scoped `Ty` tree. Manual external-ID callbacks explicitly attach a
 that checked declaration and its complete dependency closure; there is no second
 runtime function registry or inferred signature authority.
 
-Given `native host type Player;`, the declaration `native fn bounce(p: Player) -> Player;`
+Given `host struct Player;`, the declaration `native fn bounce(p: Player) -> Player;`
 takes and returns a handle of that same type. Checking the call neither requires
 a passing annotation nor infers a Rust loan from the caller’s aliases.
 A Native entry exposing an external handle in a parameter or result, including
@@ -341,7 +341,7 @@ Argument mismatch prevents callback execution. A result mismatch rejects the
 result without rolling back effects already performed by the callback.
 External Host types resolve in source annotations and call signatures by declaration
 identity. Direct imports, module aliases and source facade re-exports preserve that
-identity. A field-bearing `native host type Player` is still a handle, not a
+identity. A field-bearing `host struct Player` is still a handle, not a
 constructible struct or a runtime-owned opaque object. Its [comparison rules](value-semantics.md#identity-requires-statically-known-object-operands)
 do not depend on how the declaration reached the checker.
 Ordinary definition queries expose the checked declaration identity. A parsed

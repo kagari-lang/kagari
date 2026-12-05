@@ -20,12 +20,22 @@ use crate::{
     },
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_types::declaration::names::NameNamespace;
+use kagari_types::{declaration::names::NameNamespace, scalar::BuiltinType};
 use std::borrow::Cow;
 use {
-    kagari_common::identity::definition::DefinitionId,
+    kagari_common::identity::{DefinitionKind, definition::DefinitionId},
     kagari_source::diagnostic::{Diagnostic, DiagnosticKind},
 };
+
+fn provider_struct_kind(ty: &TypeId) -> Option<DefinitionKind> {
+    match ty {
+        TypeId::Host(_) => Some(DefinitionKind::HostType),
+        TypeId::NativeObject(_) | TypeId::Builtin(BuiltinType::String) | TypeId::Range(..) => {
+            Some(DefinitionKind::NativeType)
+        }
+        _ => None,
+    }
+}
 
 impl<'a> BodyChecker<'a> {
     pub(super) fn enum_member(&self, expr: ExprId) -> Option<(DefinitionId, String)> {
@@ -322,6 +332,38 @@ impl<'a> BodyChecker<'a> {
         Some(result)
     }
 
+    fn invalid_struct_initializer_reason(
+        &self,
+        path: &str,
+        explicit: Option<&TypeId>,
+    ) -> &'static str {
+        let kind = explicit.and_then(provider_struct_kind).or_else(|| {
+            let resolved = self.declarations.resolve_name(path, NameNamespace::Type)?;
+            if let Some((_, alias)) = resolved_alias(self.declarations, &resolved) {
+                return provider_struct_kind(&alias.target);
+            }
+            self.declarations
+                .definition(resolved)
+                .or_else(|| {
+                    let imported = self.declarations.imported_types().resolved(resolved)?;
+                    match &imported.declaration.id {
+                        DeclarationId::Definition(id) => Some(id),
+                        _ => None,
+                    }
+                })
+                .and_then(DefinitionId::kind)
+        });
+        match kind {
+            Some(DefinitionKind::NativeType) => {
+                "a `native struct` cannot be constructed with a struct literal"
+            }
+            Some(DefinitionKind::HostType) => {
+                "a `host struct` cannot be constructed with a struct literal"
+            }
+            _ => "unknown struct",
+        }
+    }
+
     pub(super) fn infer_struct_init_type(
         &mut self,
         path: &str,
@@ -331,6 +373,12 @@ impl<'a> BodyChecker<'a> {
         env: &mut BodyTypeEnv,
         expected: Option<&TypeId>,
     ) -> TypeId {
+        let explicit = match &self.lowered.module.expr(expr_id).kind {
+            ExprKind::StructInit { explicit_type, .. } => {
+                explicit_type.map(|ty| self.resolve_constructor_type(ty, env))
+            }
+            _ => None,
+        };
         let Some(struct_def) = self
             .resolve_struct_id(path)
             .and_then(|id| self.aggregates.structure(&id))
@@ -342,10 +390,11 @@ impl<'a> BodyChecker<'a> {
             if let Some(base) = base {
                 self.infer_expr_type(base, env);
             }
+            let reason = self.invalid_struct_initializer_reason(path, explicit.as_ref());
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
                     struct_name: path.to_owned(),
-                    reason: "unknown struct".to_owned(),
+                    reason: reason.to_owned(),
                 })
                 .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
             );
@@ -357,14 +406,7 @@ impl<'a> BodyChecker<'a> {
             .resolve_name(path, NameNamespace::Type)
             .and_then(|name| resolved_alias(self.declarations, &name))
             .map(|(_, alias)| alias);
-        let explicit = matches!(
-            &self.lowered.module.expr(expr_id).kind,
-            ExprKind::StructInit {
-                explicit_type: Some(_),
-                ..
-            }
-        );
-        if alias.is_some_and(|alias| !alias.parameters.is_empty()) && !explicit {
+        if alias.is_some_and(|alias| !alias.parameters.is_empty()) && explicit.is_none() {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
                     struct_name: path.to_owned(),
@@ -380,11 +422,9 @@ impl<'a> BodyChecker<'a> {
             }
             return TypeId::Error;
         }
-        let expected = if explicit {
-            expected
-        } else {
-            alias.map(|alias| &alias.target).or(expected)
-        };
+        let expected = explicit
+            .as_ref()
+            .or_else(|| alias.map(|alias| &alias.target).or(expected));
         let mut substitution = TypeSubstitution::default();
         if let Some(TypeId::Struct(nominal)) = expected
             && nominal.declaration == struct_def.id

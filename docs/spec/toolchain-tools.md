@@ -19,7 +19,7 @@ published official prelude is temporarily absent, unrelated editing continues
 without it until a later rescan. Retained analyses keep their original source
 revisions and scopes.
 
-The checker reads `native host type Player` from the exported declaration. It
+The checker reads `host struct Player` from the exported declaration. It
 does not infer a Host handle from the URI, an import alias or a hidden schema.
 An exported document has an ordinary editor overlay over its disk text.
 Navigation uses the real file URI and parsed range, never Rust locations or

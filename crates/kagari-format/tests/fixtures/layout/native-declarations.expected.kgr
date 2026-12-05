@@ -1,13 +1,14 @@
 /// Native fields retain ordinary val/var rules.
 #[tag]
-pub native type Counter<T>: Resource where T: Read {
+pub native struct Counter<T>: Resource where T: Read {
     pub val value: T,
     pub var count: i32,
 }
 
-pub native host type Handle;
+#[tag]
+pub(crate) host struct Handle;
 
-pub native host type Player {
+pub host struct Player {
     pub var host: Handle,
 }
 

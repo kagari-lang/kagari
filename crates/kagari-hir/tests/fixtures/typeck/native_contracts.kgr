@@ -12,7 +12,7 @@ pub struct Bounded<T: Marker> {
     pub val value: T,
 }
 
-pub native type Native<T>;
+pub native struct Native<T>;
 
 pub trait Read {
     type Item;

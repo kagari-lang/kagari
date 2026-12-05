@@ -69,8 +69,9 @@ VM can interrupt arbitrary Rust work.
 For a concrete receiver, use the longer canonical
 <a href={source('crates/kagari/examples/scoped_host.rs')}>`scoped_host.rs` example</a>.
 Its <a href={source('crates/kagari/examples/scoped_host/actors.kgr')}>authored API</a>
-declares `Player` and its Native methods. Rust defines the payload with
-`native_data!` and registers `NativeStorage::data::<Player>()` with `bind_storage`.
+declares `pub native struct Player;` and its Native methods. Rust defines the
+payload with `native_data!` and registers `NativeStorage::data::<Player>()` with
+`bind_storage`.
 That proof is appropriate for its fixed, reference-free `hp: i32` payload; it does
 not allow untraced script references inside arbitrary Rust data.
 
@@ -102,8 +103,8 @@ a same-named Rust trait does not satisfy a script trait bound automatically.
 Choose a DTO when independent owned conversion is intended, an `Opaque<T>` when
 identity-preserving runtime storage is intended. When Rust keeps the external
 object, expose operations through explicit Host adapters. The editor sees that
-handle as `pub native host type Player;`, distinct from this example's opaque
-`pub native type Player;`. Neither declaration supplies storage or borrows. To
+handle as `pub host struct Player;`, distinct from this example's opaque
+`pub native struct Player;`. Neither declaration supplies storage or borrows. To
 compile against the Host handle, supply its authored declaration and separate
 `HostRegistrations` schema and path evidence. Structured `NativeModule` authoring
 is still available for execution-only installation; see the

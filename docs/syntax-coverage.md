@@ -68,12 +68,12 @@ runtime semantics. HIR navigation/completion/usage facts and initializer lints u
 the same checked body owners; editor semantic LSP features remain separately deferred.
 
 The ordinary source rules and top-level alternatives have parse-clean example
-witnesses. Explicit Native declarations are additionally checked by the
+witnesses. `native struct` and `host struct` use the
 [syntax declaration fixtures](../crates/kagari-syntax/tests/fixtures/declarations/)
 and their structural AST tests. Their inventory rows remain partial/unverified
 for the example-only audit: those fixtures are not executable project-source
-examples. This is parser coverage, not an assertion that every form has linked
-runtime behavior. [`grammar-witnesses.kgr`](../examples/syntax/grammar-witnesses.kgr)
+examples. This is parser coverage, not an assertion that every form passes HIR
+checking or has linked runtime behavior. [`grammar-witnesses.kgr`](../examples/syntax/grammar-witnesses.kgr)
 is parser-only because it combines unrelated grammar forms. Inline modules and
 wildcard imports also have executable examples and artifact tests in
 `cargo test -p kagari --lib -- runtime::tests::language::syntax_examples::`

@@ -1,8 +1,8 @@
-pub native host type Stats {
+pub host struct Stats {
     pub val hp: i32,
 }
 
-pub native host type Player {
+pub host struct Player {
     pub val baseline: Stats,
     pub var current: Stats,
 }

@@ -1,6 +1,6 @@
 use rules::api::Readable;
 
-pub native host type Counter;
+pub host struct Counter;
 
 pub native fn make() -> Counter;
 

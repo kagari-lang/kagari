@@ -146,9 +146,11 @@ structured declarations. `Self` may start a type path, or a qualified path such
 as `Self::Item` in an expression or pattern. It is not a `use` path root or an
 ordinary segment (`api::Self` is invalid). Lowercase `self` is unchanged.
 
-`host` is an ordinary identifier. Only between `native` and `type` is it a
-[declaration modifier](#native-declarations): `native type host;` names a type
-`host`, whereas `native host type Player;` declares a Host type named `Player`.
+`host` is an ordinary identifier except in the item modifier position directly
+before `struct`, where it introduces a [Host declaration](#native-declarations).
+For example, `host struct Player;` declares a Host type named `Player`, but
+`struct host {}`, `native struct host;`, and `fn score(host: Player)` use `host`
+as a name.
 
 ### Literals
 
@@ -359,7 +361,7 @@ item_decl       ::= use_decl
                   | struct_item
                   | enum_item
                   | type_alias_item
-                  | native_type_item
+                  | native_or_host_struct_item
                   | trait_item
                   | impl_block ;
 
@@ -528,10 +530,10 @@ supported. A closed alias to `Cell<i32>` cannot match a `Cell<bool>` merely beca
 both use the same nominal struct declaration.
 
 These are module declarations, not local aliases, associated-type definitions or
-trait aliases. Explicit `native type Name;` and `native type Name { ... }`
-are distinct Native declarations, not aliases. Transparent aliases reject
-`builtin_type` and `lang` attributes; those attributes cannot discard the target
-or grant it a new Native identity. `native` is a reserved keyword, not an attribute
+trait aliases. `type` is used for aliases and associated types, not for nominal
+struct declarations. Transparent aliases reject `builtin_type` and `lang`
+attributes; those attributes cannot discard the target or grant it a new Native
+identity. `native` is a reserved keyword, not an attribute
 name or an ordinary identifier. Ordinary `meta` and `tool` metadata remains
 allowed under its existing validation rules. Rust-side registration aliases are
 not this source-language feature. See [module alias names and visibility](modules.md#transparent-alias-names)
@@ -540,21 +542,28 @@ and [enforced alias bounds and interface values](traits.md#type-alias-bounds-and
 ### Native Declarations
 
 ```ebnf
-native_type_item ::= visibility? "native" "host"? "type" IDENT generic_param_clause?
+native_or_host_struct_item
+                 ::= visibility? ("native" | "host") "struct" IDENT generic_param_clause?
                      (":" type_bound_list)? where_clause? (";" | "{" field_list? "}") ;
 ```
 
-Both forms can be fieldless or declare fields. An ordinary native type can have
-type parameters; a Host type cannot. `native host type Player<T>;` is rejected
-at its declaration even when unused.
+`native struct` declares a managed native type; `host struct` declares a handle
+to externally owned state. An unmodified `struct` declares a Script-managed type.
+
+The parser accepts a generic parameter clause, `:` bounds and a `where` clause,
+each optional, on either form. End the declaration with `;` or a braced field list.
+Managed native types can have type parameters. Declaration analysis rejects
+Host type parameters: `host struct Player<T>;` parses but is rejected even when
+unused. A Host declaration with bounds can pass declaration analysis and still
+fail [provider projection](standard-declarations.md#source-visible-declarations-and-executable-evidence).
 
 ```text
-pub native type Counter {
+pub native struct Counter {
     pub val label: String,
     pub var count: i32,
 }
 
-pub native host type Player {
+pub host struct Player {
     pub val score: i32,
 }
 
@@ -570,20 +579,22 @@ impl Counter {
 
 Native functions and methods end in a semicolon, not a Script body. An ordinary
 trait method without a body remains Required; an ordinary function or default
-with a body remains Script. Native type fields reuse ordinary field syntax,
-including visibility, `val`/`var`, attributes and generic type references.
-`Player` denotes a handle to externally owned state, not a script struct:
-`host.score` reads a declared field, but `Player { score: 0 }` cannot create
-a handle. Structured registrations and ordinary source use the same type checks.
-A checked declaration alone installs no callback, storage or field adapter;
-[executable admission](standard-declarations.md#source-visible-declarations-and-executable-evidence)
+with a body remains Script.
+
+Both `native struct` and `host struct` fields reuse ordinary field syntax,
+including visibility, `val`/`var`, attributes and type references. Struct
+literals cannot construct either kind of value; construction belongs to its
+provider. For example, `host.score` reads a declared field, but
+`Player { score: 0 }` cannot create a handle. Structured registrations and
+ordinary source use the same type checks. A checked declaration alone installs
+no callback, storage or field adapter; [executable admission](standard-declarations.md#source-visible-declarations-and-executable-evidence)
 requires the Host schema from registration.
 
 In a trait, `fn f(self);` is required, `fn f(self) { ... }` supplies a Script
 default, and `native fn f(self);` declares a Native default. An impl may
 inherit either default or provide a signature-compatible member. There is no
 `final` modifier. Host argument passing and storage access are binding contracts,
-not syntax on `native type` or its uses. See [default methods](traits.md#default-methods).
+not part of either declaration's syntax or of its uses. See [default methods](traits.md#default-methods).
 
 ### Modules and Imports
 

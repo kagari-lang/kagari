@@ -23,11 +23,11 @@ use kagari_types::scalar::BuiltinType;
 use std::{ptr, sync::Arc};
 
 #[test]
-fn source_host_has_a_checked_header_but_no_script_constructor() {
+fn provider_structs_have_checked_headers_but_no_script_constructor() {
     let cancel = Default::default();
     let mut sources = SourceDatabase::default();
     let mut database = AnalysisDatabase::default();
-    let marker = "pub native host type Player;";
+    let marker = include_str!("../../../tests/fixtures/analysis/provider-structs.kgr");
     let file = sources
         .set("marker.kgr", marker.into(), SourceLayer::Base)
         .unwrap();
@@ -38,29 +38,55 @@ fn source_host_has_a_checked_header_but_no_script_constructor() {
         .iter()
         .find(|module| module.source().id() == file)
         .unwrap();
-    let [player] = module.headers().native_types else {
-        panic!("one source Host header");
+    let [player, cell] = module.headers().native_types else {
+        panic!("expected one Host and one Native header");
     };
     assert!(player.is_host);
     assert_eq!(player.name, "Player");
+    assert!(!cell.is_host);
+    assert_eq!(cell.name, "Cell");
+
+    let literals = include_str!("../../../tests/fixtures/analysis/provider-struct-literals.kgr");
     sources
-        .set(
-            "marker.kgr",
-            format!("{marker}\nfn mint() -> Player {{ Player {{}} }}"),
-            SourceLayer::Overlay,
-        )
+        .set("marker.kgr", literals.into(), SourceLayer::Overlay)
         .unwrap();
     let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
     let Err(ProgramCheckError::Diagnostics(errors)) = snapshot.check_program(file, &cancel) else {
-        panic!("a Host type must not have a script constructor")
+        panic!("neither declaration may acquire a script constructor");
     };
-    assert!(
-        errors.iter().any(|error| matches!(
-            &error.diagnostic.kind,
-            DiagnosticKind::InvalidStructInitializer { struct_name, .. } if struct_name == "Player"
-        )),
-        "{errors:?}"
-    );
+    let expected = [
+        ("Player", "Player {}", Some("host struct")),
+        ("Cell", "Cell {}", Some("native struct")),
+        ("CellAlias", "CellAlias {}", Some("native struct")),
+        ("Id", "Id::<Player> {}", Some("host struct")),
+        ("Id", "Id::<Cell> {}", Some("native struct")),
+        ("Id", "Id {}", None),
+    ];
+    assert_eq!(errors.len(), expected.len(), "{errors:?}");
+    for (name, literal, provider_kind) in expected {
+        let error = errors
+            .iter()
+            .find(|error| {
+                error.file == file
+                    && error
+                        .diagnostic
+                        .span
+                        .is_some_and(|span| literals.get(span.start..span.end) == Some(literal))
+            })
+            .unwrap_or_else(|| panic!("missing diagnostic at `{literal}`: {errors:?}"));
+        let reason = match provider_kind {
+            Some(kind) => format!("a `{kind}` cannot be constructed with a struct literal"),
+            None => "unknown struct".to_owned(),
+        };
+        assert_eq!(
+            error.diagnostic.kind,
+            DiagnosticKind::InvalidStructInitializer {
+                struct_name: name.to_owned(),
+                reason,
+            },
+            "{literal}"
+        );
+    }
 }
 
 #[test]

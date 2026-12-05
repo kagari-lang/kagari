@@ -1,4 +1,4 @@
-pub native type Counter;
+pub native struct Counter;
 
 impl missing::Read for Counter {
     native fn read(self) -> i32;

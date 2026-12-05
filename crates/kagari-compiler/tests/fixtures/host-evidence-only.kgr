@@ -1,5 +1,5 @@
 mod game {
-    pub native host type Player;
+    pub host struct Player;
 }
 
 use self::game::Player;

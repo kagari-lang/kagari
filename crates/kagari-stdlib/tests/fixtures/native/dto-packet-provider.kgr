@@ -1,4 +1,4 @@
-pub native type Shared;
+pub native struct Shared;
 
 pub struct Packet {
     pub var hp: i32,

@@ -9,12 +9,12 @@ use crate::hir::{
 use kagari_common::{identity::DefinitionKind, span::Span};
 use kagari_types::{declaration::VariantShape, visibility::Visibility};
 
-/// A Native nominal interface, independent of its installed storage representation.
+/// A `native struct` or `host struct` interface, independent of installed storage.
 ///
 /// ```text
-/// pub native type Handle<T: Display> { pub var value: T }
+/// pub native struct Cell<T: Display> { pub var value: T }
 /// NativeTypeDeclaration {
-///     id: n, visibility: Public, name: "Handle",
+///     id: n, visibility: Public, name: "Cell", is_host: false,
 ///     generic_params: [g],
 ///     bounds: [], trait_bounds: [],
 ///     fields: [Field { id: f, visibility: Public, writeability: Var, name: "value", ty: t }],
@@ -24,6 +24,7 @@ use kagari_types::{declaration::VariantShape, visibility::Visibility};
 /// t / each TraitRef.ty -> HirNodes.type_ref -> field / trait application syntax
 /// ```
 ///
+/// `host struct Handle;` sets `is_host` and declares an external handle.
 /// Fields use ordinary visibility, type and var/val checking, not Rust layout or
 /// executable adapters. A semicolon declaration has no fields. Omitted generic
 /// and bound lists remain empty; omitted visibility selects private access.

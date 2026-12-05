@@ -1,1 +1,1 @@
-pub native host type Item;
+pub host struct Item;

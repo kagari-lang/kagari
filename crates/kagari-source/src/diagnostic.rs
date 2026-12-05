@@ -568,7 +568,7 @@ impl Display for DiagnosticKind {
             }
             Self::InvalidHostPath { reason } => write!(f, "invalid host field path: {reason}"),
             Self::GenericHostType { name } => {
-                write!(f, "Host type `{name}` cannot declare generic parameters")
+                write!(f, "host struct `{name}` cannot declare generic parameters")
             }
             Self::InvalidReference { reason } => write!(f, "invalid scoped reference: {reason}"),
             Self::DuplicateImport { name } => {

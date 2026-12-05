@@ -1,7 +1,7 @@
 use crate::{
     ast::{
         borrow::AstNode,
-        item::FunctionBody,
+        item::{FunctionBody, NativeTypeModifier, VisibilityKind},
         misc::{ParameterType, Writeability},
         site::Required,
         views::ItemView,
@@ -94,7 +94,11 @@ fn native_declarations_mix_with_complete_script_definitions() {
         panic!("expected Native type")
     };
     assert_eq!(NodeRef::from(list).kind(), SyntaxKind::NativeTypeDef);
-    assert!(matches!(list.data().native_keyword, Required::Present(_)));
+    assert!(matches!(
+        list.data().modifier,
+        NativeTypeModifier::Native(_)
+    ));
+    assert!(matches!(list.data().keyword, Required::Present(_)));
     assert!(list.field_list().is_none());
     assert!(matches!(list.data().terminator, Some(Required::Present(_))));
     assert_eq!(list.documentation(), "A native array.");
@@ -195,15 +199,69 @@ fn native_declarations_mix_with_complete_script_definitions() {
         panic!("expected nested module")
     };
     let nested = nested.body().unwrap();
-    let types = nested.items().filter_map(|item| match item {
-        ItemView::NativeTypeDef(ty) => Some((ty.name_text().unwrap(), ty.is_host())),
-        _ => None,
-    });
-    assert!(types.eq([
-        ("Handle".into(), true),
-        ("host".into(), false),
-        ("Player".into(), true)
-    ]));
+    let nested_items = nested.items().collect::<Vec<_>>();
+    let [
+        ItemView::NativeTypeDef(handle),
+        ItemView::NativeTypeDef(named_host),
+        ItemView::NativeTypeDef(player),
+        ItemView::FnDef(score),
+        ItemView::TypeAlias(_),
+    ] = nested_items.as_slice()
+    else {
+        panic!("expected declarations in nested module")
+    };
+    assert!(matches!(
+        handle.data().modifier,
+        NativeTypeModifier::Host(_)
+    ));
+    assert_eq!(handle.visibility(), VisibilityKind::PublicCrate);
+    assert_eq!(
+        nested_items[0]
+            .attributes()
+            .next()
+            .unwrap()
+            .name_text()
+            .as_deref(),
+        Some("tag")
+    );
+    assert!(handle.field_list().is_none());
+    assert!(matches!(
+        handle.data().terminator,
+        Some(Required::Present(_))
+    ));
+    assert_eq!(named_host.name_text().as_deref(), Some("host"));
+    assert!(!named_host.is_host());
+    assert!(player.is_host());
+    assert_eq!(
+        player
+            .field_list()
+            .unwrap()
+            .fields()
+            .next()
+            .unwrap()
+            .name_text()
+            .as_deref(),
+        Some("host")
+    );
+    assert_eq!(
+        score
+            .param_list()
+            .params()
+            .next()
+            .unwrap()
+            .name_text()
+            .as_deref(),
+        Some("host")
+    );
+
+    let ItemView::ModuleDef(script) = items[10] else {
+        panic!("expected second nested module")
+    };
+    let script = script.body().unwrap();
+    let Some(ItemView::StructDef(script_host)) = script.items().next() else {
+        panic!("expected Script struct named host")
+    };
+    assert_eq!(script_host.name_text().as_deref(), Some("host"));
 }
 
 #[test]
@@ -235,14 +293,6 @@ fn native_syntax_preserves_body_and_alias_requirements_and_recovery() {
             DiagnosticKind::ExpectedAssignmentOperator,
         ),
         (
-            "native host fn wrong(); fn healthy() {}",
-            DiagnosticKind::ExpectedTopLevelItem,
-        ),
-        (
-            "native other type Wrong; fn healthy() {}",
-            DiagnosticKind::ExpectedTopLevelItem,
-        ),
-        (
             "native fn body() {} fn healthy() {}",
             DiagnosticKind::UnexpectedToken,
         ),
@@ -251,11 +301,11 @@ fn native_syntax_preserves_body_and_alias_requirements_and_recovery() {
             DiagnosticKind::ExpectedStatementTerminator,
         ),
         (
-            "native type Missing fn healthy() {}",
+            "native struct Missing fn healthy() {}",
             DiagnosticKind::ExpectedStatementTerminator,
         ),
         (
-            "native type Broken { pub var field: } fn healthy() {}",
+            "native struct Broken { pub var field: } fn healthy() {}",
             DiagnosticKind::ExpectedType,
         ),
         (
@@ -278,6 +328,38 @@ fn native_syntax_preserves_body_and_alias_requirements_and_recovery() {
         );
         assert!(parsed.module().items().any(|item| matches!(item, ItemView::FnDef(function) if function.name_text().as_deref() == Some("healthy"))), "{text}");
         let module = parsed.module();
+        assert_eq!(
+            common::grammar_text(NodeRef::ModuleBody(module.body())),
+            parsed
+                .tokens()
+                .filter(|token| !token.lexical_kind().is_trivia())
+                .map(|token| token.text())
+                .collect::<String>(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn unrecognized_declaration_heads_do_not_promote_the_tail_to_an_item() {
+    for rejected in [
+        "native type Rejected = fn(i32) -> i32;",
+        "#[tag] pub(crate) host native struct Rejected { var field: i32 }",
+    ] {
+        let text = format!("{rejected} host struct Healthy;");
+        let parsed = common::parse(&text);
+        let diagnostics = parsed.diagnostics();
+        let [error] = diagnostics.as_slice() else {
+            panic!("{text}: {diagnostics:?}")
+        };
+        assert_eq!(error.kind, DiagnosticKind::ExpectedTopLevelItem, "{text}");
+        let module = parsed.module();
+        let items = module.items().collect::<Vec<_>>();
+        let [ItemView::Error(_), ItemView::NativeTypeDef(healthy)] = items.as_slice() else {
+            panic!("expected one rejected item and the following Host declaration: {text}")
+        };
+        assert!(healthy.is_host());
+        assert_eq!(healthy.name_text().as_deref(), Some("Healthy"));
         assert_eq!(
             common::grammar_text(NodeRef::ModuleBody(module.body())),
             parsed

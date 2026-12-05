@@ -1,4 +1,4 @@
-pub native type Handler<T>;
+pub native struct Handler<T>;
 
 impl<T> Handler<T> {
     pub native fn apply(self) -> T;

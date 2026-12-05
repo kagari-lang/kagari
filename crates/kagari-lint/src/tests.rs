@@ -312,10 +312,48 @@ fn patterns_and_struct_update_capture_preserve_usage() {
     assert_eq!(readonly.writes, 0);
 }
 
+#[test]
+fn declaration_naming_and_trait_contracts() {
+    let source = include_str!("../tests/fixtures/rules/declaration-naming-and-trait-contracts.kgr");
+    let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
+    snapshot.check_program(root, &Default::default()).unwrap();
+    let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
+    let mut names: Vec<_> = records
+        .iter()
+        .filter(|record| record.code == "non_upper_camel_case")
+        .map(|record| {
+            let range = record.span.unwrap().range;
+            &source[range.start..range.end]
+        })
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "bad_alias",
+            "bad_alias_param",
+            "bad_enum",
+            "bad_generic",
+            "bad_host",
+            "bad_native",
+            "bad_trait",
+            "bad_type",
+            "bad_variant",
+        ]
+    );
+    for (code, count) in [
+        ("KG_LINT_POLICY", 0),
+        ("non_upper_case_globals", 1),
+        ("non_snake_case", 5),
+        ("unused_parameter", 0),
+    ] {
+        assert_eq!(codes(&records, code), count, "{records:?}");
+    }
+}
+
 #[rstest]
 #[case::reads_shadowing_captures_places(include_str!("../tests/fixtures/rules/reads-shadowing-captures-places.kgr"), &[("unused_binding", 2), ("unused_parameter", 1), ("unnecessary_var", 2)], identity)]
 #[case::async_block_capture(include_str!("../tests/fixtures/rules/async-block-capture.kgr"), &[("unused_binding", 1), ("unused_parameter", 0), ("unnecessary_var", 0)], with_core_future)]
-#[case::declaration_naming_and_trait_contracts(include_str!("../tests/fixtures/rules/declaration-naming-and-trait-contracts.kgr"), &[("non_upper_camel_case", 7), ("KG_LINT_POLICY", 0), ("non_upper_case_globals", 1), ("non_snake_case", 5), ("unused_parameter", 0)], identity)]
 #[case::local_function_usage_and_lexical_policy(include_str!("../tests/fixtures/rules/local-function-usage-and-lexical-policy.kgr"), &[("unused_binding", 1), ("unused_parameter", 2), ("non_snake_case", 1)], identity)]
 #[case::eligible_static_initializers(include_str!("../tests/fixtures/rules/eligible-static-initializers.kgr"), &[("non_upper_case_globals", 1), ("non_snake_case", 1), ("unused_binding", 1), ("unnecessary_var", 1), ("KG_LINT_POLICY", 0)], identity)]
 #[case::valid_names_and_malformed_policy(include_str!("../tests/fixtures/rules/valid-names-and-malformed-policy.kgr"), &[("KG_LINT_POLICY", 5), ("non_upper_camel_case", 0), ("non_upper_case_globals", 0), ("non_snake_case", 1), ("unused_parameter", 1), ("unused_binding", 1)], identity)]

@@ -1,5 +1,5 @@
 mod provider {
-    native type State;
+    native struct State;
     trait Read {
         native fn read(self) -> i32;
     }

@@ -1,8 +1,8 @@
-pub native host type Stats;
+pub host struct Stats;
 
-pub native host type Spare;
+pub host struct Spare;
 
-pub native host type Player;
+pub host struct Player;
 
 pub native fn score(player: Player, key: u64) -> i32;
 

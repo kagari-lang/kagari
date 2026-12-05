@@ -457,13 +457,13 @@ fn task_navigation_uses_canonical_authored_members_and_docs() {
             "Task",
             "Task<i32>",
             "A scope-owned execution handle",
-            "native type Task<T>",
+            "native struct Task<T>",
         ),
         (
             "TaskScope",
             "TaskScope",
             "A host-created capability",
-            "native type TaskScope",
+            "native struct TaskScope",
         ),
         (
             "SpawnError",

@@ -2,7 +2,7 @@ pub trait Item<T> {
     fn value(self) -> T;
 }
 
-pub native type Box<T>;
+pub native struct Box<T>;
 
 impl<T> Item<T> for Box<T> {
     native fn value(self) -> T;

@@ -1,8 +1,8 @@
-pub native type Counter;
+pub native struct Counter;
 
-pub native type Other;
+pub native struct Other;
 
-pub native type Edge<T>;
+pub native struct Edge<T>;
 
 pub native fn new(value: i32) -> Counter;
 

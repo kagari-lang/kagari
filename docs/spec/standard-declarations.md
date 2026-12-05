@@ -365,17 +365,17 @@ types still require reachable, accessible declarations of the right kind and ari
 ### Explicit Native syntax and fields
 
 The [ordinary grammar](syntax.md#native-declarations) and static rules govern
-authored Native declarations. Native spelling declares external implementation,
-never an installed Rust callback. This
-example supplies declarations, not executable bindings:
+authored Native and Host declarations. Source declares the interface, not an
+installed Rust implementation. This example supplies declarations, not
+executable bindings:
 
 ```kagari
-pub native type Counter<T> {
+pub native struct Counter<T> {
     pub var value: T,
     pub val child: Child,
 }
 
-pub native type Child;
+pub native struct Child;
 
 pub native fn echo<T>(value: T) -> T;
 
@@ -397,13 +397,15 @@ impl Read for Counter<i32> {
 
 `native fn` ends in `;`, never a Script block. This applies to free functions,
 instance methods (`self`) and associated functions (no `self`); generics, bounds
-and ordinary impl/trait rules still apply. `native type Name;` is fieldless;
-`native type Name { ... }` uses ordinary fields, attributes, visibility, `var`/`val`,
-generic types and bounds. A type is not an alias merely because it ends in `;`.
-An external Host handle is published as `native host type Name`, with the same
-field syntax but no type parameters. Registration and parsing preserve the Host
-category through imports, signatures and field results. The distinct identity tag
-changes neither runtime Host behavior nor installation requirements.
+and ordinary impl/trait rules still apply. `native struct Name;` declares a
+fieldless managed native type, while `native struct Name { ... }` declares its
+fields. Both are nominal types, not aliases. `host struct Name;` declares an
+external Host handle, and `host struct Name { ... }` can declare its fields.
+Both kinds reuse ordinary field attributes, visibility and `var`/`val`. The
+parser accepts the same header clauses for both, but declaration analysis rejects
+type parameters on Host declarations. The Host category persists through imports,
+signatures and field results without changing runtime behavior or installation
+requirements.
 
 Builtin `String` and Range constructors also use `DefinitionKind::NativeType`, but
 have reserved canonical identities. Their portable forms are
@@ -457,7 +459,12 @@ and impl signatures, bounds, associated outputs and complete Script bodies.
 Export preserves the text, including re-exports; the importing environment still
 determines which accessible declarations those paths resolve to.
 
-A document containing `pub native host type Player;` is enough to type-check a
+[Provider projection](../../crates/kagari-hir/src/compile_input/provider.rs)
+rejects `:` bounds on the Host declaration itself and any checked bounds from
+its `where` clause. For example, even if `host struct Player: Marker;` passes
+declaration analysis, it cannot be projected into a provider record.
+
+A document containing `pub host struct Player;` is enough to type-check a
 client. It is not a schema: executable admission reports `MissingHostSchema` if
 there is no checked schema for that owner, even if `Player` has no fields and the
 program makes no Host calls. Install the matching schema through `HostRegistrations`
@@ -466,9 +473,9 @@ visibility and mutability; field operations still require matching paths.
 Source-free loading checks the program's requirements against the installation,
 not the exported text.
 
-A managed `native type` such as `Task<T>` instead requires matching Native storage
-evidence. `bind_storage` associates its checked declaration with a Runtime
-storage descriptor. `TaskScope` remains a host-created capability with managed
+A managed native type declared as `native struct Task<T>;` instead requires
+matching Native storage evidence. `bind_storage` associates its checked
+declaration with a Runtime storage descriptor. `TaskScope` remains a host-created capability with managed
 Native storage, not a Host object schema. Source checking neither allocates a
 scope nor grants authority to do so.
 

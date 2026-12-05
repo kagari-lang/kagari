@@ -1,4 +1,4 @@
-pub native type Counter;
+pub native struct Counter;
 
 pub trait Readable {
     fn get(self) -> i32;

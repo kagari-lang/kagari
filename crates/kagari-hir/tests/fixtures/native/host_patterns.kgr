@@ -1,4 +1,4 @@
-native host type Item;
+host struct Item;
 
 fn save(input: Item) {
     val saved = input;

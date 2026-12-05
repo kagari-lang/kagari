@@ -2,7 +2,7 @@ pub trait Read {
     fn read(self) -> i32;
 }
 
-pub native type Holder<Element>;
+pub native struct Holder<Element>;
 
 impl<Element> Holder<Element> {
     pub native fn new() -> Holder<Element>;

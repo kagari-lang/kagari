@@ -110,8 +110,8 @@ explicitly implement PartialEq using `self === other` for an object type.
 | Array / `Vec<T>` | Conditional content comparison when `T: PartialEq`; compare length and then corresponding elements in order. |
 | `HashSet<T>` | Conditional content comparison under `T: Eq + Hash`. |
 | `HashMap<K,V>` | Conditional content comparison under `K: Eq + Hash` and `V: PartialEq`. |
-| Opaque native object (`native type Token;`) | Applicable `PartialEq` impl; no identity fallback. |
-| External handle (`native host type Player;`) | Not a `PartialEq` receiver; a handle is not a script equality key. |
+| Opaque native object (`native struct Token;`) | Applicable `PartialEq` impl; no identity fallback. |
+| External handle (`host struct Player;`) | Not a `PartialEq` receiver; a handle is not a script equality key. |
 | Trait interface value | Requires an implementation for the interface value type itself; hidden receiver implementations are not automatically exposed. |
 | Generic T | Requires PartialEq evidence in the checked generic context. |
 | Function / closure | No automatic comparison. |
@@ -156,8 +156,8 @@ boxing or PartialEq selection. The result tests the same underlying object;
 distinct objects compare unequal. `!==` negates that result. Neither operator
 is overloadable or invokes user comparison code.
 
-For two values of an opaque `native type Token;`, `a === b` tests whether they
-refer to the same native object. For two values of `native host type Player;`,
+For two values of an opaque `native struct Token;`, `a === b` tests whether they
+refer to the same native object. For two values of `host struct Player;`,
 the same expression is a type error: a registry handle does not expose script
 object identity. `!==` has the same operand rule.
 

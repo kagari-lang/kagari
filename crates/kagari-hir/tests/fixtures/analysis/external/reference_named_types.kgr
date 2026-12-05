@@ -1,7 +1,7 @@
-pub native type Ref<T> {
+pub native struct Ref<T> {
     pub val value: T,
 }
 
-pub native type RefMut<T, U> {
+pub native struct RefMut<T, U> {
     pub val value: U,
 }

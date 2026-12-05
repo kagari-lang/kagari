@@ -121,10 +121,10 @@ from `kagari_runtime::native::installation::source`. Installation checks the ful
 batch before running pending factories. Missing, duplicate or mismatched targets
 reject without publishing a partial installation. A retry needs fresh binding sets.
 
-Use `NativeBindings::bind_storage` for a locally declared managed `native type`.
+Use `NativeBindings::bind_storage` for a locally declared managed `native struct`.
 For private Rust-managed fields, [`ManagedStorage::type_parameter_field`](../crates/kagari-runtime/src/native/payload/managed.rs)
 can refer to an owner's parameter by position without duplicating its declaration:
-for `native type Box<T>;`, position `0` uses the checked `T` of each `Box<T>`
+for `native struct Box<T>;`, position `0` uses the checked `T` of each `Box<T>`
 application. Installation rejects out-of-range positions. These fields do not enter
 HIR or become script members; field access still checks the applied type and token.
 
@@ -511,13 +511,14 @@ neither gets callback or path authority from text. A `std` re-export preserves t
 original declaration and documentation. Under the split, only `library/core` supplies
 modules in `kagari-core` and `kagari-alloc`; author extensions in your own package.
 
-An external Host handle is declared as `pub native host type Player;` or, for example,
-`pub native host type Player { pub var hp: i32 }`. These forms describe the handle
-category, not its storage or borrow policy. `pub native type Player;` declares
-ordinary opaque Native storage, even if a Rust adapter takes a loan. A source-only
-editor can check `player.hp`; executable admission still needs a matching schema,
-even for a fieldless Host type. Supply it through `HostRegistrations`; field
-operations additionally need the matching path. Opaque receiver loans belong to
+An external Host handle is declared as `pub host struct Player;` or, for example,
+`pub host struct Player { pub var hp: i32 }`. These forms describe the handle
+category, not its storage or borrow policy. `pub native struct Player;` instead
+declares a managed native type, even if a Rust adapter takes a loan. A source-only
+editor can check `player.hp` against the field-bearing declaration; executable
+admission still needs a matching schema, even for a fieldless Host type. Supply
+it through `HostRegistrations`; field operations additionally need the matching
+path. Opaque receiver loans belong to
 registered bindings, not to HIR method selection.
 
 Keep complete Script bodies and defaults in the provider documents. Genuine Native

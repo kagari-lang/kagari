@@ -1,4 +1,4 @@
-pub native type Counter {
+pub native struct Counter {
     pub var value: i32,
     pub val child: support::Child,
     val secret: i32,
@@ -6,6 +6,7 @@ pub native type Counter {
 
 impl Counter {
     pub native fn new() -> Counter;
+
     pub native fn echo<T>(self, value: T) -> T;
 }
 

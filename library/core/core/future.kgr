@@ -21,4 +21,4 @@
 ///     answer()
 /// }
 /// ```
-pub native type Future<T>;
+pub native struct Future<T>;

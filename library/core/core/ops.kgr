@@ -247,27 +247,27 @@ pub trait RangeBounds<T> {
 
 /// The half-open range `start..end`: includes `start` and excludes `end`.
 /// For example, `2..5` describes the integers `2`, `3`, and `4`.
-pub native type Range<T>;
+pub native struct Range<T>;
 
 /// The closed range `start..=end`: includes both endpoints. Use `2..=5`
 /// rather than `2..5` when `5` itself belongs in the interval.
-pub native type RangeInclusive<T>;
+pub native struct RangeInclusive<T>;
 
 /// The range `start..` includes `start` and has no upper bound. For example,
 /// `2..` describes an interval starting at `2` without specifying its end.
-pub native type RangeFrom<T>;
+pub native struct RangeFrom<T>;
 
 /// The range `..end` has no lower bound and excludes `end`. It describes
 /// a prefix, not an iterator starting at zero.
-pub native type RangeTo<T>;
+pub native struct RangeTo<T>;
 
 /// The range `..=end` has no lower bound and includes `end`. Use `..=4`
 /// rather than `..4` when the prefix should include `4`.
-pub native type RangeToInclusive<T>;
+pub native struct RangeToInclusive<T>;
 
 /// The range `..` leaves both endpoints unbounded. It stores no endpoint
 /// value and can be used as `RangeBounds<T>` for any endpoint type `T`.
-pub native type RangeFull;
+pub native struct RangeFull;
 
 native fn range_bound<T>(range: Range<T>, upper: bool) -> Bound<T>;
 

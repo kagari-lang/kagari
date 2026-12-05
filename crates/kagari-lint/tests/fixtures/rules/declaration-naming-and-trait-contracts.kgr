@@ -2,6 +2,10 @@ struct bad_type {
     val BadField: i32
 }
 
+native struct bad_native;
+
+host struct bad_host;
+
 enum bad_enum {
     bad_variant
 }

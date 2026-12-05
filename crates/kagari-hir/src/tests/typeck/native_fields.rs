@@ -19,14 +19,21 @@ fn analyze(text: &str) -> (AnalysisSnapshot, FileId) {
 
 #[test]
 fn unused_generic_host_declaration_is_rejected_at_its_binder() {
-    let text = "native type Storage<T>; native host type Handle<T>;";
+    let text = "native struct Storage<T>; host struct Handle<T>;";
     let (snapshot, id) = analyze(text);
     let file = snapshot.file(id).unwrap();
     let [error] = file.result().diagnostics() else {
         panic!("{:?}", file.result().diagnostics());
     };
     assert!(matches!(&error.kind, DiagnosticKind::GenericHostType { name } if name == "Handle"));
-    assert_eq!(error.span.unwrap().start, text.rfind('T').unwrap());
+    assert_eq!(error.kind.code(), "KG_TYPE_GENERIC_HOST_TYPE");
+    assert_eq!(
+        error.kind.to_string(),
+        "host struct `Handle` cannot declare generic parameters"
+    );
+    let binder = error.span.unwrap();
+    assert_eq!(binder.start, text.rfind('T').unwrap());
+    assert_eq!(&text[binder.start..binder.end], "T");
     assert!(snapshot.check_program(id, &Default::default()).is_err());
 }
 

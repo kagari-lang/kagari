@@ -148,7 +148,7 @@ fn core_only_async_and_explicit_future_share_the_authored_declaration() {
         &authored.text()[location.range.start..location.range.end],
         "Future"
     );
-    assert!(authored.text()[..location.range.start].ends_with("pub native type "));
+    assert!(authored.text()[..location.range.start].ends_with("pub native struct "));
 }
 
 #[test]

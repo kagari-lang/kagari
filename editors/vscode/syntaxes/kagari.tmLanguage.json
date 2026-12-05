@@ -239,14 +239,11 @@
         { "match": "\\b(as|async|await|break|continue|else|for|if|in|loop|match|return|use|where|while)\\b", "name": "keyword.control.kagari" },
         { "match": "\\b(const|enum|fn|impl|mod|struct|trait|type|val|var)\\b", "name": "storage.type.kagari" },
         {
-          "begin": "\\bnative\\b",
-          "beginCaptures": { "0": { "name": "storage.modifier.kagari" } },
-          "end": "\\b(host)\\b|(?=\\S)",
-          "endCaptures": { "1": { "name": "storage.modifier.kagari" } },
-          "applyEndPatternLast": true,
-          "patterns": [{ "include": "#comments" }]
+          "comment": "Only color host before struct; look ahead through same-line nested block comments.",
+          "match": "\\bhost\\b(?=(?:\\s|(?<comment>/\\*(?:[^*/]++|/(?!\\*)|\\*(?!/)|\\g<comment>)*\\*/))*\\bstruct\\b)",
+          "name": "storage.modifier.kagari"
         },
-        { "match": "\\b(pub|static)\\b", "name": "storage.modifier.kagari" },
+        { "match": "\\b(native|pub|static)\\b", "name": "storage.modifier.kagari" },
         { "match": "\\b(crate|self|super)\\b", "name": "variable.language.kagari" }
       ]
     },

@@ -486,7 +486,7 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
         health.package().as_str(),
     );
     let player_export = format!(
-        "pub native host type Player;\n\
+        "pub host struct Player;\n\
          impl __kagari_export_0::Health for Player {{\n    native fn hp(self) -> i32;\n}}\n\n\
          use {alias}::traits as __kagari_export_0;\n",
     );

@@ -131,15 +131,19 @@ test('async blocks are distinct cold expressions with ordinary postfix and recov
   assert.ok(nodes(broken.rootNode, 'binding_statement').some(n => n.childForFieldName('pattern')?.text === 'after'));
 });
 
-test('explicit Native declarations share ordinary fields, types and complete Script defaults', () => {
-  const file = path.join(__dirname, '../../../crates/kagari-syntax/tests/fixtures/declarations/mixed.kgr');
+test('native and host structs share declaration syntax with ordinary fields and types', () => {
+  const file = path.join(__dirname, '../../tests/fixtures/mixed-declarations.kgr');
   const tree = valid(fs.readFileSync(file, 'utf8'));
-  const types = nodes(tree.rootNode, 'native_type_item');
-  assert.deepEqual(types.map(node => node.childForFieldName('name').text), ['List', 'Counter', 'Handle', 'host', 'Player']);
-    assert.deepEqual(types.filter(node => node.children.some(child => child.type === 'host'))
-      .map(node => node.childForFieldName('name').text), ['Handle', 'Player']);
-  assert.equal(types[0].childForFieldName('body'), null);
-  assert.equal(nodes(types[1], 'field_declaration').length, 2);
+  const structs = nodes(tree.rootNode, 'external_struct_item');
+  assert.deepEqual(structs.map(node => [node.childForFieldName('name').text,
+    node.children.find(child => child.type === 'native' || child.type === 'host')?.type]),
+    [['List', 'native'], ['Counter', 'native'], ['Handle', 'host'], ['host', 'native'], ['Player', 'host']]);
+  assert.equal(structs[0].childForFieldName('body'), null);
+  assert.equal(nodes(structs[1], 'field_declaration').length, 2);
+  assert.equal(structs[2].childForFieldName('body'), null);
+  const [field] = nodes(structs[4], 'field_declaration');
+  assert.equal(field.childForFieldName('name').text, 'host');
+  assert.equal(field.childForFieldName('type').text, 'host');
   assert.equal(nodes(tree.rootNode, 'struct_item').length, 1);
   assert.equal(nodes(tree.rootNode, 'associated_type_binding')[0].text, 'Item = i32');
   const functions = nodes(tree.rootNode, 'function_item');
@@ -148,8 +152,8 @@ test('explicit Native declarations share ordinary fields, types and complete Scr
   const methods = nodes(tree.rootNode, 'method_item');
   assert.deepEqual(methods.map(node => [node.childForFieldName('name').text, !!node.childForFieldName('body')]),
     [['read', false], ['answer', true], ['new', false], ['inspect', false], ['read', false]]);
-  for (const source of ['fn missing();', 'native fn body() {}', 'native type Alias = i32;',
-    'impl T { native fn body(self) {} }']) assert.ok(parse(source).rootNode.hasError, source);
+  for (const source of ['fn missing();', 'native fn body() {}', 'native struct Alias = i32;',
+    'host fn misplaced();', 'impl T { native fn body(self) {} }']) assert.ok(parse(source).rootNode.hasError, source);
 });
 
 test('module type aliases retain targets and bounds separately from associated types', () => {

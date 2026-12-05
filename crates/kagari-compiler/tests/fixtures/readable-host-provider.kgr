@@ -1,6 +1,6 @@
 use super::{Marker, Readable};
 
-pub native host type Counter;
+pub host struct Counter;
 
 impl Readable<Counter> for Counter {
     native fn get(self) -> Counter;

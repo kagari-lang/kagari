@@ -39,32 +39,34 @@ function regionsIn(text, spans, context, expected) {
 }
 
 test('type aliases reuse type declaration scopes without guessing target identities', async () => {
-  const source = 'pub type Pair<T> where T: Show = (T, T);\ntrait Source { type Item; }\nnative type Native;';
+  const source = 'pub type Pair<T> where T: Show = (T, T);\ntrait Source { type Item; }';
   const spans = await tokenize(source);
-  for (const name of ['Pair', 'Item', 'Native']) {
+  for (const name of ['Pair', 'Item']) {
     region(source, spans, name, 'code', 'entity.name.type.kagari');
   }
   region(source, spans, 'type', 'code', 'storage.type.kagari');
   region(source, spans, 'where', 'code', 'keyword.control.kagari');
-  region(source, spans, 'native', 'code', 'storage.modifier.kagari');
   region(source, spans, '=', 'code', 'keyword.operator.kagari');
   region(source, spans, 'Show', 'code', 'variable.other.kagari');
 });
 
-test('Native function and type names retain declaration scopes in mixed library inputs', async () => {
-  const source = await readFile(new URL('../../../crates/kagari-syntax/tests/fixtures/declarations/mixed.kgr', import.meta.url), 'utf8');
+test('native and host declarations use contextual scopes without reserving host', async () => {
+  const source = await readFile(new URL('../fixtures/mixed-declarations.kgr', import.meta.url), 'utf8');
   const spans = await tokenize(source);
-  region(source, spans, 'native', 'code', 'storage.modifier.kagari', 2);
-  region(source, spans, 'collect', 'code', 'entity.name.function.kagari');
-  regionsIn(source, spans, 'native host type Handle;', [['host', 'storage.modifier.kagari']]);
-  regionsIn(source, spans, 'native type host;', [['host', 'entity.name.type.kagari']]);
-  const split = 'native /* host */\n host type Player;\nnative fn host();';
-  const splitSpans = await tokenize(split);
-  region(split, splitSpans, 'host', 'comment', 'comment.block.kagari');
-  region(split, splitSpans, 'host', 'code', 'storage.modifier.kagari', 2);
-  region(split, splitSpans, 'host', 'code', 'entity.name.function.kagari', 3);
-  region(source, spans, 'Counter', 'code', 'entity.name.type.kagari');
+  regionsIn(source, spans, 'native struct Counter', [['native', 'storage.modifier.kagari'],
+    ['struct', 'storage.type.kagari'], ['Counter', 'entity.name.type.kagari']]);
+  regionsIn(source, spans, 'host /* handle /* note */ */ struct Handle;', [['host', 'storage.modifier.kagari'],
+    ['struct', 'storage.type.kagari'], ['Handle', 'entity.name.type.kagari']]);
+  region(source, spans, 'note', 'comment', 'comment.block.kagari');
+  regionsIn(source, spans, 'native struct host;', [['host', 'entity.name.type.kagari']]);
+  regionsIn(source, spans, 'native fn collect', [['native', 'storage.modifier.kagari'],
+    ['collect', 'entity.name.function.kagari']]);
   region(source, spans, 'identity', 'code', 'entity.name.function.kagari');
+
+  const names = 'native fn host();\nfn call_host() { host() }';
+  const nameSpans = await tokenize(names);
+  regionsIn(names, nameSpans, 'fn host();', [['host', 'entity.name.function.kagari']]);
+  regionsIn(names, nameSpans, '{ host() }', [['host', 'variable.other.kagari']]);
 });
 
 test('character literals retain scalar spelling, escape scopes and interpolation boundaries', async () => {

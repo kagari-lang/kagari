@@ -1,4 +1,4 @@
-pub native type Counter;
+pub native struct Counter;
 
 pub native fn new() -> Counter;
 

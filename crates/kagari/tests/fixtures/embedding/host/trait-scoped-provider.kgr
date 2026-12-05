@@ -1,5 +1,5 @@
 use rules::scope::Visible;
 
-pub native host type Counter;
+pub host struct Counter;
 
 impl Visible for Counter {}

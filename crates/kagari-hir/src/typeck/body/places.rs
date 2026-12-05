@@ -299,7 +299,9 @@ impl<'a> BodyChecker<'a> {
                     | ResolvedName::Module(_) => "module item is not assignable".to_string(),
 
                     ResolvedName::TypeAlias(_) => "type alias is not assignable".to_string(),
-                    ResolvedName::NativeType(_) => "native type is not assignable".to_string(),
+                    ResolvedName::NativeType(_) => {
+                        "provider-owned struct declaration is not assignable".to_string()
+                    }
                     ResolvedName::Struct(_) => "struct type is not assignable".to_string(),
                     ResolvedName::Enum(_) => "enum type is not assignable".to_string(),
                     ResolvedName::Trait(_) => "trait type is not assignable".to_string(),

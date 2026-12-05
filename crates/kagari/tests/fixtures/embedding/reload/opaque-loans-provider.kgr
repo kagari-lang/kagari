@@ -1,4 +1,4 @@
-pub native type Stats;
+pub native struct Stats;
 
 impl Stats {
     pub native fn read(self) -> i32;

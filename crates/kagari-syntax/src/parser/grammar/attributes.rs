@@ -14,8 +14,21 @@ use crate::{
     token::TokenKind,
 };
 
+pub(super) enum AttributedItemKind {
+    Keyword(TokenKind),
+    ModifiedStruct { modifier_index: usize },
+    UnrecognizedPrefixedItem,
+}
+
 impl Parser<'_> {
-    pub(crate) fn attributed_item_kind(&self) -> Option<TokenKind> {
+    pub(super) fn attributed_item_kind(&self) -> Option<TokenKind> {
+        match self.attributed_item_head()? {
+            AttributedItemKind::Keyword(kind) => Some(kind),
+            _ => None,
+        }
+    }
+
+    pub(super) fn attributed_item_head(&self) -> Option<AttributedItemKind> {
         let mut cursor = self.cursor();
         let mut kind = self.nth_nontrivia_kind_from(&mut cursor)?;
         while kind == TokenKind::Hash {
@@ -76,21 +89,22 @@ impl Parser<'_> {
                 kind = next;
             }
         }
-        if kind == TokenKind::NativeKw {
-            kind = self.nth_nontrivia_kind_from(&mut cursor)?;
-            if kind == TokenKind::Ident && self.token_text(cursor - 1) == "host" {
-                return self
-                    .nth_nontrivia_kind_from(&mut cursor)
-                    .filter(|kind| *kind == TokenKind::TypeKw);
+        let modifier_index = cursor - 1;
+        Some(match kind {
+            TokenKind::NativeKw => match self.nth_nontrivia_kind_from(&mut cursor)? {
+                kind @ (TokenKind::FnKw | TokenKind::AsyncKw) => AttributedItemKind::Keyword(kind),
+                TokenKind::StructKw => AttributedItemKind::ModifiedStruct { modifier_index },
+                _ => AttributedItemKind::UnrecognizedPrefixedItem,
+            },
+            TokenKind::Ident if self.token_text(modifier_index) == "host" => {
+                if self.nth_nontrivia_kind_from(&mut cursor) == Some(TokenKind::StructKw) {
+                    AttributedItemKind::ModifiedStruct { modifier_index }
+                } else {
+                    AttributedItemKind::UnrecognizedPrefixedItem
+                }
             }
-            if !matches!(
-                kind,
-                TokenKind::FnKw | TokenKind::AsyncKw | TokenKind::TypeKw
-            ) {
-                return None;
-            }
-        }
-        Some(kind)
+            _ => AttributedItemKind::Keyword(kind),
+        })
     }
 
     pub(crate) fn parse_attributes(&mut self) -> Attributes {

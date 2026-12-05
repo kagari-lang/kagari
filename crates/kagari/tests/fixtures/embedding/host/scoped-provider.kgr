@@ -1,4 +1,4 @@
-pub native host type Counter;
+pub host struct Counter;
 
 pub native fn heal(hp: Counter, gold: Counter) -> i32;
 

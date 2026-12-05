@@ -170,6 +170,8 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
         old.source(provider).unwrap().revision(),
         new.source(provider).unwrap().revision()
     );
+    let core = text.find("core::future::Future").unwrap();
+    let future = core + "core::future::".len();
     for snapshot in [&old, &new] {
         let file = snapshot.file(root).unwrap();
         let signature = snapshot.signature_snapshot().file(root).unwrap();
@@ -178,8 +180,6 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
             file.queries().type_at(offset),
             Some(TypeId::Host(item.clone()))
         );
-        let core = text.find("core::future::Future").unwrap();
-        let future = core + "core::future::".len();
         let Some(TypeId::NativeObject(storage)) = file.queries().type_at(future) else {
             panic!("expected ordinary Native Future storage");
         };
@@ -203,19 +203,17 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
             );
         }
     }
-    assert!(
-        old.queries()
-            .documentation_at(root, offset)
-            .unwrap()
-            .documentation
-            .is_empty()
-    );
+    for (snapshot, documentation) in [(&old, ""), (&new, "updated")] {
+        let docs = snapshot.queries().documentation_at(root, offset).unwrap();
+        assert_eq!(docs.documentation, documentation);
+        assert_eq!(docs.written_signature, "pub host struct Item;");
+    }
     assert_eq!(
-        new.queries()
-            .documentation_at(root, offset)
+        old.queries()
+            .documentation_at(root, future)
             .unwrap()
-            .documentation,
-        "updated"
+            .written_signature,
+        "pub native struct Future<T>;"
     );
     let actual = file.result().facts().aggregates.native_type(&id).unwrap();
     assert!(actual.is_host);

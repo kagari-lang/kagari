@@ -576,10 +576,7 @@ impl<'a> BodyChecker<'a> {
                 self.infer_match_type(*scrutinee, arms, env, expected)
             }
             ExprKind::StructInit {
-                path,
-                fields,
-                base,
-                explicit_type,
+                path, fields, base, ..
             } => {
                 if self.enum_member(expr_id).is_some() {
                     let args: Vec<_> = fields.iter().map(|field| field.value).collect();
@@ -598,15 +595,7 @@ impl<'a> BodyChecker<'a> {
                     }
                     result
                 } else {
-                    let explicit = explicit_type.map(|ty| self.resolve_constructor_type(ty, env));
-                    self.infer_struct_init_type(
-                        path,
-                        fields,
-                        *base,
-                        expr_id,
-                        env,
-                        explicit.as_ref().or(expected),
-                    )
+                    self.infer_struct_init_type(path, fields, *base, expr_id, env, expected)
                 }
             }
             ExprKind::Tuple(elements) => {

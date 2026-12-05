@@ -1146,10 +1146,13 @@ one of those identities. [Common declaration preparation](../../crates/kagari-hi
 checks constructor visibility, arity, fields, bounds and Host-category conflicts.
 The identity tags do not change Runtime Host behavior.
 
-`native host type Player` declares an external Host handle, distinct from an
-ordinary opaque `native type Player`. The Host handle has no type parameters or
-Script constructor. For two `Player` handles, `a === b` and an explicit `PartialEq`
-impl are rejected. `host` is contextual: in `native type host;` it is the name.
+`host struct Player;` declares an external Host handle, distinct from an ordinary
+opaque `native struct Player;`. Both lower to `NativeTypeDeclaration`; the Host
+modifier selects `DefinitionKind::HostType` rather than `DefinitionKind::NativeType`.
+The parser accepts a generic parameter list on either form, but HIR rejects it on
+a Host declaration even when the type is unused. Neither form has a Script struct
+constructor. For two `Player` handles, `a === b` and an explicit `PartialEq` impl
+are rejected.
 
 `native fn bounce(p: Player) -> Player;` needs no Rust passing policy to type-check.
 [Executable admission](../../crates/kagari-hir/src/compile_input/program.rs) reports

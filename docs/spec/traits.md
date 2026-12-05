@@ -1212,8 +1212,8 @@ specialized and linked through the ordinary static implementation path.
 Among the reserved language protocols, an external Host receiver may explicitly
 implement `From`, `Debug` and `Display`. This rule is about the receiver, not
 whether the impl body is Script or Native. For example, in the package that owns
-`native host type Player;`, `impl PartialEq for Player` is rejected. For an
-ordinary opaque `native type Token;`, its package may provide
+`host struct Player;`, `impl PartialEq for Player` is rejected. For an
+ordinary opaque `native struct Token;`, its package may provide
 `impl PartialEq for Token` with a matching `eq` method. Neither type gets `==` merely
 from its declaration. Ordinary traits and [Host conversions](host-interop.md#host-conversions),
 including `TryFrom`, follow their own contracts and the same package coherence rules.
