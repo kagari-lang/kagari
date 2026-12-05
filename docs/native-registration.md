@@ -122,6 +122,8 @@ batch before running pending factories. Missing, duplicate or mismatched targets
 reject without publishing a partial installation. A retry needs fresh binding sets.
 
 Use `NativeBindings::bind_storage` for a locally declared managed `native struct`.
+The checked header retains any declared fields for authoring queries, but the
+current storage installation path requires a fieldless declaration.
 For private Rust-managed fields, [`ManagedStorage::type_parameter_field`](../crates/kagari-runtime/src/native/payload/managed.rs)
 can refer to an owner's parameter by position without duplicating its declaration:
 for `native struct Box<T>;`, position `0` uses the checked `T` of each `Box<T>`

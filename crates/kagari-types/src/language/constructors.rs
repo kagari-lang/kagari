@@ -1,9 +1,6 @@
 //! Reserved native type families and their semantic declaration shapes.
 
-use crate::{
-    declaration::{TypeDef, TypeKind},
-    range::RangeKind,
-};
+use crate::{declaration::TypeKind, language::schema::NominalShape, range::RangeKind};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use serde::{Deserialize, Serialize};
 
@@ -77,11 +74,11 @@ impl NativeTypeConstructor {
         DefinitionKind::NativeType
     }
 
-    pub fn shape_valid(self, declaration: &TypeDef) -> bool {
-        declaration.kind == TypeKind::Native(self)
-            && declaration.bounds.is_empty()
-            && declaration.fields.is_empty()
-            && declaration.variants.is_empty()
-            && declaration.generic_params.len() == self.arity()
+    pub fn shape_valid(self, shape: NominalShape<'_>) -> bool {
+        shape.kind == TypeKind::Native(self)
+            && shape.generic_params.len() == self.arity()
+            && !shape.has_bounds
+            && !shape.has_fields
+            && shape.variants.is_empty()
     }
 }

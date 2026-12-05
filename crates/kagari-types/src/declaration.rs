@@ -4,7 +4,9 @@ mod references;
 
 use crate::{
     callable::CallableKind,
-    language::{constructors::NativeTypeConstructor, conversion::ConversionAdapter},
+    language::{
+        constructors::NativeTypeConstructor, conversion::ConversionAdapter, schema::NominalShape,
+    },
     ty::{GenericBound, GenericParam, NominalTy, Ty, inheritance::TraitAncestry},
     variant::VariantShape,
     visibility::Visibility,
@@ -77,6 +79,20 @@ pub struct TypeDef {
     pub bounds: Vec<GenericBound>,
     pub fields: Vec<FieldDef>,
     pub variants: Vec<VariantDef>,
+}
+
+impl TypeDef {
+    /// Borrow the header facts needed by canonical language-schema checks.
+    pub fn shape(&self) -> NominalShape<'_> {
+        NominalShape {
+            name: &self.name,
+            kind: self.kind,
+            generic_params: &self.generic_params,
+            has_bounds: !self.bounds.is_empty(),
+            has_fields: !self.fields.is_empty(),
+            variants: &self.variants,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

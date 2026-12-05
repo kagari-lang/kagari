@@ -33,11 +33,10 @@ pub(super) fn type_valid(id: &DefinitionId, ty: &TypeDef, cancel: &CancellationT
     let shape = match ty.kind {
         TypeKind::Struct => ty.variants.is_empty(),
         TypeKind::Enum => ty.fields.is_empty(),
-        TypeKind::Native(tag) => reserved == Some(tag) && tag.shape_valid(ty),
+        TypeKind::Native(tag) => reserved == Some(tag) && tag.shape_valid(ty.shape()),
         TypeKind::NativeStorage => {
             reserved.is_none()
                 && ty.variants.is_empty()
-                && ty.fields.is_empty()
                 && NativeStorageLayout::from_definition(id)
                     .valid_parameters(ty.generic_params.len())
         }
@@ -49,14 +48,14 @@ pub(super) fn type_valid(id: &DefinitionId, ty: &TypeDef, cancel: &CancellationT
         }
     };
     let origin = if ty.kind == TypeKind::Enum && id == &CoreEnum::Result.declaration() {
-        CoreEnum::Result.shape_valid(id, ty)
+        CoreEnum::Result.shape_valid(id, ty.shape())
     } else {
         ty.variants.iter().all(|variant| !variant.reports_failure)
     };
     !ty.name.is_empty()
         && shape
         && origin
-        && (id != &future_declaration() || future_shape_valid(id, ty))
+        && (id != &future_declaration() || future_shape_valid(id, ty.shape()))
         && ty
             .variants
             .iter()

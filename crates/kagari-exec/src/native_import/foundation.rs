@@ -105,7 +105,7 @@ impl FoundationNative {
         }
         let id = binding::result_declaration();
         type_contract(owner, items, &id)
-            .is_some_and(|schema| CoreEnum::Result.shape_valid(&id, &schema.semantic()))
+            .is_some_and(|schema| CoreEnum::Result.shape_valid(&id, schema.shape()))
     }
 
     fn signature(self, id: &DefinitionId) -> (usize, Signature) {

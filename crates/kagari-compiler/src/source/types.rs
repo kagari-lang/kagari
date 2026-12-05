@@ -6,12 +6,7 @@ use kagari_exec::{
 };
 use kagari_hir::hir::expr::ops::BinaryOp;
 use kagari_types::{
-    integer::IntegerOp,
-    language::{
-        binding,
-        constructors::{NativeTypeConstructor, language_type},
-    },
-    scalar::BuiltinType,
+    integer::IntegerOp, language::constructors::NativeTypeConstructor, scalar::BuiltinType,
 };
 
 /// The compiler owns executable representation; HIR carries no storage classification.
@@ -19,16 +14,7 @@ pub(crate) fn native_representation(id: &DefinitionId) -> TypeDefKind {
     if let Some(constructor) = NativeTypeConstructor::from_definition(id) {
         return TypeDefKind::Native(constructor);
     }
-    let layout = if binding::matches(id, &binding::future_declaration()) {
-        NativeStorageLayout::Future
-    } else if language_type(id, "kagari-core", "task", "Task") {
-        NativeStorageLayout::Task
-    } else if language_type(id, "kagari-core", "task", "TaskScope") {
-        NativeStorageLayout::TaskScope
-    } else {
-        NativeStorageLayout::Opaque
-    };
-    TypeDefKind::NativeStorage(layout)
+    TypeDefKind::NativeStorage(NativeStorageLayout::from_definition(id))
 }
 
 pub(crate) fn lower_numeric_operation(

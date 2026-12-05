@@ -18,7 +18,6 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
 use kagari_types::{
-    callable::CallableKind,
     language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -93,12 +92,11 @@ fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
     assert_eq!(providers.revision(), source.revision());
     assert_eq!(checked.len(), 4);
 
-    let signature = |index: usize| &checked[index].header.signature;
+    let signature = |index: usize| &checked[index].signature;
     let i32_ty = Ty::Builtin(BuiltinType::I32);
     assert_eq!(signature(0).params[0].ty, i32_ty);
     for binding in &checked {
-        assert_eq!(binding.header.kind, CallableKind::Native);
-        assert_eq!(binding.header.signature.return_type, i32_ty);
+        assert_eq!(binding.signature.return_type, i32_ty);
     }
     let trait_id = checked[1].id.parent().unwrap();
     assert_eq!(trait_id.name().unwrap(), "Read");
@@ -314,7 +312,7 @@ fn configuration_runs_only_for_checked_unique_targets_and_keeps_requirement_slot
         check_bindings(&mut analysis, source, vec![bind()], &Default::default()).unwrap();
     let checked = checked.pop().unwrap();
     let exact_id = checked.id.clone();
-    let header = checked.header.clone();
+    let signature = checked.signature.clone();
     let configured = checked
         .configure(
             &DeclarationCatalog::default(),
@@ -329,7 +327,7 @@ fn configuration_runs_only_for_checked_unique_targets_and_keeps_requirement_slot
         record.function.implementation,
         CallableImplementation::Native(exact_id)
     );
-    assert_eq!(record.function.semantic(), header);
+    assert_eq!(record.function.signature, signature);
     assert_eq!(record.callable_requirements.len(), 2);
     assert_eq!(
         record.callable_requirements[0],

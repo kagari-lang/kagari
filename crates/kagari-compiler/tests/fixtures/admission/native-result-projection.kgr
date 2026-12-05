@@ -1,0 +1,13 @@
+pub host struct Player;
+
+pub trait Reader {
+    type Item;
+}
+
+pub struct R {}
+
+impl Reader for R {
+    type Item = i32;
+}
+
+pub native fn read<T>(arg: T) -> <R as Reader>::Item;

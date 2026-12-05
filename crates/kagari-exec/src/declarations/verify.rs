@@ -124,8 +124,7 @@ pub fn validate_native_declarations(
         let receiver = id.parent();
         let parent_kind = receiver.and_then(DefinitionId::kind);
         let self_owner = receiver.filter(|_| parent_kind == Some(DefinitionKind::Trait));
-        let valid =
-            |ty: &Ty| ty.within_wire_limits() && type_valid(ty, &params, self_owner, cancel);
+        let valid = |ty: &Ty| type_valid(ty, &params, self_owner, cancel);
         let before = |left: &Ty, right: &Ty| {
             left.canonical_cmp(right, cancel)
                 .is_ok_and(|order| order.is_lt())
@@ -250,12 +249,6 @@ pub fn trait_valid(ty: &TraitDef, owner: &DefinitionId, cancel: &CancellationTok
 
 pub fn aggregate_shape_valid(ty: &TypeDef, cancel: &CancellationToken) -> bool {
     if ty.name.is_empty()
-        || ty.fields.iter().any(|field| match ty.kind {
-            TypeDefKind::Host(_) => field
-                .host_policy
-                .is_none_or(|policy| !policy.valid_for(field)),
-            _ => field.host_policy.is_some(),
-        })
         || match ty.kind {
             TypeDefKind::Struct => !ty.variants.is_empty(),
             TypeDefKind::Enum => !ty.fields.is_empty(),
@@ -264,11 +257,17 @@ pub fn aggregate_shape_valid(ty: &TypeDef, cancel: &CancellationToken) -> bool {
                     || !ty.generic_params.is_empty()
                     || ty.fields.len() > MAX_NESTED_RECORDS
             }
-            TypeDefKind::Native(kind) => !kind.shape_valid(&ty.semantic()),
+            TypeDefKind::Native(kind) => !kind.shape_valid(ty.shape()),
             TypeDefKind::NativeStorage(layout) => {
                 !ty.variants.is_empty() || !layout.valid_parameters(ty.generic_params.len())
             }
         }
+        || ty.fields.iter().any(|field| match ty.kind {
+            TypeDefKind::Host(_) => field
+                .host_policy
+                .is_none_or(|policy| !policy.valid_for(field)),
+            _ => field.host_policy.is_some(),
+        })
     {
         return false;
     }
@@ -336,7 +335,7 @@ pub fn function_valid(
                 .iter()
                 .map(|param| &param.ty)
                 .chain(iter::once(&function.signature.return_type))
-                .all(|ty| ty.within_wire_limits() && type_valid(ty, &params, self_owner, cancel))
+                .all(|ty| type_valid(ty, &params, self_owner, cancel))
     })
 }
 
@@ -393,7 +392,7 @@ pub fn type_definition_valid(
         _ => {}
     }
     let origin_valid = if ty.kind == TypeDefKind::Enum && owner == &CoreEnum::Result.declaration() {
-        CoreEnum::Result.shape_valid(owner, &ty.semantic())
+        CoreEnum::Result.shape_valid(owner, ty.shape())
     } else {
         ty.variants.iter().all(|variant| !variant.reports_failure)
     };

@@ -55,7 +55,11 @@ def check_library_source_boundaries(output: Path) -> None:
     print("Library source, project acquisition and source-free dependency graphs pass", flush=True)
 
 
-def check_source_layer_boundaries(output: Path) -> None:
+def check_shared_layer_boundaries(output: Path) -> None:
+    metadata = json.loads(subprocess.check_output([
+        "cargo", "metadata", "--locked", "--offline", "--format-version", "1", "--no-deps",
+    ], cwd=ROOT, text=True))
+    workspace = {item["name"] for item in metadata["packages"]}
     base_tools = {"syntax", "source", "package", "format", "core-source", "std-source", "syntax-fuzz"}
     base_layer = base_tools | {"base"}
     frontend_layer = base_layer | {"types", "hir", "analyzer", "lint"}
@@ -63,6 +67,7 @@ def check_source_layer_boundaries(output: Path) -> None:
     allowed = {
         "base": {"base"},
         "types": {"base", "types"},
+        "exec": {"base", "types", "exec"},
         **dict.fromkeys(sorted(base_tools - {"format"}), base_layer),
         "format": {"base", "format", "source", "syntax"},
         "hir": frontend_layer - {"format", "lint"},
@@ -73,20 +78,20 @@ def check_source_layer_boundaries(output: Path) -> None:
         label = f"{crate}-production"
         # Optional or non-host dependencies may not be cached by host-only builds.
         packages = read_workspace_graph(
-            output, label, f"kagari-{crate}", features=("--all-features",),
-            all_targets=True, offline=False,
+            output, label, f"kagari-{crate}", edges="normal,build",
+            features=("--all-features",), all_targets=True, offline=False,
         )
-        restricted = {
-            name for name in packages
-            if name in {"kagari", "bincode"} or name.startswith("kagari-")
-        }
+        restricted = (packages & workspace) | {name for name in packages if name.startswith("kagari-")}
+        if crate != "exec":
+            restricted |= packages & {"bincode"}
         unexpected = restricted - {f"kagari-{name}" for name in allowed_crates}
-        assert not unexpected, (label, "forbidden dependencies", sorted(unexpected))
-    print(f"{len(allowed)} base and frontend normal dependency graphs pass", flush=True)
+        if unexpected:
+            raise SystemExit(f"{label}: forbidden dependencies: {', '.join(sorted(unexpected))}")
+    print(f"{len(allowed)} base, frontend and Exec normal/build dependency graphs pass", flush=True)
 
 
 def check_crate_boundaries(output: Path = OUTPUT) -> None:
-    check_source_layer_boundaries(output)
+    check_shared_layer_boundaries(output)
     check_library_source_boundaries(output)
     source = {
         "kagari-core-source", "kagari-std-source", "kagari-source", "kagari-hir",
@@ -95,7 +100,6 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     compiling = {"kagari-mir", "kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"}
     execution = {"kagari-runtime", "kagari", "kagari-bytecode", "kagari-core-image"}
     constraints = {
-        "exec": source | compiling | execution,
         "mir": source | execution | {"kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"},
         "bytecode": source | compiling | {"kagari-core-image"},
         "core-image": source | compiling | {"kagari-runtime", "kagari"},
@@ -112,8 +116,7 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     for crate, forbidden in constraints.items():
         packages = read_workspace_graph(output, f"{crate}-production", f"kagari-{crate}")
         assert not packages & forbidden, (crate, packages & forbidden)
-    exec_build = read_workspace_graph(output, "exec-build", "kagari-exec", edges="normal,build")
-    assert not exec_build & constraints["exec"], ("exec build", exec_build & constraints["exec"])
+
     host = next(line.removeprefix("host: ") for line in subprocess.check_output(
         ["rustc", "-vV"], cwd=ROOT, text=True,
     ).splitlines() if line.startswith("host: "))
@@ -145,7 +148,6 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     ), indent=2))
     print("Runtime production, build and test dependencies exclude stdlib", flush=True)
     print(f"{len(constraints)} production crate boundaries pass", flush=True)
-    print("Exec build graph is independent of source analysis and execution", flush=True)
 
 
 def write_consumer_manifest(output: Path, mode: str) -> Path:

@@ -99,7 +99,7 @@ red-green cache) without later redesigns, preserve five invariants:
 Replace table-scoped `DefinitionId { table: DefinitionTableId, index: DefinitionIndex }`
 with an immutable, context-free, 8-byte persistent `Arc<DefinitionNode>` (using
 the same `OnceLock<RandomState>` precomputed-hash pattern already landed on
-[ModuleIdentity](../crates/kagari-common/src/identity.rs)). Retire
+[ModuleIdentity](../crates/kagari-base/src/identity.rs)). Retire
 `DefinitionContext`, `DefinitionTable`, `DefinitionTableBuilder`,
 `DefinitionMetadata<T>`, `DefinitionMap<T>`, `DefinitionPath`, `ModuleHandle`,
 `RemapDefinitions`, and the cross-table adapters. Keep reference traversal for
@@ -238,14 +238,14 @@ Required API and invariants on `DefinitionId`:
 
 ### FA01 checkpoint — declaration names, logical modules, and wire ownership
 
-The [context-free name](../crates/kagari-common/src/identity/definition.rs)
+The [context-free name](../crates/kagari-base/src/identity/definition.rs)
 replaces `DefinitionPath` in authoring, lookups, diagnostics and built-in names.
 `ModuleIdentity` replaces `ModuleHandle` in the graph, compiler, and provider
 boundaries. The namespace catalog owns lexical prefixes and exact source keys;
 admitted body keys identify the analysis that produced their facts. Neither
 source nor body lookup uses a definition-table number to establish ownership.
 
-At this checkpoint, the [wire module](../crates/kagari-common/src/identity/wire.rs)
+At this checkpoint, the [wire module](../crates/kagari-base/src/identity/wire.rs)
 owned the unchanged Serde records and preflight checks, while a scoped adapter
 still served production encoding and decoding. A parity test compared bytes and
 file-reference order before removing the adapter.
@@ -363,7 +363,7 @@ backend matrix was attempted locally; those remain CI-only. See the current
   and build the published binding projection once. No speedup is claimed without
   measurements.
 - **Executable keys:** the `ExecutableItem` sketch became
-  [`ConcreteFunctionIdentity` with `GeneratedEntry`](../crates/kagari-contract/src/types.rs).
+  [`ConcreteFunctionIdentity` with `GeneratedEntry`](../crates/kagari-exec/src/exec_types.rs).
   Authored callables and statics use real declarations; generated roles use a
   receiving module root and a typed payload. This follows the separation between
   `DefId` and [`InstanceKind` in rustc (5f4effd5795)](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/ty/instance.rs#L60),
@@ -802,12 +802,34 @@ AOT bundles when required by the existing source-derived build fingerprint.
   was exercised through compiler admission and Runtime installation.
 - **Baseline Runtime failure.** A wider `declarations::` filter also picked up
   `declared_native_enum_signatures_reject_missing_provider_contracts`. The same
-  failure reproduces at `3ec22ca25` with `cargo test -p kagari-runtime --lib
+  failure reproduces before FA03 at `d435be4a6` with `cargo test -p kagari-runtime --lib
   declared_native_enum_signatures_reject_missing_provider_contracts`: the
   [Runtime declaration test](../crates/kagari-runtime/src/module/tests/enum_declarations.rs)
   expects the type-application diagnostic, but the missing nominal ID is rejected
   by native identity validation first. The fixture and assertion were not
   changed; this remains follow-up work at the Runtime declaration boundary.
+
+**FA03 review follow-up.** Checked Native fields remain visible to authoring;
+matching a storage descriptor still requires a fieldless source header at seal
+time, before any adapter factory runs. Constructor, Future, and core enum shape
+checks borrow the same semantic facts from both record families instead of
+cloning declarations. Future layout and executable call policies remain separate
+checks. Runtime, Compiler admission, and lowering derive storage layout from the
+same exact declaration ID. Native admission still matches the authored binding,
+proves any requirements, and revalidates a changed signature. Projection fixtures
+cover both an admitted `i32` result and rejection after normalization exposes a
+Host result without a call policy.
+
+The shared-layer gate now covers 13 transitive normal/build graphs across all
+features and targets; Exec permits only Base and Types among workspace dependencies.
+A disposable Cargo graph confirmed rejection of a forbidden optional non-host build
+edge and an Exec dependency outside its allowlist, without rejecting dev-only
+edges. Focused local validation passed (52 changed-boundary tests and 10 Compiler
+Host contract tests), as did the mixed source-free consumer (10 tests). The mixed
+KBC still matches the baseline; Core/Std image verification passed without
+regeneration. Structure, Rust and changed fixture format, workspace all-target
+Clippy and diff checks passed. The baseline Runtime diagnostic remains separate;
+full workspace and exhaustive feature/backend matrices remain CI-only.
 
 ### Follow-up after FA03 — Replace the unmaintained artifact codec
 

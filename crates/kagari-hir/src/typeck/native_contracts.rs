@@ -139,7 +139,7 @@ impl CheckedAnalysis {
         cancel
             .check()
             .map_err(|_| DefinitionReferenceError::Cancelled)?;
-        let shape_valid = ty.within_wire_limits() && concrete_type_valid(ty, cancel);
+        let shape_valid = concrete_type_valid(ty, cancel);
         cancel
             .check()
             .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -329,8 +329,7 @@ impl<'a> NativeProofs<'a> {
         self.cancel
             .check()
             .map_err(|_| NativeProofError::Cancelled)?;
-        let valid =
-            ty.within_wire_limits() && type_valid(ty, &self.params, self.self_owner, self.cancel);
+        let valid = type_valid(ty, &self.params, self.self_owner, self.cancel);
         self.cancel
             .check()
             .map_err(|_| NativeProofError::Cancelled)?;

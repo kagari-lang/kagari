@@ -33,7 +33,7 @@ use kagari_types::{
     declaration::{self, AssociatedTypeDef, FnSignatureCore, TypeKind, VariantDef},
     language::{
         constructors::NativeTypeConstructor, conversion::ConversionAdapter,
-        operation::NativeCallableRequirement,
+        operation::NativeCallableRequirement, schema::NominalShape,
     },
     ty::{GenericBound, GenericParam, NominalTy, Ty, inheritance::TraitAncestry},
     visibility::Visibility,
@@ -108,6 +108,18 @@ pub struct TypeDef {
 }
 
 impl TypeDef {
+    /// Borrow the semantic shape; callers check any required storage layout separately.
+    pub fn shape(&self) -> NominalShape<'_> {
+        NominalShape {
+            name: &self.name,
+            kind: self.kind.semantic(),
+            generic_params: &self.generic_params,
+            has_bounds: !self.bounds.is_empty(),
+            has_fields: !self.fields.is_empty(),
+            variants: &self.variants,
+        }
+    }
+
     /// Copy the nominal schema without installed storage or Host access policy.
     pub fn semantic(&self) -> declaration::TypeDef {
         declaration::TypeDef {

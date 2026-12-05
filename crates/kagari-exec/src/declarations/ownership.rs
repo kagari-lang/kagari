@@ -24,7 +24,7 @@ impl ReceiverOwners {
                 continue;
             };
             if NativeTypeConstructor::reserved_name(module, &declaration.name) != Some(constructor)
-                || !constructor.shape_valid(&declaration.semantic())
+                || !constructor.shape_valid(declaration.shape())
             {
                 return Err(DeclarationError(
                     "invalid native constructor declaration".into(),
@@ -55,9 +55,10 @@ mod tests {
     use super::*;
     use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
     use kagari_types::{
+        language::Protocol,
         range::RangeKind,
         scalar::BuiltinType,
-        ty::{GenericParam, NominalTy},
+        ty::{GenericBound, GenericParam, NominalTy},
     };
 
     #[test]
@@ -90,6 +91,21 @@ mod tests {
                 .0,
             "invalid native constructor declaration"
         );
+        definition.bounds.push(GenericBound {
+            ty: definition.generic_params[0].as_type(),
+            constraints: vec![NominalTy {
+                declaration: Protocol::PartialEq.definition(),
+                arguments: vec![],
+                associated_types: BTreeMap::new(),
+            }],
+        });
+        assert_eq!(
+            ReceiverOwners::from_types([(&owner, &definition)])
+                .unwrap_err()
+                .0,
+            "invalid native constructor declaration"
+        );
+        definition.bounds.clear();
         definition.generic_params.clear();
         assert_eq!(
             ReceiverOwners::from_types([(&owner, &definition)])

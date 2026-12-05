@@ -6,16 +6,10 @@ use crate::declarations::{
 use kagari_base::identity::definition::DefinitionId;
 use kagari_types::language::{comparison, requirements, schema};
 
-/// Validate the exact authored constructor and its executable declaration family.
-pub fn constructor_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
-    matches!(actual.kind, TypeDefKind::Native(_))
-        && schema::constructor_shape_valid(owner, &actual.semantic())
-}
-
 /// Validate the canonical Future declaration and its required executable storage layout.
 pub fn future_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
     actual.kind == TypeDefKind::NativeStorage(NativeStorageLayout::Future)
-        && schema::future_shape_valid(owner, &actual.semantic())
+        && schema::future_shape_valid(owner, actual.shape())
 }
 
 /// Validate a comparison protocol without introducing Host or receiver-loan policy.
@@ -113,7 +107,7 @@ mod tests {
         };
         assert!(future_shape_valid(&owner, &actual));
         actual.kind = TypeDefKind::NativeStorage(NativeStorageLayout::Opaque);
-        assert!(schema::future_shape_valid(&owner, &actual.semantic()));
+        assert!(schema::future_shape_valid(&owner, actual.shape()));
         assert!(!future_shape_valid(&owner, &actual));
     }
 }

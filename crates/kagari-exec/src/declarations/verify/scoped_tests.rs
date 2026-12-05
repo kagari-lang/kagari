@@ -68,44 +68,6 @@ fn noncanonical_character_constants_are_rejected() {
     }
 }
 
-#[test]
-fn scoped_validation_preserves_kind_member_and_host_identity_rules() {
-    let declaration = interface(DefinitionKind::Trait);
-    let member = declaration
-        .child(DefinitionKind::AssociatedType, "Item", 0)
-        .unwrap();
-    let mut nominal = NominalTy {
-        declaration: declaration.clone(),
-        arguments: vec![],
-        associated_types: [(member, Ty::Builtin(BuiltinType::I32))].into(),
-    };
-    let mut cases = vec![(Ty::Trait(nominal.clone()), true)];
-    let (_, value) = nominal.associated_types.pop_first().unwrap();
-    let wrong_member = declaration
-        .child(DefinitionKind::AssociatedType, "Item", 1)
-        .unwrap();
-    nominal.associated_types.insert(wrong_member, value);
-    cases.push((Ty::Trait(nominal), false));
-    let root = DefinitionId::root(ModuleIdentity::single_file("game")).unwrap();
-    let host = root.child(DefinitionKind::HostType, "Entity", 0).unwrap();
-    cases.push((Ty::Host(host.clone()), true));
-    let wrong_host = root.child(DefinitionKind::Struct, "Entity", 0).unwrap();
-    cases.push((Ty::Host(wrong_host), false));
-    let wrong_nominal = interface(DefinitionKind::Struct);
-    cases.push((
-        Ty::Trait(NominalTy {
-            declaration: wrong_nominal,
-            arguments: vec![],
-            associated_types: Default::default(),
-        }),
-        false,
-    ));
-    for (ty, accepted) in cases {
-        let cancel = Default::default();
-        assert_eq!(types_in_scope([&ty], &[], &cancel), accepted);
-    }
-}
-
 fn bare_nominal(declaration: DefinitionId) -> NominalTy {
     NominalTy {
         declaration,

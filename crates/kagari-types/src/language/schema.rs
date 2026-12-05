@@ -1,17 +1,28 @@
 //! Public value declarations consumed by core language operations.
 use super::{binding, constructors::NativeTypeConstructor};
 use crate::{
-    declaration::{TypeDef, TypeKind},
+    declaration::{TypeKind, VariantDef},
     ty::GenericParam,
 };
 use kagari_base::identity::definition::DefinitionId;
 
+/// Borrow the nominal facts shared by semantic and executable language-schema checks.
+#[derive(Clone, Copy)]
+pub struct NominalShape<'a> {
+    pub name: &'a str,
+    pub kind: TypeKind,
+    pub generic_params: &'a [GenericParam],
+    pub has_bounds: bool,
+    pub has_fields: bool,
+    pub variants: &'a [VariantDef],
+}
+
 /// Authored String and range constructors name value families, not external storage.
-pub fn constructor_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
+pub fn constructor_shape_valid(owner: &DefinitionId, actual: NominalShape<'_>) -> bool {
     let Some(constructor) = NativeTypeConstructor::from_definition(owner) else {
         return false;
     };
-    owner.name() == Some(actual.name.as_str())
+    owner.name() == Some(actual.name)
         && constructor.shape_valid(actual)
         && actual
             .generic_params
@@ -21,7 +32,7 @@ pub fn constructor_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
 }
 
 /// Validate the public Future header; execution checks its installed layout separately.
-pub fn future_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
+pub fn future_shape_valid(owner: &DefinitionId, actual: NominalShape<'_>) -> bool {
     binding::matches(owner, &binding::future_declaration())
         && actual.name == "Future"
         && actual.kind == TypeKind::NativeStorage
@@ -30,8 +41,8 @@ pub fn future_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {
                 owner: owner.into(),
                 position: 0,
             }]
-        && actual.bounds.is_empty()
-        && actual.fields.is_empty()
+        && !actual.has_bounds
+        && !actual.has_fields
         && actual.variants.is_empty()
 }
 
@@ -60,7 +71,7 @@ impl CoreEnum {
 
     /// Variant names declare ordered children. The linked verifier independently
     /// authenticates the IDs of materialized payload layouts.
-    pub fn shape_valid(self, owner: &DefinitionId, actual: &TypeDef) -> bool {
+    pub fn shape_valid(self, owner: &DefinitionId, actual: NominalShape<'_>) -> bool {
         self.declaration_shape_valid(owner, actual)
             && actual.variants.iter().all(|variant| {
                 variant.reports_failure == (self == Self::Result && variant.name == "Err")
@@ -68,7 +79,7 @@ impl CoreEnum {
     }
 
     /// Check owner, ordered binders and member payloads without trusting origin metadata.
-    pub fn declaration_shape_valid(self, owner: &DefinitionId, actual: &TypeDef) -> bool {
+    pub fn declaration_shape_valid(self, owner: &DefinitionId, actual: NominalShape<'_>) -> bool {
         let declaration = self.declaration();
         let (arity, variants): (_, &[(&str, Option<usize>)]) = match self {
             Self::Option => (1, &[("Some", Some(0)), ("None", None)]),
@@ -89,10 +100,10 @@ impl CoreEnum {
             position,
         };
         binding::matches(owner, &declaration)
-            && Some(actual.name.as_str()) == declaration.name()
+            && Some(actual.name) == declaration.name()
             && actual.kind == TypeKind::Enum
-            && actual.bounds.is_empty()
-            && actual.fields.is_empty()
+            && !actual.has_bounds
+            && !actual.has_fields
             && actual
                 .generic_params
                 .iter()

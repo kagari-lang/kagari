@@ -11,14 +11,14 @@ use kagari_hir::{
     hir::item::function::FunctionImplementation,
     resolver::resolved::ResolvedName,
 };
-use kagari_types::declaration::FnDecl;
+use kagari_types::declaration::FnSignatureCore;
 
 pub(super) fn project(
     file: &FileSignatures,
     target: &OwnedTarget,
     selected: &SelectedTarget,
     cancel: &CancellationToken,
-) -> Result<(DefinitionId, FnDecl), BindingError> {
+) -> Result<(DefinitionId, FnSignatureCore), BindingError> {
     let owner = file.source().module_identity();
     let invalid = || target.invalid_signature(owner);
     let header = file
@@ -49,5 +49,5 @@ pub(super) fn project(
             error: Box::new(error),
         },
     })?;
-    Ok((id.clone(), header))
+    Ok((id.clone(), header.signature))
 }

@@ -3,6 +3,8 @@ use crate::{
     error::RuntimeErrorKind,
     interpreter_tests::common::round_trip_bytecode,
     native::{
+        assembly::authoring::PendingBinding,
+        binding::{NativeBinding, NativeResult},
         catalog::{DeclarationCatalog, source::CheckedSourceModule},
         payload::managed::ManagedStorage,
         storage::NativeStorage,
@@ -12,7 +14,10 @@ use crate::{
     test_support::{bytecode::load_bytecode, native::program::ProgramFixture},
     value::{arrays::ArrayObject, native::NativeObject},
 };
-use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
@@ -23,7 +28,10 @@ use kagari_compiler::{
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::{
-    declarations::{TypeDefKind, native::NativeStorageLayout},
+    declarations::{
+        FnDecl, NativeDeclaration, TypeDefKind, callable::CallableImplementation,
+        native::NativeStorageLayout,
+    },
     exec_types::PublicItem,
 };
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
@@ -31,10 +39,97 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase},
 };
+use kagari_types::{
+    callable::CallableKind,
+    declaration::{FieldDef, FnDecl as FnHeader, FnSignatureCore, TypeDef, TypeKind},
+    scalar::BuiltinType,
+    ty::Ty,
+    visibility::Visibility,
+};
 use std::task::{Context, Poll, Waker};
 
 const SOURCE: &str =
     include_str!("../../../../tests/fixtures/native/checked-source-task-storage.kgr");
+
+#[test]
+fn checked_source_storage_fields_are_visible_until_sealing() {
+    let cancel = CancellationToken::default();
+    let owner = ModuleIdentity::new("example", ["storage"]).unwrap();
+    let root = DefinitionId::root(owner.clone()).unwrap();
+    let function = root.child(DefinitionKind::Function, "read", 0).unwrap();
+    let i32_type = Ty::Builtin(BuiltinType::I32);
+    let header = TypeDef {
+        name: "Local".into(),
+        kind: TypeKind::NativeStorage,
+        generic_params: vec![],
+        bounds: vec![],
+        fields: vec![FieldDef {
+            visibility: Visibility::Public,
+            name: "value".into(),
+            ty: i32_type.clone(),
+            mutable: false,
+        }],
+        variants: vec![],
+    };
+    let signature = FnSignatureCore {
+        name: "read".into(),
+        generic_params: vec![],
+        bounds: vec![],
+        params: vec![],
+        return_type: i32_type,
+    };
+    let catalog = DeclarationCatalog::from_checked_source(
+        [CheckedSourceModule {
+            identity: owner.clone(),
+            types: vec![header.clone()],
+            traits: vec![],
+            implementations: vec![],
+            native_signatures: vec![(
+                function.clone(),
+                FnHeader {
+                    kind: CallableKind::Native,
+                    signature: signature.clone(),
+                },
+            )],
+        }],
+        &cancel,
+    )
+    .unwrap();
+    let local = catalog.checked_named_type(&owner, "Local").unwrap();
+    assert_eq!(local.header(), &header);
+    assert!(catalog.type_reference(&local.id()).is_err());
+
+    let declaration = NativeDeclaration {
+        declaration: function.clone(),
+        function: FnDecl {
+            signature,
+            implementation: CallableImplementation::Native(function),
+            host_policy: None,
+            method_policy: Default::default(),
+        },
+        path_operation: None,
+        concrete_result: None,
+        callable_requirements: vec![],
+    };
+    let binding = PendingBinding::implementation_with(|_| -> NativeResult<NativeBinding> {
+        panic!("storage must be validated before running a binding factory");
+    });
+    let error = NativeInstallation::prepare_checked_source(
+        &[],
+        catalog,
+        [(declaration, binding)],
+        SourceRegistrations {
+            storage: NativeStorageRegistrations {
+                types: vec![(local, NativeStorage::data::<i32>())],
+            },
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);
+    assert!(error.to_string().contains("must be fieldless"), "{error}");
+}
 
 #[test]
 fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() {

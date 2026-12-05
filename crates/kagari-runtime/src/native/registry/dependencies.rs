@@ -10,10 +10,7 @@ use kagari_exec::{
     declarations::{
         TraitDef, TypeDefKind,
         module::ImplDecl,
-        schema::{
-            comparison_trait_shape_valid, constructor_shape_valid, future_shape_valid,
-            operation_trait_shape_valid,
-        },
+        schema::{comparison_trait_shape_valid, future_shape_valid, operation_trait_shape_valid},
     },
     exec_types::{
         InterfaceTable, PublicItem, inherent::InherentTable, named::NamedContract, trait_contract,
@@ -23,8 +20,12 @@ use kagari_exec::{
 
 use kagari_types::{
     language::{
-        Protocol, binding::future_declaration, constructors::NativeTypeConstructor,
-        conversion::is_library_forwarding_trait, requirements, schema::CoreEnum,
+        Protocol,
+        binding::future_declaration,
+        constructors::NativeTypeConstructor,
+        conversion::is_library_forwarding_trait,
+        requirements,
+        schema::{CoreEnum, constructor_shape_valid},
     },
     range::RangeKind,
     ty::Ty,
@@ -55,7 +56,7 @@ pub(super) fn reachable_owner<'a>(
 fn public_enum_valid(required: CoreEnum, module: &BytecodeModule) -> bool {
     let id = required.declaration();
     type_contract(&module.identity, &module.public_items, &id)
-        .is_some_and(|record| required.shape_valid(&id, &record.semantic()))
+        .is_some_and(|record| required.shape_valid(&id, record.shape()))
 }
 
 /// Registered value/external schemas and checked source storage remain exact
@@ -186,7 +187,7 @@ fn validate_constructor(
 ) -> Result<(), RuntimeError> {
     let path = constructor.declaration();
     if !type_contract(&module.identity, &module.public_items, &path)
-        .is_some_and(|record| constructor_shape_valid(&path, record))
+        .is_some_and(|record| constructor_shape_valid(&path, record.shape()))
     {
         return Err(RuntimeError::module_validation(format!(
             "missing or invalid public language constructor: {constructor:?}"

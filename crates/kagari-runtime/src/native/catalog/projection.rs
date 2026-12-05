@@ -11,11 +11,11 @@ use kagari_exec::{
     declarations::{
         FnDecl, TypeDefKind,
         callable::CallableImplementation,
-        schema::{constructor_shape_valid, future_shape_valid, operation_trait_shape_valid},
+        schema::{future_shape_valid, operation_trait_shape_valid},
     },
     exec_types::{InterfaceTable, PublicItem},
 };
-use kagari_types::language::Protocol;
+use kagari_types::language::{Protocol, schema::constructor_shape_valid};
 use std::collections::HashSet;
 
 fn script_signature(method: &FnDecl) -> bool {
@@ -31,7 +31,7 @@ pub(super) fn nominal(item: &PublicItem, root: &DefinitionId) -> Option<Definiti
                 TypeDefKind::Struct | TypeDefKind::Enum => {
                     ty.fields.iter().all(|f| f.host_policy.is_none())
                 }
-                TypeDefKind::Native(_) => constructor_shape_valid(&id, ty),
+                TypeDefKind::Native(_) => constructor_shape_valid(&id, ty.shape()),
                 TypeDefKind::NativeStorage(_) => future_shape_valid(&id, ty),
                 TypeDefKind::Host(_) => false,
             };

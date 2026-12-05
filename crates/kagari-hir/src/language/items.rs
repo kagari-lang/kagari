@@ -123,7 +123,7 @@ pub(crate) fn derive_failure_origin(actual: &mut EnumSignature) {
     let schema = CoreEnum::Result;
     if schema.declaration() == actual.id
         && projection::enumeration(actual)
-            .is_some_and(|record| schema.declaration_shape_valid(&actual.id, &record))
+            .is_some_and(|record| schema.declaration_shape_valid(&actual.id, record.shape()))
     {
         actual.variants[1].reports_failure = true;
     }
@@ -151,7 +151,7 @@ pub(crate) fn validate_shapes(
             && aggregates
                 .enumeration(&declaration)
                 .and_then(projection::enumeration)
-                .is_some_and(|record| required.shape_valid(&declaration, &record));
+                .is_some_and(|record| required.shape_valid(&declaration, record.shape()));
         if !valid {
             diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidLanguageRole {
                 role: declaration.name().expect("core enum name").into(),

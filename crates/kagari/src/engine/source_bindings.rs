@@ -42,10 +42,7 @@ use kagari_source::{
     source_database::SourceSnapshot,
 };
 use kagari_types::{
-    callable::CallableKind,
-    declaration::{FnDecl as SemanticFnDecl, FnSignatureCore},
-    language::operation::NativeCallableRequirement,
-    ty::Ty,
+    declaration::FnSignatureCore, language::operation::NativeCallableRequirement, ty::Ty,
 };
 use std::{collections::HashSet, fmt, mem};
 use target::OwnedTarget;
@@ -305,7 +302,7 @@ pub(super) fn check_bindings(
         for entry in bindings.entries {
             cancel.check()?;
             let selected = entry.target.select(file, cancel)?;
-            let (id, header) = signature::project(file, &entry.target, &selected, cancel)?;
+            let (id, signature) = signature::project(file, &entry.target, &selected, cancel)?;
             if !seen.insert(id.clone()) {
                 return Err(BindingError::DuplicateTarget {
                     module: captured.declaration.identity().clone(),
@@ -314,7 +311,7 @@ pub(super) fn check_bindings(
             }
             checked.push(CheckedNativeBinding {
                 id,
-                header,
+                signature,
                 configure: entry.configure,
                 preparation: entry.preparation,
             });
@@ -370,7 +367,7 @@ fn matches_declaration(file: &SourceFile, declaration: &ModuleDecl) -> bool {
 /// A checked source target. No Host metadata has been configured and no factory has run.
 pub(super) struct CheckedNativeBinding {
     id: DefinitionId,
-    header: SemanticFnDecl,
+    signature: FnSignatureCore,
     configure: Option<Configure>,
     preparation: PendingBinding,
 }
@@ -384,13 +381,7 @@ impl CheckedNativeBinding {
         cancel: &CancellationToken,
     ) -> Result<ConfiguredNativeBinding, BindingError> {
         cancel.check()?;
-        if self.header.kind != CallableKind::Native {
-            return Err(BindingError::NotNative {
-                module: self.id.module().clone(),
-                target: format!("{:?}", self.id),
-            });
-        }
-        let signature = self.header.signature;
+        let signature = self.signature;
         let contract = match self.configure {
             Some(configure) => configure(&signature, catalog).map_err(Box::new)?,
             None => NativeCallableContract::default(),

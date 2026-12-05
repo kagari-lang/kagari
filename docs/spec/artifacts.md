@@ -369,15 +369,24 @@ bindings and installed native handles remain separate for each runtime. CLI sour
 and artifact execution prepare before linking; its `jit` feature enables native
 SDK preparation and the concrete Cranelift dependency.
 
-Reproduce feature isolation with `uv run python scripts/check_features.py`.
-The script checks eight production crate graphs and builds standalone consumers
-with no features, `source`, `native` and `source,native`, using the repository's
-locked dependency versions and normal target directory. The native-only consumer
-runs real Cranelift code from the tracked portable artifact, without script source
-text or production HIR/syntax dependencies. The audit also checks that ABI has no
-source-analysis dependencies through build edges. Workspace dev-feature unification
-is not used as proof of isolation. Pending migrations and genuinely carried errors
-belong to the [roadmap](../implementation-roadmap.md).
+Run `uv run python scripts/check_features.py --boundaries-only` to check workspace
+crate boundaries without compiling or running tests. The shared-layer checks walk
+transitive normal and build dependencies with all features and targets selected,
+excluding dev edges. Base-only crates stay within the base layer, and pure
+frontend crates may also use `kagari-types` and other allowed frontend peers;
+neither layer may reach `kagari-exec` or `bincode`. `kagari-exec` may reach only
+`kagari-base` and `kagari-types` among workspace dependencies; its external codec
+is allowed. The gate separately checks other execution and tooling boundaries,
+including that Runtime's production, build and host test graphs exclude stdlib.
+
+The full CI invocation, `uv run python scripts/check_features.py`, also builds
+standalone consumers with no features, `source`, `native` and `source,native`,
+using the repository's locked dependency versions and normal target directory.
+The native-only consumer runs real Cranelift code from the tracked portable
+artifact, without script source text or production HIR/syntax dependencies.
+Workspace dev-feature unification is not used as proof of isolation. Pending
+migrations and genuinely carried errors belong to the
+[roadmap](../implementation-roadmap.md).
 
 ## Logical Layout
 

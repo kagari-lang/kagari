@@ -18,11 +18,9 @@ use kagari_exec::declarations::{
     executable::ExecutableModule,
     host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
     path::{HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration},
+    verify::validate_native_declarations,
 };
-use kagari_hir::{
-    analysis::AnalysisDatabase, compile_input::native::checked_native_signature,
-    resolver::resolved::ResolvedName,
-};
+use kagari_hir::{analysis::AnalysisDatabase, resolver::resolved::ResolvedName};
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
@@ -311,68 +309,79 @@ fn host_evidence_matches_the_checked_schema_and_path_scope() {
 }
 
 #[test]
-fn source_native_requires_the_exact_binding_identity_even_with_matching_types() {
+fn source_native_revalidates_the_normalized_result_type() {
     let cancel = CancellationToken::default();
     let owner = ModuleIdentity::root("provider");
-    let mut sources = SourceDatabase::default();
-    let file = document(
-        &mut sources,
-        "bindings.kgr",
-        &owner,
-        "pub native fn first(x: i32) -> i32; pub native fn other(x: i32) -> i32;",
-    );
-    let source = sources.snapshot();
-    let mut database = AnalysisDatabase::default();
-    let signatures = database.signatures(source.clone(), &cancel).unwrap();
-    let signatures = signatures.file(file).unwrap();
-    let module = DefinitionId::root(owner.clone()).unwrap();
-    let native_declarations = ["first", "other"]
-        .map(|name| {
-            let id = module.child(DefinitionKind::Function, name, 0).unwrap();
-            let checked = checked_native_signature(signatures, &id, &cancel).unwrap();
-            NativeDeclaration {
-                declaration: id.clone(),
-                function: FnDecl {
-                    signature: checked.signature,
-                    implementation: CallableImplementation::Native(id),
-                    host_policy: None,
-                    method_policy: Default::default(),
-                },
-                path_operation: None,
-                concrete_result: None,
-                callable_requirements: vec![],
-            }
-        })
-        .into();
-    let mut provider = ExecutableModule {
-        identity: owner.clone(),
-        native_declarations,
-        native_storage: vec![],
-        host_paths: vec![],
-        host_schemas: vec![],
-    };
-    let snapshot = database.snapshot(source, &cancel).unwrap();
-    let checked = snapshot.check_program(file, &cancel).unwrap();
-    let admission_error = |provider: &ExecutableModule| {
-        CheckedCompilation::from_program_with_provider_evidence(
+    let id = DefinitionId::root(owner.clone())
+        .unwrap()
+        .child(DefinitionKind::Function, "read", 0)
+        .unwrap();
+    for (source, result_is_host) in [
+        (
+            include_str!("../../../tests/fixtures/admission/native-result-projection.kgr"),
+            false,
+        ),
+        (
+            include_str!("../../../tests/fixtures/admission/native-host-result-projection.kgr"),
+            true,
+        ),
+    ] {
+        let mut sources = SourceDatabase::default();
+        let file = document(&mut sources, "projection.kgr", &owner, source);
+        let snapshot = AnalysisDatabase::default()
+            .snapshot(sources.snapshot(), &cancel)
+            .unwrap();
+        let checked = snapshot.check_program(file, &cancel).unwrap();
+        let authored = checked.root().authored_native(&id, &cancel).unwrap();
+        let signature = authored.declared_signature(&cancel).unwrap().signature;
+        assert!(matches!(signature.return_type, Ty::Projection { .. }));
+        let (mut provider, player) = host_provider(&owner);
+        provider.native_declarations.push(NativeDeclaration {
+            declaration: id.clone(),
+            function: FnDecl {
+                signature,
+                implementation: CallableImplementation::Native(id.clone()),
+                host_policy: None,
+                method_policy: Default::default(),
+            },
+            path_operation: None,
+            concrete_result: None,
+            callable_requirements: vec![],
+        });
+        validate_native_declarations(&provider.native_declarations, &owner, &cancel).unwrap();
+        let result = CheckedCompilation::from_program_with_provider_evidence(
             &checked,
-            &[(&owner, provider)],
+            &[(&owner, &provider)],
             &cancel,
-        )
-        .err()
-    };
-    assert_eq!(admission_error(&provider), None);
-
-    provider.native_declarations[0].function.implementation = provider.native_declarations[1]
-        .function
-        .implementation
-        .clone();
-    assert_eq!(
-        admission_error(&provider),
-        Some(AdmissionError::InvalidModule(
-            "Native declaration and provider signature disagree",
-        )),
-    );
+        );
+        if !result_is_host {
+            let admitted = result.unwrap();
+            let native = admitted
+                .module(&owner)
+                .unwrap()
+                .admitted_native_declaration(&id)
+                .unwrap();
+            assert_eq!(
+                native.function.signature.return_type,
+                Ty::Builtin(BuiltinType::I32)
+            );
+        } else {
+            assert_eq!(
+                authored
+                    .normalized_signature(&cancel)
+                    .unwrap()
+                    .signature
+                    .return_type,
+                Ty::Host(player),
+            );
+            assert_eq!(
+                result.err(),
+                Some(AdmissionError::InvalidModule(
+                    "invalid executable Native declaration"
+                )),
+            );
+        }
+    }
 }
 
 #[test]

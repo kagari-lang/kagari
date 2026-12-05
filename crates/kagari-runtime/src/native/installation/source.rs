@@ -368,14 +368,23 @@ fn seal_native_storage(
                 "unknown or duplicate checked Native storage target",
             ));
         }
-        let definition = catalog.types.get(&id).expect("checked Native storage type");
-        if checked.types.get(&id) != Some(target.header())
+        let header = checked
+            .types
+            .get(&id)
+            .expect("checked Native storage header");
+        if header != target.header()
             || storage.layout() != NativeStorageLayout::from_definition(&id)
         {
             return Err(conflict(
                 "Native storage differs from its checked source declaration",
             ));
         }
+        if !header.fields.is_empty() {
+            return Err(conflict(
+                "checked source Native storage type must be fieldless",
+            ));
+        }
+        let definition = catalog.types.get(&id).expect("checked Native storage type");
         if let Some(schema) = storage.managed_schema() {
             schema.check_parameter_fields(definition.generic_params.len())?;
         }

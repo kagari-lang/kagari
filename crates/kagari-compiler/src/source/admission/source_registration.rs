@@ -30,11 +30,7 @@ use kagari_hir::{
     types::semantic::{lower_nominal_type, lower_type},
 };
 use kagari_types::{
-    callable::CallableKind,
-    language::{
-        binding::future_declaration,
-        constructors::{NativeTypeConstructor, language_type},
-    },
+    language::{binding::future_declaration, constructors::NativeTypeConstructor},
     ty::{GenericBound, Ty, substitution::TypeTransformError},
     visibility::Visibility,
 };
@@ -205,13 +201,7 @@ fn validate_storage(
             "Native storage declaration has no matching source origin",
         ));
     }
-    let layout = if language_type(id, "kagari-core", "task", "Task") {
-        NativeStorageLayout::Task
-    } else if language_type(id, "kagari-core", "task", "TaskScope") {
-        NativeStorageLayout::TaskScope
-    } else {
-        NativeStorageLayout::Opaque
-    };
+    let layout = NativeStorageLayout::from_definition(id);
     if ty.kind != TypeDefKind::NativeStorage(layout)
         || !ty.fields.is_empty()
         || !checked.fields.is_empty()
@@ -400,24 +390,18 @@ fn match_callables(
             ));
         }
         let authored = module.authored_native(id, cancel)?;
-        let expected = authored.declared_signature(cancel)?;
+        let declared = authored.declared_signature(cancel)?.signature;
         if native.function.implementation != CallableImplementation::Native(id.clone())
-            || native.function.signature != expected.signature
-            || native.function.kind() != expected.kind
+            || native.function.signature != declared
         {
             return Err(AdmissionError::InvalidModule(
                 "Native declaration and provider signature disagree",
             ));
         }
         validate_callable_proofs(&authored, &native, cancel)?;
-        let abi = authored.normalized_signature(cancel)?;
-        if abi.kind != expected.kind {
-            return Err(AdmissionError::InvalidModule(
-                "normalized Native declaration changed callable kind",
-            ));
-        }
-        if abi.signature != native.function.signature {
-            native.function.signature = abi.signature;
+        let normalized = authored.normalized_signature(cancel)?.signature;
+        if normalized != native.function.signature {
+            native.function.signature = normalized;
             validate_native_records(module, slice::from_ref(&native), cancel)?;
         }
         result.insert(id.clone(), native);
@@ -490,21 +474,20 @@ fn validate_foundation_native(
     // A reserved name alone grants nothing. Compare the actual checked source
     // signature with the independent runtime contract, even for packaged source.
     let authored = module.authored_native(id, cancel)?;
-    let abi = authored.normalized_signature(cancel)?;
+    let signature = authored.normalized_signature(cancel)?.signature;
     let declaration = NativeDeclaration {
         declaration: id.clone(),
         function: FnDecl {
             host_policy: None,
             method_policy: Default::default(),
             implementation: CallableImplementation::Native(authored.declaration().clone()),
-            signature: abi.signature,
+            signature,
         },
         path_operation: None,
         concrete_result: None,
         callable_requirements: Vec::new(),
     };
-    if abi.kind != CallableKind::Native
-        || authored.header().visibility != Visibility::Private
+    if authored.header().visibility != Visibility::Private
         || !reserved.declaration_matches(&declaration)
     {
         return Err(AdmissionError::InvalidModule(
