@@ -1,9 +1,13 @@
 # Native declarations and library modules
 
 A Script definition has a Kagari body. A Native declaration describes an external
-implementation; its signature does not grant permission to call Rust. A host
-must install the matching binding. Neither route infers a Kagari API from a Rust
-signature or requires a separate binary declaration product.
+implementation; its signature does not grant permission to call Rust. Execution
+requires a matching binding, supplied by Runtime for core/alloc or explicitly
+installed for optional and application providers. Neither route infers a Kagari
+API from a Rust signature or needs a separate binary declaration format.
+
+See the [core/alloc/std review](../review.md#core-alloc-and-std-library-boundary)
+for the split's rationale and validation status.
 
 The compiler checks project, bundled and captured provider source. The editor
 checks the same Kagari surface using project, bundled and exported documents. Both
@@ -16,16 +20,15 @@ lifecycle, Local/Send preparation and a complete multi-owner fluent example.
 
 ## Ownership and installation
 
-Normal source analysis includes the [packaged modules](../../library/core/src/lib.rs)
-without installing anything. They own the 26 language traits, nine ordinary traits,
-`Option`/`Result` and their propagation, ranges and the `String` type. Their Script
-bodies compile through the same pipeline as the application's. The optional stdlib
-owns the six collection interfaces, task APIs, `std` facades and extension
-methods. For example, `std::string` supplies `trim` on the existing `alloc::string::String`;
-the canonical type declaration alone supplies no such method. The optional
-`Default for String` impl belongs to `alloc::string_defaults`, in the type’s
-`kagari-alloc` package, not the `std` facade. Array
-literals construct builtin fixed-length arrays independently of installed declarations.
+Normal source analysis includes the [packaged modules](../../library/core/)
+without installing anything. `library/core` alone defines `kagari-core` and
+`kagari-alloc`, including language traits, `Option`/`Result`, ranges, scalar
+operations, array protocols and task APIs. Their Script bodies compile through
+the ordinary pipeline. `alloc::string` owns `String`, its `Default` impl and
+inherent methods such as `trim`. Array literals construct builtin fixed-length
+arrays independently of library declarations. `library/std` supplies only
+`kagari-std`: checked facades, collection interfaces, `std::math::FloatMath`, the
+prelude and separately selected `std::io`.
 Concrete Vec/HashMap/HashSet providers are not currently supplied by the bundle;
 their restoration belongs to the separate NC collection work. References below
 to collection algorithms/storage describe retained interfaces and execution
@@ -48,27 +51,31 @@ an installed HashMap/HashSet implementation. NC concrete collection restoration
 is deferred; LinkedHashMap/LinkedHashSet and other additional containers are not
 part of the current bundle either.
 
-`Runtime::new` constructs an empty native registry. Low-level consumers explicitly
-install the Native providers their programs require. A source-enabled engine builder
-exposes verified core contracts in `declarations()` before installation. To request
-stdlib, enable the SDK's `stdlib` feature and call
-`builder.install_standard_library(output, cancel)`. The [authored standard
-sources](../../library/std/) enter ordinary analysis; a
-separate registration seals their Rust adapters and storage. A frontend-free host
-uses `kagari_stdlib::portable::installation` to verify and bind the bundled provider
-image independently of the application artifact. A core-only Script program needs
-neither installation. The SDK `stdlib` feature is optional and implies `source`;
-a frontend-free host depends on `kagari-stdlib` directly. `None` omits `std::io` on
+Runtime starts with its built-in core/alloc bindings and no optional providers.
+Core/alloc Native calls need no caller-installed stdlib. A source-enabled engine
+builder exposes verified core contracts in `declarations()` before optional
+installation. To request stdlib, enable the SDK's `stdlib` feature and call
+`builder.install_standard_library(output, cancel)`. The [authored std sources](../../library/std/)
+enter ordinary analysis; separate registration seals the matching Rust adapters.
+A frontend-free host can use `kagari_stdlib::portable::installation` to prepare the
+optional std installation from its verified std provider image independently of
+the application artifact. The SDK `stdlib` feature implies `source`; a frontend-free
+host that needs std depends on `kagari-stdlib` directly. `None` omits `std::io` on
 both routes; `Some(kagari_stdlib::io::bindings(write))` supplies a host sink.
 
-Runtime-only registration installs only the completed `NativeModule` values
-supplied by the caller. `install`/`install_all` are atomic, and the SDK's `build`
+Explicit Runtime-only module registration installs only the completed
+`NativeModule` values supplied by the caller. `install`/`install_all` are atomic, and the SDK's `build`
 consumes the builder. `builder.declarations()` provides an execution-authoring
 catalog, not a source input. A module carries portable contracts and separate Rust
 entries/storage descriptors. Duplicate owners, missing dependencies, conflicting
 bindings and mismatched contracts reject. To author independent Runtime modules
-against verified built-in contracts without a frontend, use `portable::core_catalog`
-or `portable::catalog`. Neither function installs providers.
+without a frontend or stdlib, use
+`DeclarationCatalog::default().with_builtin_core(&cancel)`. It adds verified
+core/alloc declaration contracts without supplying source or modifying a Runtime.
+For checked source providers that enriched view is for configuration only; the
+installation takes the batch's own catalog and adds the built-ins independently.
+A verified origin does not authorize an outside batch to claim ownership of any
+core or alloc module. Optional std evidence comes from its separate verified provider image.
 
 `ModuleBuilder::from_declaration` uses structured `ModuleDecl` records from
 `kagari_types` with the explicitly supplied providers. `declared_function(name)` selects a free function;
@@ -107,7 +114,7 @@ The authored
 transformations, paired traversal and terminal consumption.
 
 These interface declarations do not restore a concrete collection constructor.
-For an installed bundle, a current scalar-only example is:
+For example, a scalar-only program needs no stdlib to use a core integer policy:
 
 ```kagari
 fn main() -> i32 {
@@ -136,19 +143,44 @@ snapshots, windows, grouping and set algebra, remain withdrawn. They are not
 compatibility requirements. New libraries may implement such APIs through ordinary
 registrations.
 
+### Core image and bindings
+
+[`crates/kagari-core-image/core.kbc`](../../crates/kagari-core-image/core.kbc) and
+[`crates/kagari-core-image/core.map`](../../crates/kagari-core-image/core.map)
+are paired build products of the same checked `library/core` source. The compiler
+checks authored declarations against callback-free evidence from the verified
+image. Runtime uses that same image, checks the selector map's image fingerprint,
+and matches Rust adapters to exact canonical Native declaration identities. A
+bundled adapter's Host policy and ordered callable requirements must equal the
+image's declarations before any adapter factory runs.
+Storage descriptors are checked against the image's declarations. Missing, extra,
+duplicate or mismatched owners, targets or bindings reject before publication.
+Neither a name match nor application-provided bytes can authorize a built-in entry.
+The [registration guide](../native-registration.md#regenerate-the-bundled-images)
+owns the regeneration and freshness-check workflow.
+
+Bootstrap and application linking use normal declaration, storage, callable and
+access validation; the image does not grant a bypass. Runtime does not depend on
+`.kgr` source, HIR, the compiler or stdlib to consume it. The existing private
+`FoundationNative` mechanism for range endpoint and Result-origin helpers is
+unchanged; ordinary core/alloc bindings do not become private intrinsics.
+
 ### Numeric declaration boundary
 
-Canonical `core::num` owns the installed integer-policy and width-matched float
-utility/math declarations. Each concrete receiver has its own checked method target,
+Canonical `core::num` owns integer-policy and width-matched float utility
+declarations. Optional `std::math::FloatMath` owns the extended-math contract,
+implemented for `f32` and `f64` and available through the selected std prelude or
+an explicit import. Each concrete receiver has its own checked method target,
 including exact argument and result types; static `f32::from_bits(u32)` and
 `f64::from_bits(u64)` are ordinary associated functions, not receiver methods or
 numeric casts. The [numeric inventory](builtins.md#numeric-scalar-methods) owns
 signatures and [value semantics](value-semantics.md#floating-point-utilities-and-math)
 owns exceptional values, power guards and precision.
 
-Authored scalar declarations feed checked Native imports. The matching adapters
-also serve source-free Runtime installation from the verified provider image. These are ordinary
-registered calls, not names recognized specially by compiler or VM loops. Integer
+Authored scalar declarations feed checked Native imports. The verified core image
+supplies executable core contracts; the corresponding std contracts and adapters
+are optional. Both use ordinary checked Native calls, not names recognized
+specially by compiler or VM loops. Integer
 checked results use the pinned standard `Option<T>`; overflowing results use
 `(T, bool)` with the normal managed-result/root handoff. Float scalar codecs retain
 the declared width and exact bit transport; this does not guarantee arithmetic NaN

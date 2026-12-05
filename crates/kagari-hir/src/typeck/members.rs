@@ -4,11 +4,15 @@ use crate::{
     aggregates::{
         AggregateCatalog, InherentMethodSignature, implementations::ImplementationSearchLimits,
     },
+    imports::ModuleImportFacts,
     language::semantics::{self as traits, ProtocolSemantics},
     typeck::{GenericBounds, inference},
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, definition::DefinitionId},
+};
 use kagari_types::{
     language::{Protocol, role::LangRole},
     scalar::BuiltinType,
@@ -177,7 +181,45 @@ pub struct MemberQuery<'a> {
     pub cancel: &'a CancellationToken,
 }
 
+/// The trait names and receiver bounds available to an unqualified method lookup.
+pub struct MethodTraitScope<'a> {
+    imports: &'a ModuleImportFacts,
+    bounds: Vec<NominalType>,
+}
+
+impl MethodTraitScope<'_> {
+    /// A reachable implementation alone doesn't put its ordinary trait in scope.
+    pub fn allows(&self, trait_id: &DefinitionId) -> bool {
+        self.imports.method_traits.contains(trait_id)
+            || Protocol::from_definition(trait_id).is_some()
+            || self
+                .bounds
+                .iter()
+                .any(|bound| &bound.declaration == trait_id)
+    }
+}
+
 impl MemberQuery<'_> {
+    /// Retain the explicit interface surface of a trait value or a constrained receiver.
+    pub fn method_trait_scope<'a>(&self, imports: &'a ModuleImportFacts) -> MethodTraitScope<'a> {
+        let bounds = match self.receiver {
+            TypeId::Trait(interface) => {
+                self.aggregates
+                    .interface_closure(interface, self.receiver, self.cancel)
+            }
+            TypeId::Generic(_) | TypeId::SelfType(_) | TypeId::Projection { .. } => self
+                .aggregates
+                .assumed_interfaces(self.receiver, self.assumptions, self.cancel),
+            ty if self.assumptions.contains_key(ty) => {
+                self.aggregates
+                    .assumed_interfaces(ty, self.assumptions, self.cancel)
+            }
+            _ => Ok(Vec::new()),
+        }
+        .unwrap_or_default();
+        MethodTraitScope { imports, bounds }
+    }
+
     /// Tests substituted constraints using semantic interface and implementation search.
     /// `allow_unresolved` is a caller policy; it does not establish executable validity.
     pub fn bounds_allow(

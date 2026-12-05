@@ -24,7 +24,6 @@ use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::SourceSnapshot,
 };
-use kagari_stdlib::portable;
 use kagari_types::callable::CallableImplementation;
 use std::sync::{Arc, Mutex};
 
@@ -45,7 +44,8 @@ fn verified_owner(
 
 fn owner_catalog(baseline: &VerifiedBytecodeProgram) -> DeclarationCatalog {
     let owner = &baseline.program().modules[baseline.program().root.index()].identity;
-    portable::core_catalog(&Default::default())
+    DeclarationCatalog::default()
+        .with_builtin_core(&Default::default())
         .unwrap()
         .with_verified_modules(baseline, [owner])
         .unwrap()

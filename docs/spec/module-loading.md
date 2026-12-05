@@ -79,16 +79,19 @@ Source frontends use shared library assembly to put the
 [packaged core and alloc modules](builtins.md#namespaces-and-prelude) into the
 complete source snapshot under stable module identities, without searching a
 checkout or installing a runtime. Core and alloc supply no prelude. Optional
-Native modules and `std` re-exports come from explicit SDK installation or, for
-editor analysis only, from the [declaration export tree](packages.md#editor-declaration-exports).
-Supplemental modules may share a bundled package, but not a bundled module identity.
+`kagari-std` modules come from explicit SDK selection or, for editor analysis only,
+from the [declaration export tree](packages.md#editor-declaration-exports). Only
+`library/core` supplies modules in `kagari-core` and `kagari-alloc`; other inputs
+cannot extend or replace them.
 
 ## Bytecode Artifact Loading
 
 A complete `.kbc` Program can be loaded without source or package configuration.
 Bounded decoding and executable verification validate its identities, formats,
 root/member graph, public exports, layouts and call contracts before publication.
-Required native/Host bindings must match installed contracts. Runtime ownership,
+Required Native/Host bindings must match installed contracts, including Runtime's
+built-in core/alloc contracts from the [verified core image and map](standard-declarations.md#core-image-and-bindings).
+The application artifact cannot supply that bootstrap authority. Runtime ownership,
 debug policy and reload compatibility remain independent checks; fingerprints do
 not bypass them. [Artifacts](artifacts.md) owns the exact envelope/linking contract.
 

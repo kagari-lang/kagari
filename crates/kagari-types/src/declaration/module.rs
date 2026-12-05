@@ -136,7 +136,7 @@ impl ModuleDecl {
         receiver: &Ty,
         owner: &impl Fn(&Ty) -> Option<ModuleIdentity>,
     ) -> bool {
-        owns_inherent_methods(&self.identity, receiver, owner(receiver))
+        owns_inherent_methods(&self.identity, owner(receiver))
     }
 
     /// Resolve registered native templates in this module's declaration records.

@@ -35,12 +35,12 @@ use kagari_runtime::{
     },
     module::entry::ProgramEntry,
     native::{
-        builder::ModuleBuilder, conversion::context::ConversionContext, declarations::FunctionDecl,
-        host, module::NativeModule,
+        builder::ModuleBuilder, catalog::DeclarationCatalog,
+        conversion::context::ConversionContext, declarations::FunctionDecl, host,
+        module::NativeModule,
     },
     value::view::ValueView,
 };
-use kagari_stdlib::portable;
 
 use kagari_types::{
     callable::{CallableImplementation, Signature},
@@ -58,7 +58,9 @@ use kagari_types::{
 };
 
 fn embedding_host_path_module(path_access: PathAccess) -> NativeModule {
-    let catalog = portable::core_catalog(&Default::default()).unwrap();
+    let catalog = DeclarationCatalog::default()
+        .with_builtin_core(&Default::default())
+        .unwrap();
     let mut builder = ModuleBuilder::new("game", &catalog).unwrap();
     let mut player = builder.define_type("Player").unwrap();
     player

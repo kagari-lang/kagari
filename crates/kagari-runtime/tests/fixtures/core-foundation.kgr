@@ -1,0 +1,66 @@
+use alloc::string::String;
+
+use core::array as _;
+
+use core::char::CharTryFromError;
+
+use core::convert::{From, TryFrom};
+
+use core::default::Default;
+
+use core::num::TryFromIntError;
+
+use core::option::Option;
+
+use core::result::Result::{Err, Ok};
+
+use core::task::{TaskScope, join};
+
+pub fn numeric(value: i32) ->(i32, bool) {
+    match i8::try_from(value) {
+        Ok(narrow) => (i32::from(narrow), false),
+        Err(TryFromIntError::OutOfRange) => (0, true)
+    }
+}
+
+pub fn integer_policies(value: i8) ->(Option<i8>, i8, i8, (i8, bool)) {
+    (
+        value.checked_add(1i8),
+        value.wrapping_add(1i8),
+        value.saturating_add(1i8),
+        value.overflowing_add(1i8)
+    )
+}
+
+pub fn character(value: u32) ->(char, bool) {
+    match char::try_from(value) {
+        Ok(scalar) => (scalar, false),
+        Err(CharTryFromError::InvalidScalar) => (char::default(), true)
+    }
+}
+
+pub fn array(index: u64) ->(u64, i32) {
+    val values = [11, 22, 33];
+    (values.len(), values[index])
+}
+
+pub fn text(value: String) ->(String, String) {
+    (String::default(), value.trim())
+}
+
+pub async fn scoped(scope: TaskScope, value: i32) -> i32 {
+    match scope.spawn(async || value + 1) {
+        Ok(task) => {
+            val (task_result, extra) = join(
+                async {
+                    task.await
+                },
+                async {
+                    1
+                }
+            ).await;
+            task_result + extra
+        },
+        Err(_) => -1
+    }
+}

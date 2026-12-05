@@ -1,9 +1,49 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::with_standard_sources;
 use kagari_common::identity::DefinitionKind;
+use kagari_core_source::add_foundation;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::declarations::DeclarationId;
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_source::{
+    source::SourceFile,
+    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
+};
+use kagari_std_source::LIBRARY;
+use std::sync::Arc;
+
+#[test]
+fn extension_completion_requires_a_trait_import() {
+    let body = include_str!("../../tests/fixtures/float-math-completion.kgr");
+    let cancel = Default::default();
+    let mut database = AnalysisDatabase::default();
+    for (import, has_extension) in [("", false), ("use std::math::FloatMath as _;\n", true)] {
+        let text = format!("{import}{body}");
+        let offset = text.find("value.").unwrap() + "value.".len();
+        let app = Arc::new(SourceFile::new("float-math-completion.kgr", text));
+        let mut assembly = SourceSnapshot::single_file(app.clone()).assembly();
+        add_foundation(&mut assembly);
+        assembly
+            .add_files(LIBRARY.documents().unwrap())
+            .add_aliases([app.module_identity().package()], &LIBRARY.aliases());
+        let snapshot = database
+            .snapshot(assembly.finish(&cancel).unwrap(), &cancel)
+            .unwrap();
+        let methods = snapshot
+            .file(app.id())
+            .unwrap()
+            .queries()
+            .method_completions(offset);
+        assert!(
+            methods.iter().any(|method| method.name == "abs"),
+            "{methods:?}"
+        );
+        assert_eq!(
+            methods.iter().any(|method| method.name == "sin"),
+            has_extension,
+            "{methods:?}"
+        );
+    }
+}
 
 #[test]
 fn source_methods_defaults_and_overrides_keep_their_own_declarations() {

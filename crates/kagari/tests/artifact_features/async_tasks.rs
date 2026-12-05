@@ -12,7 +12,7 @@ mod task_source;
 #[cfg(feature = "source")]
 use kagari::engine::KagariEngine;
 use kagari::{BytecodeArtifact, program::Program};
-use kagari_runtime::native::module::NativeModule;
+use kagari_runtime::native::{catalog::DeclarationCatalog, module::NativeModule};
 use kagari_stdlib::portable;
 
 #[cfg(feature = "source")]
@@ -230,7 +230,9 @@ fn source_free_async_execution_contract() {
         .unwrap()
         .runtime(Default::default());
     runtime.set_default_context(Default::default());
-    let core = portable::core_catalog(&cancel).unwrap();
+    let core = DeclarationCatalog::default()
+        .with_builtin_core(&cancel)
+        .unwrap();
     let io = FakeIo::default();
     let services = [
         io.module("demo::rpc", &core).unwrap(),

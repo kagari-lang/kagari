@@ -1,16 +1,7 @@
 //! Authored standard library documents and their separately selected Rust implementations.
-use crate::{
-    foundation::{arrays, character, comparison, numeric, string, tasks},
-    io::OutputBindings,
-    namespaces,
-};
+use crate::{collections, io::OutputBindings, math, namespaces};
 use kagari_common::identity::ModuleIdentity;
-use kagari_runtime::native::{
-    assembly::authoring::PendingBinding, binding::NativeResult, catalog::DeclarationCatalog,
-};
-use kagari_types::declaration::{
-    FnDecl, host::HostCallPolicy, requirement::NativeCallableRequirement,
-};
+use kagari_runtime::native::bundled::Binding;
 
 #[cfg(any(feature = "authored-source", test))]
 use kagari_std_source::{LIBRARY, OUTPUT};
@@ -24,83 +15,15 @@ pub struct Module {
     pub bindings: Vec<Binding>,
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Target {
-    Function(String),
-    Method { header: String, method: String },
-}
-
-pub type Requirements =
-    Box<dyn FnOnce(&FnDecl, &DeclarationCatalog) -> NativeResult<Vec<NativeCallableRequirement>>>;
-
-pub struct Binding {
-    pub target: Target,
-    pub pending: PendingBinding,
-    pub requirements: Option<Requirements>,
-    pub host_policy: Option<HostCallPolicy>,
-}
-
-impl Binding {
-    pub(crate) fn function(name: impl Into<String>, pending: PendingBinding) -> Self {
-        Self::new(Target::Function(name.into()), pending)
-    }
-
-    pub(crate) fn method(
-        header: impl Into<String>,
-        name: impl Into<String>,
-        pending: PendingBinding,
-    ) -> Self {
-        Self::new(
-            Target::Method {
-                header: header.into(),
-                method: name.into(),
-            },
-            pending,
-        )
-    }
-
-    fn new(target: Target, pending: PendingBinding) -> Self {
-        Self {
-            target,
-            pending,
-            requirements: None,
-            host_policy: None,
-        }
-    }
-
-    pub(crate) fn with_requirements(
-        mut self,
-        configure: impl FnOnce(
-            &FnDecl,
-            &DeclarationCatalog,
-        ) -> NativeResult<Vec<NativeCallableRequirement>>
-        + 'static,
-    ) -> Self {
-        self.requirements = Some(Box::new(configure));
-        self
-    }
-}
-
-/// The runtime owns only adapters. The checked image owns its provider inventory.
+/// Generate adapters for the optional standard providers.
 pub(crate) fn bindings() -> impl Iterator<Item = (ModuleIdentity, Vec<Binding>)> {
-    type Populate = fn(&mut Vec<Binding>);
-    let owners: [(_, _, Populate); 7] = [
-        ("alloc", "string_defaults", string::source_default),
-        ("core", "array", arrays::source_bindings),
-        ("core", "char", character::source_bindings),
-        ("core", "num", numeric::source_bindings),
-        ("core", "task", task_bindings),
-        ("std", "collections", comparison::source_bindings),
-        ("std", "string", string::source_bindings),
-    ];
-    owners.into_iter().map(|(package, path, populate)| {
-        let mut bindings = Vec::new();
-        populate(&mut bindings);
-        (
-            namespaces::module(package, path).expect("bundled adapter module path fits"),
-            bindings,
-        )
-    })
+    let mut collections = Vec::new();
+    collections::source_bindings(&mut collections);
+    let mut math = Vec::new();
+    math::source_bindings(&mut math);
+    [("collections", collections), ("math", math)]
+        .into_iter()
+        .map(|(path, bindings)| (namespaces::module("std", path).unwrap(), bindings))
 }
 
 /// Attach Rust adapters to the canonical authored inventory.
@@ -123,15 +46,6 @@ pub fn modules() -> Vec<Module> {
         "adapter owner missing from authored inventory"
     );
     modules
-}
-
-fn task_bindings(bindings: &mut Vec<Binding>) {
-    bindings.extend([
-        Binding::function("join", tasks::join_binding(false)),
-        Binding::function("try_join", tasks::join_binding(true)),
-        Binding::method("impl TaskScope", "spawn", tasks::spawn_binding()),
-        Binding::method("impl<T> Task<T>", "cancel", tasks::cancel_binding()),
-    ]);
 }
 
 pub(crate) fn output_bindings(bindings: OutputBindings) -> Vec<Binding> {

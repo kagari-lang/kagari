@@ -14,7 +14,7 @@ use kagari_common::{
 };
 use kagari_contract::types::{PublicItem, type_contract};
 use kagari_types::{
-    declaration::verify::trait_reference_valid,
+    declaration::{TypeDefKind, verify::trait_reference_valid},
     language::binding::{future_declaration, option_declaration, result_declaration},
 };
 use std::{
@@ -59,6 +59,46 @@ impl DeclarationCatalog {
         let mut combined = self.clone();
         combined.merge(&projection)?;
         Ok(combined)
+    }
+
+    /// Retain public source type evidence from the verified image behind the built-in
+    /// provider catalog, without marking its Native registrations as authored requirements.
+    pub(in crate::native) fn retain_builtin_source_types(
+        &mut self,
+        program: &VerifiedBytecodeProgram,
+        providers: &BTreeSet<ModuleIdentity>,
+    ) -> Result<(), RuntimeError> {
+        for module in &program.program().modules {
+            if !providers.contains(&module.identity) {
+                continue;
+            }
+            let root = DefinitionId::root(module.identity.clone()).map_err(conflict)?;
+            for item in &module.public_items {
+                let PublicItem::Type(ty) = item else {
+                    continue;
+                };
+                if !matches!(
+                    ty.kind,
+                    TypeDefKind::Struct | TypeDefKind::Enum | TypeDefKind::Native(_)
+                ) {
+                    continue;
+                }
+                if let Some(id) = projection::nominal(item, &root) {
+                    if self.types.get(&id) != Some(ty) {
+                        return Err(conflict(
+                            "built-in source type differs from its verified contract",
+                        ));
+                    }
+                    insert_contract(
+                        &mut self.authored_types,
+                        id,
+                        program.product_identity(),
+                        "conflicting built-in source type origin",
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Add core value and Future schemas used by conversions and async execution.
@@ -175,13 +215,16 @@ impl DeclarationCatalog {
     pub fn authored_contracts(&self) -> Self {
         let mut result = Self {
             authored: self.authored.clone(),
+            authored_types: self.authored_types.clone(),
             source_impls: self.source_impls.clone(),
             ..Self::default()
         };
-        if !self.authored.is_empty() {
+        if !self.authored.is_empty() || !self.authored_types.is_empty() {
             result.types = self.types.clone();
             Arc::make_mut(&mut result.types)
-                .retain(|path, _| self.authored.contains_key(path.module()));
+                .retain(|id, _| self.authored_type_origin(id).is_some());
+        }
+        if !self.authored.is_empty() {
             result.traits = self.traits.clone();
             Arc::make_mut(&mut result.traits)
                 .retain(|path, _| self.authored.contains_key(path.module()));
@@ -197,7 +240,8 @@ impl DeclarationCatalog {
     }
 
     pub(crate) fn nonempty_authored_contracts(&self) -> Option<Self> {
-        (!self.authored.is_empty()).then(|| self.authored_contracts())
+        (!self.authored.is_empty() || !self.authored_types.is_empty())
+            .then(|| self.authored_contracts())
     }
 
     pub(crate) fn authored_owners(&self) -> impl Iterator<Item = &ModuleIdentity> {
@@ -205,6 +249,17 @@ impl DeclarationCatalog {
     }
 
     pub(super) fn check_authored_origins(&self, other: &Self) -> Result<(), RuntimeError> {
+        for (id, origin) in self.authored_types.iter() {
+            match other.authored_type_origin(id) {
+                Some(other_origin) if other_origin == *origin => {}
+                None if !other.contains_module(id.module()) => {}
+                _ => {
+                    return Err(conflict(format!(
+                        "conflicting verified source type origin: {id:?}"
+                    )));
+                }
+            }
+        }
         for (owner, origin) in self.authored.iter() {
             if other
                 .authored
@@ -265,6 +320,24 @@ impl DeclarationCatalog {
         }
     }
 
+    pub(super) fn authored_type_origin(
+        &self,
+        id: &DefinitionId,
+    ) -> Option<VerifiedProductIdentity> {
+        self.authored_types
+            .get(id)
+            .copied()
+            .or_else(|| self.authored_origin(id.module()))
+    }
+
+    pub(super) fn retain_authored_type_origin(&mut self, source: &Self, id: &DefinitionId) {
+        if let Some(origin) = source.authored_types.get(id) {
+            Arc::make_mut(&mut self.authored_types).insert(id.clone(), *origin);
+        } else {
+            self.retain_authored_origin(source, id);
+        }
+    }
+
     pub(super) fn origins_satisfied_by(&self, supplied: &Self) -> Result<bool, RuntimeError> {
         if !self
             .authored
@@ -275,6 +348,15 @@ impl DeclarationCatalog {
         }
         // A separately compiled program can satisfy the same exact public contract.
         // Conversely, equal ABI from the wrong kind of provider is not sufficient.
+        if !self.authored_types.keys().all(|id| {
+            supplied.contains_module(id.module()) && supplied.authored_type_origin(id).is_some()
+        }) || supplied
+            .authored_types
+            .keys()
+            .any(|id| self.types.contains_key(id) && self.authored_type_origin(id).is_none())
+        {
+            return Ok(false);
+        }
         if !supplied.authored.is_empty() {
             if self.module_owners.iter().any(|owner| {
                 supplied.authored.contains_key(owner) && !self.authored.contains_key(owner)

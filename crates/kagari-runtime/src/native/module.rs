@@ -16,10 +16,10 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
+use kagari_core_image::owns as is_builtin_owner;
 use kagari_types::{
     callable::CallableImplementation,
     declaration::{TraitDef, TypeDefKind, module::ModuleDecl, path::HostPathDeclaration},
-    language::binding::future_declaration,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -280,9 +280,9 @@ impl NativeModule {
     }
 
     fn publish_owners(&self, registry: &mut NativeRegistry) -> NativeResult<()> {
-        if &self.declaration().identity == future_declaration().module() {
+        if is_builtin_owner(&self.declaration().identity) {
             return Err(RuntimeError::metadata_conflict(
-                "core Future belongs to authored core source",
+                "built-in package belongs to authored core source",
             ));
         }
         let owned = &self.owned;

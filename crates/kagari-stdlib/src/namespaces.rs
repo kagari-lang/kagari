@@ -44,6 +44,7 @@ pub fn trait_owner(name: &str) -> ModuleIdentity {
         | "Neg" | "Not" | "Index" | "Fn" | "RangeBounds" | "Try" | "FromResidual" => {
             module("core", "ops")
         }
+        "FloatMath" => module("std", "math"),
         "List" | "MutableList" | "Map" | "MutableMap" | "Set" | "MutableSet" => {
             module("std", "collections")
         }

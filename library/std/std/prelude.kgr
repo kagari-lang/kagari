@@ -4,6 +4,7 @@
 //!
 //! ```kgr
 //! fn length(values: [i32]) -> u64 { values.len() }
+//! fn reciprocal_square(value: f64) -> f64 { value.powi(-2) }
 //! ```
 
 // Keep implementation and protocol owners reachable without adding prelude names.
@@ -20,8 +21,6 @@ use core::num as _;
 use core::str as _;
 
 use crate::collections as _;
-
-use crate::string as _;
 
 pub use alloc::string::String;
 
@@ -46,3 +45,5 @@ pub use core::result::Result;
 pub use core::result::Result::{Err, Ok};
 
 pub use core::task::{SpawnError, Task, TaskScope};
+
+pub use crate::math::FloatMath;

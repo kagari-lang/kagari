@@ -5,6 +5,9 @@ pub mod builder;
 pub mod packages;
 
 #[cfg(feature = "source")]
+#[doc(hidden)]
+pub mod bundled_image;
+#[cfg(feature = "source")]
 pub mod source;
 #[cfg(feature = "source")]
 pub mod source_bindings;

@@ -3,6 +3,8 @@
 //! # Examples
 //!
 //! ```kgr
+//! use std::str::FromStr;
+//!
 //! fn parse(text: String) -> Result<i32, core::num::ParseError> { i32::from_str(text) }
 //! ```
 

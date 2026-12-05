@@ -340,8 +340,9 @@ The optional SDK `stdlib` feature enables `source` and the authored standard
 installer; it is not part of the default set. Frontend-free hosts that need the
 standard providers can depend directly on `kagari-stdlib` and use
 `portable::installation` with independently supplied adapters and optional output.
-A core-only Script artifact needs no optional installation. See
-[embedding](embedding-api.md#authored-source-providers).
+A core/alloc-only artifact needs no optional installation even if it calls Native
+bindings. Runtime verifies its independent [core image and map](standard-declarations.md#core-image-and-bindings)
+without parsing source. See [embedding](embedding-api.md#authored-source-providers).
 
 The additive `web` feature supplies browser/Worker measurement clocks on
 `wasm32-unknown-unknown`; it does not enable source compilation or native preparation.

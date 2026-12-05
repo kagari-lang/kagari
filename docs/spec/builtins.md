@@ -1,42 +1,35 @@
 # Language Foundation and Native Libraries
 
-The foundation combines authored core modules with explicitly installed Native
-providers. For example, `core::iter` declares its traits, adapter types and Script
-implementations in [iter.kgr](../../library/core/core/iter.kgr); using them on a
-script-defined cursor requires no Native provider. Structured Native records
-lower into the same HIR checks, but declaration text alone grants no Native
-binding. The installed providers
-supply their checked native implementations; Runtime owns
-only builtin values and execution/safety mechanisms. Optional
-library modules and application modules use the same explicit registration API;
-see [native declarations](standard-declarations.md). Generated `.kgr` serves tooling
-and is not an executable standard library.
+See the [core/alloc/std review](../review.md#core-alloc-and-std-library-boundary)
+for the library boundary's rationale and validation status.
 
-Native installation is explicit: Runtime and SDK builders start without Native
-providers. The optional bundle supplies scalar, String and array methods and
-Native implementations of core protocols. Vec/HashMap/HashSet and CollectionCursor providers,
-List algorithms needing detached edits, String split/traversal and builtin
-array/range iteration are withdrawn pending [NC reconstruction](../native-collections-plan.md).
-The collection/traversal inventories below record their retained semantic design,
-not currently callable implementations. `std::string` supplies the optional String
-extensions, `core::num` supplies scalar numeric methods, and authored
-`core::iter::Iterator` supplies the generic lazy adapters and terminals. The [collection contract](collection-access.md) defines the collection
-surface. Predecessor APIs outside these inventories, including enum combinators,
-extended iterator algorithms, collection snapshots and additional container classes,
+The foundation combines authored core and alloc modules with Runtime-owned Native
+bindings. For example, `core::iter` declares traits, adapter types and Script
+implementations in [iter.kgr](../../library/core/core/iter.kgr); using them on a
+script-defined cursor needs no Native call. Declaration text alone does not install
+a binding. Runtime obtains the core/alloc contracts from its
+[verified core image](standard-declarations.md#core-image-and-bindings); optional
+stdlib and application providers still require explicit installation.
+
+Vec/HashMap/HashSet and CollectionCursor providers, List algorithms needing
+detached edits, String split/traversal and builtin array/range iteration are
+withdrawn pending [NC reconstruction](../native-collections-plan.md). Their
+inventories below record retained semantic design, not callable implementations.
+The [collection contract](collection-access.md) defines the collection surface.
+Predecessor APIs outside these inventories, including enum combinators, extended
+iterator algorithms, collection snapshots and additional container classes,
 remain withdrawn; no compatibility aliases are installed.
 
 ## Namespaces and prelude
 
-The [packaged modules](../../library/core/src/lib.rs) are `core::{cmp,
-convert, default, fmt, future, hash, iter, ops, option, result, str}` and `alloc::string`.
-The `core` and `alloc` package aliases make these qualified paths available even
-without stdlib. Core-only analysis has no implicit prelude: for example, write
+[`library/core`](../../library/core/) is the sole source owner of `kagari-core`
+and `kagari-alloc`. The `core` and `alloc` aliases make their qualified paths
+available without stdlib. Core-only analysis has no implicit prelude: write
 `alloc::string::String` or import it explicitly to use `String` as a type name.
 Alias availability alone does not make library modules or impls participate; see
-[package checking](packages.md#checking-and-host-entries). The other modules below
-require the optional bundle or a separately installed provider (`std::io`). The
-`std` re-exports preserve definition identities, including associated members,
-constructors, documentation and navigation.
+[package checking](packages.md#checking-and-host-entries). [`library/std`](../../library/std/)
+contributes only `kagari-std` modules. Its re-exports preserve definition
+identities, including associated members, constructors, documentation and navigation.
 
 | Canonical module | Declarations |
 | --- | --- |
@@ -48,19 +41,21 @@ constructors, documentation and navigation.
 | `core::iter` | Iterator, Iterable, FromIterator, Sum, Product and eight authored lazy adapter types |
 | `core::str` | FromStr |
 | `core::default` | Default |
-| `core::num` | ParseError, TryFromIntError, scalar numeric inherent methods and numeric native implementations |
+| `core::num` | ParseError, TryFromIntError, scalar conversions, defaults, parsing, aggregation, integer policies and float utilities |
 | `core::char` | CharTryFromError and character default/conversion implementations |
+| `core::array` | Fixed-length array `len`, `is_empty`, `Index<u64>` and conditional `PartialEq` |
 | `core::option`, `core::result` | Option and Result |
 | `core::future` | Cold single-drive Future |
 | `core::task` | Task, TaskScope, SpawnError and cold two-input join/try_join |
-| `alloc::string` | String scalar declaration; optional methods belong to `std::string` |
-| `alloc::string_defaults` | Optional `Default for String` implementation |
+| `alloc::string` | String scalar declaration, `Default for String` and inherent methods |
 | `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces |
+| `std::math` | `FloatMath` extension trait with implementations for `f32` and `f64` |
 | `std::io` | Host-backed `print(String)` and `println(String)`, installed separately |
 
 Corresponding `std::ops`, `std::cmp`, `std::hash`, `std::fmt`, `std::convert`,
-`std::iter`, `std::str`, `std::default`, `std::num`, `std::char`, `std::option`, `std::result`, `std::future`
-and `std::string` expose the canonical declarations through checked re-exports.
+`std::iter`, `std::str`, `std::default`, `std::num`, `std::char`, `std::array`,
+`std::option`, `std::result`, `std::future` and `std::string` expose the canonical
+declarations through checked re-exports.
 `std::task` exposes the `core::task` declarations, including `join` and `try_join`.
 The package/module spelling does not change Kagari's GC or shared-object semantics.
 There is no installed `core::language` module or ArrayList declaration.
@@ -74,7 +69,7 @@ supplies source, not Runtime bindings.
 
 `std::prelude` explicitly exports Iterator, Iterable, FromIterator, PartialEq,
 Eq, PartialOrd, Ord, From, Into, TryFrom, TryInto, Default, Fn, Option, Result, Some, None,
-Ok, Err, String, Future, Task, TaskScope and SpawnError. `join` and `try_join`
+Ok, Err, String, Future, Task, TaskScope, SpawnError and FloatMath. `join` and `try_join`
 require an explicit import or qualified call. Iterable is a retained Kagari extension.
 The selected prelude participates as a module dependency. Its public type and value
 names are weak private bindings, not written imports or implicit re-exports. Local
@@ -98,7 +93,7 @@ not compiler-recognized numeric constraint names.
 
 ## Structured Future combinators
 
-The standard library declares ordinary generic functions in `core::task`:
+The foundation declares ordinary generic functions in `core::task`:
 
 ```text
 join<A, B>(left: Future<A>, right: Future<B>) -> Future<(A, B)>
@@ -122,13 +117,13 @@ cycle checks, bounds, shared Task waits and cancellation ownership.
 
 ## Foundation trait inventory
 
-Core source supplies 35 traits without any Native installation. Installing stdlib
-adds six collection interfaces, bringing the total to 41. Availability does not
-imply that a particular implementation or extension method is present.
+Core supplies 35 traits without optional stdlib. Stdlib adds six collection
+interfaces and the `FloatMath` extension trait. Declaration availability does not
+by itself imply a matching executable binding.
 
 | Family | Traits |
 | --- | --- |
-| Collection interfaces | List, MutableList, Map, MutableMap, Set, MutableSet |
+| Optional std library | List, MutableList, Map, MutableMap, Set, MutableSet, FloatMath |
 | Iteration | Iterator, Iterable |
 | Equality and hashing | PartialEq, Eq, Hash |
 | Ordering | PartialOrd, Ord |
@@ -143,9 +138,10 @@ imply that a particular implementation or extension method is present.
 | Parsing | FromStr |
 | Construction and aggregation | Default, FromIterator, Sum, Product |
 
-The [ownership partition](../architecture.md#core-trait-inventory) has 26
-compiler-recognized core traits, nine ordinary core traits and the six stdlib
-interfaces. HIR checks role identity and shape on the authored declarations.
+The [foundation ownership partition](../architecture.md#core-trait-inventory) has
+26 compiler-recognized core traits, nine ordinary core traits and six optional
+collection interfaces. `FloatMath` is an ordinary std extension trait, not a
+language role. HIR checks role identity and shape on the authored declarations.
 Native providers can reference and implement them but cannot redefine them. Algorithms and additional containers remain
 separate from trait declarations. Try, FromResidual and ControlFlow require
 explicit imports; they are not prelude additions.
@@ -166,8 +162,9 @@ fn make<T: Default>() -> T { T::default() }
 ```
 
 The trait is static-only, not an interface value type. Core implements it for
-`Option<T>`, returning `None` without requiring `T: Default`. The optional library
-supplies scalar defaults, including empty String and the [character default](#character-scalar). Other types need an explicit implementation; no tuple/array/map/set,
+`Option<T>`, returning `None` without requiring `T: Default`. Core and alloc
+supply scalar defaults, including empty String and the
+[character default](#character-scalar). Other types need an explicit implementation; no tuple/array/map/set,
 Result, host/view or implicit user-struct implementations are supplied.
 Default does not zero-initialize arbitrary types or enable derive or enum default
 selection. [Struct update](syntax.md#struct-update-expressions) is a separate ordinary
@@ -273,8 +270,8 @@ mutating an alias updates that array, but not another evaluation's result.
 Content equality (`==`) compares bytes; identity (`===`) distinguishes storage,
 including distinct empty arrays.
 
-These arrays have normal indexed replacement and `u8` elements. The installed
-array methods include `len` and `is_empty`; builtin array iteration is deferred.
+These arrays have normal indexed replacement and `u8` elements. `core::array`
+supplies `len` and `is_empty`; builtin array iteration is deferred.
 Arrays do not grow or become Vec/List values implicitly. Byte arrays are not String values: NUL and FF are
 valid payload bytes, with no UTF-8 validation or implicit text conversion. Literal
 source content must be ASCII; cooked escapes can express any byte. Neither form
@@ -438,10 +435,11 @@ Raw strings never interpolate; both cooked and raw strings support the
 [multiline literal rules](syntax.md#string-literals).
 The optional predecessor query and parse helpers are not implicitly restored.
 
-Importing `alloc::string::String` names the type but installs no methods.
-The explicitly installed `std::string` extensions provide len/is_empty (UTF-8 bytes),
-literal contains/starts_with/ends_with/find, checked slice(start, end), Unicode
-whitespace trim/trim_start/trim_end and literal replace.
+`alloc::string` owns the type, its `Default` impl and the inherent methods:
+len/is_empty (UTF-8 bytes), literal contains/starts_with/ends_with/find, checked
+slice(start, end), Unicode whitespace trim/trim_start/trim_end and literal
+replace. Runtime supplies the bindings without stdlib; `std::string` only
+re-exports the canonical declarations.
 len returns u64, find returns Option<u64>, and slice takes u64 byte offsets.
 Slice uses a half-open byte range and rejects reversed,
 out-of-range and non-boundary offsets. Empty patterns match at Unicode scalar
@@ -457,7 +455,7 @@ call-target error.
 ### Explicit String traversal
 
 The following traversal contract is retained for collection restoration. These
-three methods and `split` are not currently supplied by `std::string`:
+three methods and `split` are not part of the supplied `alloc::string` surface:
 
 | Method | Item | Meaning |
 | --- | --- | --- |
@@ -485,9 +483,10 @@ already completed before an adapter callback fails; the ordinary
 
 ## Numeric scalar methods
 
-The foundation installs ordinary inherent methods owned by canonical `core::num`;
-calling them on primitive values requires no import. There is no parallel free
-`math` namespace, compatibility alias catalog or generic `Float` trait. Operands
+`core::num` owns ordinary inherent integer policies and float utilities; calling
+them on primitive values requires no trait import. Extended float math belongs
+to the optional `std::math::FloatMath` trait. There is no parallel free-function
+math API, compatibility alias catalog or generic `Float` foundation trait. Operands
 match their declared width and signedness exactly, without implicit conversion.
 Receiver and arguments are evaluated once, left to right. The
 [value-semantics contract](value-semantics.md#explicit-integer-arithmetic) owns
@@ -516,9 +515,9 @@ families implied by these names.
 
 ### Float inventory
 
-For `F` in `f32`, `f64`, **15 utility names at each of two widths** give 30
-bindings; **11 extended-math names at each width** give another 22 bindings.
-All are instance methods except the explicitly static `from_bits` constructors.
+For `F` in `f32`, `f64`, `core::num` supplies **15 utility names at each of two
+widths**, for 30 bindings. These are instance methods except the explicitly
+static `from_bits` associated functions.
 
 | Methods | Explicit arguments | Result |
 | --- | --- | --- |
@@ -528,6 +527,14 @@ All are instance methods except the explicitly static `from_bits` constructors.
 | `is_nan`, `is_infinite`, `is_finite` | None | `bool` |
 | `to_bits` | None | `u32` on `f32`; `u64` on `f64` |
 | Static `f32::from_bits`, `f64::from_bits` | `bits: u32`, `bits: u64`, respectively | `f32`, `f64`, respectively |
+
+`std::math::FloatMath` supplies **11 extension methods at each width**, for 22
+bindings. With std selected, use the `std::prelude` re-export or explicitly write
+`use std::math::FloatMath;` to call methods such as `x.sin()`. These methods are
+not inherent on the primitive types.
+
+| Methods | Explicit arguments | Result |
+| --- | --- | --- |
 | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `ln` | None | `F` |
 | `atan2` | `other: F` (x; receiver is y) | `F` |
 | `powf` | `exponent: F` | `F` |

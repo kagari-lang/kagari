@@ -548,21 +548,32 @@ impl<'a> BodyChecker<'a> {
         }
         let receiver = site.receiver;
         let name = &site.name;
-        let mut trait_types = if let Some(requested) = &site.interface {
-            vec![requested.clone()]
+        let (mut trait_types, scope) = if let Some(requested) = &site.interface {
+            (vec![requested.clone()], None)
         } else {
-            let mut available = self.trait_bounds_for(&site.receiver_type, env);
-            self.infer_method_interfaces(&site, args, expected, env, &mut available, callee);
-            available
+            let scope = members::MemberQuery {
+                aggregates: self.aggregates,
+                receiver: &site.receiver_type,
+                assumptions: &env.generic_bounds,
+                cancel: self.cancel,
+            }
+            .method_trait_scope(&self.names.imports);
+            let available =
+                self.implicit_method_interfaces(&site, args, expected, env, callee, &scope);
+            (available, Some(scope))
         };
         let receiver_ty = site.receiver_type;
-        if site.interface.is_none() && receiver.is_none() && args.len() == 1 {
+        if let Some(scope) = &scope
+            && receiver.is_none()
+            && args.len() == 1
+        {
             let candidates = self
                 .aggregates
                 .traits()
                 .filter(|contract| {
-                    (Protocol::from_definition(&contract.id) == Some(Protocol::From)
-                        || contract.conversion_adapter.is_some())
+                    scope.allows(&contract.id)
+                        && (Protocol::from_definition(&contract.id) == Some(Protocol::From)
+                            || contract.conversion_adapter.is_some())
                         && contract.methods.iter().any(|method| method.name == *name)
                 })
                 .map(|contract| contract.id.clone())

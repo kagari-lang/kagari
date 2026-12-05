@@ -23,7 +23,10 @@ use kagari_runtime::{
     RuntimeConfig,
     error::RuntimeErrorKind,
     module::{InstalledProgram, entry::ProgramEntry},
-    native::{conversion::context::ConversionContext, module::NativeModule, objects::Object},
+    native::{
+        catalog::DeclarationCatalog, conversion::context::ConversionContext, module::NativeModule,
+        objects::Object,
+    },
     reload::ReloadValidationError,
 };
 use kagari_stdlib::portable;
@@ -73,7 +76,9 @@ fn fixture_runtime(
         .runtime(config);
     runtime.set_default_context(context);
     // The application artifact supplies no declarations or adapters for installation.
-    let core = portable::core_catalog(&cancel).unwrap();
+    let core = DeclarationCatalog::default()
+        .with_builtin_core(&cancel)
+        .unwrap();
     NativeModule::install_all(
         &[
             provider::module(&core, drops),

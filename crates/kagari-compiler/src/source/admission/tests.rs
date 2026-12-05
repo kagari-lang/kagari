@@ -383,14 +383,14 @@ fn admission_attaches_static_initializer_provenance_without_retaining_other_body
 #[test]
 fn standard_source_does_not_supply_authored_native_evidence() {
     let program = program_ok(include_str!(
-        "../../../tests/fixtures/admission/standard-char.kgr"
+        "../../../tests/fixtures/admission/standard-math.kgr"
     ));
-    let char_module = ModuleIdentity::new("kagari-core", ["char"]).unwrap();
-    assert!(program.dependencies(&char_module).is_some());
+    let math = ModuleIdentity::new("kagari-std", ["math"]).unwrap();
+    assert!(program.dependencies(&math).is_some());
     let providers = standard::evidence()
         .iter()
         .map(|record| (&record.identity, record))
-        .filter(|(owner, _)| *owner != &char_module && program.dependencies(owner).is_some())
+        .filter(|(owner, _)| *owner != &math && program.dependencies(owner).is_some())
         .collect::<Vec<_>>();
     let Err(AdmissionError::MissingNativeEvidence(entry)) =
         CheckedCompilation::from_program_with_provider_evidence(
@@ -401,7 +401,7 @@ fn standard_source_does_not_supply_authored_native_evidence() {
     else {
         panic!("checked standard source does not supply executable Native evidence");
     };
-    assert_eq!(entry.module(), &char_module);
+    assert_eq!(entry.module(), &math);
     let admitted = compilation(&program);
     assert!(
         admitted

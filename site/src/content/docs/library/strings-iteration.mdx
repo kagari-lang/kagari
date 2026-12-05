@@ -140,8 +140,9 @@ for the exact lexical and typing rules.
 
 ## Work with UTF-8 bytes deliberately
 
-The `String` type comes from core; the methods in this section require the
-explicitly installed `std::string` provider. `len()` returns a `u64` count of **UTF-8 bytes**, not displayed characters or Unicode scalar values.
+`alloc::string` owns the `String` type and these methods; Runtime supplies their
+bindings without stdlib. `len()` returns a
+`u64` count of **UTF-8 bytes**, not displayed characters or Unicode scalar values.
 For example, `"é!"` has three bytes: two for `é`, then one for `!`.
 `slice(0, 2)` selects `é` using a half-open range; `slice(0, 1)` traps because its
 end splits a UTF-8 encoding. Reversed or out-of-range slices also trap with
@@ -151,15 +152,14 @@ whose lifetime must be tied to the original string.
 For searching, `find(pattern)` returns `Option<u64>` containing a **byte**
 offset. `contains`, `starts_with`, `ends_with` and `replace` use literal patterns,
 not regular expressions. `trim` and its one-sided variants remove Unicode
-whitespace. The current provider has no `split`, `chars`, `char_indices` or
+whitespace. The supplied surface has no `split`, `chars`, `char_indices` or
 `bytes` method, and String itself does not implement `Iterable`.
 
 Empty patterns have defined behavior: `find("")` returns `Some(0)`, while empty-pattern
 replacement uses Unicode scalar boundaries, including both ends.
 String indexing, regex and locale APIs are not provided. The
 <a href={source('docs/spec/builtins.md#primitive-operations-and-formatting')}>string contract</a>
-and <a href={source('crates/kagari-stdlib/src/foundation/string.rs')}>String declarations</a>
-own the exact supported surface.
+defines the exact surface.
 
 
 ## Delay work until consumption

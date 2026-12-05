@@ -1,16 +1,17 @@
 # Kagari Embedding API Specification
 
-Engine construction starts with no optional Native providers. `builder`, `new`
-and `default` do not install a standard library. For source compilation, hosts
+Engine construction uses Runtime's built-in core/alloc bindings and starts with no
+optional Native providers. `builder`, `new` and `default` do not install stdlib. For source compilation, hosts
 select an [authored provider batch](#authored-source-providers). Structured
 `NativeModule` installation remains available for execution, not source input.
 With the `stdlib` feature, `builder.install_standard_library(output, cancel)`
 checks and installs the bundled standard sources. Pass `None` to omit `std::io`,
 or pass `Some(kagari_stdlib::io::bindings(write))` with a real sink. A frontend-free
 host can use `kagari_stdlib::portable::installation` to prepare the same providers
-from the bundled verified image. A Script-only core program needs neither step.
-With the `source` feature, `builder.declarations()` already includes verified
-contracts from [packaged core](../../library/core/), not Rust bindings.
+from the separate verified std image. A program that uses only core/alloc needs
+neither step, even if it calls Native bindings. With the `source` feature,
+`builder.declarations()` exposes verified core contracts, not Rust callbacks.
+See [core image and bindings](standard-declarations.md#core-image-and-bindings).
 
 This document defines the Rust-facing embedding contracts and implemented SDK APIs.
 Lower-level driver capabilities belong to the same canonical Runtime; the SDK

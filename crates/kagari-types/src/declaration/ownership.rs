@@ -10,21 +10,8 @@ use crate::{
 use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use std::{collections::BTreeMap, iter};
 
-/// Checks the implementation module for inherent methods, without changing nominal
-/// ownership for conversions or trait coherence. Local schema validation may see
-/// only the implementation module, not its imported packaged constructor.
-pub fn owns_inherent_methods(
-    module: &ModuleIdentity,
-    receiver: &Ty,
-    defining: Option<ModuleIdentity>,
-) -> bool {
-    if matches!(receiver, Ty::Builtin(BuiltinType::String))
-        && defining
-            .as_ref()
-            .is_none_or(|m| m.package() == "kagari-alloc" && m.path_eq(&["string"]))
-    {
-        return module.package() == "kagari-std" && module.path_eq(&["string"]);
-    }
+/// Inherent methods belong to the receiver's resolved defining module.
+pub fn owns_inherent_methods(module: &ModuleIdentity, defining: Option<ModuleIdentity>) -> bool {
     defining.as_ref() == Some(module)
 }
 
@@ -184,6 +171,15 @@ mod tests {
         let mut invalid = left_type;
         invalid.generic_params.clear();
         assert!(ReceiverOwners::from_types([(&left.identity, &invalid)]).is_err());
+    }
+
+    #[test]
+    fn string_inherent_methods_require_the_defining_module() {
+        let defining = NativeTypeConstructor::String.declaration().module().clone();
+        let facade = ModuleIdentity::new("kagari-std", ["string"]).unwrap();
+        assert!(owns_inherent_methods(&defining, Some(defining.clone())));
+        assert!(!owns_inherent_methods(&facade, Some(defining)));
+        assert!(!owns_inherent_methods(&facade, None));
     }
 
     #[test]

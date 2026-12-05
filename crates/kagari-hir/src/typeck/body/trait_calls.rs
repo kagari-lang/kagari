@@ -6,6 +6,7 @@ use crate::{
         BodyTypeEnv,
         body::BodyChecker,
         inference,
+        members::MethodTraitScope,
         ty::{self, TypeContext, resolve_type_in},
     },
     types::{NominalType, TypeId, TypeSubstitution},
@@ -26,23 +27,25 @@ impl BodyChecker<'_> {
     /// For example, `fn deliver(self) -> Packet<D>` requests `Reverse<Receipt>`
     /// in a `Packet<Receipt>` context. A caller's `D` is a valid argument, but an
     /// unbound trait parameter, recovery type or missing impl is never evidence.
-    pub(super) fn infer_method_interfaces(
+    pub(super) fn implicit_method_interfaces(
         &mut self,
         site: &TraitCallSite,
         args: &[ExprId],
         expected: Option<&TypeId>,
         env: &BodyTypeEnv,
-        available: &mut Vec<NominalType>,
         callee: ExprId,
-    ) {
+        scope: &MethodTraitScope<'_>,
+    ) -> Vec<NominalType> {
+        let mut available = self.trait_bounds_for(&site.receiver_type, env);
+        available.retain(|interface| scope.allows(&interface.declaration));
         if site.receiver_type.is_unresolved() || site.receiver_type.is_never() {
-            return;
+            return available;
         }
         for contract in self.aggregates.traits() {
             if self.cancelled() {
-                return;
+                return available;
             }
-            if contract.generic_params.is_empty() {
+            if contract.generic_params.is_empty() || !scope.allows(&contract.id) {
                 continue;
             }
             let Some(method) = contract.methods.iter().find(|m| {
@@ -80,7 +83,7 @@ impl BodyChecker<'_> {
                     .is_err()
                 {
                     self.stopped = true;
-                    return;
+                    return available;
                 }
             }
             let Some(arguments) = contract
@@ -105,6 +108,7 @@ impl BodyChecker<'_> {
                 available.push(applied);
             }
         }
+        available
     }
 
     /// Return the fully substituted selected impl header, not the requested pattern.

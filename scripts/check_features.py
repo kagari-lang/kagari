@@ -22,12 +22,13 @@ OUTPUT = ROOT / "target" / "architecture-features"
 def check_library_source_boundaries(output: Path) -> None:
     cases = {
         "package": ([], set(), {"kagari-core-source", "kagari-std-source"}),
-        "core-source": ([], {"kagari-source"}, {"kagari-package", "kagari-std-source", "kagari-runtime"}),
-        "compiler": (["--features", "source"], {"kagari-core-source"}, {"kagari-package", "kagari-std-source", "kagari-stdlib"}),
+        "core-source": ([], {"kagari-source"}, {"kagari-package", "kagari-std-source", "kagari-core-image", "kagari-runtime"}),
+        "std-source": ([], {"kagari-source"}, {"kagari-core-source", "kagari-core-image", "kagari-runtime"}),
+        "compiler": (["--features", "source"], {"kagari-core-source", "kagari-core-image"}, {"kagari-package", "kagari-std-source", "kagari-stdlib"}),
         "analyzer": ([], {"kagari-core-source", "kagari-std-source"}, {"kagari-runtime", "kagari-stdlib"}),
         "stdlib": ([], {"kagari-runtime"}, {"kagari-source", "kagari-core-source", "kagari-std-source"}),
         "sdk-source": (["--features", "source"], {"kagari-core-source"}, {"kagari-std-source", "kagari-stdlib"}),
-        "sdk-artifact": ([], {"kagari-runtime"}, {"kagari-source", "kagari-core-source", "kagari-std-source"}),
+        "sdk-artifact": ([], {"kagari-runtime", "kagari-core-image"}, {"kagari-source", "kagari-core-source", "kagari-std-source"}),
     }
     for name, (features, required, forbidden) in cases.items():
         package = "kagari" if name.startswith("sdk-") else f"kagari-{name}"
@@ -45,7 +46,7 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     check_library_source_boundaries(output)
     source = {"kagari-core-source", "kagari-std-source", "kagari-source", "kagari-hir", "kagari-syntax", "kagari-package"}
     compiling = {"kagari-mir", "kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"}
-    execution = {"kagari-runtime", "kagari", "kagari-bytecode"}
+    execution = {"kagari-runtime", "kagari", "kagari-bytecode", "kagari-core-image"}
     constraints = {
         "common": source | compiling | execution | {"kagari-types", "kagari-abi", "kagari-contract"},
         "types": source | compiling | execution | {"kagari-abi", "kagari-contract"},
@@ -53,9 +54,10 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
         "hir": compiling | execution | {"kagari-abi", "kagari-contract", "kagari-stdlib"},
         "contract": source | compiling | execution,
         "mir": source | execution | {"kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"},
-        "bytecode": source | compiling,
+        "bytecode": source | compiling | {"kagari-core-image"},
+        "core-image": source | compiling | {"kagari-runtime", "kagari"},
         "runtime": source | compiling,
-        "compiler": source | {"kagari-runtime", "kagari", "kagari-codegen-cranelift"},
+        "compiler": source | {"kagari-runtime", "kagari", "kagari-codegen-cranelift", "kagari-core-image"},
         "codegen": source | execution | {"kagari-compiler", "kagari-codegen-cranelift"},
         "codegen-cranelift": source | execution | {"kagari-compiler"},
     }

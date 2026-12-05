@@ -1,20 +1,14 @@
 //! Select the optional standard library and bind the implementations to checked source.
-use super::{InstalledBundle, KagariEngineBuilder};
+use super::{InstalledBundle, KagariEngineBuilder, bundled_bindings};
 use crate::{
-    CompileResult,
-    declaration_export::ModuleDecl,
-    engine::source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
+    CompileResult, declaration_export::ModuleDecl, engine::source_bindings::NativeBindings,
     error::EmbeddingError,
 };
 use kagari_common::cancellation::CancellationToken;
-use kagari_runtime::native::{installation::source::HostRegistrations, storage::NativeStorage};
+use kagari_runtime::native::installation::source::HostRegistrations;
 use kagari_source::package::PackageEnvironment;
 use kagari_std_source::LIBRARY;
-use kagari_stdlib::{
-    io::OutputBindings,
-    namespaces,
-    source::{self, Binding, Target},
-};
+use kagari_stdlib::{io::OutputBindings, source};
 use std::collections::BTreeSet;
 
 impl KagariEngineBuilder {
@@ -93,7 +87,7 @@ impl KagariEngineBuilder {
         let mut combined = declarations
             .iter()
             .zip(entries)
-            .map(|(declaration, entries)| native_bindings(declaration, entries))
+            .map(|(declaration, entries)| bundled_bindings(declaration, entries))
             .collect::<CompileResult<Vec<_>>>()?;
         combined.extend(bindings);
         self.install_provider_documents(
@@ -105,45 +99,6 @@ impl KagariEngineBuilder {
             cancel,
         )
     }
-}
-
-fn native_bindings(
-    declaration: &ModuleDecl,
-    entries: Vec<Binding>,
-) -> CompileResult<NativeBindings<'_>> {
-    let mut bindings = NativeBindings::new(declaration);
-    if declaration.identity() == &namespaces::type_owner("Task") {
-        bindings
-            .bind_storage("Task", NativeStorage::task())
-            .map_err(super::binding_error)?;
-        bindings
-            .bind_storage("TaskScope", NativeStorage::task_scope())
-            .map_err(super::binding_error)?;
-    }
-    for entry in entries {
-        let target = match &entry.target {
-            Target::Function(name) => NativeTarget::Function { name },
-            Target::Method { header, method } => NativeTarget::ImplMethod { header, method },
-        };
-        bindings
-            .bind_contract(
-                target,
-                move |function, catalog| {
-                    let callable_requirements = match entry.requirements {
-                        Some(requirements) => requirements(function, catalog)?,
-                        None => Vec::new(),
-                    };
-                    Ok(NativeCallableContract {
-                        host_policy: entry.host_policy,
-                        callable_requirements,
-                        ..Default::default()
-                    })
-                },
-                entry.pending,
-            )
-            .map_err(super::binding_error)?;
-    }
-    Ok(bindings)
 }
 
 fn source_error(error: impl ToString) -> EmbeddingError {

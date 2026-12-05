@@ -4,7 +4,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_core_source::{include_foundation, packaged_modules};
+use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, include_foundation, packaged_modules};
 use kagari_hir::{analysis::AnalysisSnapshot, types::TypeId};
 use kagari_package::{filesystem::FilesystemSources, project::ProjectInputs};
 use kagari_source::{
@@ -77,8 +77,20 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     let caller_path = caller_path.to_str().unwrap();
     let draft = format!("{caller}// unsaved client text\n");
     let file = workspace.open(caller_path, draft.clone()).unwrap();
-    let without_std = workspace.analyze(&cancel).unwrap();
-    let physical = without_std.physical_sources();
+    let assert_missing_prelude_name = |snapshot: &AnalysisSnapshot| {
+        let diagnostics = snapshot.file(file).unwrap().result().diagnostics();
+        assert!(
+            diagnostics.iter().any(|diagnostic| matches!(
+                &diagnostic.kind,
+                DiagnosticKind::UnknownType { type_name, function_name, .. }
+                    if type_name == "String" && function_name == "accept_label"
+            )),
+            "{diagnostics:?}"
+        );
+        assert!(snapshot.check_program(file, &cancel).is_err());
+    };
+    let without_prelude = workspace.analyze(&cancel).unwrap();
+    let physical = without_prelude.physical_sources();
     let client = physical.file(file).unwrap().module_identity().package();
     let client_scope = physical.packages().scope(client).unwrap();
     let fingerprint = client_scope.selection_fingerprint.unwrap();
@@ -86,8 +98,7 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     assert_eq!(&client_scope.dependency_aliases["std"], prelude.package());
     assert!(physical.module(&prelude).is_none());
     assert_eq!(physical.module(&unrelated).unwrap().text(), unrelated_text);
-    assert!(without_std.check_program(file, &cancel).is_err());
-    assert!(without_std.queries().definition_at(file, call).is_none());
+    assert_missing_prelude_name(&without_prelude);
 
     documents.push((prelude.clone(), prelude_text.into()));
     publish(&exports, documents.clone()).unwrap();
@@ -114,10 +125,7 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     let target = snapshot.queries().definition_at(file, call).unwrap();
     let span = target.source_location().unwrap();
     let source = snapshot.source(span.file).unwrap();
-    assert_eq!(
-        Path::new(source.name()),
-        exports.join("kagari-core/array.kgr")
-    );
+    assert_eq!(source.name(), "kagari-core:///core/array.kgr");
     let range = source.local_range(span).unwrap();
     assert_eq!(&source.text()[range.start..range.end], "len");
     assert_eq!(
@@ -139,22 +147,43 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
         .unwrap();
 
     let core = &packaged_modules()[0];
-    let mut colliding = documents.clone();
-    colliding.push((core.module_identity().clone(), core.text().to_owned()));
-    publish(&exports, colliding).unwrap();
     let revision = workspace.sources().snapshot().revision();
-    let collision = workspace.refresh_declarations(&cancel).unwrap_err();
-    assert!(
-        collision.contains("shadows bundled core module"),
-        "{collision}"
-    );
-    assert_eq!(workspace.sources().snapshot().revision(), revision);
-    workspace
-        .analyze(&cancel)
-        .unwrap()
-        .check_program(file, &cancel)
-        .unwrap();
-    publish(&exports, documents.clone()).unwrap();
+    for (module, text) in [
+        (core.module_identity().clone(), core.text()),
+        (
+            ModuleIdentity::new(CORE_PACKAGE_ID, ["extra"]).unwrap(),
+            unrelated_text,
+        ),
+        (
+            ModuleIdentity::new(ALLOC_PACKAGE_ID, ["extra"]).unwrap(),
+            unrelated_text,
+        ),
+    ] {
+        // An accepted replacement would also retire the published prelude.
+        let mut rejected = documents.clone();
+        rejected.retain(|(module, _)| module != &prelude);
+        let error_message = format!(
+            "export uses reserved bundled package {}",
+            module.package().as_str()
+        );
+        rejected.push((module, text.into()));
+        publish(&exports, rejected).unwrap();
+        let error = workspace.refresh_declarations(&cancel).unwrap_err();
+        assert!(error.contains(&error_message), "{error}");
+        assert_eq!(workspace.sources().snapshot().revision(), revision);
+        let retained = workspace.analyze(&cancel).unwrap();
+        let retained_sources = retained.physical_sources();
+        assert_eq!(
+            retained_sources.module(&prelude).unwrap().text(),
+            prelude_text
+        );
+        assert_eq!(
+            retained_sources.packages().scope(client).unwrap(),
+            selected_scope
+        );
+        retained.check_program(file, &cancel).unwrap();
+    }
+    publish(&exports, documents).unwrap();
 
     let prelude_file = snapshot
         .physical_sources()
@@ -188,8 +217,7 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
         absent.source(prelude_file.id()).unwrap().text(),
         prelude_draft
     );
-    assert!(absent.check_program(file, &cancel).is_err());
-    assert!(absent.queries().definition_at(file, call).is_none());
+    assert_missing_prelude_name(absent);
 
     let unrelated_file = absent_sources.module(&unrelated).unwrap();
     fs::write(unrelated_file.name(), updated_text).unwrap();
@@ -208,7 +236,7 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
             .prelude
             .is_none()
     );
-    assert!(partial.queries().definition_at(file, call).is_none());
+    assert_missing_prelude_name(&partial);
 
     fs::write(prelude_file.name(), prelude_text).unwrap();
     // Republishing restores the prelude even when the effective source bytes are unchanged.

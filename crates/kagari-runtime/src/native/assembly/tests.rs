@@ -18,6 +18,7 @@ use kagari_types::{
     declaration::{
         FnDecl, TypeDefKind, VariantDef,
         names::{ExportName, NameNamespace},
+        native::NativeTypeConstructor,
     },
     scalar::BuiltinType,
 };
@@ -32,7 +33,17 @@ fn owner(name: &str) -> ModuleIdentity {
 }
 
 fn string_module() -> ModuleIdentity {
-    ModuleIdentity::new("kagari-std", ["string"]).unwrap()
+    NativeTypeConstructor::String.declaration().module().clone()
+}
+
+fn declare_string(module: &mut ModuleDraft<'_>) -> NativeResult<()> {
+    module.define_type(
+        "String",
+        TypeDefKind::Native(NativeTypeConstructor::String),
+        0,
+        |_| Ok(()),
+    )?;
+    Ok(())
 }
 
 fn path(module: &str, kind: DefinitionKind, name: &str) -> DefinitionId {
@@ -75,6 +86,7 @@ fn declaration_projection_never_prepares_factories_and_native_projection_is_iden
         module.documentation("String owner");
         module.package_alias("test");
         module.prelude(true);
+        declare_string(module)?;
         module.inherent(Type::scalar(BuiltinType::String), |methods| {
             assert!(
                 methods
@@ -145,6 +157,14 @@ fn declaration_projection_never_prepares_factories_and_native_projection_is_iden
     );
     assert_eq!(snapshot.modules()[0].module_documentation, "String owner");
     assert!(snapshot.modules()[0].prelude);
+    let error = modules[0]
+        .install(&mut crate::Runtime::default())
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("built-in package belongs to authored core source")
+    );
 }
 
 struct LocalPreparation {
@@ -173,6 +193,7 @@ fn direct_and_factory_adapters_can_own_thread_local_preparation_state() {
     let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
     set.add(ModuleDefinition::new(string_module(), move |module| {
         let local = Rc::new(Cell::new(0));
+        declare_string(module)?;
         module.inherent(Type::scalar(BuiltinType::String), |methods| {
             methods.define(MethodDecl::static_method("direct").implementation(
                 LocalPreparation {
@@ -210,6 +231,7 @@ fn fluent_configuration_composes_once_after_signature_setters() {
         let calls = Rc::new(RefCell::new(vec![]));
         let first_calls = calls.clone();
         let second_calls = calls.clone();
+        declare_string(module)?;
         module.inherent(Type::scalar(BuiltinType::String), |methods| {
             methods.define(
                 MethodDecl::static_method("configured")

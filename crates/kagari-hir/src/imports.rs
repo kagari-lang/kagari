@@ -9,7 +9,7 @@ use crate::{
     lower::LoweredModule,
     resolver::{resolved::ResolvedName, table::NameTable},
 };
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_common::identity::{ModuleIdentity, PackageId, definition::DefinitionId};
 use kagari_source::{
     diagnostic::Diagnostic,
     identity::{FileId, FileSpan, Revision},
@@ -369,6 +369,8 @@ pub struct ModuleImportFacts {
     pub directives: Vec<ImportDirective>,
     /// Shared module-level binding table, including declarations and implicit bindings.
     pub scope: Arc<NameTable>,
+    /// Canonical traits introduced by local declarations, imports or the prelude.
+    pub(crate) method_traits: BTreeSet<DefinitionId>,
     /// Import/namespace conflicts and unresolved/inaccessible import diagnostics.
     pub diagnostics: Vec<Diagnostic>,
     /// Deduplicated module dependencies used for reachability and cache checks.

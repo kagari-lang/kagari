@@ -1,3 +1,5 @@
-fn size(values: [i32]) -> Option<u64> {
-    Some(values.len())
+fn size(values: [i32]) -> u64 {
+    values.len()
 }
+
+fn accept_label(label: String) {}

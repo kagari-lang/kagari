@@ -2,7 +2,7 @@
 use crate::authored_fixture as authored;
 use crate::{bytecode_fixture::load_bytecode, native_allocations_counter::measured};
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-use kagari_compiler::source::core_library;
+use kagari_core_image as core_image;
 use kagari_runtime::{
     Runtime,
     native::{
@@ -42,7 +42,7 @@ kagari_runtime::native_data! { struct Point { value: i32 } }
 pub(super) fn string_catalog() -> DeclarationCatalog {
     DeclarationCatalog::default()
         .with_verified_modules(
-            core_library::verified().unwrap(),
+            &core_image::verified().unwrap().program,
             [NativeTypeConstructor::String.declaration().module()],
         )
         .unwrap()

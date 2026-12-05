@@ -2637,8 +2637,8 @@ no script Hash/Eq invocation. `crates/kagari-runtime/src/gc/maps_sets.rs` (retir
 checks contains_key and reserves, then `crates/kagari-runtime/src/native/hash_storage.rs` (retired)
 checks contains_key and reserves again before insert. The 2,000 inserts therefore
 make 6,000 explicit membership/insertion searches, plus 2,000 gets (rehash work is
-additional). [Option construction](../crates/kagari-stdlib/src/foundation/enumerations/value.rs)
-allocates a heap enum and payload buffer for every successful get. The workload
+additional). In this baseline, constructing the `Option` result allocates a heap
+enum and payload buffer for every successful get. The workload
 allocates 2,001 script objects and collects six times, then separately executes
 2,000 variant tests and 2,000 payload reads through
 [canonical VM handlers](https://github.com/kagari-lang/kagari/blob/a1eb6919bad6b3b9386508a201670303a403f9fe/crates/kagari-runtime/src/executor/aggregate_ops.rs).

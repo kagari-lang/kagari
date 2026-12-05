@@ -37,7 +37,8 @@ const SOURCE: &str =
 #[test]
 fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() {
     let cancel = CancellationToken::default();
-    let owner = ModuleIdentity::new("kagari-core", ["task"]).unwrap();
+    let owner = ModuleIdentity::new("example", ["storage"]).unwrap();
+    let task_owner = ModuleIdentity::new("kagari-core", ["task"]).unwrap();
     let packages =
         PackageEnvironment::new([(owner.package().clone(), PackageScope::default())].into())
             .unwrap();
@@ -82,16 +83,8 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
         &cancel,
     )
     .unwrap();
-    let task = catalog.named_type(&owner, "Task").unwrap();
-    let scope = catalog.named_type(&owner, "TaskScope").unwrap();
     let local = catalog.named_type(&owner, "Local").unwrap();
-    let types = || {
-        vec![
-            (task.clone(), NativeStorage::task()),
-            (scope.clone(), NativeStorage::task_scope()),
-            (local.clone(), NativeStorage::data::<i32>()),
-        ]
-    };
+    let types = || vec![(local.clone(), NativeStorage::data::<i32>())];
     let prepare = |types| {
         NativeInstallation::prepare_checked_source(
             &[],
@@ -107,14 +100,14 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
     let mut swapped = types();
     swapped[0].1 = NativeStorage::task_scope();
     let mut duplicate = types();
-    duplicate.push((task.clone(), NativeStorage::task()));
+    duplicate.extend(types());
     let mut managed = ManagedStorage::<i32>::new();
     let arity = local.declaration.generic_params.len();
     managed
         .type_parameter_field::<ScriptValue>("value", arity)
         .unwrap();
     let mut invalid_field = types();
-    invalid_field[2].1 = managed.finish();
+    invalid_field[0].1 = managed.finish();
     for (registrations, reason) in [
         (vec![], "missing storage"),
         (swapped, "differs from its checked source declaration"),
@@ -130,46 +123,26 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
         panic!("a storage-only provider must publish executable evidence");
     };
     assert_eq!(evidence.identity, owner);
-    assert_eq!(evidence.native_storage.len(), 3);
+    assert_eq!(evidence.native_storage.len(), 1);
 
     let snapshot = analysis.snapshot(input, &cancel).unwrap();
     let checked = snapshot.check_program(file, &cancel).unwrap();
 
-    let task_path = task.id();
+    let local_path = local.id();
     assert!(matches!(
         CheckedCompilation::from_program(&checked, &cancel),
-        Err(AdmissionError::MissingNativeStorage(path)) if path == task_path
+        Err(AdmissionError::MissingNativeStorage(path)) if path == local_path
     ));
-    let local_path = local.id();
-    let task_id = task_path;
-    let local_id = local_path.clone();
-    assert!(
-        evidence
-            .native_storage
-            .iter()
-            .any(|record| record.declaration == task_id)
-    );
+    assert_eq!(evidence.native_storage[0].declaration, local_path);
     let mut missing = evidence.clone();
     missing
         .native_storage
-        .retain(|record| record.declaration != local_id);
+        .retain(|record| record.declaration != local_path);
     let mut stale_layout = evidence.clone();
-    stale_layout
-        .native_storage
-        .iter_mut()
-        .find(|record| record.declaration == task_id)
-        .unwrap()
-        .definition
-        .kind = TypeDefKind::NativeStorage(NativeStorageLayout::Opaque);
+    stale_layout.native_storage[0].definition.kind =
+        TypeDefKind::NativeStorage(NativeStorageLayout::Task);
     let mut stale_bounds = evidence.clone();
-    stale_bounds
-        .native_storage
-        .iter_mut()
-        .find(|record| record.declaration == local_id)
-        .unwrap()
-        .definition
-        .bounds
-        .clear();
+    stale_bounds.native_storage[0].definition.bounds.clear();
     let mut duplicate = evidence.clone();
     duplicate
         .native_storage
@@ -212,7 +185,7 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
     let member = bytecode
         .modules
         .iter()
-        .find(|m| m.identity == owner)
+        .find(|m| m.identity == task_owner)
         .unwrap();
     let public_type = |name| {
         member
@@ -229,7 +202,7 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
     let different = ProgramFixture {
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule {
-            identity: owner,
+            identity: task_owner,
             public_items: vec![
                 PublicItem::Type(task_type),
                 PublicItem::Type(public_type("TaskScope")),

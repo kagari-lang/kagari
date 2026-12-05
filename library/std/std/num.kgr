@@ -1,9 +1,16 @@
-//! Numeric parsing, aggregation, explicit fixed-width integer policies and width-matched float utilities and math. Ordinary arithmetic remains checked and traps on overflow; integer methods explicitly select wrapping, checked Option, overflowing tuple or saturating results. Rotations use u32 counts modulo the receiver's width. Float utilities include classification, rounding, correctly rounded square root and exact bit reinterpretation; invalid clamp bounds trap. Extended trigonometric, exponential, logarithmic and power methods return ordinary numeric exceptional results, use radians for angles and have unspecified precision with no universal ULP bound or cross-platform or repeated-result bit-identity guarantee. Parsing and conversion failures use the declared Result error.
-//!
-//! # Examples
+//! Re-exports numeric parsing and conversion errors from `core::num`.
+//! For extended floating-point operations, use `std::math::FloatMath`.
 //!
 //! ```kgr
-//! fn parse(text: String) -> Result<i32, core::num::ParseError> { i32::from_str(text) }
+//! use alloc::string::String;
+//!
+//! use core::result::Result;
+//!
+//! use std::num::ParseError;
+//!
+//! use std::str::FromStr;
+//!
+//! fn parse(text: String) -> Result<i32, ParseError> { i32::from_str(text) }
 //! ```
 
 pub use core::num::{ParseError, TryFromIntError};

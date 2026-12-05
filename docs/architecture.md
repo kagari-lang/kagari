@@ -613,6 +613,9 @@ or changed inputs are bounded, validated and sealed again. See
 
 ## Language contracts and native implementations
 
+The [core/alloc/std review](review.md#core-alloc-and-std-library-boundary)
+records the rationale and validation status for this boundary.
+
 The [source bundle](../library/core/) defines the language traits and their supporting
 types. For example, `core::cmp::PartialEq` can be imported, implemented and used in a
 generic comparison without stdlib. HIR checks the canonical declaration and the
@@ -632,27 +635,38 @@ raw/primitive, flat call-context or owned typed adapters against the same author
 Kagari signature. Rust signatures do not infer Kagari traits. Immediate builders
 check the complete module at `finish`; module-owned batches separate semantic
 sealing from native preparation. Installation validates dependencies and publishes
-atomically. Runtime construction starts empty. Hosts explicitly select authored stdlib for source or its verified portable
-installation for artifact-only use. Each Runtime retains independent heap and
-generation state.
+atomically. Runtime starts with core/alloc bindings; hosts explicitly select optional
+stdlib for source or via its portable installation for artifact-only use. Each
+Runtime retains independent heap and generation state.
 
-The [packaged source owners](../library/core/src/lib.rs) are `core::{cmp, convert,
-default, fmt, future, hash, iter, ops, option, result, str}` and `alloc::string`. Their source defines
-26 compiler-recognized traits and nine ordinary traits. The remaining six foundation
-traits are optional stdlib collection interfaces. Core also supplies Script bodies,
-including propagation, blanket conversions and iterator adapters. Declaring the
-`String` scalar in core does not supply `trim`: `std::string` registers that method.
+[`library/core`](../library/core/) is the sole source owner of `kagari-core` and
+`kagari-alloc`. It owns the language traits, Script bodies for propagation,
+blanket conversions and iterator adapters, and declarations for scalar operations,
+fixed-array protocols and tasks. `alloc::string` owns `String`, `Default for String`
+and inherent methods such as `trim`. [`library/std`](../library/std/) supplies only
+`kagari-std`: facades, prelude, collection interfaces, `std::math::FloatMath` and
+separately selected `std::io`.
 
 SDK, CLI and editor analysis use the same packaged text, module identities and
 stable source URIs. Checked `std` re-exports resolve to the authored definitions,
-member spans and documentation. Supplemental source can add modules to core or
-alloc but cannot replace a bundled module identity. Replay freezes these documents
-with the rest of the source snapshot; a new snapshot does not change an admitted
-program.
-Runtime and bytecode use verified executable contracts, not core source, HIR,
-stdlib or a second declaration binary. Admission checks actual Native imports
-against installed implementations. The ownership model below preserves source-free execution.
-See [native declarations](spec/standard-declarations.md) for registration contracts
+member spans and documentation. Other inputs cannot add to or replace modules in
+core or alloc. Replay freezes these documents with the rest of the source snapshot;
+a new snapshot does not change an admitted program.
+
+`kagari-core-image` verifies the shared [`core.kbc`](../crates/kagari-core-image/core.kbc)
+and exposes callback-free evidence for compiler admission; HIR still sees only
+source. Image generation emits that bytecode and Runtime's exact
+[`core.map`](../crates/kagari-core-image/core.map) selector map together from
+checked `library/core` source. Runtime uses the same verified image, checks the
+map against it, and validates declarations, storage, callables and access before
+publishing its bindings.
+It does not require source, HIR, compiler, stdlib or application bytes to bootstrap
+core. Application linking still checks actual Native imports against installed
+implementations. This is an ordinary verified executable product, not a separate
+binary declaration format. Private `FoundationNative` is unchanged and is not the
+mechanism for the ordinary core/alloc bindings.
+
+See the [core image and binding contract](spec/standard-declarations.md#core-image-and-bindings)
 and the [native registration guide](native-registration.md) for supported authoring
 paths and a complete fluent example.
 
@@ -666,9 +680,8 @@ MIR/bytecode carry those facts through their existing codecs and verifiers;
 executable consumers do not reconstruct source spelling or infer types again.
 Runtime uses the existing scalar bank and compact Value with a distinct Char tag.
 
-`kagari-stdlib`'s `core::char` owner supplies the
-[character declarations](spec/builtins.md#character-scalar), while runtime owns
-[typed host/Serde admission](spec/host-interop.md#character-host-boundary).
+`library/core` supplies the [`core::char` declarations](spec/builtins.md#character-scalar).
+Runtime owns their bindings and [typed host/Serde admission](spec/host-interop.md#character-host-boundary).
 [Executable validation and backend admission](spec/bytecode.md#character-representation-and-validation)
 remain independent of source availability. Character support does not replace
 String decoding, formatting or cursor ownership.
@@ -687,8 +700,9 @@ name resolution and the existing formatting path, not a second expression evalua
 
 ### String traversal ownership
 
-String remains an immutable UTF-8 builtin. The installed library owns len,
-is_empty, contains, starts_with, ends_with, find, slice, trim variants and replace.
+String remains an immutable UTF-8 builtin. `alloc::string` owns len, is_empty,
+contains, starts_with, ends_with, find, slice, trim variants and replace; Runtime
+supplies their bindings independently of stdlib.
 Length and offsets count bytes; slice checks bounds and UTF-8 boundaries.
 StringByteLength is the single retained NativePrimitive and has an exact checked
 String-to-u64 signature. Runtime has no source-container cursor or String traversal
@@ -722,10 +736,11 @@ while these boundaries define continuing ownership.
 | `kagari-bytecode` | Interpreter instructions/programs, bounded artifact encoding and independent verification |
 | `kagari-codegen` | Compilation-only backend interface over verified MIR and owned native products |
 | `kagari-codegen-cranelift` | Cranelift machine-code emission |
-| `kagari-runtime` | Canonical executable Program, Runtime, interpreter/debugger, scheduling, values, GC, Host/Native APIs, linking and versions |
-| `kagari-core-source` | Required core and alloc authored modules and alias metadata |
-| `kagari-std-source` | Optional authored library contributions and offered prelude metadata, independent of Runtime |
-| `kagari-stdlib` | Optional native declarations, exports, Rust bindings and library algorithms |
+| `kagari-runtime` | Canonical executable Program, Runtime, interpreter/debugger, scheduling, values, GC, Host/Native APIs, linking, versions and verified core/alloc bootstrap and bindings |
+| `kagari-core-source` | Sole authored source owner for `kagari-core` and `kagari-alloc`, with alias metadata |
+| `kagari-core-image` | Shared verified core bytecode and callback-free executable evidence; no Rust registration or source analysis |
+| `kagari-std-source` | Optional `kagari-std` source and offered prelude metadata, independent of Runtime |
+| `kagari-stdlib` | Optional std Rust bindings, library algorithms and portable installation |
 | `kagari` | Source/MIR/backend preparation, artifacts and Engine composition over the canonical Runtime |
 | `kagari-cli` | Arguments, filesystem IO and presentation |
 
@@ -742,7 +757,9 @@ HIR       -> source, syntax, types, common
 contract  -> types, ABI, common
 MIR       -> types, contract, ABI, common
 bytecode  -> types, contract, ABI, common
-runtime   -> types, contract, ABI, bytecode, common
+core-image -> bytecode, contract, types, common
+compiler admission -> core-image
+runtime   -> types, contract, ABI, bytecode, common, core-image
 stdlib    -> types, runtime registration/checked execution API
 ```
 
@@ -907,12 +924,14 @@ of sealed pending work without running factories or sealing again. Recipes and
 configuration callbacks remain local; final native callbacks keep their existing
 thread-safety requirements. No registration operation enables concurrent heap use.
 
-Stdlib signatures and prose live in [authored documents](../library/std/).
-The Rust `foundation` owners supply adapters, storage and library algorithms, not
-parallel declarations. The source SDK installs checked authored providers; the
-[portable installer](../crates/kagari-stdlib/src/portable.rs) checks the trusted
-provider image and binds matching Rust adapters without a frontend. Each declaration
-keeps its own checked binding target even when several share one Rust algorithm.
+Optional std signatures and prose live in [authored std documents](../library/std/).
+`kagari-stdlib` supplies adapters, storage and library algorithms, not parallel
+declarations. The source SDK installs checked authored providers; the
+[portable installer](../crates/kagari-stdlib/src/portable.rs) checks the separate std
+provider image and binds matching Rust adapters without a frontend. Runtime's
+[core bootstrap](spec/standard-declarations.md#core-image-and-bindings) is independent
+of both std routes. Each declaration keeps its own checked binding target even when
+several share one Rust algorithm.
 
 Callbacks capture symbolic handles from their supplied sealed catalog rather than
 querying global declaration caches per invocation or capturing runtime-local roots.
@@ -928,14 +947,14 @@ Runtime's [prepared scalar execution](architecture/runtime/scalar-execution.md)
 uses explicitly generated, committed Rust regions for instruction definitions,
 preparation and dispatch, with a readable handwritten control-flow skeleton.
 
-[`foundation/numeric`](../crates/kagari-stdlib/src/foundation/numeric.rs) owns scalar
-numeric adapters; [the authored document](../library/std/core/num.kgr)
-owns signatures and documentation. `integer.rs` selects existing
-`IntegerMethodContract` facts and the runtime's shared width-aware integer kernels;
-`float.rs` owns utilities/bit reinterpretation, `math.rs` owns bounded extended math,
-and `binding.rs` shares exact scalar adapters. Each concrete declaration retains an
-independent checked target. Prepared Option symbols and the ordinary pinned
-Option/tuple return handoff preserve GC and generation ownership; generic execution
+`core::num` owns scalar conversions, defaults, parsing, reductions, integer
+policies and float utilities. Runtime binds these declarations using the shared
+width-aware kernels and exact scalar adapters. Optional `std::math::FloatMath`
+owns extended math for `f32` and `f64`; stdlib binds the ordinary trait impls.
+A selected std prelude or `use std::math::FloatMath;` brings that trait into scope.
+Each concrete declaration retains an independent checked target. Prepared Option
+symbols and the ordinary pinned Option/tuple return handoff preserve GC and
+generation ownership; generic execution
 loops do not dispatch numeric method names or acquire another API catalog.
 
 Width-matched Rust operations supply float computation, with local clamp validation
@@ -1031,8 +1050,9 @@ source declarations. Neither route publishes files.
 | `kagari-types` | Shared semantic types/declarations/docs, generic constraints, role metadata, offline host schemas and declaration-level validation |
 | `kagari-contract` | Executable call/layout/operation contracts, linked validation, representation conversion and bounded executable encoding |
 | `kagari-abi` | Execution representations, physical native calls, helper signatures and executable ownership interfaces |
-| `kagari-stdlib` | Optional authored source/docs/prelude, matching Rust adapters, and verified portable provider installation |
-| `kagari-runtime` | Generic native module builders, registration checks, linking, heap/host services and execution state |
+| `kagari-std-source` | Authored `kagari-std` source, docs and prelude |
+| `kagari-stdlib` | Optional std Rust adapters and verified portable provider installation |
+| `kagari-runtime` | Core/alloc bootstrap and bindings; generic native module builders, registration checks, linking, heap/host services and execution state |
 | `kagari` | Acquire exact provider inputs, associate checked declarations with Rust implementations, and expose the sealed installation; separately publish authored editor documents |
 | `kagari-hir` | Parse and lower authored documents, solve imports, check types and roles, and publish semantic facts |
 
@@ -1073,16 +1093,16 @@ installation still requires matching checked bindings for Native operations.
 ### Binary products and scope
 
 The former declaration binary, decoder, regeneration example and source/product
-comparison workflow have been removed. Native registration needs no binary
-intermediary. Existing user-program KBC/MIR
-artifacts and their validation remain separate execution features.
+comparison workflow have been removed. Native registration needs no separate
+binary declaration format. The verified core image is bytecode, distinct from the
+optional std provider image and user-program KBC/MIR artifacts.
 
 Crate metadata analogous to `.rmeta` is deferred to a concrete design for Kagari
 crates, separate compilation and build scheduling/parallelism. It must not be
 introduced to carry declarations between an engine and its own registered modules.
 The core/alloc/std paths, canonical re-export identity, explicit standard prelude
 and existing language/GC semantics do not require a bundled Vec implementation. It does not add
-no_std, broader JIT support, new traits or a package manager.
+no_std, broader JIT support, new language roles or a package manager.
 
 ## Synchronous calls and registered storage
 
@@ -2753,8 +2773,8 @@ type evidence or bypass explicit implementations, and reject interface identity
 operands. Backends consume those checked facts. Runtime primitive comparison has
 no general object equality/hash fallback or interface unwrapping for identity.
 
-Stdlib owns conditional Array PartialEq and concrete collection content protocols,
-plus explicit [cross-implementation helpers](spec/collection-access.md#content-protocols-and-helpers).
+`core::array` owns conditional Array PartialEq. Stdlib owns concrete collection
+content protocols and explicit [cross-implementation helpers](spec/collection-access.md#content-protocols-and-helpers).
 The six collection interfaces provide bounded Debug without PartialEq forwarding.
 `Interface::debug_preview` delegates to bounded formatting. Array equality uses
 checked element callbacks with roots, cancellation and ordered short circuiting.
@@ -3006,9 +3026,9 @@ only after it parks. The scheduler rotates group work alongside invocations and
 Tasks; VM branch activations use the same owned executor and shared granted-quanta
 budget. There are no public per-branch Tasks, tickets or failure reports.
 `native::composition::PairContext` exposes checked type/variant and rooted aggregate
-operations, not interpreter entry. The stdlib's `foundation::tasks::composition`
-implements join/try_join normal-output policy; runtime owns claims, readiness,
-termination precedence and cleanup-before-publication. Err rebinding validates
+operations, not interpreter entry. Runtime binds `core::task`'s join/try_join
+normal-output policy and owns claims, readiness, termination precedence and
+cleanup-before-publication. Err rebinding validates
 nominal/payload identity and copies the original optional origin rather than
 recapturing it. Group ancestry carries logical depth and the parent's RNG/host-call
 recording owner. The [execution contract](spec/execution.md#structured-two-input-composition)

@@ -183,6 +183,7 @@ fn finish_graph(
             .expect("indexed source module");
         let mut facts = resolved.remove(&unit).expect("solved module");
         participation::add_references(module, &mut facts, &catalog, &members, cancel)?;
+        facts.method_traits = participation::method_traits(&facts, &catalog, cancel)?;
         // A package hub avoids a quadratic clique. Rootless packages use their
         // first logical module rather than requiring a physical root source.
         let identity = module.source.module_identity();

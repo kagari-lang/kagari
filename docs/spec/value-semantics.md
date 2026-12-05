@@ -582,7 +582,9 @@ not silently converted. Explicit casts retain the rules below.
 
 ## Floating-point utilities and math
 
-Installed `f32` and `f64` methods use exact, width-matched native scalar bindings:
+The [numeric API](builtins.md#numeric-scalar-methods) separates `core::num` float
+utilities from optional `std::math::FloatMath` extension methods. Both use exact,
+width-matched Native scalar bindings:
 `f32` operations do not widen to `f64` and narrow again. Arguments must have the
 declared types and are evaluated once, left to right. The
 [finite API inventory](builtins.md#numeric-scalar-methods) includes utilities,

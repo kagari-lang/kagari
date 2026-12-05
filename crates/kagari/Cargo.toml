@@ -73,7 +73,7 @@ required-features = ["source"]
 
 [[example]]
 name = "generate_standard_image"
-required-features = ["source", "stdlib"]
+required-features = ["source"]
 test = true
 
 [[example]]

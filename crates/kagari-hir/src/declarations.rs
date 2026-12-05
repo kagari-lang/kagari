@@ -603,7 +603,7 @@ impl SourceDeclarations {
         self.members.member(parent, kind, name, occurrence)
     }
 
-    fn definition(&self, name: ResolvedName) -> Option<&DefinitionId> {
+    pub(crate) fn definition(&self, name: ResolvedName) -> Option<&DefinitionId> {
         let DeclarationId::Definition(id) = &self.records.targets.get(&name.into())?.id else {
             return None;
         };

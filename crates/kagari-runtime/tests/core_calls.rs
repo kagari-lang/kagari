@@ -1,8 +1,9 @@
-//! Core call contracts and matched workloads use explicitly authored providers.
+//! Core execution contracts and matched call workloads.
 #[path = "support/authored.rs"]
 mod authored_fixture;
 #[path = "support/bytecode.rs"]
 mod bytecode_fixture;
+mod core_foundation;
 mod internal_calls;
 mod native_allocations_counter;
 mod native_scope;

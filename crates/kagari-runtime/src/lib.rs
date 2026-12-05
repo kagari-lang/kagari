@@ -30,9 +30,10 @@ use crate::{
         managed::source::RevisionSource, staging::StagedProgram,
     },
     native::{
-        completion::CompletionRegistry, conversion::arguments::ArgumentValues,
-        function_handle::cache::FunctionCache, interfaces::binding::InterfaceCache,
-        objects::cache::BindingCache, registry::NativeRegistry,
+        bundled::installation::builtin as builtin_installation, completion::CompletionRegistry,
+        conversion::arguments::ArgumentValues, function_handle::cache::FunctionCache,
+        interfaces::binding::InterfaceCache, objects::cache::BindingCache,
+        registry::NativeRegistry,
     },
     objects::{
         interfaces::cache::DescriptionCache, invocation::MethodInvocation, method::BoundReceiver,
@@ -224,7 +225,9 @@ pub struct RootedInterfaceMethod {
 
 impl Runtime {
     pub fn new(config: RuntimeConfig) -> Self {
-        Self::with_native_registry(config, NativeRegistry::default(), None)
+        builtin_installation()
+            .expect("invalid embedded core installation")
+            .runtime(config)
     }
 
     fn with_native_registry(

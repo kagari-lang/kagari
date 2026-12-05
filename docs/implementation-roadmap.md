@@ -1700,11 +1700,12 @@ CI-only and were not run for 9G.
 
 ## Numeric standard library
 
-The installed numeric foundation delivers 17 integer-policy variants across eight
-types (132 concrete bindings), 15 float-utility names and 11 extended-math names at
-each of two widths (30 and 22 bindings). These are ordinary canonical `core::num`
-methods using the completed module-owned registration, shared integer kernels and
-width-matched float bindings. Ordinary checked operators remain unchanged.
+The implemented numeric library has 17 integer-policy variants across eight types
+(132 concrete bindings), 15 float-utility names and 11 extended-math names at each
+of two widths (30 and 22 bindings). Runtime-backed `core::num` owns integer policies
+and float utilities; optional `std::math::FloatMath` owns extended math. The numeric
+checkpoint evidence below predates the split; see the [core/alloc/std review](review.md#core-alloc-and-std-library-boundary)
+for current validation status. Ordinary checked operators remain unchanged.
 
 Lasting contracts live in the [numeric API inventory](spec/builtins.md#numeric-scalar-methods),
 [value semantics](spec/value-semantics.md#floating-point-utilities-and-math),

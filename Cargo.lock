@@ -673,6 +673,7 @@ dependencies = [
  "kagari-bytecode",
  "kagari-common",
  "kagari-contract",
+ "kagari-core-image",
  "kagari-core-source",
  "kagari-hir",
  "kagari-mir",
@@ -696,6 +697,16 @@ dependencies = [
  "kagari-common",
  "kagari-types",
  "serde",
+]
+
+[[package]]
+name = "kagari-core-image"
+version = "0.1.0"
+dependencies = [
+ "kagari-bytecode",
+ "kagari-common",
+ "kagari-contract",
+ "kagari-types",
 ]
 
 [[package]]
@@ -822,6 +833,7 @@ dependencies = [
  "kagari-common",
  "kagari-compiler",
  "kagari-contract",
+ "kagari-core-image",
  "kagari-core-source",
  "kagari-derive",
  "kagari-gc",
@@ -852,7 +864,6 @@ name = "kagari-std-source"
 version = "0.1.0"
 dependencies = [
  "kagari-common",
- "kagari-core-source",
  "kagari-source",
 ]
 

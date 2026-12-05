@@ -337,7 +337,7 @@ fn main() -> NativeResult<()> {
 For an application, call `collect(builder.declarations())`, then
 `builder.install_all(assembly.into_modules()?)` and consume the engine builder with
 `build()`. This example defines its own modules and uses the String scalar;
-it does not need stdlib's String extension methods.
+it does not need optional stdlib.
 Once installed, the example supports the following Kagari operation:
 
 ```text
@@ -388,7 +388,7 @@ Admission bounds and selected calls have different owners. For example, a
 library algorithm may require `T: Eq` while calling `PartialEq::eq`. An override
 must declare the calls its own body uses rather than copying a default body's
 requirements; inferred callback requirements cannot replace stronger admission
-bounds. The [numeric reductions](../crates/kagari-stdlib/src/foundation/numeric.rs)
+bounds. The [numeric reductions](spec/builtins.md#iteration-protocols)
 require the source’s `Iterable::iter` and its cursor’s `Iterator::next` without
 assuming a particular storage representation.
 
@@ -508,8 +508,8 @@ source closure. The editor checks exported copies under its own
 `PackageEnvironment`, alongside project and bundled core/alloc documents. Both
 supply HIR a complete snapshot and retain the matching AST and source ranges;
 neither gets callback or path authority from text. A `std` re-export preserves the
-original declaration and documentation. To supplement core or alloc, use a distinct
-module identity; bundled modules cannot be replaced.
+original declaration and documentation. Under the split, only `library/core` supplies
+modules in `kagari-core` and `kagari-alloc`; author extensions in your own package.
 
 An external Host handle is declared as `pub native host type Player;` or, for example,
 `pub native host type Player { pub var hp: i32 }`. These forms describe the handle
@@ -606,7 +606,8 @@ owner or duplicate HIR signature source. For example, HIR checks
 records its applied signature and dependency. The same verified contract is used
 when loading a compiled artifact without source.
 
-The loader selects the Runtime-owned binding by canonical declaration identity,
+The existing private `FoundationNative` path is unchanged by the split. The loader
+selects the Runtime-owned binding by canonical declaration identity,
 not by a function spelling in a script call or a product-supplied intrinsic flag.
 It compares the declaration to the fixed implementation contract. Portable
 verification checks exact call slots, declaring-module authorization and the
@@ -616,8 +617,9 @@ views, and the Native boundary owns result publication.
 
 ## The standard bundle and runtime boundaries
 
-Engine and Runtime constructors start with no optional Native providers. A source-enabled
-builder exposes the verified core declarations before installation. To add stdlib,
+Engine and Runtime constructors start with the [built-in core/alloc bindings](spec/standard-declarations.md#core-image-and-bindings)
+and no optional Native providers. A source-enabled builder exposes verified core
+declarations before optional installation. To add collections and extended math,
 enable the SDK's `stdlib` feature:
 
 ```rust
@@ -633,17 +635,23 @@ let mut runtime = engine.runtime(Default::default());
 Supply `Some(kagari_stdlib::io::bindings(write))` only if the host offers output.
 For a manifest-free batch that adds its own providers, use
 `install_standard_and_providers`. Their names still require package edges.
-A frontend-free host uses `kagari_stdlib::portable::installation` to build the
-registry from the bundled verified provider image and the same Rust callbacks.
-The image is independent of the application artifact. For example, `String` is
-a core type, but its `trim` method requires `std::string`. Missing or mismatched
-bindings fail admission. A core-only Script program needs neither installation.
+A frontend-free host that wants std uses `kagari_stdlib::portable::installation`
+with the separate std provider image and matching Rust callbacks. Neither library
+image uses the application artifact as declaration authority. For example, trim
+is an inherent `alloc::string::String` method and needs no optional installation;
+`x.sin()` needs std and `FloatMath` in scope via `std::prelude` or an explicit
+`use std::math::FloatMath;`. Missing or mismatched bindings fail admission.
 
-For independent structured Runtime modules, use `portable::core_catalog` or
-`portable::catalog` to read checked built-in contracts from the trusted image.
-Neither prepares callbacks or installs anything, and neither uses application
-bytes as declaration authority. The standard signatures and prose live in the
-authored documents; the Rust adapters do not redeclare them.
+For independent structured Runtime modules, use
+`DeclarationCatalog::default().with_builtin_core(&cancel)` from
+[`kagari_runtime::native::catalog`](../crates/kagari-runtime/src/native/catalog.rs).
+It adds verified core/alloc contracts without stdlib, without supplying source and
+without installing anything on a Runtime. For checked source installation, enrich
+only the authoring/configuration view; pass just the batch's own catalog to
+`NativeInstallation::prepare_checked_source`, which adds the built-ins itself and
+rejects any batch that claims core or alloc module ownership, even with a verified
+origin. Signatures and prose live in authored
+documents; Rust adapters do not redeclare them.
 
 Native callbacks capture immutable symbolic handles from the supplied sealed
 catalog, not global lookup services or runtime-local roots/layouts. Per-runtime
@@ -663,3 +671,31 @@ cooperative: long callback loops must use `NativeCall::poll()` and keep existing
 native helpers' polling, rooting and cleanup behavior. Cancellation/traps retain
 completed script and host effects; neither registration nor cancellation promises
 rollback of those effects. See [execution](spec/execution.md) for execution policy.
+
+### Regenerate the bundled images
+
+The [generator](../crates/kagari/examples/generate_standard_image.rs) checks the
+bundled `library/core` source and binds fresh core evidence without using the old
+embedded core image. It writes [`core.kbc`](../crates/kagari-core-image/core.kbc)
+and the exact [`core.map`](../crates/kagari-core-image/core.map) together.
+The full run also generates the optional std
+[`standard.kbc`](../crates/kagari-stdlib/image/standard.kbc) and
+[`standard.map`](../crates/kagari-stdlib/image/standard.map). That std preparation
+attaches to Runtime's default built-in core seed.
+
+If the embedded core pair is stale and you are regenerating both sets, run the
+core-only step first so Cargo embeds the refreshed pair before generating std:
+
+```sh
+cargo run --locked -p kagari --no-default-features --features source --example generate_standard_image
+cargo run --locked -p kagari --features stdlib --example generate_standard_image
+```
+
+The first command requires only `source` and touches neither std product. Add
+`-- --check` to check only the core pair. If the embedded core pair is current,
+the full command alone is sufficient. To
+check both generated image/map pairs without writing either one, run:
+
+```sh
+cargo run --locked -p kagari --features stdlib --example generate_standard_image -- --check
+```

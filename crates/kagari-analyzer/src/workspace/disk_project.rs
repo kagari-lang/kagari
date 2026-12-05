@@ -8,7 +8,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_core_source::{add_foundation, packaged_modules};
+use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, add_foundation};
 use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_package::{
     filesystem::{FilesystemSources, read_declaration_project},
@@ -355,10 +355,6 @@ impl DiskProject {
 
     fn load_exports(&self, required: bool) -> Result<Vec<CapturedSource>, String> {
         let generated = load(&self.directory, required).map_err(display_error)?;
-        let core_modules: BTreeSet<_> = packaged_modules()
-            .iter()
-            .map(|source| source.module_identity())
-            .collect();
 
         let local_packages: BTreeSet<_> = self
             .graph
@@ -376,10 +372,11 @@ impl DiskProject {
                     package.as_str()
                 ));
             }
-            if core_modules.contains(&source.module) {
+            if matches!(package.as_str(), CORE_PACKAGE_ID | ALLOC_PACKAGE_ID) {
                 return Err(format!(
-                    "{}: export shadows bundled core module {}",
-                    source.display_name, source.module
+                    "{}: export uses reserved bundled package {}",
+                    source.display_name,
+                    package.as_str()
                 ));
             }
         }

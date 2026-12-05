@@ -2427,16 +2427,7 @@ changes through `d4f43d292`. These findings do not activate implementation work.
   serve both [strict acquisition](spec/packages.md#authored-native-provider-captures)
   and [editor exports](spec/packages.md#editor-declaration-exports) without
   requiring a catalog key equal to the derived identity.
-- **Split library packages need an explicit ownership rule.** The
-  [export contract](spec/packages.md#editor-declaration-exports) permits
-  supplemental core/alloc modules without allowing baseline replacements. Specify
-  which inputs may extend `kagari-core`, `kagari-alloc`, and `kagari-std`, and which
-  identity namespaces are reserved. Membership affects package visibility and
-  trait coherence even when no existing module is replaced. In particular,
-  [`Default for String`](../library/std/alloc/string_defaults.kgr) is supplied in
-  `kagari-alloc`, while [inherent `String` methods](../library/std/std/string.kgr)
-  are supplied in `kagari-std`. Document the ownership rule for both forms, rather
-  than inferring the inherent rule from the [trait orphan rule](spec/traits.md#coherence-guidance).
+
 - **Local package identity and checkout relocation disagree.**
   [Package identity](spec/packages.md#package-identity) derives local filesystem
   identity from the canonical absolute manifest path, but the
@@ -2455,3 +2446,156 @@ changes through `d4f43d292`. These findings do not activate implementation work.
   unused sibling dependencies, while the [package rules](spec/packages.md#checking-and-host-entries)
   include sibling modules within participating packages, not unreferenced
   dependency packages.
+
+## Core, alloc and std library boundary
+
+User direction recorded 2026-12-05 at `82c0f471b`. The source and executable
+ownership split is in place; acceptance remains partial. This work is independent
+of the `FA01`–`FA06` phases and the Native/Host syntax plan.
+
+### Observed boundary drift
+
+At the recorded baseline, `library/core` shipped mostly traits, enums and Script
+bodies, with private `kagari-runtime` helpers in `core::ops` and `core::result`.
+`library/std` and `kagari-stdlib` supplied the rest of the Native-backed
+foundation by injecting supplemental modules into `kagari-core` and `kagari-alloc`:
+
+- `library/std/core/num.kgr` mixed fundamental
+  scalar conversions (`From`/`TryFrom`/`Default`/`FromStr`), checked/wrapping/
+  saturating/overflowing integer policies, and IEEE-754 float bit/classification
+  utilities together with libm-dependent transcendental math (`sin`, `cos`,
+  `exp`, `ln`, `powf`, etc.).
+- `library/std/core/{char,array,task}.kgr` belonged to the `core` namespace
+  but was unavailable without optional `kagari-stdlib`.
+- `library/std/alloc/string_defaults.kgr` and `library/std/std/string.kgr` split
+  `String`'s type declaration, `Default` impl, and inherent methods across three
+  files and two packages.
+
+Because Kagari relies on explicit conversion traits, putting `core::num`
+conversions behind optional `kagari-stdlib` left minimal embeddings without
+those basic conversions. The same split made character conversion and array
+indexing/length depend on optional stdlib.
+
+### Current boundary
+
+Ownership follows **language-foundation semantics vs. optional library ecosystem**,
+not whether an operation has a Rust native implementation:
+
+1. **`kagari-core` + `kagari-alloc` (always present; owned exclusively by `library/core`, backed by `kagari-runtime` built-in bindings):**
+   - **Runtime built-in core bindings.** The verified
+     [`core.kbc`](../crates/kagari-core-image/core.kbc) supplies compiler admission
+     evidence and, with Runtime's exact [`core.map`](../crates/kagari-core-image/core.map)
+     selector map, Runtime registrations. Both are generated from the same checked
+     `library/core` source. Runtime does not consume source, HIR, the std image or
+     application bytes to prepare core. Normal declaration, storage and callable
+     validation still applies. The private `FoundationNative` path is unchanged.
+     See [image regeneration](native-registration.md#regenerate-the-bundled-images).
+   - **`core::num`.** Owns scalar `From`/`TryFrom`
+     (`TryFromIntError`), `Default`, `FromStr` (`ParseError`), `Sum`/`Product`,
+     explicit integer arithmetic/bit policies (`checked_*`, `saturating_*`,
+     `wrapping_*`, `overflowing_*`, `rotate_*`), and IEEE-754 float utilities
+     (`to_bits`/`from_bits`, classification, `abs`/`floor`/`ceil`/`round`/`trunc`/
+     `clamp`/`min`/`max`, correctly rounded `sqrt`).
+   - **`core::char` and `core::array`.** Own `char` conversions/`Default` and
+     builtin `[T]` operations (`len`, `is_empty`, `Index<u64>`, `PartialEq`).
+   - **`core::task`.** Owns `Task<T>`, `TaskScope`, `SpawnError`, `join` and
+     `try_join`, backed by Runtime. `std::task` re-exports all five.
+   - **`alloc::string`.** Owns `String`, `Default for String` and the inherent
+     methods in one module. The std facade does not define a cross-package impl.
+2. **`kagari-std` (optional standard library; owned exclusively by `library/std` + `kagari-stdlib`):**
+   - **Math library (`std::math`).** The `FloatMath` extension trait owns
+     extended float math (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`,
+     `exp`, `ln`, `powf`, `powi`), with impls for `f32` and `f64` and a re-export
+     in `std::prelude`. With std selected, `x.sin()` / `x.powf(y)`
+     can use that prelude or an explicit `use std::math::FloatMath;`. This
+     preserves package coherence without introducing a compiler exemption for
+     cross-package inherent impls on primitive types.
+   - **Collections and I/O.** Own the collection interfaces (`std::collections`)
+     and separately selected host-facing I/O (`std::io`). The split does not
+     restore deferred concrete collection providers.
+   - **Prelude and re-exports.** `library/std` contributes only `kagari-std`
+     modules. Its facades such as `std::num`, `std::char`, `std::array`,
+     `std::task` and `std::string` re-export the canonical definitions; the
+     prelude can also export `FloatMath` from `std` itself. Project/provider
+     inputs and editor exports cannot add or replace core/alloc modules.
+
+### Validation status
+
+Local focused tests passed for [runtime-only execution and name isolation](../crates/kagari-runtime/tests/core_foundation.rs),
+checked binding and storage admission, optional math through both imports, and
+Std provider loading with and without the output sink. The runtime-only client
+executes from direct verified bytecode and from a decoded source-free KBC. The
+SDK samples additionally exercise async composition, cancellation, host provider
+admission and hot-reloaded collection comparisons. The bundled image pairs pass
+`generate_standard_image --check`, and `scripts/check_features.py --core-only`
+passes for a standalone artifact consumer without the source frontend or stdlib.
+
+The sampled `kagari-stdlib` collection/standard tests still include 14 failures
+at source analysis: they reference concrete containers and operations absent
+from the pre-split library. Restoring them remains owned by the
+[native collections plan](native-collections-plan.md), not this split. The full
+workspace and feature/platform matrices were not run locally.
+
+The follow-up separates the authoring catalog from the checked provider batch:
+only Runtime may supply core/alloc owners, including when the incoming catalog is
+projected from verified bytecode. Bundled image installation compares ordered
+callable requirements as well as Host policy before sealing. The core KBC and
+selector map share the image crate; their generator can run with `source` alone.
+`cargo test --locked -p kagari-compiler --lib host_contracts` passed all 10
+cases after the cutover. Runtime ownership rejection, stale Std adapter
+requirements, and image `--check` with and without stdlib also passed.
+
+The boundary review follow-up also:
+
+- Rejects editor declaration exports claiming any canonical Core or Alloc owner,
+  including a new module, without replacing the previous editor snapshot. A
+  separate prelude-rescan test checks that bare `String` follows the published
+  prelude, while array `len` still navigates to its Core declaration.
+- Retains verified provenance for public source nominal types in mixed Core/Alloc
+  modules, separately from Rust bindings and storage. A structured Native facade
+  can re-export `alloc::string::String` when it reaches the declaration through
+  its own dependencies; reachability from a sibling is insufficient. The positive
+  case also loads with the source-free Runtime.
+- Hashes both embedded image/map pairs in the WASM product fingerprint. A change
+  to any of the four files invalidates an existing product; no browser build was run.
+- Filters ordinary extension methods at lookup and completion by the canonical
+  traits in lexical scope (including preludes and `as _` imports). For example,
+  importing `std::num::ParseError` can make Std implementations available for
+  trait proofs, but does not expose `x.sin()`. Receiver bounds, inherited interface
+  methods and language protocol resolution retain their separate rules.
+- Routes the SDK artifact async-pair case through the `std::task` facade and
+  leaves the Runtime-only case on `core::task`.
+
+Focused checks passed for editor rescans and completion, package participation,
+Runtime-only Core and declaration/storage admission, SDK float methods and trait
+inheritance, default methods (26 cases), hot-reloaded collection comparison, and
+SDK artifact loading. The Std documentation examples now pass with explicit
+trait imports where needed. Both image checks passed after those edits. The site
+provenance, product and WASM Worker tests passed (28 cases, one Unix-only skip on
+Windows). The local structure, Rust formatting, workspace Clippy and diff checks
+passed. Full-workspace tests, the exhaustive feature/platform matrix and browser
+validation were not run.
+
+### Known costs (deferred)
+
+- **Embedded image size.** [Core KBC](../crates/kagari-core-image/core.kbc)
+  is 357,178 bytes and [Std KBC](../crates/kagari-stdlib/image/standard.kbc)
+  is 407,477 bytes. An embedding that links both images carries the Core
+  dependency closure twice because the Std image includes its own verified
+  copy. These are artifact sizes, not measured binary-size overhead.
+- **Per-runtime setup.** `Runtime::new()` reuses the prepared installation but
+  [`NativeInstallation::runtime`](../crates/kagari-runtime/src/native/installation.rs)
+  still clones its `NativeRegistry`, including the `BTreeMap` indexes, for each
+  instance. A future optimization could share the immutable baseline while
+  keeping per-runtime registrations isolated. No startup cost was measured.
+- **Provider preparation.** Preparing an installation with structured Native
+  modules copies the built-in registry into an owned seed and
+  [`install_batch`](../crates/kagari-runtime/src/native/module.rs) copies it again
+  for transactional staging. This is separate from the per-runtime copy after an
+  installation is prepared. No preparation cost was measured.
+
+These optimizations are outside the current library-boundary work.
+
+The [architecture](architecture.md#language-contracts-and-native-implementations)
+and [native declaration contract](spec/standard-declarations.md#core-image-and-bindings)
+own the continuing boundaries.

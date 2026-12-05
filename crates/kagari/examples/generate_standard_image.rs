@@ -1,49 +1,88 @@
-//! Regenerate the checked standard provider image; pass `--check` to compare without writing.
+//! Regenerate bundled provider images; pass `--check` to compare without writing.
+//! With only the `source` feature, check or regenerate the core image alone.
+use kagari::engine::bundled_image::{CoreImageSource, compile_core};
+#[cfg(feature = "stdlib")]
 use kagari::engine::{
     KagariEngine,
     source::{ArtifactOptions, NativeInputExport},
 };
+use kagari_bytecode::artifact::KbcArtifact;
 use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
 };
+#[cfg(feature = "stdlib")]
 use kagari_core_source::packaged_modules;
-use kagari_runtime::{host::HostError, native::catalog::DeclarationCatalog};
+#[cfg(feature = "stdlib")]
+use kagari_runtime::host::HostError;
+use kagari_runtime::native::{bundled::Target, catalog::DeclarationCatalog};
+#[cfg(feature = "stdlib")]
 use kagari_source::source::SourceFile;
+#[cfg(feature = "stdlib")]
 use kagari_stdlib::{
     io as script_io,
-    source::{self, Module, Target},
+    source::{self, Module},
 };
+use kagari_types::declaration::executable::ExecutableModule;
+use std::{collections::BTreeMap, env, fmt::Write as _, fs, path::Path};
+#[cfg(feature = "stdlib")]
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    env,
-    fmt::Write as _,
-    fs,
+    collections::BTreeSet,
     io::{self, Write as _},
-    path::Path,
 };
 
 fn main() {
-    let check = match env::args().skip(1).collect::<Vec<_>>().as_slice() {
-        [] => false,
-        [flag] if flag == "--check" => true,
-        _ => panic!("usage: generate_standard_image [--check]"),
-    };
-    let (image, map) = generate();
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kagari-stdlib/image");
-    for (name, bytes) in [
-        ("standard.kbc", image.as_slice()),
-        ("standard.map", map.as_bytes()),
-    ] {
-        let path = dir.join(name);
-        if check {
-            assert!(fs::read(&path).unwrap().as_slice() == bytes, "stale {name}");
-        } else {
-            fs::write(path, bytes).unwrap();
-        }
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    let check = args.iter().any(|arg| arg == "--check");
+
+    assert!(
+        args.iter()
+            .all(|arg| matches!(arg.as_str(), "--check" | "--core-only")),
+        "usage: generate_standard_image [--check] [--core-only]"
+    );
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cancel = CancellationToken::default();
+    let CoreImageSource {
+        artifact,
+        selectors,
+        evidence,
+    } = compile_core(&cancel).unwrap();
+    let (bytes, map) = encode_image(artifact, selectors, &evidence, &cancel);
+    write_product(&root.join("../kagari-core-image/core.kbc"), &bytes, check);
+    write_product(
+        &root.join("../kagari-core-image/core.map"),
+        map.as_bytes(),
+        check,
+    );
+    #[cfg(feature = "stdlib")]
+    if !args.iter().any(|arg| arg == "--core-only") {
+        let (bytes, map) = generate_standard(&cancel);
+        write_product(
+            &root.join("../kagari-stdlib/image/standard.kbc"),
+            &bytes,
+            check,
+        );
+        write_product(
+            &root.join("../kagari-stdlib/image/standard.map"),
+            map.as_bytes(),
+            check,
+        );
     }
 }
 
+fn write_product(path: &Path, bytes: &[u8], check: bool) {
+    if check {
+        assert!(
+            fs::read(path).unwrap().as_slice() == bytes,
+            "stale {}",
+            path.display()
+        );
+    } else {
+        fs::write(path, bytes).unwrap();
+    }
+}
+
+#[cfg(feature = "stdlib")]
 fn stdout_bindings() -> script_io::OutputBindings {
     script_io::bindings(|cx, message, suffix| {
         let mut stdout = io::stdout().lock();
@@ -57,6 +96,7 @@ fn stdout_bindings() -> script_io::OutputBindings {
     })
 }
 
+#[cfg(feature = "stdlib")]
 fn authored_engine(cancel: &CancellationToken) -> KagariEngine {
     let mut builder = KagariEngine::builder().unwrap();
     builder
@@ -65,9 +105,9 @@ fn authored_engine(cancel: &CancellationToken) -> KagariEngine {
     builder.build().unwrap()
 }
 
-fn generate() -> (Vec<u8>, String) {
-    let cancel = CancellationToken::default();
-    let engine = authored_engine(&cancel);
+#[cfg(feature = "stdlib")]
+fn generate_standard(cancel: &CancellationToken) -> (Vec<u8>, String) {
+    let engine = authored_engine(cancel);
     let root = SourceFile::new("memory://standard-image.kgr", "fn main() {}\n");
     let artifact = engine
         .compile_to_artifact(
@@ -108,32 +148,50 @@ fn generate() -> (Vec<u8>, String) {
             .collect(),
         "image must contain only the synthetic root and the selected providers",
     );
-    assert!(records.source.is_none() && records.portable_mir.is_none());
-    let bytes = records.to_bytes().unwrap();
-    let fingerprint = records.header.content_hash.0;
-    let verified = artifact
-        .into_verified(&Default::default(), &cancel)
-        .unwrap();
-    let (_, mut projected) =
-        DeclarationCatalog::from_verified_provider_modules(verified.bytecode(), providers, &cancel)
-            .unwrap();
+    encode_image(
+        artifact,
+        modules
+            .into_iter()
+            .map(
+                |Module {
+                     identity, bindings, ..
+                 }| {
+                    (
+                        identity,
+                        bindings.into_iter().map(|binding| binding.target).collect(),
+                    )
+                },
+            )
+            .collect(),
+        engine.native_installation().executable_modules(),
+        cancel,
+    )
+}
+
+fn encode_image(
+    artifact: KbcArtifact,
+    selectors: Vec<(ModuleIdentity, Vec<Target>)>,
+    evidence: &[ExecutableModule],
+    cancel: &CancellationToken,
+) -> (Vec<u8>, String) {
+    assert!(artifact.source.is_none() && artifact.portable_mir.is_none());
+    let bytes = artifact.to_bytes().unwrap();
+    let fingerprint = artifact.header.content_hash.0;
+    let verified = artifact.into_verified(&Default::default(), cancel).unwrap();
+    let (_, mut projected) = DeclarationCatalog::from_verified_provider_modules(
+        verified.bytecode(),
+        selectors.iter().map(|(owner, _)| owner),
+        cancel,
+    )
+    .unwrap();
     let mut map =
-        String::from("# Generated by generate_standard_image; paired with standard.kbc.\n");
+        String::from("# Generated by generate_standard_image; paired with its KBC image.\n");
     writeln!(map, "image\t{fingerprint:016x}").unwrap();
-    for owner in core {
-        write_owner(&mut map, "core", owner);
-        map.push('\n');
-    }
-    let mut sealed = engine
-        .native_installation()
-        .executable_modules()
+    let mut sealed = evidence
         .iter()
         .map(|module| (&module.identity, module))
         .collect::<BTreeMap<_, _>>();
-    for Module {
-        identity, bindings, ..
-    } in modules
-    {
+    for (identity, bindings) in selectors {
         write_owner(&mut map, "provider", &identity);
         map.push('\n');
         let Some(evidence) = sealed.remove(&identity) else {
@@ -154,7 +212,7 @@ fn generate() -> (Vec<u8>, String) {
                 projected.remove(path).is_some(),
                 "missing or repeated image target {path:?}"
             );
-            match (binding.target, path.segments().as_slice()) {
+            match (binding, path.segments().as_slice()) {
                 (Target::Function(name), [function])
                     if function.kind == DefinitionKind::Function && function.name == name =>
                 {
@@ -199,14 +257,15 @@ fn write_owner(map: &mut String, entry: &str, owner: &ModuleIdentity) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stdlib"))]
 mod tests {
     use super::{
         ArtifactOptions, CancellationToken, NativeInputExport, SourceFile, authored_engine,
     };
     use kagari_bytecode::artifact::KbcArtifact;
     use kagari_runtime::{
-        error::RuntimeErrorKind, host::HostError, module::entry::ProgramEntry, program::Program,
+        Runtime, error::RuntimeErrorKind, host::HostError, module::entry::ProgramEntry,
+        program::Program,
     };
     use kagari_stdlib::{io, portable};
     use std::sync::{Arc, Mutex};
@@ -235,6 +294,19 @@ mod tests {
         )
         .unwrap();
 
+        let mut core_only = Runtime::default();
+        let error = core_only
+            .load_program(&program, Default::default())
+            .unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
+        assert!(
+            error
+                .to_string()
+                .contains("native declaration is not installed"),
+            "{error}"
+        );
+        assert_eq!(core_only.modules().loaded_count(), 0);
+
         let mut no_output = portable::installation(None, &cancel)
             .unwrap()
             .runtime(Default::default());
@@ -245,7 +317,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("native binding is not installed"),
+                .contains("native declaration is not installed"),
             "{error}"
         );
 

@@ -1,0 +1,9 @@
+use std::num::ParseError;
+
+fn inverse_square<T: std::math::FloatMath>(value: T) -> T {
+    value.powi(-2i32)
+}
+
+fn main() ->(f32, f64) {
+    ((1.0f32).sin(), inverse_square(2.0f64))
+}

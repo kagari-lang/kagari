@@ -5,8 +5,7 @@ use kagari_common::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_compiler::source::core_library;
-use kagari_core_source::{include_foundation, packaged_modules};
+use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding,
@@ -102,11 +101,6 @@ pub(crate) fn prepare(
             native_signatures: projection.native_signatures,
         }],
         &cancel,
-    )
-    .unwrap()
-    .with_verified_modules(
-        core_library::verified().unwrap(),
-        packaged_modules().iter().map(|file| file.module_identity()),
     )
     .unwrap();
     let installation = NativeInstallation::prepare_checked_source(

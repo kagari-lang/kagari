@@ -1,5 +1,0 @@
-use core::char::CharTryFromError;
-
-fn character(value: u32) -> Result<char, CharTryFromError> {
-    char::try_from(value)
-}

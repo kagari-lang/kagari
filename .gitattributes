@@ -1,2 +1,6 @@
 # Keep Kagari source bytes consistent across platforms.
 *.kgr text eol=lf
+
+# Compare generated selector maps byte-for-byte on every platform.
+crates/kagari-core-image/core.map text eol=lf
+crates/kagari-stdlib/image/standard.map text eol=lf

@@ -88,7 +88,11 @@ impl FileQueries<'_> {
                 name: function.name.clone(),
             });
         }
+        let scope = query.method_trait_scope(&facts.names.imports);
         for interface in members::interfaces(&facts.aggregates, &receiver, assumptions, &cancel) {
+            if !scope.allows(&interface.declaration) {
+                continue;
+            }
             let Some(contract) = facts.aggregates.trait_(&interface.declaration) else {
                 continue;
             };

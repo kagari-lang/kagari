@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { buildProductFiles, productsRoot, repositoryRoot, runCommand } from './wasm-products.mjs';
+import { buildProductFiles, productInputs, productsRoot, repositoryRoot, runCommand, sha256 } from './wasm-products.mjs';
 
 const validTree = 'kagari-web v0.0.0\nkagari-runtime v0.0.0\n';
 
@@ -33,6 +33,16 @@ test('product commands have explicit budgets inside the 16-minute aggregate, rel
     return { stdout: `${validTree}kagari-source v0.0.0\n` };
   }), /frontend\/native tooling/u);
   assert.equal(attempted, 1, 'An invalid fresh graph must stop before compilation');
+});
+
+test('product freshness hashes the bundled Core and Std image pairs', async () => {
+  const { files } = await productInputs({});
+  for (const name of [
+    'crates/kagari-core-image/core.kbc', 'crates/kagari-core-image/core.map',
+    'crates/kagari-stdlib/image/standard.kbc', 'crates/kagari-stdlib/image/standard.map',
+  ]) {
+    assert.equal(files[name], sha256(await readFile(join(repositoryRoot, name))), name);
+  }
 });
 
 test('command bounds reject disabled, overflowing and non-integer timers before spawning', async () => {

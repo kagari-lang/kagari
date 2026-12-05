@@ -60,7 +60,7 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
         assert!(
             error
                 .to_string()
-                .contains("native binding is not installed"),
+                .contains("native declaration is not installed"),
             "{error}"
         );
         assert_eq!(missing.modules().loaded_count(), 0);

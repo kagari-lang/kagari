@@ -112,7 +112,7 @@ fn authored_future_rejects_a_competing_owner_and_wrong_storage_contract() {
     assert!(
         error
             .to_string()
-            .contains("core Future belongs to authored core source"),
+            .contains("built-in package belongs to authored core source"),
         "{error}"
     );
 

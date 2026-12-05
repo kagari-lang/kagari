@@ -1,8 +1,6 @@
 use core::future::Future;
 
-pub native type Task<T>;
-
-pub native type TaskScope;
+use core::task as _;
 
 trait Marker {}
 

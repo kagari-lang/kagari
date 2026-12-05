@@ -15,6 +15,7 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
+use kagari_core_image as core_image;
 use kagari_hir::{
     collections::HashMap,
     compile_input::{
@@ -176,8 +177,46 @@ impl<'a> CheckedCompilation<'a> {
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        let core = core_image::verified().map_err(AdmissionError::InvalidModule)?;
+        let builtins = core.evidence.iter().filter_map(|record| {
+            program
+                .dependencies(&record.identity)
+                .map(|_| (&record.identity, record))
+        });
+        Self::admit(program, builtins.chain(evidence.iter().copied()), cancel)
+    }
+
+    /// Compile the checked built-in image using its freshly sealed evidence, without
+    /// consulting a previous build product during regeneration.
+    #[doc(hidden)]
+    pub fn from_core_image_source(
+        program: &'a CheckedProgram,
+        evidence: &[ExecutableModule],
+        cancel: &CancellationToken,
+    ) -> Result<Self, AdmissionError> {
+        if evidence
+            .iter()
+            .any(|record| !core_image::owns(&record.identity))
+        {
+            return Err(AdmissionError::InvalidModule(
+                "non-core provider in core image source",
+            ));
+        }
+        Self::admit(
+            program,
+            evidence.iter().map(|record| (&record.identity, record)),
+            cancel,
+        )
+    }
+
+    fn admit<'e>(
+        program: &'a CheckedProgram,
+        evidence: impl IntoIterator<Item = (&'e ModuleIdentity, &'e ExecutableModule)>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AdmissionError> {
+        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         let mut providers = HashMap::default();
-        for &(owner, provider) in evidence {
+        for (owner, provider) in evidence {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;
             if program.dependencies(owner).is_none() {
                 return Err(AdmissionError::InvalidModule(

@@ -1,4 +1,4 @@
-use core::task::{join, try_join};
+use std::task::{join, try_join};
 
 async fn ok(value: i32) -> Result<i32, String> {
     Ok(value)

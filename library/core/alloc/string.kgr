@@ -1,12 +1,128 @@
-//! The `String` scalar declaration is available without the optional standard
-//! library. Use `alloc::string::String` to name it without the standard prelude.
+//! Immutable UTF-8 strings and text operations.
+//!
+//! ```kgr
+//! use alloc::string::String;
+//!
+//! fn clean(text: String) -> String { text.trim() }
+//! ```
+
+use core::default::Default;
+
+use core::option::Option;
 
 /// Immutable UTF-8 text. Both `""` and `"é"` are `String` literals; `'é'` is
 /// a `char`. Passing a string to a function cannot change its contents.
 ///
-/// `String` has no indexing operator. Installing `std::string` adds methods
-/// such as `len` and `slice`; importing the type alone does not. With those
-/// methods, `"é!".len()` is `3u64` and `"é!".slice(0, 2)` returns `"é"`.
-/// The end offset is exclusive: `slice(0, 1)` on the same text traps because
-/// byte offset 1 falls inside `é`.
+/// `String` has no indexing operator. `"é!".len()` is `3u64` and
+/// `"é!".slice(0, 2)` returns `"é"`. The end offset is exclusive: `slice(0, 1)`
+/// on the same text traps because byte offset 1 falls inside `é`.
+/// `Default::default()` returns an empty `String`.
 pub native type String;
+
+impl Default for String {
+    /// Return an empty immutable String.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> String;
+}
+
+impl String {
+    /// Test for a literal substring; the empty pattern matches.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.contains("a"); }
+    /// ```
+    pub native fn contains(self, pattern: String) -> bool;
+
+    /// Test for a literal suffix; the empty pattern matches.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.ends_with("a"); }
+    /// ```
+    pub native fn ends_with(self, pattern: String) -> bool;
+
+    /// Return the first matching byte offset, or None. An empty pattern matches at zero.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.find("a"); }
+    /// ```
+    pub native fn find(self, pattern: String) -> Option<u64>;
+
+    /// Return whether the string has no bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.is_empty(); }
+    /// ```
+    pub native fn is_empty(self) -> bool;
+
+    /// Return the UTF-8 byte length.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.len(); }
+    /// ```
+    pub native fn len(self) -> u64;
+
+    /// Replace all non-overlapping literal matches. An empty pattern inserts at Unicode scalar boundaries, including both ends.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.replace("a", "b"); }
+    /// ```
+    pub native fn replace(self, from: String, to: String) -> String;
+
+    /// Copy the half-open byte range. Invalid order, bounds or UTF-8 boundaries trap.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.slice(0, 1); }
+    /// ```
+    pub native fn slice(self, start: u64, end: u64) -> String;
+
+    /// Test for a literal prefix; the empty pattern matches.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.starts_with("a"); }
+    /// ```
+    pub native fn starts_with(self, pattern: String) -> bool;
+
+    /// Remove Unicode whitespace from both ends.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.trim(); }
+    /// ```
+    pub native fn trim(self) -> String;
+
+    /// Remove trailing Unicode whitespace.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.trim_end(); }
+    /// ```
+    pub native fn trim_end(self) -> String;
+
+    /// Remove leading Unicode whitespace.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(values: String) { val result = values.trim_start(); }
+    /// ```
+    pub native fn trim_start(self) -> String;
+}

@@ -5,9 +5,9 @@ use alloc::string::String;
 use core::result::Result;
 
 /// Constructs a value from text. Call `from_str` on the type you want.
-/// With the standard library installed, `i32::from_str("42")` returns `Ok(42)`.
-/// Its numeric and `bool` parsers do not trim whitespace and return
-/// `core::num::ParseError` on failure. A script-defined parser needs no provider.
+/// With `FromStr` in scope, `i32::from_str("42")` returns `Ok(42)`.
+/// The foundation's numeric and `bool` parsers do not trim whitespace and
+/// return `core::num::ParseError` on failure.
 ///
 /// For a new type, choose which spellings to accept and what a caller needs
 /// to know on failure. Here `On` accepts exactly `"on"`; `parse("ON")`

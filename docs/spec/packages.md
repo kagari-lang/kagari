@@ -122,10 +122,11 @@ export directory. There is no manifest switch or sidecar. For example,
 cannot select the official prelude. Project and loose editor documents receive
 the default. The `std` alias independently names the canonical package when
 it is available in the export inputs, even before the prelude is published.
-Exported provider packages use their own explicit imports. Exports may supplement the bundled core or
-alloc packages only with distinct module identities; they cannot replace bundled
-modules. Publication grants no Runtime authority and does not affect executable
-package resolution.
+Exported provider packages use their own explicit imports. The
+[reserved library package rules](#package-identity) apply to exports as well:
+exports cannot add or replace core/alloc modules. Published `kagari-std`
+declarations are copies of optional std documents for editor use. Publication
+grants no Runtime authority and does not affect executable package resolution.
 
 Add a `declaration_imports` table to the project manifest only if an exported
 importer needs an ordinary package alias. For example, if the `acme-game` document
@@ -226,6 +227,13 @@ not each other's functions or trait implementations. Membership creates no runti
 instance, shared heap or cross-Program atomic update boundary.
 
 ## Package identity
+
+[`library/core`](../../library/core/) alone supplies source for `kagari-core` and
+`kagari-alloc`. Neither project inputs, provider captures nor editor exports may
+add or replace modules in them, even at an unused module identity.
+[`library/std`](../../library/std/) supplies only `kagari-std` modules; its checked
+re-exports do not change the target's identity or ownership. Other providers
+extend the library through their own packages, not by joining these package IDs.
 
 Like [Cargo package IDs](https://doc.rust-lang.org/cargo/reference/pkgid-spec.html),
 package selection includes the package name, version and acquisition source.
@@ -347,6 +355,8 @@ providers supply overlapping impls, checking reports the overlap. Compiler and
 editor use the same HIR graph. Its participating packages contribute all their
 modules, not only the one that supplied the referenced name. An acquired but
 unreferenced dependency can have file diagnostics without blocking this program.
+Package participation does not put trait names in lexical scope; unqualified
+ordinary trait calls also follow the [receiver lookup rules](traits.md#receiver-model).
 
 The impl’s package, not its module path, workspace, dependency alias or registration
 origin, is the ownership boundary for the [trait orphan rule](traits.md#coherence-guidance).

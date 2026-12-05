@@ -815,6 +815,18 @@ Receiver semantics:
 
 This is intentionally not Rust borrowing.
 
+An unqualified ordinary trait method, such as `x.sin()`, uses traits declared in
+or imported into the calling module, including imports through its prelude.
+`use std::math::FloatMath as _;` admits the trait's methods without binding its
+name. A reference to `std::num::ParseError` makes Std implementations participate
+in checking but does not import `FloatMath`. Imports affect candidate lookup,
+not whether an existing implementation proves a bound or conflicts with another.
+
+Methods from a receiver's declared bounds or interface type remain available
+through that surface, including inherited methods. Explicitly qualified trait
+calls resolve the written trait path. The compiler-recognized language protocols
+retain their checked call and operator rules.
+
 ## Planned Downcast
 
 The following syntax and behavior are a design target, not current executable

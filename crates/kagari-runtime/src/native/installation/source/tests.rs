@@ -12,8 +12,15 @@ use crate::{
         declarations::SelectedCall,
         typed::NativeContext,
     },
-    test_support::{bytecode::load_bytecode, native::invoke::invoke},
+    test_support::{
+        bytecode::load_bytecode,
+        native::{invoke::invoke, program::ProgramFixture},
+    },
     value::view::ValueView,
+};
+use kagari_bytecode::{
+    module::BytecodeModule,
+    program::{ModuleRef, verified::VerifiedBytecodeProgram},
 };
 use kagari_common::{
     cancellation::CancellationToken,
@@ -52,6 +59,51 @@ use std::{cell::Cell, rc::Rc};
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/native/checked-source-provider.kgr");
 const I32: Ty = Ty::Builtin(BuiltinType::I32);
+
+#[test]
+fn checked_source_rejects_builtin_owners_even_with_verified_origins() {
+    let cancel = CancellationToken::default();
+    let reject = |catalog| {
+        let error = NativeInstallation::prepare_checked_source(
+            &[],
+            catalog,
+            [],
+            SourceRegistrations::default(),
+            &cancel,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);
+        assert!(
+            error
+                .to_string()
+                .contains("checked source batch claims a built-in package owner"),
+            "{error}"
+        );
+    };
+    reject(
+        DeclarationCatalog::default()
+            .with_builtin_core(&cancel)
+            .unwrap(),
+    );
+    for package in ["kagari-core", "kagari-alloc"] {
+        let owner = ModuleIdentity::new(package, ["foreign"]).unwrap();
+        let program = ProgramFixture {
+            root: ModuleRef::new(0),
+            modules: vec![BytecodeModule {
+                identity: owner.clone(),
+                ..Default::default()
+            }],
+            exports: Default::default(),
+        }
+        .build();
+        let verified = VerifiedBytecodeProgram::new(program, &cancel).unwrap();
+        let catalog = DeclarationCatalog::default()
+            .with_verified_modules(&verified, [&owner])
+            .unwrap();
+        assert!(catalog.authored_origin(&owner).is_some());
+        reject(catalog);
+    }
+}
 
 type Binding = (NativeDeclaration, PendingBinding);
 

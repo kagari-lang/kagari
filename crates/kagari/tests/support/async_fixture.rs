@@ -39,7 +39,6 @@ use kagari_runtime::{
 };
 #[cfg(feature = "source")]
 use kagari_source::source::SourceFile;
-use kagari_stdlib::portable;
 use kagari_types::{
     callable::{CallableImplementation, Signature},
     declaration::{FnDecl, Param, module::ModuleDecl},
@@ -354,7 +353,9 @@ impl Fixture {
     pub(super) fn new() -> Self {
         #[cfg(feature = "source")]
         let engine = KagariEngine::default();
-        let catalog = portable::core_catalog(&Default::default()).unwrap();
+        let catalog = DeclarationCatalog::default()
+            .with_builtin_core(&Default::default())
+            .unwrap();
         let starts = Arc::new(AtomicUsize::new(0));
         let cancels = Arc::new(AtomicUsize::new(0));
         let sent = Arc::new(Mutex::new(Vec::new()));

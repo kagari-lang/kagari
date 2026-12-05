@@ -6,7 +6,7 @@ use crate::{
     frame::driver::ReturnAction,
     module::ExecutableModule,
     native::{
-        assembly::{ModuleAssembly, ModuleDefinition, ModuleSetBuilder},
+        assembly::{ModuleAssembly, ModuleDefinition, ModuleSetBuilder, authoring::PendingBinding},
         binding::{Codec, NativeBinding, NativeResult},
         catalog::DeclarationCatalog,
         context::{NativeCall, ScriptCall},
@@ -21,8 +21,8 @@ use crate::{
     },
 };
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
-use kagari_common::identity::ModuleIdentity;
-use kagari_types::callable::CallableImplementation;
+use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_types::{callable::CallableImplementation, ty::Ty};
 
 // One Rust function, not two per-scalar implementations or a spelling dispatcher.
 // The binding for each declaration still states its own exact conversion contract.
@@ -33,26 +33,34 @@ fn identity<'call>(cx: &mut NativeCall<'call>) -> NativeResult<ValueView<'call>>
 fn assembly(invalid_second_codec: bool) -> ModuleAssembly {
     let mut set = ModuleSetBuilder::new(&DeclarationCatalog::default()).unwrap();
     set.add(ModuleDefinition::new(
-        ModuleIdentity::new("kagari-core", ["num"]).unwrap(),
+        ModuleIdentity::new("scalar_targets", ["identity"]).unwrap(),
         move |module| {
+            let owner = module.definition(DefinitionKind::Trait, "Identity")?;
+            let result = Type::from_semantic(Ty::SelfType(owner.clone()));
+            let method =
+                module.trait_method(owner, MethodDecl::instance("identity").returns(result))?;
+            let interface = module.define_trait("Identity", 0, |contract| {
+                contract.methods.push(method);
+                Ok(())
+            })?;
             for (index, scalar) in [Type::i32(), Type::i64()].into_iter().enumerate() {
                 let codec = if invalid_second_codec && index == 1 {
                     Type::i32()
                 } else {
                     scalar.clone()
                 };
-                module.inherent(scalar.clone(), |methods| {
-                    methods.define(
-                        MethodDecl::instance("identity")
-                            .returns(scalar)
-                            .implementation(NativeBinding::new(
-                                vec![Codec::Exact(codec.clone())],
-                                Codec::Exact(codec),
-                                identity,
-                            )),
-                    )?;
-                    Ok(())
-                })?;
+                module.trait_implementation(
+                    scalar,
+                    interface.apply([])?,
+                    vec![(
+                        "identity".into(),
+                        PendingBinding::implementation(NativeBinding::new(
+                            vec![Codec::Exact(codec.clone())],
+                            Codec::Exact(codec),
+                            identity,
+                        )),
+                    )],
+                )?;
             }
             Ok(())
         },
@@ -99,10 +107,7 @@ fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_
     );
     let bytecode = authored::compile(
         "scalar-targets.kgr",
-        concat!(
-            "use core::num;\n",
-            include_str!("../../../../tests/fixtures/native/scalar-targets.kgr")
-        ),
+        include_str!("../../../../tests/fixtures/native/scalar-targets.kgr"),
         &[(
             &modules[0],
             include_str!("../../../../tests/fixtures/providers/scalar-targets.kgr"),
@@ -119,19 +124,15 @@ fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_
         .iter()
         .zip([ValueView::from(7i32), ValueView::from(9i64)])
     {
+        // Inspect the application's imports, not the provider's trait dispatch entries.
         let matches = loaded
-            .members()
-            .flat_map(|owner| {
-                owner
-                    .bytecode
-                    .native_imports
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(slot, import)| {
-                        (import.instance.declaration == declaration.declaration)
-                            .then_some((owner.clone(), NativeImportId::new(slot)))
-                    })
-                    .collect::<Vec<_>>()
+            .bytecode
+            .native_imports
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, import)| {
+                (import.instance.declaration == declaration.declaration)
+                    .then_some(NativeImportId::new(slot))
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -139,7 +140,7 @@ fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_
             1,
             "each scalar has its own compiler-selected native import"
         );
-        let (owner, slot) = &matches[0];
+        let (owner, slot) = (&loaded, matches[0]);
         let import = &owner.bytecode.native_imports[slot.index()];
         assert_eq!(import.binding, import.instance.declaration);
         assert_eq!(
@@ -148,7 +149,7 @@ fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_
         );
         assert_eq!(import.signature.result, declaration.function.return_type);
         assert!(import.structurally_valid());
-        let linked = runtime.modules.native_binding(owner, *slot).unwrap();
+        let linked = runtime.modules.native_binding(owner, slot).unwrap();
         assert_eq!(linked.declaration, import.instance.declaration);
         assert_eq!(linked.signature, import.signature);
         let signature = linked.type_signature().unwrap();
@@ -168,7 +169,7 @@ fn distinct_scalar_impls_reuse_one_algorithm_without_merging_checked_or_applied_
                     .push_callable(
                         runtime,
                         owner.clone(),
-                        CallableTarget::Native(*slot),
+                        CallableTarget::Native(slot),
                         ArgumentValues::scalars(std::slice::from_ref(&value)),
                         None,
                     )

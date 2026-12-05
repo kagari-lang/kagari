@@ -49,9 +49,10 @@ objects remain implementation-side installation data, not HIR declaration state.
 
 ### Library source input ownership
 
-The authored source boundary stays unchanged. Source composition keeps project
-capture, provided library documents and explicitly selected lookup defaults
-separate. An installation's executable evidence never supplies source names.
+Source composition keeps project capture, provided library documents and explicitly
+selected lookup defaults separate. An installation's executable evidence never
+supplies source names. See the [core/alloc/std review](review.md#core-alloc-and-std-library-boundary)
+for the current ownership boundary and validation status.
 
 #### Owners and dependency direction
 
@@ -59,7 +60,7 @@ separate. An installation's executable evidence never supplies source names.
 | --- | --- | --- |
 | `kagari-package` | Manifest, exact package selection, locks, module discovery and the unaugmented project capture (`ProgramInputs`). | Concrete library IDs, bundled source resources, library import defaults. |
 | `kagari-core-source` (`library/core`) | Canonical core/alloc package and public alias metadata, their authored files, and a reusable in-process document inventory. | Optional std, export discovery, provider matching, parsing or Runtime. |
-| `kagari-std-source` (`library/std`) | All authored sources supplied by the optional standard library, including supplements to core/alloc, the offered prelude and the optional I/O module. Owns the offered names, not the recipient policy. | An Engine, publication or disk reads, Rust callbacks and storage. |
+| `kagari-std-source` (`library/std`) | Optional `kagari-std` modules, including the offered prelude and the optional I/O module. Owns the offered names, not the recipient policy. | Core/alloc modules, an Engine, publication or disk reads, Rust callbacks and storage. |
 | `kagari-source` | The common library source descriptor, plus validation and composition of physical documents and package lookup defaults into a `SourceSnapshot`. | Concrete library names, acquisition, package-selection policy or Native installation. |
 | SDK / analyzer | Acquire the documents and choose which defaults to supply. SDK owns authoring/evidence matching; analyzer owns editor publication and overlays. | Reimplementing scope merging or maintaining their own copies of the library import rules. |
 | `kagari-compiler` / HIR | The compiler's core bootstrap explicitly supplies foundation inputs. HIR consumes the completed snapshot and applies ordinary resolution and role checks. | Compiler bootstrap does not load a project. HIR does not find, load or select libraries. |
@@ -71,13 +72,12 @@ dependencies only where needed. In particular, compiler bootstrap no longer depe
 on `kagari-package`, and analyzer production does not depend on `kagari-stdlib` or
 Runtime to recognize the prelude.
 
-The production authored `.kgr` inventory, including task and I/O, belongs to
-[`library/std`](../library/std/src/lib.rs). Rust adapters and the portable image
-remain in `kagari-stdlib`.
-Keep I/O a separately selected source contribution, represented by the same type
-as the standard inventory, not an automatically installed module. A module such
-as `core::num` keeps canonical owner `kagari-core` but stays in `library/std`: it
-is supplied by the optional library, not by the always-present foundation.
+[`library/core`](../library/core/) alone supplies core/alloc modules, including
+`core::num` and `core::task`. Runtime owns their adapters and source-free bootstrap
+from the [verified core image and map](spec/standard-declarations.md#core-image-and-bindings).
+[`library/std`](../library/std/) supplies only `kagari-std` modules. Stdlib owns
+optional Rust adapters and the separate std provider image. I/O remains a separately
+selected source contribution, not an automatically installed module.
 
 The Rust crate's authored binding path uses its opt-in `authored-source`
 feature. It consumes the source inventory and attaches adapters by canonical
@@ -125,8 +125,8 @@ from `PackageSource.id` and `ModuleSource.path`; it is not a second path constan
 | Inventory | Canonical package records | Alias and prelude |
 | --- | --- | --- |
 | `library/core` | `kagari-core` and `kagari-alloc` with their bundled documents | `core` and `alloc`; no offered preludes |
-| `library/std` | `std` with facades; `kagari-core` and `kagari-alloc` with supplemental modules | The `std` record offers alias `std` and module `["prelude"]`; supplements supply neither |
-| Optional I/O | `std` with the module `["io"]` | Neither an alias nor an offered prelude; supplied only with explicit I/O selection |
+| `library/std` | `kagari-std` with facades, collections and math | Alias `std` and offered module `["prelude"]` |
+| Optional I/O | `kagari-std` with the module `["io"]` | Neither an alias nor an offered prelude; supplied only with explicit I/O selection |
 
 A future library uses the same fields, whether or not it offers a prelude.
 Offering one never turns it on. The SDK bundle convenience API supplies explicit
@@ -146,9 +146,9 @@ its own `Arc`s, so later edits and analyses do not change old locations. This do
 evidence nor public allocator.
 The compiler bootstrap picks the existing `(kagari-core, ["cmp"])` document from
 its completed snapshot. SDK replay keeps the shared documents and identifies
-bundled files by their inventory `FileId`, not just by package name or URI. Other
-modules in a foundation package are not the same immutable documents. Keep the
-SDK's separate restrictions on edits and reserved bundled provider owners.
+bundled files by their inventory `FileId`, not just by package name or URI.
+Only the bundled core/alloc source owner supplies modules in those packages;
+provider inputs and exports cannot add or replace them.
 
 Keep the existing `SourceSnapshot`, `PackageEnvironment` and `PackageScope`.
 There is no HIR field or input mode for any library. The common resource descriptor

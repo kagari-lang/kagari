@@ -5,7 +5,10 @@ pub mod source;
 use crate::{
     Runtime, RuntimeConfig,
     host::{HostRegistry, installation::PreparedHostTypes},
-    native::{binding::NativeResult, module::NativeModule, registry::NativeRegistry},
+    native::{
+        binding::NativeResult, bundled::installation::builtin as builtin_installation,
+        catalog::DeclarationCatalog, module::NativeModule, registry::NativeRegistry,
+    },
 };
 use kagari_types::declaration::executable::ExecutableModule;
 use std::sync::Arc;
@@ -21,34 +24,54 @@ use std::sync::Arc;
 #[derive(Debug, Clone)]
 pub struct NativeInstallation {
     prepared: Arc<PreparedInstallation>,
+    executable_modules: Arc<[ExecutableModule]>,
 }
 
 #[derive(Debug)]
 struct PreparedInstallation {
     registry: NativeRegistry,
     host_types: PreparedHostTypes,
-    executable_modules: Arc<[ExecutableModule]>,
 }
 
 impl NativeInstallation {
     /// Validate the entire registration closure before publishing reusable records.
     pub fn prepare(modules: &[NativeModule]) -> NativeResult<Self> {
-        let mut registry = NativeRegistry::default();
+        if modules.is_empty() {
+            return Ok(builtin_installation()?.clone());
+        }
+        let mut registry = Self::builtin_registry()?;
         NativeModule::install_batch(modules, &mut registry)?;
         let host_types = HostRegistry::new(None).prepare_native_registration(&registry)?;
         Ok(Self {
             prepared: Arc::new(PreparedInstallation {
                 registry,
                 host_types,
-                executable_modules: Arc::default(),
             }),
+            executable_modules: Arc::default(),
         })
     }
 
-    /// Callback-free evidence for checked source providers, sorted by module identity.
-    /// Structured Native modules supply their declaration metadata independently.
+    pub(crate) fn builtin_registry() -> NativeResult<NativeRegistry> {
+        Ok(builtin_installation()?.prepared.registry.clone())
+    }
+
+    pub(crate) fn source_catalog(&self) -> &DeclarationCatalog {
+        self.prepared
+            .registry
+            .source_validation
+            .as_ref()
+            .expect("checked built-in catalog")
+    }
+
+    pub(crate) fn without_provider_evidence(mut self) -> Self {
+        self.executable_modules = Arc::default();
+        self
+    }
+
+    /// Callback-free evidence for the supplied checked source providers, sorted by module identity.
+    /// Core evidence comes from the built-in image; structured Native modules supply their own.
     pub fn executable_modules(&self) -> &Arc<[ExecutableModule]> {
-        &self.prepared.executable_modules
+        &self.executable_modules
     }
 
     /// Create an independent runtime. Later registrations affect only that runtime;

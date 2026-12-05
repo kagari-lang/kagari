@@ -7,14 +7,15 @@ use crate::{
         ty::TypeKind,
     },
     imports::{
-        BindingOrigin, ModuleImportFacts, NamespaceId, ResolvedTarget, catalog::NamespaceCatalog,
+        BindingOrigin, ImportKind, ModuleImportFacts, NamespaceId, ResolvedTarget, SourceItem,
+        catalog::NamespaceCatalog,
     },
     lower::LoweredModule,
-    resolver::resolved::lookup_named_fields,
+    resolver::resolved::{ResolvedName, lookup_named_fields},
 };
 use kagari_common::{
     cancellation::{CancellationToken, Cancelled},
-    identity::{ModuleIdentity, PackageId},
+    identity::{ModuleIdentity, PackageId, definition::DefinitionId},
 };
 use kagari_types::{declaration::names::NameNamespace, language::binding};
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,6 +84,43 @@ pub(super) fn add_references(
     }
 
     Ok(())
+}
+
+/// Project lexical trait bindings without traversing imported module namespaces.
+pub(super) fn method_traits(
+    facts: &ModuleImportFacts,
+    catalog: &NamespaceCatalog,
+    cancel: &CancellationToken,
+) -> Result<BTreeSet<DefinitionId>, Cancelled> {
+    let mut traits = BTreeSet::new();
+    let mut add = |target| {
+        if let ResolvedTarget::Source(source) = target
+            && let SourceItem::Trait(id) = source.item
+            && let Some(declarations) = catalog.source_declarations(&source.unit)
+            && let Some(definition) = declarations.definition(ResolvedName::Trait(id))
+        {
+            traits.insert(definition.clone());
+        }
+    };
+    for name in facts.scope.entries.keys() {
+        cancel.check()?;
+        if let Some(hit) = catalog
+            .lookup_name(&facts.scope, name.as_str(), NameNamespace::Type, cancel)?
+            .hit()
+        {
+            add(hit.target);
+        }
+    }
+    for directive in &facts.directives {
+        cancel.check()?;
+        if matches!(&directive.kind, ImportKind::Named { alias: Some(alias) } if alias.as_str() == "_")
+        {
+            for &target in directive.resolution.targets() {
+                add(target);
+            }
+        }
+    }
+    Ok(traits)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

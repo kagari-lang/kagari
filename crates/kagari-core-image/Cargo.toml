@@ -1,0 +1,12 @@
+[package]
+name = "kagari-core-image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Verified executable evidence for the bundled Kagari core and alloc sources"
+
+[dependencies]
+kagari-bytecode.workspace = true
+kagari-common.workspace = true
+kagari-contract.workspace = true
+kagari-types.workspace = true

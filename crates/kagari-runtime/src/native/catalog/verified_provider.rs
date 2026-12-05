@@ -29,7 +29,9 @@ impl DeclarationCatalog {
     /// The caller must trust this as dedicated provider bytecode compiled from the intended
     /// source: verification checks consistency, not authorship. Only explicitly selected
     /// owners contribute contracts; neither dependencies nor re-exports select other owners.
-    /// Add separately trusted bundled Core contracts with [`Self::with_verified_modules`].
+    /// For authoring with bundled core and alloc, use [`Self::with_builtin_core`].
+    /// Keep that enriched view separate from the provider catalog passed to installation;
+    /// Runtime supplies its own built-in contracts.
     ///
     /// The keys are exact declaration names, including lexical owner and occurrence. Source
     /// selector spelling is not reconstructed; keep selector-to-path mappings paired with

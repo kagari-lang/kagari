@@ -1,0 +1,5 @@
+use std::num::ParseError;
+
+fn inspect(value: f64) {
+    value.
+}

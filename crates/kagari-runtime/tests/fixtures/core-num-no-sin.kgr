@@ -1,0 +1,5 @@
+use core::num as _;
+
+pub fn transcendental(value: f64) -> f64 {
+    value.sin()
+}

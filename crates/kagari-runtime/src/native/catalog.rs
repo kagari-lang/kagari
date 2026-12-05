@@ -11,10 +11,19 @@ mod rust_types;
 pub mod source;
 mod validation;
 mod verified_provider;
-use crate::{error::RuntimeError, native::catalog::rust_types::RustTypes};
+use crate::{
+    error::{RuntimeError, reason::CancellationReason},
+    native::{
+        bundled::installation::builtin as builtin_installation, catalog::rust_types::RustTypes,
+    },
+};
 use kagari_bytecode::program::verified::VerifiedProductIdentity;
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_common::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, definition::DefinitionId},
+};
 use kagari_contract::types::InterfaceTable;
+use kagari_core_image::owns as is_builtin_owner;
 use kagari_types::declaration::path::HostPathDeclaration;
 use kagari_types::declaration::{NativeDeclaration, TraitDef, TypeDef, module::ImplDecl};
 use std::{
@@ -32,6 +41,9 @@ pub struct DeclarationCatalog {
     /// Origin of verified module contracts, including requirements in a partial view.
     /// Unlike `module_owners`, a required origin does not publish a complete owner.
     authored: Arc<BTreeMap<ModuleIdentity, VerifiedProductIdentity>>,
+    /// Public source value types in mixed built-in modules. Evidence is per type:
+    /// sibling private types, Native storage and bindings keep their own authority.
+    authored_types: Arc<BTreeMap<DefinitionId, VerifiedProductIdentity>>,
     pub(crate) rust_types: RustTypes,
     /// Authoring-only Markdown; excluded from executable contract comparisons.
     pub(crate) documentation: Arc<BTreeMap<DefinitionId, String>>,
@@ -46,6 +58,26 @@ pub struct DeclarationCatalog {
 }
 
 impl DeclarationCatalog {
+    /// Add bundled core and alloc contracts for authoring and adapter configuration.
+    /// Does not modify any runtime or supply source documents.
+    /// Do not pass this enriched catalog to
+    /// [`NativeInstallation::prepare_checked_source`](crate::native::installation::NativeInstallation::prepare_checked_source):
+    /// installation adds its own built-in contracts and rejects batches that claim their owners.
+    pub fn with_builtin_core(mut self, cancel: &CancellationToken) -> Result<Self, RuntimeError> {
+        cancel
+            .check()
+            .map_err(|_| CancellationReason::DeclarationCorrespondenceCancelled)?;
+        self.merge(builtin_installation()?.source_catalog())?;
+        cancel
+            .check()
+            .map_err(|_| CancellationReason::DeclarationCorrespondenceCancelled)?;
+        Ok(self)
+    }
+
+    pub(crate) fn claims_builtin_source(&self) -> bool {
+        self.module_owners.iter().any(is_builtin_owner)
+    }
+
     pub(super) fn registration_contract_key(&self) -> [usize; 5] {
         [
             Arc::as_ptr(&self.types) as usize,
@@ -62,6 +94,9 @@ impl DeclarationCatalog {
 
     pub(crate) fn foreign_to(mut self, owned: &Self) -> Result<Self, RuntimeError> {
         remove_owned(&mut self.types, &owned.types);
+        if !self.authored_types.is_empty() && !owned.types.is_empty() {
+            Arc::make_mut(&mut self.authored_types).retain(|id, _| !owned.types.contains_key(id));
+        }
         remove_owned(&mut self.traits, &owned.traits);
         remove_owned(&mut self.declarations, &owned.declarations);
         remove_owned(&mut self.implementations, &owned.implementations);

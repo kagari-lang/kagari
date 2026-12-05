@@ -8,7 +8,9 @@ use kagari_runtime::native::{
 use std::sync::LazyLock;
 
 pub(crate) fn seed() -> DeclarationCatalog {
-    portable::core_catalog(&Default::default()).unwrap()
+    DeclarationCatalog::default()
+        .with_builtin_core(&Default::default())
+        .unwrap()
 }
 
 pub(crate) fn catalog() -> &'static DeclarationCatalog {

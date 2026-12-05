@@ -1,0 +1,2700 @@
+//! Numeric parsing, conversions, aggregation, fixed-width integer policies and
+//! deterministic floating-point utilities. Ordinary integer arithmetic traps on
+//! overflow; explicit methods select wrapping, checked `Option`, overflowing
+//! tuple or saturating results. Rotations use `u32` counts modulo the receiver's
+//! width. Float utilities include classification, rounding, correctly rounded
+//! square root and exact bit reinterpretation. Invalid clamp bounds trap.
+//!
+//! # Examples
+//!
+//! ```kgr
+//! use alloc::string::String;
+//!
+//! use core::num::ParseError;
+//!
+//! use core::result::Result;
+//!
+//! use core::str::FromStr;
+//!
+//! fn parse(text: String) -> Result<i32, ParseError> { i32::from_str(text) }
+//! fn magnitude(value: f32) -> f32 { value.abs() }
+//! ```
+
+use alloc::string::String;
+
+use core::convert::{From, TryFrom};
+
+use core::default::Default;
+
+use core::iter::{Iterable, Product, Sum};
+
+use core::option::Option;
+
+use core::result::Result;
+
+use core::str::FromStr;
+
+/// A numeric parsing error. Invalid input and out-of-range values are reported
+/// through `Result`; see the module example for `FromStr`.
+pub enum ParseError {
+    /// The `Empty` case of `ParseError`. A numeric parsing error. Invalid input and out-of-range values are reported through Result.
+    Empty,
+
+    /// The `InvalidDigit` case of `ParseError`. A numeric parsing error. Invalid input and out-of-range values are reported through Result.
+    InvalidDigit,
+
+    /// The `OutOfRange` case of `ParseError`. A numeric parsing error. Invalid input and out-of-range values are reported through Result.
+    OutOfRange,
+
+    /// The `InvalidRadix` case of `ParseError`. A numeric parsing error. Invalid input and out-of-range values are reported through Result.
+    InvalidRadix,
+
+    /// The `InvalidSyntax` case of `ParseError`. A numeric parsing error. Invalid input and out-of-range values are reported through Result.
+    InvalidSyntax,
+}
+
+/// A checked numeric conversion error. Its variants distinguish the declared failure conditions.
+///
+/// # Examples
+///
+/// ```kgr
+/// fn narrow(value: i64) -> Result<i32, core::num::TryFromIntError> { i32::try_from(value) }
+/// ```
+pub enum TryFromIntError {
+    /// The `OutOfRange` case of `TryFromIntError`. A checked numeric conversion error. Its variants distinguish the declared failure conditions.
+    OutOfRange,
+}
+
+impl i8 {
+    /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.checked_add(rhs); }
+    /// ```
+    pub native fn checked_add(self, rhs: i8) -> Option<i8>;
+
+    /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.checked_div(rhs); }
+    /// ```
+    pub native fn checked_div(self, rhs: i8) -> Option<i8>;
+
+    /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.checked_mul(rhs); }
+    /// ```
+    pub native fn checked_mul(self, rhs: i8) -> Option<i8>;
+
+    /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.checked_rem(rhs); }
+    /// ```
+    pub native fn checked_rem(self, rhs: i8) -> Option<i8>;
+
+    /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.checked_sub(rhs); }
+    /// ```
+    pub native fn checked_sub(self, rhs: i8) -> Option<i8>;
+
+    /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.overflowing_add(rhs); }
+    /// ```
+    pub native fn overflowing_add(self, rhs: i8) ->(i8, bool);
+
+    /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.overflowing_mul(rhs); }
+    /// ```
+    pub native fn overflowing_mul(self, rhs: i8) ->(i8, bool);
+
+    /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.overflowing_sub(rhs); }
+    /// ```
+    pub native fn overflowing_sub(self, rhs: i8) ->(i8, bool);
+
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8) { val result = value.rotate_left(1u32); }
+    /// ```
+    pub native fn rotate_left(self, count: u32) -> i8;
+
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8) { val result = value.rotate_right(1u32); }
+    /// ```
+    pub native fn rotate_right(self, count: u32) -> i8;
+
+    /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.saturating_add(rhs); }
+    /// ```
+    pub native fn saturating_add(self, rhs: i8) -> i8;
+
+    /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.saturating_mul(rhs); }
+    /// ```
+    pub native fn saturating_mul(self, rhs: i8) -> i8;
+
+    /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.saturating_sub(rhs); }
+    /// ```
+    pub native fn saturating_sub(self, rhs: i8) -> i8;
+
+    /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.wrapping_add(rhs); }
+    /// ```
+    pub native fn wrapping_add(self, rhs: i8) -> i8;
+
+    /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.wrapping_mul(rhs); }
+    /// ```
+    pub native fn wrapping_mul(self, rhs: i8) -> i8;
+
+    /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i8, rhs: i8) { val result = value.wrapping_sub(rhs); }
+    /// ```
+    pub native fn wrapping_sub(self, rhs: i8) -> i8;
+}
+
+impl i16 {
+    /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.checked_add(rhs); }
+    /// ```
+    pub native fn checked_add(self, rhs: i16) -> Option<i16>;
+
+    /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.checked_div(rhs); }
+    /// ```
+    pub native fn checked_div(self, rhs: i16) -> Option<i16>;
+
+    /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.checked_mul(rhs); }
+    /// ```
+    pub native fn checked_mul(self, rhs: i16) -> Option<i16>;
+
+    /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.checked_rem(rhs); }
+    /// ```
+    pub native fn checked_rem(self, rhs: i16) -> Option<i16>;
+
+    /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.checked_sub(rhs); }
+    /// ```
+    pub native fn checked_sub(self, rhs: i16) -> Option<i16>;
+
+    /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.overflowing_add(rhs); }
+    /// ```
+    pub native fn overflowing_add(self, rhs: i16) ->(i16, bool);
+
+    /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.overflowing_mul(rhs); }
+    /// ```
+    pub native fn overflowing_mul(self, rhs: i16) ->(i16, bool);
+
+    /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.overflowing_sub(rhs); }
+    /// ```
+    pub native fn overflowing_sub(self, rhs: i16) ->(i16, bool);
+
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16) { val result = value.rotate_left(1u32); }
+    /// ```
+    pub native fn rotate_left(self, count: u32) -> i16;
+
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16) { val result = value.rotate_right(1u32); }
+    /// ```
+    pub native fn rotate_right(self, count: u32) -> i16;
+
+    /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.saturating_add(rhs); }
+    /// ```
+    pub native fn saturating_add(self, rhs: i16) -> i16;
+
+    /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.saturating_mul(rhs); }
+    /// ```
+    pub native fn saturating_mul(self, rhs: i16) -> i16;
+
+    /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.saturating_sub(rhs); }
+    /// ```
+    pub native fn saturating_sub(self, rhs: i16) -> i16;
+
+    /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.wrapping_add(rhs); }
+    /// ```
+    pub native fn wrapping_add(self, rhs: i16) -> i16;
+
+    /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.wrapping_mul(rhs); }
+    /// ```
+    pub native fn wrapping_mul(self, rhs: i16) -> i16;
+
+    /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i16, rhs: i16) { val result = value.wrapping_sub(rhs); }
+    /// ```
+    pub native fn wrapping_sub(self, rhs: i16) -> i16;
+}
+
+impl i32 {
+    /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.checked_add(rhs); }
+    /// ```
+    pub native fn checked_add(self, rhs: i32) -> Option<i32>;
+
+    /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.checked_div(rhs); }
+    /// ```
+    pub native fn checked_div(self, rhs: i32) -> Option<i32>;
+
+    /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.checked_mul(rhs); }
+    /// ```
+    pub native fn checked_mul(self, rhs: i32) -> Option<i32>;
+
+    /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.checked_rem(rhs); }
+    /// ```
+    pub native fn checked_rem(self, rhs: i32) -> Option<i32>;
+
+    /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.checked_sub(rhs); }
+    /// ```
+    pub native fn checked_sub(self, rhs: i32) -> Option<i32>;
+
+    /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.overflowing_add(rhs); }
+    /// ```
+    pub native fn overflowing_add(self, rhs: i32) ->(i32, bool);
+
+    /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.overflowing_mul(rhs); }
+    /// ```
+    pub native fn overflowing_mul(self, rhs: i32) ->(i32, bool);
+
+    /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.overflowing_sub(rhs); }
+    /// ```
+    pub native fn overflowing_sub(self, rhs: i32) ->(i32, bool);
+
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32) { val result = value.rotate_left(1u32); }
+    /// ```
+    pub native fn rotate_left(self, count: u32) -> i32;
+
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32) { val result = value.rotate_right(1u32); }
+    /// ```
+    pub native fn rotate_right(self, count: u32) -> i32;
+
+    /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.saturating_add(rhs); }
+    /// ```
+    pub native fn saturating_add(self, rhs: i32) -> i32;
+
+    /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.saturating_mul(rhs); }
+    /// ```
+    pub native fn saturating_mul(self, rhs: i32) -> i32;
+
+    /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.saturating_sub(rhs); }
+    /// ```
+    pub native fn saturating_sub(self, rhs: i32) -> i32;
+
+    /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.wrapping_add(rhs); }
+    /// ```
+    pub native fn wrapping_add(self, rhs: i32) -> i32;
+
+    /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.wrapping_mul(rhs); }
+    /// ```
+    pub native fn wrapping_mul(self, rhs: i32) -> i32;
+
+    /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i32, rhs: i32) { val result = value.wrapping_sub(rhs); }
+    /// ```
+    pub native fn wrapping_sub(self, rhs: i32) -> i32;
+}
+
+impl i64 {
+    /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.checked_add(rhs); }
+    /// ```
+    pub native fn checked_add(self, rhs: i64) -> Option<i64>;
+
+    /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.checked_div(rhs); }
+    /// ```
+    pub native fn checked_div(self, rhs: i64) -> Option<i64>;
+
+    /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.checked_mul(rhs); }
+    /// ```
+    pub native fn checked_mul(self, rhs: i64) -> Option<i64>;
+
+    /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.checked_rem(rhs); }
+    /// ```
+    pub native fn checked_rem(self, rhs: i64) -> Option<i64>;
+
+    /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.checked_sub(rhs); }
+    /// ```
+    pub native fn checked_sub(self, rhs: i64) -> Option<i64>;
+
+    /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.overflowing_add(rhs); }
+    /// ```
+    pub native fn overflowing_add(self, rhs: i64) ->(i64, bool);
+
+    /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.overflowing_mul(rhs); }
+    /// ```
+    pub native fn overflowing_mul(self, rhs: i64) ->(i64, bool);
+
+    /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.overflowing_sub(rhs); }
+    /// ```
+    pub native fn overflowing_sub(self, rhs: i64) ->(i64, bool);
+
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64) { val result = value.rotate_left(1u32); }
+    /// ```
+    pub native fn rotate_left(self, count: u32) -> i64;
+
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64) { val result = value.rotate_right(1u32); }
+    /// ```
+    pub native fn rotate_right(self, count: u32) -> i64;
+
+    /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.saturating_add(rhs); }
+    /// ```
+    pub native fn saturating_add(self, rhs: i64) -> i64;
+
+    /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.saturating_mul(rhs); }
+    /// ```
+    pub native fn saturating_mul(self, rhs: i64) -> i64;
+
+    /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.saturating_sub(rhs); }
+    /// ```
+    pub native fn saturating_sub(self, rhs: i64) -> i64;
+
+    /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.wrapping_add(rhs); }
+    /// ```
+    pub native fn wrapping_add(self, rhs: i64) -> i64;
+
+    /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.wrapping_mul(rhs); }
+    /// ```
+    pub native fn wrapping_mul(self, rhs: i64) -> i64;
+
+    /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: i64, rhs: i64) { val result = value.wrapping_sub(rhs); }
+    /// ```
+    pub native fn wrapping_sub(self, rhs: i64) -> i64;
+}
+
+impl u8 {
+    /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.checked_add(rhs); }
+    /// ```
+    pub native fn checked_add(self, rhs: u8) -> Option<u8>;
+
+    /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.checked_div(rhs); }
+    /// ```
+    pub native fn checked_div(self, rhs: u8) -> Option<u8>;
+
+    /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.checked_mul(rhs); }
+    /// ```
+    pub native fn checked_mul(self, rhs: u8) -> Option<u8>;
+
+    /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.checked_rem(rhs); }
+    /// ```
+    pub native fn checked_rem(self, rhs: u8) -> Option<u8>;
+
+    /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.checked_sub(rhs); }
+    /// ```
+    pub native fn checked_sub(self, rhs: u8) -> Option<u8>;
+
+    /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.overflowing_add(rhs); }
+    /// ```
+    pub native fn overflowing_add(self, rhs: u8) ->(u8, bool);
+
+    /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.overflowing_mul(rhs); }
+    /// ```
+    pub native fn overflowing_mul(self, rhs: u8) ->(u8, bool);
+
+    /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.overflowing_sub(rhs); }
+    /// ```
+    pub native fn overflowing_sub(self, rhs: u8) ->(u8, bool);
+
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8) { val result = value.rotate_left(1u32); }
+    /// ```
+    pub native fn rotate_left(self, count: u32) -> u8;
+
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8) { val result = value.rotate_right(1u32); }
+    /// ```
+    pub native fn rotate_right(self, count: u32) -> u8;
+
+    /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.saturating_add(rhs); }
+    /// ```
+    pub native fn saturating_add(self, rhs: u8) -> u8;
+
+    /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.saturating_mul(rhs); }
+    /// ```
+    pub native fn saturating_mul(self, rhs: u8) -> u8;
+
+    /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.saturating_sub(rhs); }
+    /// ```
+    pub native fn saturating_sub(self, rhs: u8) -> u8;
+
+    /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.wrapping_add(rhs); }
+    /// ```
+    pub native fn wrapping_add(self, rhs: u8) -> u8;
+
+    /// Add a signed offset of the corresponding width to an unsigned receiver and return the unsigned result modulo 2^width. Overflow and underflow wrap instead of trapping. Available only on u8/i8, u16/i16, u32/i32 and u64/i64 receiver/offset pairs.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: i8) { val result = value.wrapping_add_signed(rhs); }
+    /// ```
+    pub native fn wrapping_add_signed(self, rhs: i8) -> u8;
+
+    /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.wrapping_mul(rhs); }
+    /// ```
+    pub native fn wrapping_mul(self, rhs: u8) -> u8;
+
+    /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u8, rhs: u8) { val result = value.wrapping_sub(rhs); }
+    /// ```
+    pub native fn wrapping_sub(self, rhs: u8) -> u8;
+}
+
+impl u16 {
+    /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.checked_add(rhs); }
+    /// ```
+    pub native fn checked_add(self, rhs: u16) -> Option<u16>;
+
+    /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.checked_div(rhs); }
+    /// ```
+    pub native fn checked_div(self, rhs: u16) -> Option<u16>;
+
+    /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.checked_mul(rhs); }
+    /// ```
+    pub native fn checked_mul(self, rhs: u16) -> Option<u16>;
+
+    /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.checked_rem(rhs); }
+    /// ```
+    pub native fn checked_rem(self, rhs: u16) -> Option<u16>;
+
+    /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.checked_sub(rhs); }
+    /// ```
+    pub native fn checked_sub(self, rhs: u16) -> Option<u16>;
+
+    /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.overflowing_add(rhs); }
+    /// ```
+    pub native fn overflowing_add(self, rhs: u16) ->(u16, bool);
+
+    /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.overflowing_mul(rhs); }
+    /// ```
+    pub native fn overflowing_mul(self, rhs: u16) ->(u16, bool);
+
+    /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.overflowing_sub(rhs); }
+    /// ```
+    pub native fn overflowing_sub(self, rhs: u16) ->(u16, bool);
+
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16) { val result = value.rotate_left(1u32); }
+    /// ```
+    pub native fn rotate_left(self, count: u32) -> u16;
+
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16) { val result = value.rotate_right(1u32); }
+    /// ```
+    pub native fn rotate_right(self, count: u32) -> u16;
+
+    /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.saturating_add(rhs); }
+    /// ```
+    pub native fn saturating_add(self, rhs: u16) -> u16;
+
+    /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.saturating_mul(rhs); }
+    /// ```
+    pub native fn saturating_mul(self, rhs: u16) -> u16;
+
+    /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.saturating_sub(rhs); }
+    /// ```
+    pub native fn saturating_sub(self, rhs: u16) -> u16;
+
+    /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.wrapping_add(rhs); }
+    /// ```
+    pub native fn wrapping_add(self, rhs: u16) -> u16;
+
+    /// Add a signed offset of the corresponding width to an unsigned receiver and return the unsigned result modulo 2^width. Overflow and underflow wrap instead of trapping. Available only on u8/i8, u16/i16, u32/i32 and u64/i64 receiver/offset pairs.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: i16) { val result = value.wrapping_add_signed(rhs); }
+    /// ```
+    pub native fn wrapping_add_signed(self, rhs: i16) -> u16;
+
+    /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.wrapping_mul(rhs); }
+    /// ```
+    pub native fn wrapping_mul(self, rhs: u16) -> u16;
+
+    /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u16, rhs: u16) { val result = value.wrapping_sub(rhs); }
+    /// ```
+    pub native fn wrapping_sub(self, rhs: u16) -> u16;
+}
+
+impl u32 {
+    /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.checked_add(rhs); }
+    /// ```
+    pub native fn checked_add(self, rhs: u32) -> Option<u32>;
+
+    /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.checked_div(rhs); }
+    /// ```
+    pub native fn checked_div(self, rhs: u32) -> Option<u32>;
+
+    /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.checked_mul(rhs); }
+    /// ```
+    pub native fn checked_mul(self, rhs: u32) -> Option<u32>;
+
+    /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.checked_rem(rhs); }
+    /// ```
+    pub native fn checked_rem(self, rhs: u32) -> Option<u32>;
+
+    /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.checked_sub(rhs); }
+    /// ```
+    pub native fn checked_sub(self, rhs: u32) -> Option<u32>;
+
+    /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.overflowing_add(rhs); }
+    /// ```
+    pub native fn overflowing_add(self, rhs: u32) ->(u32, bool);
+
+    /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.overflowing_mul(rhs); }
+    /// ```
+    pub native fn overflowing_mul(self, rhs: u32) ->(u32, bool);
+
+    /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.overflowing_sub(rhs); }
+    /// ```
+    pub native fn overflowing_sub(self, rhs: u32) ->(u32, bool);
+
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32) { val result = value.rotate_left(1u32); }
+    /// ```
+    pub native fn rotate_left(self, count: u32) -> u32;
+
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32) { val result = value.rotate_right(1u32); }
+    /// ```
+    pub native fn rotate_right(self, count: u32) -> u32;
+
+    /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.saturating_add(rhs); }
+    /// ```
+    pub native fn saturating_add(self, rhs: u32) -> u32;
+
+    /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.saturating_mul(rhs); }
+    /// ```
+    pub native fn saturating_mul(self, rhs: u32) -> u32;
+
+    /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.saturating_sub(rhs); }
+    /// ```
+    pub native fn saturating_sub(self, rhs: u32) -> u32;
+
+    /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.wrapping_add(rhs); }
+    /// ```
+    pub native fn wrapping_add(self, rhs: u32) -> u32;
+
+    /// Add a signed offset of the corresponding width to an unsigned receiver and return the unsigned result modulo 2^width. Overflow and underflow wrap instead of trapping. Available only on u8/i8, u16/i16, u32/i32 and u64/i64 receiver/offset pairs.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: i32) { val result = value.wrapping_add_signed(rhs); }
+    /// ```
+    pub native fn wrapping_add_signed(self, rhs: i32) -> u32;
+
+    /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.wrapping_mul(rhs); }
+    /// ```
+    pub native fn wrapping_mul(self, rhs: u32) -> u32;
+
+    /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u32, rhs: u32) { val result = value.wrapping_sub(rhs); }
+    /// ```
+    pub native fn wrapping_sub(self, rhs: u32) -> u32;
+}
+
+impl u64 {
+    /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.checked_add(rhs); }
+    /// ```
+    pub native fn checked_add(self, rhs: u64) -> Option<u64>;
+
+    /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.checked_div(rhs); }
+    /// ```
+    pub native fn checked_div(self, rhs: u64) -> Option<u64>;
+
+    /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.checked_mul(rhs); }
+    /// ```
+    pub native fn checked_mul(self, rhs: u64) -> Option<u64>;
+
+    /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.checked_rem(rhs); }
+    /// ```
+    pub native fn checked_rem(self, rhs: u64) -> Option<u64>;
+
+    /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.checked_sub(rhs); }
+    /// ```
+    pub native fn checked_sub(self, rhs: u64) -> Option<u64>;
+
+    /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.overflowing_add(rhs); }
+    /// ```
+    pub native fn overflowing_add(self, rhs: u64) ->(u64, bool);
+
+    /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.overflowing_mul(rhs); }
+    /// ```
+    pub native fn overflowing_mul(self, rhs: u64) ->(u64, bool);
+
+    /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.overflowing_sub(rhs); }
+    /// ```
+    pub native fn overflowing_sub(self, rhs: u64) ->(u64, bool);
+
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64) { val result = value.rotate_left(1u32); }
+    /// ```
+    pub native fn rotate_left(self, count: u32) -> u64;
+
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64) { val result = value.rotate_right(1u32); }
+    /// ```
+    pub native fn rotate_right(self, count: u32) -> u64;
+
+    /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.saturating_add(rhs); }
+    /// ```
+    pub native fn saturating_add(self, rhs: u64) -> u64;
+
+    /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.saturating_mul(rhs); }
+    /// ```
+    pub native fn saturating_mul(self, rhs: u64) -> u64;
+
+    /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.saturating_sub(rhs); }
+    /// ```
+    pub native fn saturating_sub(self, rhs: u64) -> u64;
+
+    /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.wrapping_add(rhs); }
+    /// ```
+    pub native fn wrapping_add(self, rhs: u64) -> u64;
+
+    /// Add a signed offset of the corresponding width to an unsigned receiver and return the unsigned result modulo 2^width. Overflow and underflow wrap instead of trapping. Available only on u8/i8, u16/i16, u32/i32 and u64/i64 receiver/offset pairs.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: i64) { val result = value.wrapping_add_signed(rhs); }
+    /// ```
+    pub native fn wrapping_add_signed(self, rhs: i64) -> u64;
+
+    /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.wrapping_mul(rhs); }
+    /// ```
+    pub native fn wrapping_mul(self, rhs: u64) -> u64;
+
+    /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
+    ///
+    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: u64, rhs: u64) { val result = value.wrapping_sub(rhs); }
+    /// ```
+    pub native fn wrapping_sub(self, rhs: u64) -> u64;
+}
+
+impl f32 {
+    /// Return the absolute value at the receiver's width. Negative zero becomes positive zero and either infinity becomes positive infinity. NaN returns NaN without a payload guarantee.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32) { val result = value.abs(); }
+    /// ```
+    pub native fn abs(self) -> f32;
+
+    /// Return the least integral float greater than or equal to the receiver, rounding toward positive infinity. Signed zero and infinities are retained; NaN returns NaN. The result remains a float, not an integer conversion.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32) { val result = value.ceil(); }
+    /// ```
+    pub native fn ceil(self) -> f32;
+
+    /// Restrict the receiver to the inclusive bounds using Rust's float clamp. A NaN bound or min > max returns ScriptTrap, never a host panic; bounds are validated even when the receiver is NaN. Infinite bounds are legal. With valid bounds a NaN receiver returns NaN, and an in-range receiver is retained, including negative zero. Equal opposite-signed zero bounds are valid. This is not a max/min composition.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32, min: f32, max: f32) { val result = value.clamp(min, max); }
+    /// ```
+    pub native fn clamp(self, min: f32, max: f32) -> f32;
+
+    /// Return the greatest integral float less than or equal to the receiver, rounding toward negative infinity. Signed zero and infinities are retained; NaN returns NaN. The result remains a float, not an integer conversion.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32) { val result = value.floor(); }
+    /// ```
+    pub native fn floor(self) -> f32;
+
+    /// Return the fractional part using the matching Rust primitive: self - self.trunc(). Negative nonintegral inputs have negative fractions. Infinite inputs and NaN return NaN; zero signs follow that subtraction rather than a separate sign-preservation rule.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32) { val result = value.fract(); }
+    /// ```
+    pub native fn fract(self) -> f32;
+
+    /// Reinterpret u32 bits as an IEEE 754 f32, without a numeric cast. Every bit pattern is accepted, including signed zeros, subnormals, infinities and quiet/signaling NaNs. An immediate f32::from_bits(bits).to_bits() round trip preserves every sign and payload bit; subsequent arithmetic, casts, formatting and math need not preserve NaN payloads. No signaling-NaN exception mode is introduced.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(bits: u32) { val result = f32::from_bits(bits); }
+    /// ```
+    pub native fn from_bits(bits: u32) -> f32;
+
+    /// Return true for finite values, including subnormals and either signed zero. Positive infinity, negative infinity and every NaN return false.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32) { val result = value.is_finite(); }
+    /// ```
+    pub native fn is_finite(self) -> bool;
+
+    /// Return true exactly for positive or negative infinity. NaNs, finite values, subnormals and either signed zero return false.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32) { val result = value.is_infinite(); }
+    /// ```
+    pub native fn is_infinite(self) -> bool;
+
+    /// Return true exactly when the receiver is NaN, including quiet and signaling NaN bit patterns. Infinities, finite values, subnormals and either signed zero return false. No NaN payload comparison is performed.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32) { val result = value.is_nan(); }
+    /// ```
+    pub native fn is_nan(self) -> bool;
+
+    /// Return the larger operand using Rust's NaN-ignoring float contract, not total ordering. If exactly one operand is NaN, return the other; if both are NaN, return NaN. Equal positive and negative zero operands may return either sign. Infinities compare normally.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32, other: f32) { val result = value.max(other); }
+    /// ```
+    pub native fn max(self, other: f32) -> f32;
+
+    /// Return the smaller operand using Rust's NaN-ignoring float contract, not total ordering. If exactly one operand is NaN, return the other; if both are NaN, return NaN. Equal positive and negative zero operands may return either sign. Infinities compare normally.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32, other: f32) { val result = value.min(other); }
+    /// ```
+    pub native fn min(self, other: f32) -> f32;
+
+    /// Return the nearest integral float, rounding halfway cases away from zero. Signed zero and infinities are retained; NaN returns NaN. The result remains a float, not an integer conversion.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32) { val result = value.round(); }
+    /// ```
+    pub native fn round(self) -> f32;
+
+    /// Return the correctly rounded square root at the receiver's width. Negative nonzero inputs, including negative infinity, return NaN. Positive infinity stays positive infinity, negative zero remains negative zero, and NaN returns NaN.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32) { val result = value.sqrt(); }
+    /// ```
+    pub native fn sqrt(self) -> f32;
+
+    /// Reinterpret the receiver's IEEE 754 bit pattern as u32, without a numeric cast. Every bit is retained, including zero signs, subnormals, infinities and quiet/signaling NaN signs and payloads. An immediate f32::from_bits(bits).to_bits() round trip preserves bits exactly; subsequent arithmetic, casts, formatting and math need not preserve NaN payloads. No signaling-NaN exception mode is introduced.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32) { val result = value.to_bits(); }
+    /// ```
+    pub native fn to_bits(self) -> u32;
+
+    /// Return the integral part as a float, rounding toward zero. Signed zero and infinities are retained; NaN returns NaN. The result remains a float, not an integer conversion.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f32) { val result = value.trunc(); }
+    /// ```
+    pub native fn trunc(self) -> f32;
+}
+
+impl f64 {
+    /// Return the absolute value at the receiver's width. Negative zero becomes positive zero and either infinity becomes positive infinity. NaN returns NaN without a payload guarantee.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64) { val result = value.abs(); }
+    /// ```
+    pub native fn abs(self) -> f64;
+
+    /// Return the least integral float greater than or equal to the receiver, rounding toward positive infinity. Signed zero and infinities are retained; NaN returns NaN. The result remains a float, not an integer conversion.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64) { val result = value.ceil(); }
+    /// ```
+    pub native fn ceil(self) -> f64;
+
+    /// Restrict the receiver to the inclusive bounds using Rust's float clamp. A NaN bound or min > max returns ScriptTrap, never a host panic; bounds are validated even when the receiver is NaN. Infinite bounds are legal. With valid bounds a NaN receiver returns NaN, and an in-range receiver is retained, including negative zero. Equal opposite-signed zero bounds are valid. This is not a max/min composition.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64, min: f64, max: f64) { val result = value.clamp(min, max); }
+    /// ```
+    pub native fn clamp(self, min: f64, max: f64) -> f64;
+
+    /// Return the greatest integral float less than or equal to the receiver, rounding toward negative infinity. Signed zero and infinities are retained; NaN returns NaN. The result remains a float, not an integer conversion.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64) { val result = value.floor(); }
+    /// ```
+    pub native fn floor(self) -> f64;
+
+    /// Return the fractional part using the matching Rust primitive: self - self.trunc(). Negative nonintegral inputs have negative fractions. Infinite inputs and NaN return NaN; zero signs follow that subtraction rather than a separate sign-preservation rule.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64) { val result = value.fract(); }
+    /// ```
+    pub native fn fract(self) -> f64;
+
+    /// Reinterpret u64 bits as an IEEE 754 f64, without a numeric cast. Every bit pattern is accepted, including signed zeros, subnormals, infinities and quiet/signaling NaNs. An immediate f64::from_bits(bits).to_bits() round trip preserves every sign and payload bit; subsequent arithmetic, casts, formatting and math need not preserve NaN payloads. No signaling-NaN exception mode is introduced.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(bits: u64) { val result = f64::from_bits(bits); }
+    /// ```
+    pub native fn from_bits(bits: u64) -> f64;
+
+    /// Return true for finite values, including subnormals and either signed zero. Positive infinity, negative infinity and every NaN return false.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64) { val result = value.is_finite(); }
+    /// ```
+    pub native fn is_finite(self) -> bool;
+
+    /// Return true exactly for positive or negative infinity. NaNs, finite values, subnormals and either signed zero return false.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64) { val result = value.is_infinite(); }
+    /// ```
+    pub native fn is_infinite(self) -> bool;
+
+    /// Return true exactly when the receiver is NaN, including quiet and signaling NaN bit patterns. Infinities, finite values, subnormals and either signed zero return false. No NaN payload comparison is performed.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64) { val result = value.is_nan(); }
+    /// ```
+    pub native fn is_nan(self) -> bool;
+
+    /// Return the larger operand using Rust's NaN-ignoring float contract, not total ordering. If exactly one operand is NaN, return the other; if both are NaN, return NaN. Equal positive and negative zero operands may return either sign. Infinities compare normally.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64, other: f64) { val result = value.max(other); }
+    /// ```
+    pub native fn max(self, other: f64) -> f64;
+
+    /// Return the smaller operand using Rust's NaN-ignoring float contract, not total ordering. If exactly one operand is NaN, return the other; if both are NaN, return NaN. Equal positive and negative zero operands may return either sign. Infinities compare normally.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64, other: f64) { val result = value.min(other); }
+    /// ```
+    pub native fn min(self, other: f64) -> f64;
+
+    /// Return the nearest integral float, rounding halfway cases away from zero. Signed zero and infinities are retained; NaN returns NaN. The result remains a float, not an integer conversion.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64) { val result = value.round(); }
+    /// ```
+    pub native fn round(self) -> f64;
+
+    /// Return the correctly rounded square root at the receiver's width. Negative nonzero inputs, including negative infinity, return NaN. Positive infinity stays positive infinity, negative zero remains negative zero, and NaN returns NaN.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64) { val result = value.sqrt(); }
+    /// ```
+    pub native fn sqrt(self) -> f64;
+
+    /// Reinterpret the receiver's IEEE 754 bit pattern as u64, without a numeric cast. Every bit is retained, including zero signs, subnormals, infinities and quiet/signaling NaN signs and payloads. An immediate f64::from_bits(bits).to_bits() round trip preserves bits exactly; subsequent arithmetic, casts, formatting and math need not preserve NaN payloads. No signaling-NaN exception mode is introduced.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64) { val result = value.to_bits(); }
+    /// ```
+    pub native fn to_bits(self) -> u64;
+
+    /// Return the integral part as a float, rounding toward zero. Signed zero and infinities are retained; NaN returns NaN. The result remains a float, not an integer conversion.
+    ///
+    /// Operands must match the declared types exactly; f32 operations do not widen to f64. The receiver and arguments are evaluated once, left to right. Domain NaNs are returned normally, not converted into arithmetic traps; arithmetic NaN signs and payloads are not guaranteed. Runtime errors still propagate.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn example(value: f64) { val result = value.trunc(); }
+    /// ```
+    pub native fn trunc(self) -> f64;
+}
+
+impl Default for () {
+    /// Return the Unit value ().
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default();
+}
+
+impl Default for bool {
+    /// Return false.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> bool;
+}
+
+impl Default for i8 {
+    /// Return zero of type i8.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> i8;
+}
+
+impl Default for i16 {
+    /// Return zero of type i16.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> i16;
+}
+
+impl Default for i32 {
+    /// Return zero of type i32.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> i32;
+}
+
+impl Default for i64 {
+    /// Return zero of type i64.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> i64;
+}
+
+impl Default for u8 {
+    /// Return zero of type u8.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> u8;
+}
+
+impl Default for u16 {
+    /// Return zero of type u16.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> u16;
+}
+
+impl Default for u32 {
+    /// Return zero of type u32.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> u32;
+}
+
+impl Default for u64 {
+    /// Return zero of type u64.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> u64;
+}
+
+impl Default for f32 {
+    /// Return positive zero of type f32.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> f32;
+}
+
+impl Default for f64 {
+    /// Return positive zero of type f64.
+    ///
+    /// See `core::default::Default` for the construction contract.
+    native fn default() -> f64;
+}
+
+impl TryFrom<bool> for bool {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: bool) -> Result<bool, !>;
+}
+
+impl TryFrom<bool> for i8 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: bool) -> Result<i8, !>;
+}
+
+impl TryFrom<bool> for i16 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: bool) -> Result<i16, !>;
+}
+
+impl TryFrom<bool> for i32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: bool) -> Result<i32, !>;
+}
+
+impl TryFrom<bool> for i64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: bool) -> Result<i64, !>;
+}
+
+impl TryFrom<bool> for u8 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: bool) -> Result<u8, !>;
+}
+
+impl TryFrom<bool> for u16 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: bool) -> Result<u16, !>;
+}
+
+impl TryFrom<bool> for u32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: bool) -> Result<u32, !>;
+}
+
+impl TryFrom<bool> for u64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: bool) -> Result<u64, !>;
+}
+
+impl TryFrom<i8> for i8 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i8) -> Result<i8, !>;
+}
+
+impl TryFrom<i8> for i16 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i8) -> Result<i16, !>;
+}
+
+impl TryFrom<i8> for i32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i8) -> Result<i32, !>;
+}
+
+impl TryFrom<i8> for i64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i8) -> Result<i64, !>;
+}
+
+impl TryFrom<i8> for u8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i8) -> Result<u8, TryFromIntError>;
+}
+
+impl TryFrom<i8> for u16 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i8) -> Result<u16, TryFromIntError>;
+}
+
+impl TryFrom<i8> for u32 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i8) -> Result<u32, TryFromIntError>;
+}
+
+impl TryFrom<i8> for u64 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i8) -> Result<u64, TryFromIntError>;
+}
+
+impl TryFrom<i8> for f32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i8) -> Result<f32, !>;
+}
+
+impl TryFrom<i8> for f64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i8) -> Result<f64, !>;
+}
+
+impl TryFrom<i16> for i8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i16) -> Result<i8, TryFromIntError>;
+}
+
+impl TryFrom<i16> for i16 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i16) -> Result<i16, !>;
+}
+
+impl TryFrom<i16> for i32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i16) -> Result<i32, !>;
+}
+
+impl TryFrom<i16> for i64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i16) -> Result<i64, !>;
+}
+
+impl TryFrom<i16> for u8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i16) -> Result<u8, TryFromIntError>;
+}
+
+impl TryFrom<i16> for u16 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i16) -> Result<u16, TryFromIntError>;
+}
+
+impl TryFrom<i16> for u32 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i16) -> Result<u32, TryFromIntError>;
+}
+
+impl TryFrom<i16> for u64 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i16) -> Result<u64, TryFromIntError>;
+}
+
+impl TryFrom<i16> for f32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i16) -> Result<f32, !>;
+}
+
+impl TryFrom<i16> for f64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i16) -> Result<f64, !>;
+}
+
+impl TryFrom<i32> for i8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i32) -> Result<i8, TryFromIntError>;
+}
+
+impl TryFrom<i32> for i16 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i32) -> Result<i16, TryFromIntError>;
+}
+
+impl TryFrom<i32> for i32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i32) -> Result<i32, !>;
+}
+
+impl TryFrom<i32> for i64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i32) -> Result<i64, !>;
+}
+
+impl TryFrom<i32> for u8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i32) -> Result<u8, TryFromIntError>;
+}
+
+impl TryFrom<i32> for u16 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i32) -> Result<u16, TryFromIntError>;
+}
+
+impl TryFrom<i32> for u32 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i32) -> Result<u32, TryFromIntError>;
+}
+
+impl TryFrom<i32> for u64 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i32) -> Result<u64, TryFromIntError>;
+}
+
+impl TryFrom<i32> for f64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i32) -> Result<f64, !>;
+}
+
+impl TryFrom<i64> for i8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i64) -> Result<i8, TryFromIntError>;
+}
+
+impl TryFrom<i64> for i16 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i64) -> Result<i16, TryFromIntError>;
+}
+
+impl TryFrom<i64> for i32 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i64) -> Result<i32, TryFromIntError>;
+}
+
+impl TryFrom<i64> for i64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i64) -> Result<i64, !>;
+}
+
+impl TryFrom<i64> for u8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i64) -> Result<u8, TryFromIntError>;
+}
+
+impl TryFrom<i64> for u16 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i64) -> Result<u16, TryFromIntError>;
+}
+
+impl TryFrom<i64> for u32 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i64) -> Result<u32, TryFromIntError>;
+}
+
+impl TryFrom<i64> for u64 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: i64) -> Result<u64, TryFromIntError>;
+}
+
+impl TryFrom<u8> for i8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u8) -> Result<i8, TryFromIntError>;
+}
+
+impl TryFrom<u8> for i16 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u8) -> Result<i16, !>;
+}
+
+impl TryFrom<u8> for i32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u8) -> Result<i32, !>;
+}
+
+impl TryFrom<u8> for i64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u8) -> Result<i64, !>;
+}
+
+impl TryFrom<u8> for u8 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u8) -> Result<u8, !>;
+}
+
+impl TryFrom<u8> for u16 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u8) -> Result<u16, !>;
+}
+
+impl TryFrom<u8> for u32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u8) -> Result<u32, !>;
+}
+
+impl TryFrom<u8> for u64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u8) -> Result<u64, !>;
+}
+
+impl TryFrom<u8> for f32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u8) -> Result<f32, !>;
+}
+
+impl TryFrom<u8> for f64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u8) -> Result<f64, !>;
+}
+
+impl TryFrom<u16> for i8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u16) -> Result<i8, TryFromIntError>;
+}
+
+impl TryFrom<u16> for i16 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u16) -> Result<i16, TryFromIntError>;
+}
+
+impl TryFrom<u16> for i32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u16) -> Result<i32, !>;
+}
+
+impl TryFrom<u16> for i64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u16) -> Result<i64, !>;
+}
+
+impl TryFrom<u16> for u8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u16) -> Result<u8, TryFromIntError>;
+}
+
+impl TryFrom<u16> for u16 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u16) -> Result<u16, !>;
+}
+
+impl TryFrom<u16> for u32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u16) -> Result<u32, !>;
+}
+
+impl TryFrom<u16> for u64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u16) -> Result<u64, !>;
+}
+
+impl TryFrom<u16> for f32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u16) -> Result<f32, !>;
+}
+
+impl TryFrom<u16> for f64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u16) -> Result<f64, !>;
+}
+
+impl TryFrom<u32> for i8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u32) -> Result<i8, TryFromIntError>;
+}
+
+impl TryFrom<u32> for i16 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u32) -> Result<i16, TryFromIntError>;
+}
+
+impl TryFrom<u32> for i32 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u32) -> Result<i32, TryFromIntError>;
+}
+
+impl TryFrom<u32> for i64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u32) -> Result<i64, !>;
+}
+
+impl TryFrom<u32> for u8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u32) -> Result<u8, TryFromIntError>;
+}
+
+impl TryFrom<u32> for u16 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u32) -> Result<u16, TryFromIntError>;
+}
+
+impl TryFrom<u32> for u32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u32) -> Result<u32, !>;
+}
+
+impl TryFrom<u32> for u64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u32) -> Result<u64, !>;
+}
+
+impl TryFrom<u32> for f64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u32) -> Result<f64, !>;
+}
+
+impl TryFrom<u64> for i8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u64) -> Result<i8, TryFromIntError>;
+}
+
+impl TryFrom<u64> for i16 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u64) -> Result<i16, TryFromIntError>;
+}
+
+impl TryFrom<u64> for i32 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u64) -> Result<i32, TryFromIntError>;
+}
+
+impl TryFrom<u64> for i64 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u64) -> Result<i64, TryFromIntError>;
+}
+
+impl TryFrom<u64> for u8 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u64) -> Result<u8, TryFromIntError>;
+}
+
+impl TryFrom<u64> for u16 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u64) -> Result<u16, TryFromIntError>;
+}
+
+impl TryFrom<u64> for u32 {
+    type Error = TryFromIntError;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u64) -> Result<u32, TryFromIntError>;
+}
+
+impl TryFrom<u64> for u64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: u64) -> Result<u64, !>;
+}
+
+impl TryFrom<f32> for f32 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: f32) -> Result<f32, !>;
+}
+
+impl TryFrom<f32> for f64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: f32) -> Result<f64, !>;
+}
+
+impl TryFrom<f64> for f64 {
+    type Error = !;
+
+    /// Convert a scalar to the target type, returning TryFromIntError::OutOfRange when the value is not representable.
+    native fn try_from(value: f64) -> Result<f64, !>;
+}
+
+impl FromStr for bool {
+    type Err = ParseError;
+
+    native fn from_str(text: String) -> Result<bool, ParseError>;
+}
+
+impl FromStr for i8 {
+    type Err = ParseError;
+
+    native fn from_str(text: String) -> Result<i8, ParseError>;
+}
+
+impl Sum<i8> for i8 {
+    native fn sum<T>(source: T) -> i8 where T: Iterable<Item = i8>;
+}
+
+impl Product<i8> for i8 {
+    native fn product<T>(source: T) -> i8 where T: Iterable<Item = i8>;
+}
+
+impl FromStr for i16 {
+    type Err = ParseError;
+
+    native fn from_str(text: String) -> Result<i16, ParseError>;
+}
+
+impl Sum<i16> for i16 {
+    native fn sum<T>(source: T) -> i16 where T: Iterable<Item = i16>;
+}
+
+impl Product<i16> for i16 {
+    native fn product<T>(source: T) -> i16 where T: Iterable<Item = i16>;
+}
+
+impl FromStr for i32 {
+    type Err = ParseError;
+
+    native fn from_str(text: String) -> Result<i32, ParseError>;
+}
+
+impl Sum<i32> for i32 {
+    native fn sum<T>(source: T) -> i32 where T: Iterable<Item = i32>;
+}
+
+impl Product<i32> for i32 {
+    native fn product<T>(source: T) -> i32 where T: Iterable<Item = i32>;
+}
+
+impl FromStr for i64 {
+    type Err = ParseError;
+
+    native fn from_str(text: String) -> Result<i64, ParseError>;
+}
+
+impl Sum<i64> for i64 {
+    native fn sum<T>(source: T) -> i64 where T: Iterable<Item = i64>;
+}
+
+impl Product<i64> for i64 {
+    native fn product<T>(source: T) -> i64 where T: Iterable<Item = i64>;
+}
+
+impl FromStr for u8 {
+    type Err = ParseError;
+
+    native fn from_str(text: String) -> Result<u8, ParseError>;
+}
+
+impl Sum<u8> for u8 {
+    native fn sum<T>(source: T) -> u8 where T: Iterable<Item = u8>;
+}
+
+impl Product<u8> for u8 {
+    native fn product<T>(source: T) -> u8 where T: Iterable<Item = u8>;
+}
+
+impl FromStr for u16 {
+    type Err = ParseError;
+
+    native fn from_str(text: String) -> Result<u16, ParseError>;
+}
+
+impl Sum<u16> for u16 {
+    native fn sum<T>(source: T) -> u16 where T: Iterable<Item = u16>;
+}
+
+impl Product<u16> for u16 {
+    native fn product<T>(source: T) -> u16 where T: Iterable<Item = u16>;
+}
+
+impl FromStr for u32 {
+    type Err = ParseError;
+
+    native fn from_str(text: String) -> Result<u32, ParseError>;
+}
+
+impl Sum<u32> for u32 {
+    native fn sum<T>(source: T) -> u32 where T: Iterable<Item = u32>;
+}
+
+impl Product<u32> for u32 {
+    native fn product<T>(source: T) -> u32 where T: Iterable<Item = u32>;
+}
+
+impl FromStr for u64 {
+    type Err = ParseError;
+
+    native fn from_str(text: String) -> Result<u64, ParseError>;
+}
+
+impl Sum<u64> for u64 {
+    native fn sum<T>(source: T) -> u64 where T: Iterable<Item = u64>;
+}
+
+impl Product<u64> for u64 {
+    native fn product<T>(source: T) -> u64 where T: Iterable<Item = u64>;
+}
+
+impl FromStr for f32 {
+    type Err = ParseError;
+
+    native fn from_str(text: String) -> Result<f32, ParseError>;
+}
+
+impl Sum<f32> for f32 {
+    native fn sum<T>(source: T) -> f32 where T: Iterable<Item = f32>;
+}
+
+impl Product<f32> for f32 {
+    native fn product<T>(source: T) -> f32 where T: Iterable<Item = f32>;
+}
+
+impl FromStr for f64 {
+    type Err = ParseError;
+
+    native fn from_str(text: String) -> Result<f64, ParseError>;
+}
+
+impl Sum<f64> for f64 {
+    native fn sum<T>(source: T) -> f64 where T: Iterable<Item = f64>;
+}
+
+impl Product<f64> for f64 {
+    native fn product<T>(source: T) -> f64 where T: Iterable<Item = f64>;
+}

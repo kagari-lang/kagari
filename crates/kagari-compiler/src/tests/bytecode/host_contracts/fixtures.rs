@@ -1,6 +1,6 @@
 use crate::{
     bytecode::lower_program_to_bytecode,
-    source::{core_library, program::lower_program_to_mir},
+    source::program::lower_program_to_mir,
     tests::{common, provider, standard::capture},
 };
 use kagari_bytecode::program::BytecodeProgram;
@@ -89,13 +89,7 @@ pub(super) fn readable_sources_with(
         parent.child(kind, name, occurrence).unwrap()
     };
     let counter = child(&module, DefinitionKind::HostType, "Counter", 0);
-    let core = core_library::verified().unwrap();
-    let catalog = provider::catalog(&signatures, files)
-        .with_verified_modules(
-            core,
-            core.program().modules.iter().map(|module| &module.identity),
-        )
-        .unwrap();
+    let catalog = provider::catalog(&signatures, files);
     let native = |id: DefinitionId| NativeDeclaration {
         declaration: id.clone(),
         function: checked_native_signature(file, &id, &cancel).unwrap(),

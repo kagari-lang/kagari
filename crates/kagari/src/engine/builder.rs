@@ -5,10 +5,6 @@ use crate::{
     engine::{EngineConfig, KagariEngine},
     error::EmbeddingError,
 };
-#[cfg(feature = "source")]
-use kagari_compiler::source::core_library;
-#[cfg(feature = "source")]
-use kagari_core_source::packaged_modules;
 use kagari_runtime::{
     error::RuntimeError,
     native::{
@@ -55,8 +51,7 @@ impl KagariEngineBuilder {
         self
     }
 
-    /// Author APIs against installed modules and, with the source frontend, verified core declarations.
-    /// A core declaration is not a Native registration.
+    /// Author APIs against installed modules and the verified bundled core declarations.
     pub fn declarations(&self) -> &DeclarationCatalog {
         &self.catalog
     }
@@ -114,13 +109,6 @@ impl KagariEngineBuilder {
 }
 
 fn authoring_catalog(modules: &[NativeModule]) -> NativeResult<DeclarationCatalog> {
-    let catalog = DeclarationCatalog::from_modules(&modules.iter().collect::<Vec<_>>())?;
-    #[cfg(feature = "source")]
-    let catalog = catalog.with_verified_modules(
-        core_library::verified().map_err(RuntimeError::module_validation)?,
-        packaged_modules()
-            .iter()
-            .map(|module| module.module_identity()),
-    )?;
-    Ok(catalog)
+    DeclarationCatalog::from_modules(&modules.iter().collect::<Vec<_>>())?
+        .with_builtin_core(&Default::default())
 }

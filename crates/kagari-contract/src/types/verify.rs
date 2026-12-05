@@ -113,11 +113,7 @@ pub fn validate(
                 params.is_some_and(|params| {
                     let mut names = HashSet::new();
                     !table.methods.is_empty()
-                        && owns_inherent_methods(
-                            module,
-                            &table.for_type,
-                            receivers.owner(&table.for_type),
-                        )
+                        && owns_inherent_methods(module, receivers.owner(&table.for_type))
                         && bounds_valid(&table.bounds, &params, cancel)
                         && type_valid(&table.for_type, &params, None, cancel)
                         && table.methods.iter().all(|method| {

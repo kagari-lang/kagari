@@ -20,6 +20,7 @@ members = [
     "crates/kagari-hir",
     "crates/kagari-mir",
     "crates/kagari-bytecode",
+    "crates/kagari-core-image",
     "crates/kagari-compiler",
     "crates/kagari-codegen-cranelift",
     "crates/kagari-runtime",
@@ -36,6 +37,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+kagari-core-image = { path = "crates/kagari-core-image" }
 kagari-core-source = { path = "library/core" }
 kagari-std-source = { path = "library/std" }
 kagari-analyzer = { path = "crates/kagari-analyzer" }

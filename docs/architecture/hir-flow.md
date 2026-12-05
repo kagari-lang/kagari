@@ -155,8 +155,10 @@ The [core resource table](../../library/core/src/lib.rs) publishes a `LibrarySou
 with one entry for each canonical owner, `kagari-core` and `kagari-alloc`. Each package contains
 `ModuleSource` entries with a logical path, source URI and embedded authored text. For `ops`,
 the URI is `kagari-core:///core/ops.kgr` and the identity is `(kagari-core, ["ops"])`. The shared
-assembler captures this text alongside other source and permits additions to core/alloc only
-at distinct module identities. HIR lowers the assembled documents through the ordinary path.
+assembler captures this text alongside other source. Only `library/core` supplies
+modules for those two packages. HIR lowers the assembled documents through the
+ordinary path; the shared [verified core image](../spec/standard-declarations.md#core-image-and-bindings)
+supplies compiler admission evidence, not a HIR input.
 
 For [SDK authored providers](../../crates/kagari/src/engine/source_providers.rs), installation
 runs the ordinary signature query on captured `.kgr` before matching Native targets and preparing

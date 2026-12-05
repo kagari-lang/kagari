@@ -47,9 +47,7 @@ pub(crate) fn input(
         sources
             .set(&name, source.into(), SourceLayer::Base)
             .unwrap();
-        // The bundled core package already has an intrinsic alias. This fixture
-        // only adds a sibling module to test scalar inherent-method ownership.
-        if owner.package() != &client && owner.package().as_str() != "kagari-core" {
+        if owner.package() != &client {
             client_scope
                 .dependency_aliases
                 .insert(owner.package().as_str().to_owned(), owner.package().clone());

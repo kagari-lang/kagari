@@ -22,7 +22,11 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_contract::types::{PublicItem, TraitContract};
+use kagari_contract::{
+    exports::{ExportNamespace, TypeExport},
+    types::{PublicItem, TraitContract, type_contract},
+};
+use kagari_core_image as core_image;
 use kagari_core_source::include_foundation;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -33,6 +37,7 @@ use kagari_types::{
         host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
         module::ModuleDecl,
         names::{ExportName, NameNamespace},
+        native::NativeTypeConstructor,
     },
     language::{Protocol, binding},
     range::RangeKind,
@@ -322,6 +327,93 @@ fn verified_public_owners_support_pre_engine_authoring_and_importer_scoped_admis
     );
 }
 
+#[test]
+fn bundled_string_reexport_requires_reachable_public_source() {
+    let cancel = Default::default();
+    let catalog = DeclarationCatalog::default()
+        .with_builtin_core(&cancel)
+        .unwrap();
+    let string = NativeTypeConstructor::String.declaration();
+    let facade = ModuleIdentity::new("review", ["exports"]).unwrap();
+    let mut declaration = ModuleDecl::new(facade.clone());
+    declaration
+        .exports
+        .insert(ExportName::new(NameNamespace::Type, "Text"), string.clone());
+    let module = ModuleBuilder::from_declaration(declaration, &catalog, Default::default())
+        .unwrap()
+        .finish()
+        .unwrap();
+    let mut runtime = Runtime::default();
+    module.install(&mut runtime).unwrap();
+
+    let image = core_image::verified().unwrap();
+    let owner = image
+        .program
+        .program()
+        .modules
+        .iter()
+        .find(|module| &module.identity == string.module())
+        .unwrap();
+    let ty = type_contract(&owner.identity, &owner.public_items, &string).unwrap();
+    let root = ModuleIdentity::single_file("root");
+    let product = |reachable| {
+        let mut input = ProgramFixture {
+            root: ModuleRef::new(0),
+            modules: vec![
+                BytecodeModule {
+                    identity: root.clone(),
+                    dependencies: vec![ModuleRef::new(1), ModuleRef::new(2)],
+                    ..Default::default()
+                },
+                BytecodeModule {
+                    identity: facade.clone(),
+                    ..Default::default()
+                },
+                BytecodeModule {
+                    identity: owner.identity.clone(),
+                    public_items: vec![PublicItem::Type(ty.clone())],
+                    ..Default::default()
+                },
+            ],
+            exports: Default::default(),
+        };
+        if reachable {
+            input.modules[1].dependencies.push(ModuleRef::new(2));
+            input.exports.namespaces.insert(
+                root.clone(),
+                ExportNamespace {
+                    modules: [("exports".into(), facade.clone())].into(),
+                    ..Default::default()
+                },
+            );
+            input.exports.namespaces.insert(
+                facade.clone(),
+                ExportNamespace {
+                    types: [("Text".into(), TypeExport::Declaration(string.clone()))].into(),
+                    ..Default::default()
+                },
+            );
+        }
+        VerifiedProgram::from_bytecode(
+            VerifiedBytecodeProgram::new(input.build(), &cancel).unwrap(),
+        )
+    };
+    // An otherwise valid product may reach String through a sibling, not the importer.
+    let error = runtime
+        .load_verified_program("facade", product(false))
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("requires the exact public authored contract"),
+        "{error}"
+    );
+    assert_eq!(runtime.modules().loaded_count(), 0);
+    runtime
+        .load_verified_program("facade", product(true))
+        .unwrap();
+}
+
 enum Product {
     Matching,
     Omitted,
@@ -471,11 +563,13 @@ fn packaged_range_impl_proves_a_native_result_without_installing_source_as_nativ
         let seed = DeclarationCatalog::default()
             .with_verified_modules(
                 &code,
-                code.program()
-                    .modules
-                    .iter()
-                    .map(|m| &m.identity)
-                    .filter(|id| id.package().as_str() == "kagari-core"),
+                [
+                    &Protocol::From.module(),
+                    &Protocol::Add.module(),
+                    &Protocol::PartialEq.module(),
+                    binding::option_declaration().module(),
+                    binding::result_declaration().module(),
+                ],
             )
             .unwrap();
         (seed, code)

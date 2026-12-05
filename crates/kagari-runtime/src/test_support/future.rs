@@ -3,13 +3,13 @@ use crate::native::{
     builder::ModuleBuilder, catalog::DeclarationCatalog, module::NativeModule,
     storage::NativeStorage,
 };
-use kagari_compiler::source::core_library;
+use kagari_core_image as core_image;
 use kagari_types::language::binding::future_declaration;
 
 pub(crate) fn catalog() -> DeclarationCatalog {
     DeclarationCatalog::default()
         .with_verified_modules(
-            core_library::verified().unwrap(),
+            &core_image::verified().unwrap().program,
             [future_declaration().module()],
         )
         .unwrap()

@@ -15,10 +15,11 @@ cancellation-policy design.
 Detachment status, 2026-11-11: concrete Vec/hash/cursor providers and their
 dependent String traversal/split and List edit algorithms are withdrawn. Entries
 for these surfaces retain proposed signatures for NC reconstruction; older
-`Implemented` labels there do not imply current executable availability. Primitive,
-String non-traversal extensions, async providers and builtin array index/equality
-remain distinct from the compiled core traits, enums and iterator implementations. Runtime/SDK installation is explicit. See the
-[current boundary](architecture/runtime.md#test-ownership).
+`Implemented` labels there do not imply current executable availability. The
+[chosen core/alloc/std split](review.md#core-alloc-and-std-library-boundary) assigns
+non-traversal String methods, scalar utilities, tasks and array protocols to core
+or alloc with Runtime bindings. The ownership notes below describe that boundary;
+see the review for validation status.
 
 ## How to read the signatures
 
@@ -260,7 +261,8 @@ A standard Error display/source-chain protocol remains a separate design choice.
 
 ## 3. Numbers and booleans
 
-Current owner: [numeric library](../crates/kagari-stdlib/src/foundation/numeric.rs).
+See the [numeric API contract](spec/builtins.md#numeric-scalar-methods) for the split
+between `core::num` and optional `std::math::FloatMath`.
 `I` below means each concrete integer type: i8/i16/i32/i64/u8/u16/u32/u64.
 `F` means f32 or f64. These are catalog abbreviations, **not numeric traits**.
 
@@ -305,6 +307,15 @@ F {
     is_nan(self) -> bool
     is_infinite(self) -> bool
     is_finite(self) -> bool
+}
+f32 { to_bits(self) -> u32; from_bits(bits: u32) -> f32 }
+f64 { to_bits(self) -> u64; from_bits(bits: u64) -> f64 }
+```
+
+Optional `std::math::FloatMath` for each `F` (std prelude or explicit import):
+
+```text
+FloatMath for F {
     sin(self) -> F
     cos(self) -> F
     tan(self) -> F
@@ -317,8 +328,6 @@ F {
     powf(self, exponent: F) -> F
     powi(self, exponent: i32) -> F
 }
-f32 { to_bits(self) -> u32; from_bits(bits: u32) -> f32 }
-f64 { to_bits(self) -> u64; from_bits(bits: u64) -> f64 }
 ```
 
 Numeric types and bool implement FromStr with ParseError; parsing does not
@@ -394,8 +403,8 @@ rational types are optional candidates, not automatic arithmetic promotion.
 
 ## 4. Strings, characters and bytes
 
-**Implemented with `std::string` installed** — [extension methods and Default](../crates/kagari-stdlib/src/foundation/string.rs)
-on the [core String declaration](../library/core/alloc/string.kgr):
+[Inherent methods](spec/builtins.md#primitive-operations-and-formatting) and `Default`
+belong to [`alloc::string`](../library/core/alloc/string.kgr) under the split:
 
 ```text
 String {
@@ -419,7 +428,7 @@ String is immutable UTF-8. Length/search/slice indices are byte offsets; slice
 checks boundaries and copies today. `split`, `chars`, `char_indices` and `bytes`
 are deferred. String itself has neither implicit Iterable nor indexing.
 
-**Implemented** — [char](../crates/kagari-stdlib/src/foundation/character.rs):
+[Character contracts](spec/builtins.md#character-scalar) in `core::char`:
 Unicode scalar comparison/hash/default; `From<char>` for u32 and String;
 `TryFrom<u32>` for char with CharTryFromError. Display/Debug and identifier
 interpolation already provide basic formatting. String + String is not currently
@@ -512,7 +521,7 @@ units must never be interchanged implicitly.
 
 ## 5. Collection interfaces
 
-**Implemented** — [collection protocols](../crates/kagari-stdlib/src/foundation/protocols/collections.rs).
+**Implemented** — [authored collection interfaces](../library/std/std/collections.kgr).
 These are shared capabilities, not storage layouts. Readonly interfaces are live,
 shallow views and do not prohibit mutation through another alias.
 
@@ -613,7 +622,7 @@ Hash bound to generic Set.
 
 ### Array: fixed length
 
-**Implemented** — [Array](../crates/kagari-stdlib/src/foundation/arrays.rs):
+Fixed-length array operations in [`core::array`](spec/builtins.md#namespaces-and-prelude):
 
 ```text
 [T] {
@@ -1113,8 +1122,7 @@ floating ranges and bound-transformation utilities without a concrete consumer.
 
 ### Existing task foundation
 
-**Implemented** — [tasks](../crates/kagari-stdlib/src/foundation/tasks.rs) and
-[future composition](../crates/kagari-stdlib/src/foundation/future.rs):
+`core::task` owns task declarations and [Future composition](spec/builtins.md#structured-future-combinators):
 
 ```text
 TaskScope {

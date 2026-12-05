@@ -6,6 +6,7 @@ use crate::{
 };
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_runtime::module::entry::ProgramEntry;
+use kagari_runtime::native::catalog::DeclarationCatalog;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_stdlib::portable;
 use rstest::rstest;
@@ -97,7 +98,9 @@ fn an_embedding_owned_provider_can_allocate_and_chain_checked_callbacks() {
     let mut runtime = portable::installation(None, &context.cancellation)
         .unwrap()
         .runtime(config.default_runtime);
-    let catalog = portable::core_catalog(&context.cancellation).unwrap();
+    let catalog = DeclarationCatalog::default()
+        .with_builtin_core(&context.cancellation)
+        .unwrap();
     provider::module(&catalog, Default::default())
         .install(&mut runtime)
         .unwrap();

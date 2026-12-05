@@ -270,7 +270,8 @@ impl DeclarationCatalog {
         required_traits: &mut BTreeSet<DefinitionId>,
         declarations: impl IntoIterator<Item = &'a NativeDeclaration>,
     ) -> Result<Self, RuntimeError> {
-        if self.authored.is_empty() && required_traits.is_empty() {
+        if self.authored.is_empty() && self.authored_types.is_empty() && required_traits.is_empty()
+        {
             return self.binding_dependencies(base, declarations);
         }
         let mut seed = base.clone();
@@ -292,21 +293,22 @@ impl DeclarationCatalog {
         module
             .visit_definition_ids(
                 &mut |id| {
-                    if self.authored.contains_key(id.module()) {
-                        // Members, variants and generic binders are covered by their declaring nominal.
-                        let mut current = Some(id);
-                        while let Some(id) = current {
-                            if self.types.contains_key(id) {
-                                references.pending.push(Reference::Type(id.clone()));
-                                break;
-                            }
-                            if self.traits.contains_key(id) {
-                                used_traits.insert(id.clone());
-                                references.pending.push(Reference::Trait(id.clone()));
-                                break;
-                            }
-                            current = id.parent();
+                    // Members, variants and generic binders are covered by their declaring nominal.
+                    let authored_owner = self.authored.contains_key(id.module());
+                    let mut current = Some(id);
+                    while let Some(id) = current {
+                        if (authored_owner && self.types.contains_key(id))
+                            || self.authored_types.contains_key(id)
+                        {
+                            references.pending.push(Reference::Type(id.clone()));
+                            break;
                         }
+                        if authored_owner && self.traits.contains_key(id) {
+                            used_traits.insert(id.clone());
+                            references.pending.push(Reference::Trait(id.clone()));
+                            break;
+                        }
+                        current = id.parent();
                     }
                     Ok(())
                 },
@@ -409,7 +411,7 @@ impl DeclarationCatalog {
                 }
                 Reference::Constructor(constructor) => {
                     let path = constructor.declaration();
-                    if self.authored_origin(path.module()).is_some() {
+                    if self.authored_type_origin(&path).is_some() {
                         references.pending.push(Reference::Type(path));
                     }
                 }
@@ -517,7 +519,7 @@ impl DeclarationCatalog {
                     closure.catalog.insert_implementation(id, implementation)?;
                 }
                 Reference::Type(id) => {
-                    closure.catalog.retain_authored_origin(self, &id);
+                    closure.catalog.retain_authored_type_origin(self, &id);
                     let declaration = self.types.get(&id).ok_or_else(|| {
                         RuntimeError::metadata_conflict(
                             "native storage type is absent from the declaration catalog",

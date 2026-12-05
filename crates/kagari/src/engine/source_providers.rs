@@ -22,11 +22,8 @@ use kagari_common::{
         ModuleIdentity, PackageId, references::DefinitionReferences, wire::PortableDefinitionTable,
     },
 };
-use kagari_compiler::source::{
-    admission::{AdmissionError, CheckedCompilation},
-    core_library,
-};
-use kagari_core_source::{include_foundation, packaged_modules};
+use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
+use kagari_core_source::include_foundation;
 use kagari_hir::{
     analysis::AnalysisDatabase,
     compile_input::{program::SourceInputError, provider::project_provider_modules},
@@ -61,6 +58,9 @@ use std::{
 
 #[cfg(any(feature = "stdlib", test))]
 mod standard;
+
+use crate::engine::source_bindings::{NativeCallableContract, NativeTarget};
+use kagari_runtime::native::bundled::{Binding, Target};
 
 impl KagariEngineBuilder {
     /// Check a manifest-free provider closure and prepare its Rust adapters once.
@@ -217,19 +217,13 @@ impl KagariEngineBuilder {
             cancel,
         )
         .map_err(runtime)?;
-        let core = core_library::verified().map_err(|message| EmbeddingError::Source {
-            message: message.to_string(),
-        })?;
-        let catalog = catalog
-            .with_verified_modules(
-                core,
-                packaged_modules().iter().map(|file| file.module_identity()),
-            )
-            .map_err(runtime)?;
+        let configuration_catalog = catalog.clone().with_builtin_core(cancel).map_err(runtime)?;
         let configured = checked
             .into_iter()
             .map(|binding| {
-                let binding = binding.configure(&catalog, cancel).map_err(binding_error)?;
+                let binding = binding
+                    .configure(&configuration_catalog, cancel)
+                    .map_err(binding_error)?;
                 Ok((binding.declaration, binding.preparation))
             })
             .collect::<CompileResult<Vec<_>>>()?;
@@ -624,18 +618,49 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
     Ok(*hasher.finalize().as_bytes())
 }
 
-fn binding_error(error: BindingError) -> EmbeddingError {
+pub(super) fn binding_error(error: BindingError) -> EmbeddingError {
     match error {
         BindingError::Cancelled => EmbeddingError::Cancelled,
         error => EmbeddingError::ProviderBinding(Box::new(error)),
     }
 }
 
-fn provider_projection_error(error: SourceInputError) -> EmbeddingError {
+pub(super) fn provider_projection_error(error: SourceInputError) -> EmbeddingError {
     match error {
         SourceInputError::Cancelled => EmbeddingError::Cancelled,
         error => EmbeddingError::Source {
             message: format!("cannot project checked provider signatures: {error:?}"),
         },
     }
+}
+
+pub(super) fn bundled_bindings(
+    declaration: &ModuleDecl,
+    entries: Vec<Binding>,
+) -> CompileResult<NativeBindings<'_>> {
+    let mut bindings = NativeBindings::new(declaration);
+    for entry in entries {
+        let target = match &entry.target {
+            Target::Function(name) => NativeTarget::Function { name },
+            Target::Method { header, method } => NativeTarget::ImplMethod { header, method },
+        };
+        bindings
+            .bind_contract(
+                target,
+                move |function, catalog| {
+                    let callable_requirements = match entry.requirements {
+                        Some(requirements) => requirements(function, catalog)?,
+                        None => Vec::new(),
+                    };
+                    Ok(NativeCallableContract {
+                        host_policy: entry.host_policy,
+                        callable_requirements,
+                        ..Default::default()
+                    })
+                },
+                entry.pending,
+            )
+            .map_err(binding_error)?;
+    }
+    Ok(bindings)
 }

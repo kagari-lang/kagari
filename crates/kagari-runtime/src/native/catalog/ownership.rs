@@ -324,6 +324,11 @@ impl DeclarationCatalog {
             Arc::make_mut(&mut self.authored)
                 .extend(other.authored.iter().map(|(k, v)| (k.clone(), *v)));
         }
+        merge_records(
+            &mut self.authored_types,
+            &other.authored_types,
+            "conflicting built-in source type origin",
+        )?;
         Ok(())
     }
 

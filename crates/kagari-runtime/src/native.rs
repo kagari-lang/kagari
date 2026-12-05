@@ -5,6 +5,8 @@ pub mod arguments;
 pub mod assembly;
 pub mod binding;
 pub mod builder;
+#[doc(hidden)]
+pub mod bundled;
 pub mod callable;
 pub mod catalog;
 pub mod completion;
