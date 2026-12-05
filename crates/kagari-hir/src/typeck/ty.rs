@@ -20,7 +20,7 @@ use crate::{
     },
     types::{NominalType, TypeId},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };

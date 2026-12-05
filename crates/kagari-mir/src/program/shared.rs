@@ -4,9 +4,9 @@ use crate::{
     instruction::{CallTarget, Instruction},
     verify::ValidatedMirModule,
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{
-    declarations::callable::CallableImplementation, types::proofs::ProofCatalog,
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    declarations::callable::CallableImplementation, exec_types::proofs::ProofCatalog,
 };
 use kagari_types::{callable::Signature, ty::substitution::TypeTransformError};
 

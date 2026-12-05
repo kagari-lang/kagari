@@ -1,6 +1,6 @@
 //! Cross-check public traversal contracts without another parser or stored tree.
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_syntax::{
     ast::{
         module::ModuleSyntax,

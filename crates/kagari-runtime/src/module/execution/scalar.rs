@@ -7,16 +7,17 @@ use crate::{
     },
     numeric::binary_operation,
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     instruction::{BinaryOp, BytecodeInstruction, JumpTarget, ScalarOperand, Slot, UnaryOp},
     module::{BytecodeFunction, BytecodeModule},
 };
-use kagari_contract::payload::{
-    comparison::ComparisonDomain,
-    operation::{FloatOperation, FloatType, ScalarOperation, ShiftKind},
+use kagari_exec::{
+    abi::representation::{ValueType, builtin_representation},
+    numeric_exec::payload::{
+        comparison::ComparisonDomain,
+        operation::{FloatOperation, FloatType, ScalarOperation, ShiftKind},
+    },
 };
-use kagari_contract::representation::builtin_representation;
 use kagari_types::{integer::IntegerOp, scalar::IntegerType};
 
 #[derive(Clone, Copy)]

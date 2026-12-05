@@ -1,7 +1,7 @@
 //! Cursor projections borrowing one fixed full-file semantic result.
 
 use crate::{declarations::DeclarationQueries, scope::ScopeIndex, sites::SourceSites};
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_hir::{
     analysis::FileAnalysis,
     declarations::{Declaration, DeclarationId, Declarations},

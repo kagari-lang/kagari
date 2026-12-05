@@ -2,7 +2,7 @@ use crate::analysis::*;
 use crate::tests::{authored_sources, with_standard_sources};
 use crate::types::*;
 use crate::{declarations::DeclarationId, hir::expr::ExprKind, typeck::table::CallTarget};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},

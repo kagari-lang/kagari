@@ -23,7 +23,7 @@ use crate::{
 use kagari_types::{names::NameNamespace, scalar::BuiltinType};
 use std::borrow::Cow;
 use {
-    kagari_common::identity::{DefinitionKind, definition::DefinitionId},
+    kagari_base::identity::{DefinitionKind, definition::DefinitionId},
     kagari_source::diagnostic::{Diagnostic, DiagnosticKind},
 };
 

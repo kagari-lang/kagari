@@ -12,7 +12,7 @@ use crate::{
     resolver::resolved::ResolvedName,
     types::TypeId,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,

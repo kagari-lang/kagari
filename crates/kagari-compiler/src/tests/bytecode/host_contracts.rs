@@ -1,12 +1,14 @@
 use crate::tests::{bytecode::*, standard};
+use kagari_base::identity::ModuleIdentity;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::program::{ModuleRef, verify_program};
-use kagari_common::identity::ModuleIdentity;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{
-    TypeDeclaration, TypeDefKind,
-    host::{HostPassingStyle, HostTypeOwnership},
+use kagari_exec::{
+    declarations::{
+        TypeDeclaration, TypeDefKind,
+        host::{HostPassingStyle, HostTypeOwnership},
+    },
+    exec_types::{named::NamedContract, verify},
 };
-use kagari_contract::types::{named::NamedContract, verify};
 use kagari_types::{language::constructors::NativeTypeConstructor, scalar::BuiltinType, ty::Ty};
 
 mod fixtures;

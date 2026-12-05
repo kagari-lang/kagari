@@ -4,7 +4,7 @@ use crate::ty::{
     substitution::{MAX_TYPE_NODES, TypeSubstitution},
 };
 
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::collections::HashSet;
 
 /// Repetition copies value-like elements but never duplicates a shared object.

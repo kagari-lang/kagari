@@ -1,7 +1,7 @@
 use crate::AnalyzerQueries;
 
 use crate::query_tests::{fixture_module, native::insert_bindings, project_packages, set_fixture};
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
     hir::expr::ExprKind,

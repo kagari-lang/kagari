@@ -1,6 +1,6 @@
 use crate::tests::support::bytecode::load_bytecode;
 use crate::{authored_standard, test_library};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_runtime::{
     Runtime, RuntimeConfig,
     error::{RuntimeError, RuntimeErrorKind},

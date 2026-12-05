@@ -9,7 +9,7 @@ use crate::{
     value::view::ValueView,
 };
 use kagari_bytecode::{program::ModuleRef, trait_bounds::views::native_result_target};
-use kagari_contract::native_import::NativeImport;
+use kagari_exec::native_import::NativeImport;
 use kagari_types::ty::Ty;
 
 #[derive(Debug, Clone)]

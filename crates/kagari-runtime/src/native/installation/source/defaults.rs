@@ -8,11 +8,11 @@ use crate::native::{
     },
     catalog::{DeclarationCatalog, source::conflict},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::declarations::NativeDeclaration;
+use kagari_exec::declarations::NativeDeclaration;
 use kagari_types::ty::{GenericParam, Ty};
 
 pub(super) enum TargetOwner {

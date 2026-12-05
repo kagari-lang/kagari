@@ -4,11 +4,11 @@ use crate::disassembly::{
     presentation::DisplayContext,
     resolution::{Resolution, contracts},
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::{
-    callable::witness::OperationWitness,
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    call_contracts::witness::OperationWitness,
     declarations::{callable::CallableImplementation, reference::ReferenceAccess},
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 use kagari_types::{
     callable::Signature,

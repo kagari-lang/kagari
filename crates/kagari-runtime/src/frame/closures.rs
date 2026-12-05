@@ -26,7 +26,7 @@ use crate::{
 };
 
 use kagari_bytecode::{instruction::Slot, module::CallableTarget};
-use kagari_contract::{ids::FunctionRef, representation::semantic_representation};
+use kagari_exec::{abi::representation::semantic_representation, ids::FunctionRef};
 use kagari_gc::error::GcError;
 use kagari_types::ty::Ty;
 use std::borrow::Cow;

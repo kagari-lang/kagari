@@ -3,11 +3,11 @@ use crate::{
     error::RuntimeError,
     module::{VerifiedProgram, dispatch::invalid},
 };
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget, program::ModuleRef};
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{
-    callable::generic::GenericBody, native_import::NativeImport, types::ConcreteFunctionIdentity,
-    updates::BodyClassification,
+use kagari_exec::{
+    call_contracts::generic::GenericBody, exec_types::ConcreteFunctionIdentity,
+    native_import::NativeImport, updates::BodyClassification,
 };
 use kagari_types::callable::Signature;
 use std::{collections::HashMap, sync::Arc};

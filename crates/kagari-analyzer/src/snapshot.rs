@@ -4,7 +4,7 @@ use crate::{
     navigation::NavigationIndex,
     sites::SourceSites,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_hir::{
     analysis::{AnalysisSnapshot, FileAnalysis},
     declarations::{Declaration, DeclarationId},

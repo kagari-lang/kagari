@@ -3,11 +3,11 @@ use super::{
     check_bindings,
 };
 use crate::declaration_export::ModuleDecl;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
 };
-use kagari_contract::declarations::callable::CallableImplementation;
+use kagari_exec::declarations::callable::CallableImplementation;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding, binding::NativeResult, catalog::DeclarationCatalog,

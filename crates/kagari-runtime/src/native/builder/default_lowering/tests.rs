@@ -1,9 +1,9 @@
 use super::{DefaultTemplateSpec, LoweredDefault, lower_default, trait_default_assumptions};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FnDecl, TraitDef,
     callable::{CallableImplementation, MethodPolicy},
     script::ScriptExpr,

@@ -13,28 +13,26 @@ use crate::{
     trait_bounds::{self, preparation::VerificationResources},
     verifier::operation::verify_instruction,
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_contract::{
-    callable::adapter::SharedAdapterWitness,
-    contracts,
-    contracts::ContractError,
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::adapter::SharedAdapterWitness,
+    contracts::{self, ContractError},
     declarations::{
         callable::CallableImplementation, host::PathAccess, verify::validate_native_declarations,
     },
     decode_limits::{MAX_INSTRUCTIONS, MAX_TABLE_RECORDS},
-    host,
-    ids::FunctionRef,
-    layout::{self, LayoutValidationError, StructFieldLayout},
-    operations::BinaryOp as MirBinaryOp,
-    representation::semantic_representation,
-    standard::RuntimePrimitive,
-    types::{
+    exec_types::{
         GeneratedEntry, InterfaceTable, PublicItem,
         inherent::native_signatures_match,
         named::verify as named_verify,
         verify::{self, private_types},
     },
+    host,
+    ids::FunctionRef,
+    layout::{self, LayoutValidationError, StructFieldLayout},
+    operations::BinaryOp as MirBinaryOp,
     updates::limits::UpdateError,
 };
 use kagari_types::{

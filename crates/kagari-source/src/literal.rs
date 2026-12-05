@@ -1,6 +1,6 @@
 use std::iter::{self, Peekable};
 
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 
 const CANCELLATION_CHECK_BYTES: usize = 4 * 1024;
 

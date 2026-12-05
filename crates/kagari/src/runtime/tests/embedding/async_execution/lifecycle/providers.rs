@@ -10,7 +10,7 @@ use crate::{
     program::Compilation,
     runtime::tests::embedding::async_execution::Fixture,
 };
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::native::{
     adapter::Async,
     completion::{Completion, CompletionStatus},

@@ -8,23 +8,23 @@ use crate::{
         PathTable, TypeLayoutBuffer,
     },
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_contract::{
+use kagari_exec::{
+    abi::representation::ValueType,
     decode_limits::MAX_TABLE_RECORDS,
-    ids::FunctionRef,
-    layout::{EnumLayout, StructLayout},
-    native_import::NativeImport,
-    types::{
+    exec_types::{
         ConcreteFunctionIdentity,
         named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
     },
+    ids::FunctionRef,
+    layout::{EnumLayout, StructLayout},
+    native_import::NativeImport,
 };
 
 /// Comparison input only. It cannot be converted into bytecode or admitted for execution.

@@ -1,7 +1,7 @@
 //! Shared native-wait fixture for unit and standalone consumer contracts.
 use super::KagariEngine;
 use super::{Compilation, Runtime};
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{
@@ -13,17 +13,16 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::{FnDecl, callable::CallableImplementation, module::ModuleDecl};
-use kagari_contract::{
-    exports::{ExportNamespace, ProgramExports},
-    ids::FunctionRef,
-    native_import::NativeImport,
-    representation::semantic_representation,
-    types::{
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    declarations::{FnDecl, callable::CallableImplementation, module::ModuleDecl},
+    exec_types::{
         ConcreteFunctionIdentity, PublicItem,
         named::{NamedContract, NamedDeclaration},
     },
+    exports::{ExportNamespace, ProgramExports},
+    ids::FunctionRef,
+    native_import::NativeImport,
 };
 use kagari_runtime::{
     module::InstalledProgram,

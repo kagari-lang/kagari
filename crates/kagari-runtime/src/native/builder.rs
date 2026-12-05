@@ -24,11 +24,11 @@ use crate::{
         types::{FunctionRef, Receiver},
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     callable::CallableImplementation, module::ModuleDecl, path::HostPathDeclaration,
 };
 use kagari_types::callable::Signature;

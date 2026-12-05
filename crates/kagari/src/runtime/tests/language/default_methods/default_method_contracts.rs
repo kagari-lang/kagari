@@ -2,9 +2,9 @@
 use super::{editable_artifact, standard_session};
 use crate::{BytecodeArtifact, context::ExecutionContext, program::Program};
 use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget};
-use kagari_contract::{
-    callable::{construction::evidence::ConstructionSelection, witness::OperationWitness},
-    types::PublicItem,
+use kagari_exec::{
+    call_contracts::{construction::evidence::ConstructionSelection, witness::OperationWitness},
+    exec_types::PublicItem,
 };
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::source::SourceFile;

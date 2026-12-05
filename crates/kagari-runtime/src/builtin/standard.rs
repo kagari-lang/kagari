@@ -15,8 +15,7 @@ use crate::{
     },
     value_semantics::{comparison, formatting, hashing, storage_error},
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::standard::RuntimePrimitive;
+use kagari_exec::{abi::representation::ValueType, builtin_bridges::RuntimePrimitive};
 use kagari_gc::{error::GcError, object::Gc};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::cmp::Ordering;

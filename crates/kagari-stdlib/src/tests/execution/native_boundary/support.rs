@@ -6,11 +6,11 @@ use kagari_runtime::{
     session::{ExecutionEvent, ExecutionObserver},
 };
 
-use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
+use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
 use std::cell::Cell;
 
 /// Test-only interruption at an observed execution boundary; not an engine budget.

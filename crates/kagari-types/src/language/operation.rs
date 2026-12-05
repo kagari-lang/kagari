@@ -4,7 +4,7 @@ use crate::ty::{
     NominalTy, Ty,
     substitution::{MAX_TYPE_NODES, TypeSubstitution, TypeTransformError},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

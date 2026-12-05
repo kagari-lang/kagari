@@ -2,8 +2,8 @@
 use crate::authored_fixture as authored;
 use crate::{bytecode_fixture::load_bytecode, native_allocations_counter::measured};
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-use kagari_contract::declarations::reference::ReferenceAccess;
 use kagari_core_image as core_image;
+use kagari_exec::declarations::reference::ReferenceAccess;
 use kagari_runtime::{
     Runtime,
     native::{

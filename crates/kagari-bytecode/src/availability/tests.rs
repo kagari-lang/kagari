@@ -1,5 +1,5 @@
 use super::*;
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 
 fn range(slot: usize, start: usize, end: usize) -> LocalLiveRange {
     LocalLiveRange {

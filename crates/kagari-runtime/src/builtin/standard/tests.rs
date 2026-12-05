@@ -10,7 +10,7 @@ use crate::{
         strings::StringObject,
     },
 };
-use kagari_contract::standard::RuntimePrimitive;
+use kagari_exec::builtin_bridges::RuntimePrimitive;
 use kagari_gc::error::GcError;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::Arc;

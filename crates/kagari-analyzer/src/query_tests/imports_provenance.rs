@@ -26,7 +26,7 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
     let snapshot = analyze(&sources);
     let queries = snapshot.queries();
     assert!(queries.navigation.borrow().is_empty());
-    let cancel = kagari_common::cancellation::CancellationToken::default();
+    let cancel = kagari_base::cancellation::CancellationToken::default();
     cancel.cancel();
     assert!(
         crate::navigation::NavigationIndex::build(snapshot.file(root).unwrap(), &cancel).is_err()

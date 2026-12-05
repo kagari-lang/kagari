@@ -9,7 +9,9 @@ use crate::{
     module::CallableTarget,
     program::BytecodeProgram,
 };
-use kagari_contract::{ids::FunctionRef, standard::RuntimePrimitive, types::GeneratedEntry};
+use kagari_exec::{
+    builtin_bridges::RuntimePrimitive, exec_types::GeneratedEntry, ids::FunctionRef,
+};
 use std::io::{self, Write};
 
 pub(super) fn function(

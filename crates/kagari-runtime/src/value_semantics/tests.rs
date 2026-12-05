@@ -12,10 +12,12 @@ use crate::{
     },
     value_semantics::{builtin_order, format_value, script_equal},
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{instruction::EnumId, module::BytecodeModule, program::ModuleRef};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{TypeDeclaration, TypeDef, TypeDefKind};
-use kagari_contract::layout::{EnumLayout, EnumVariantLayout};
+use kagari_exec::{
+    declarations::{TypeDeclaration, TypeDef, TypeDefKind},
+    layout::{EnumLayout, EnumVariantLayout},
+};
 use kagari_gc::{access::Scope, error::GcError};
 use kagari_types::declaration::VariantDef;
 use kagari_types::{scalar::BuiltinType, ty::Ty};

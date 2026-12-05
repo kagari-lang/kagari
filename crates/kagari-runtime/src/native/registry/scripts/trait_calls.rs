@@ -1,15 +1,15 @@
 //! Compare a qualified installed callee with the operation the verified instruction invokes.
 use super::{AppliedCall, Expression, Value, invalid};
 use crate::{module::VerifiedProgram, native::binding::NativeResult};
-use kagari_bytecode::module::BytecodeModule;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::declarations::{FnDecl, script::ScriptExpr};
-use kagari_contract::{
-    callable::interface::InterfaceCallContract,
-    types::{
+use kagari_bytecode::module::BytecodeModule;
+use kagari_exec::{
+    call_contracts::interface::InterfaceCallContract,
+    declarations::{FnDecl, script::ScriptExpr},
+    exec_types::{
         PublicItem,
         proofs::{ProofCatalog, implementation::Implementation},
         trait_contract,

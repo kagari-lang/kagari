@@ -16,8 +16,8 @@ use kagari_codegen::{
 };
 use std::{fmt, sync::Arc};
 use {
-    kagari_abi::native::{BackendId, BackendTarget},
-    kagari_contract::native::NativeCompilationProduct,
+    kagari_exec::abi::native::{BackendId, BackendTarget},
+    kagari_exec::native::NativeCompilationProduct,
 };
 
 pub struct CraneliftBackend {

@@ -7,7 +7,7 @@ use crate::native::{
     storage::NativePayload,
     typed::NativeContext,
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 
 impl<T: NativePayload> NativeType<T> {
     fn method_receiver(&self) -> AppliedReceiver {

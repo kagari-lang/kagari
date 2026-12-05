@@ -5,7 +5,7 @@ use crate::{
     file::{member_receiver_type_in, type_at_in, type_reference_at},
     sites::SourceSites,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_hir::{
     analysis::{body::FunctionAnalysis, signatures::FileSignatures},
     declarations::Declaration,

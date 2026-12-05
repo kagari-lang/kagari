@@ -6,7 +6,7 @@ use crate::{
     tests::{analyze_with_standard, with_foundation_sources},
     typeck::table::{CallTarget, ResolvedInterfaceImplementation},
 };
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceSnapshot};
 use std::sync::Arc;
 
@@ -627,7 +627,7 @@ where T: Display
             declaration: common::definition(
                 &analyzed.declarations,
                 &lowered,
-                kagari_common::identity::DefinitionKind::Trait,
+                kagari_base::identity::DefinitionKind::Trait,
                 "Display"
             ),
             arguments: Vec::new()

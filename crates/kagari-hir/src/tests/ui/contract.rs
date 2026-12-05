@@ -4,7 +4,7 @@ use crate::{
     analysis::AnalysisDatabase,
     tests::ui_diagnostics::{project_records, read_expectations},
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},

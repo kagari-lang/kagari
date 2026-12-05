@@ -64,7 +64,7 @@ or new Cargo validation were performed while preparing this plan.
 | [MIR instructions](../crates/kagari-mir/src/instruction.rs) | Already express locals, CFG terminators, calls, aggregates, paths, interfaces and closures. Consume checked facts instead of reinterpreting source syntax. |
 | [Backend input](../crates/kagari-codegen/src/lib.rs) | Supplies a module seal, function analysis and helper links. Add verified program-scoped call evidence before compiling cross-module targets. |
 | [Cranelift emission](../crates/kagari-codegen-cranelift/src/emit.rs) | Accepts zero-argument, single-block scalar functions. Replace this restriction incrementally while preserving verified origins and code ownership. |
-| [Native ABI](../crates/kagari-abi/src/native_call.rs) | Only runtime/result pointers and Unit/Bool/i32 transport. Replace coherently with an explicit argument/result/frame contract. Runtime Rust Value layout must stay private. |
+| [Native ABI](https://github.com/kagari-lang/kagari/blob/e9f359d4/crates/kagari-abi/src/native_call.rs) | Only runtime/result pointers and Unit/Bool/i32 transport. Replace coherently with an explicit argument/result/frame contract. Runtime Rust Value layout must stay private. |
 | [Native invocation](../crates/kagari-runtime/src/backend/native.rs) | Owns installation, runtime frame admission, status decoding and retained versions. Extend these owners rather than bypass them with raw generated calls. |
 | [Execution calls](../crates/kagari-runtime/src/frame/calls.rs), [native host calls](../crates/kagari-runtime/src/frame/native.rs) | Prepared targets and rooted host arguments already exist, but several entrypoints are coupled to the executing bytecode instruction. Factor shared validated operations; do not have JIT helpers fake an interpreter PC to select authority. |
 | [GC roots](../crates/kagari-runtime/src/gc/roots.rs) | Runtime owns registered slots and leases. Reuse this ownership for native root frames; empty scalar stack maps do not prove heap-reference support. |
@@ -92,7 +92,7 @@ planning inventory above is historical evidence, not a claim of current native c
 
 ### ABI, admission and errors
 
-J01 records the exact physical ABI in kagari-abi: argument count/representation,
+J01 records the exact physical ABI in `kagari-exec::abi`: argument count/representation,
 result ownership, context/frame handles, status and error retrieval. Before
 implementing this ABI, J01 settles the call-stack model described below, including
 any call-transfer/resume protocol needed by J03. Use explicit physical descriptors

@@ -3,7 +3,7 @@ use crate::ty::{
     NominalTy, Ty,
     substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES, TypeTransformError},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 
 /// Incremental semantic shape validation for a caller visiting a type tree.
 #[derive(Default)]

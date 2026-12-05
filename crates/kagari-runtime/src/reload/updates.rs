@@ -6,11 +6,11 @@ use crate::{
     module::{ExecutableModule, ModuleKey, VerifiedProgram},
     reload::{ReloadValidationError, contracts, updates::coverage::CoverageFacts},
 };
+use kagari_base::cancellation::CancellationToken;
+use kagari_base::identity::references::DefinitionReferenceError;
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-use kagari_common::cancellation::CancellationToken;
-use kagari_common::identity::references::DefinitionReferenceError;
-use kagari_contract::{
-    types::{
+use kagari_exec::{
+    exec_types::{
         ConcreteFunctionIdentity,
         named::{NamedContract, NamedDeclaration, correspondence::DeclarationCorrespondence},
     },

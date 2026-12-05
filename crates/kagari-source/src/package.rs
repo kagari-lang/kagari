@@ -1,6 +1,6 @@
 //! Immutable package bindings supplied to source analysis, without acquisition policy.
 
-use kagari_common::{
+use kagari_base::{
     identifier::is_package_alias,
     identity::{ModuleIdentity, PackageId},
 };

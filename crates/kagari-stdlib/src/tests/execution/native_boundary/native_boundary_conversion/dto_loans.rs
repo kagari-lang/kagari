@@ -1,7 +1,7 @@
 use crate::test_library;
 use kagari_derive::KagariValue;
 
-use kagari_contract::declarations::reference::ReferenceAccess;
+use kagari_exec::declarations::reference::ReferenceAccess;
 use kagari_runtime::{
     error::RuntimeErrorKind,
     native::{

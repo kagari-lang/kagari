@@ -3,7 +3,7 @@ use crate::source::lower::{
     MirLoweringError,
     instances::{InstancePlanner, constructions::BoundEvidence},
 };
-use kagari_common::{identity::definition::DefinitionId, span::Span};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_hir::types::{TypeId, semantic::raise_type};
 use kagari_types::ty::{
     GenericParam, NominalTy, Ty,

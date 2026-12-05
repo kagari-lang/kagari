@@ -5,10 +5,10 @@ use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_mir::{ids::TempId, instruction::Constant};
 use std::mem::offset_of;
 use {
-    kagari_abi::native_call::{
+    kagari_exec::abi::native_call::{
         JIT_STATUS_OK, JIT_VALUE_TAG_BOOL, JIT_VALUE_TAG_I32, JIT_VALUE_TAG_UNIT, JitValue,
     },
-    kagari_contract::operations::{BinaryOp, UnaryOp},
+    kagari_exec::operations::{BinaryOp, UnaryOp},
 };
 
 #[derive(Debug, Clone, Copy)]

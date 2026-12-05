@@ -11,7 +11,7 @@ use crate::{
     value::{carriers::RootedValue, scalar, view::ValueView},
 };
 use kagari_bytecode::instruction::BinaryOp;
-use kagari_contract::numeric::NumericOperation;
+use kagari_exec::numeric_exec::NumericOperation;
 use kagari_types::{integer::IntegerOp, scalar::BuiltinType};
 
 impl Runtime {

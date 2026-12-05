@@ -5,8 +5,8 @@ use crate::{
         methods::{InherentMember, receiver::AppliedReceiver},
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::types::PublicItem;
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::exec_types::PublicItem;
 use kagari_types::ty::matching::match_receiver;
 
 impl AppliedReceiver {

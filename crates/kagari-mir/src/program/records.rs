@@ -1,7 +1,7 @@
 //! Editable whole-Program records retain root and exports through transformations.
 
 use crate::function::MirModule;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
@@ -9,7 +9,7 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_contract::{exports::ProgramExports, updates::UpdateEvidence};
+use kagari_exec::{exports::ProgramExports, updates::UpdateEvidence};
 
 /// Whole-program MIR facts without verification evidence.
 #[derive(Debug, Clone)]

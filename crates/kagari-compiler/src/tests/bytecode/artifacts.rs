@@ -1,5 +1,4 @@
 use crate::tests::bytecode::{path_fixtures::actor_path_module, *};
-use kagari_abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION};
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_bytecode::{
     artifact::KBC_ARTIFACT_FORMAT_VERSION,
@@ -7,8 +6,11 @@ use kagari_bytecode::{
     module::CallableTarget,
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_contract::declarations::host::PathAccess;
-use kagari_contract::updates::UpdateEvidence;
+use kagari_exec::{
+    abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
+    declarations::host::PathAccess,
+    updates::UpdateEvidence,
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -491,7 +493,7 @@ pub fn greet(player: Player) -> String {
     let PublicItem::InterfaceTable(other) = &mut same_label else {
         unreachable!()
     };
-    let kagari_contract::types::bridges::InterfaceTableKey::Authored(declaration) = &mut other.key
+    let kagari_exec::exec_types::bridges::InterfaceTableKey::Authored(declaration) = &mut other.key
     else {
         unreachable!()
     };

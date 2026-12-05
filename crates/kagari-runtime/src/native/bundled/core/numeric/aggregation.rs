@@ -14,7 +14,7 @@ use crate::{
 };
 use kagari_bytecode::instruction::BinaryOp;
 
-use kagari_contract::numeric::NumericOperation;
+use kagari_exec::numeric_exec::NumericOperation;
 use kagari_types::{
     declaration::FnSignatureCore,
     integer::IntegerOp,

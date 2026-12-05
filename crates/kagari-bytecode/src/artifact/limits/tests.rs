@@ -7,18 +7,18 @@ use crate::{
     module::{BytecodeFunction, BytecodeModule, FunctionRecord, InterfaceTableRecord},
     program::{BytecodeProgram, ModuleRef, updates},
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::{
-    ids::FunctionRef,
-    types::{
+use kagari_exec::{
+    abi::representation::ValueType,
+    exec_types::{
         CallableAdapterKey, ConcreteFunctionIdentity, GeneratedEntry,
         bridges::{BridgeWrapper, InterfaceTableKey, ProtocolHelper},
         named::FunctionOrigin,
     },
+    ids::FunctionRef,
 };
 use kagari_types::{
     language::Protocol,

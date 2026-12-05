@@ -1,6 +1,6 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::{with_foundation, with_standard_sources};
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
     hir::{ids::HirOwner, ty::TypeKind},

@@ -8,7 +8,7 @@ use crate::{
     resource::ResourceState,
     value::{carriers::ScopedValue, strings::StringObject},
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::error::GcError;
 use std::mem::size_of;
 

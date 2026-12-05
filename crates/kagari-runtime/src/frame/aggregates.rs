@@ -17,8 +17,8 @@ use crate::{
     },
     value_check::scoped::CheckError,
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::instruction::Slot;
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::error::GcError;
 use kagari_types::ty::Ty;
 use std::slice;

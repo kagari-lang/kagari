@@ -1,12 +1,12 @@
 //! Versioned portable native input. Analysis seals are never serialized.
 use bincode::{DefaultOptions, Options};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use serde::{Deserialize, Deserializer, Serialize};
 use smallvec::{Array, SmallVec};
 use std::io::{self, Error as IoError, Read, Write};
 use {
-    kagari_abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
-    kagari_contract::decode_limits,
+    kagari_exec::abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
+    kagari_exec::decode_limits,
 };
 
 use crate::{

@@ -11,8 +11,8 @@ use crate::{
     },
     value_semantics::storage_error,
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::{access::Scope, error::GcError};
 use kagari_types::ty::Ty;
 use std::{

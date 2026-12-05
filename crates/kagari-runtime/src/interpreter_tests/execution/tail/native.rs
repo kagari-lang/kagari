@@ -11,7 +11,7 @@ use crate::{
     test_support::bytecode::load_bytecode,
     value::carriers::RootedValue,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

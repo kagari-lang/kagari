@@ -16,7 +16,7 @@ use crate::{
     scalar::BuiltinType,
     ty::{binder::BinderOwner, substitution::TypeSubstitution},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };

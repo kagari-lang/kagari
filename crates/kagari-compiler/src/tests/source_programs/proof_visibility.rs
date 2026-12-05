@@ -1,13 +1,13 @@
 use super::{bytecode, checked, insert};
 use crate::source::program::lower_program_to_mir;
 use crate::tests::common::compilation;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_bytecode::{
     program::{ModuleRef, verify_program},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_source::source_database::SourceDatabase;
 
 #[test]

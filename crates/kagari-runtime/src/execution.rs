@@ -28,12 +28,12 @@ pub(crate) mod space;
 mod tasks;
 mod typed;
 
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::module::CallableTarget;
-use kagari_common::identity::definition::DefinitionId;
 use std::cell::{Ref, RefMut};
 use {
-    kagari_abi::native::BackendId,
-    kagari_contract::{ids::FunctionRef, native::ExecutableFunctionArtifact},
+    kagari_exec::abi::native::BackendId,
+    kagari_exec::{ids::FunctionRef, native::ExecutableFunctionArtifact},
 };
 
 #[derive(Debug)]

@@ -4,7 +4,7 @@ use crate::{
     comments::{Attachment, Comments, is_comment},
     layout::Doc,
 };
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_syntax::{
     ast::{
         views::TypeView,

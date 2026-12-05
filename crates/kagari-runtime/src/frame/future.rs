@@ -18,7 +18,7 @@ use crate::{
     value::{closures::ClosureObject, place::ResultPlace},
 };
 use kagari_bytecode::instruction::Slot;
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use kagari_gc::error::GcError;
 use kagari_types::ty::Ty;
 use std::{slice, sync::Arc};

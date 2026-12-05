@@ -627,9 +627,9 @@ retain distinct checked targets.
 Ordinary default materialization substitutes trait, receiver, method and
 associated-output arguments through normal instance planning. Interface tables retain
 `method_origins` linking an impl-owned placement to its canonical authored member.
-[Contract verification](../../crates/kagari-contract/src/types/verify.rs) checks
+[Contract verification](../../crates/kagari-exec/src/exec_types/verify.rs) checks
 the placement and origin as evidence that the method is inherited rather than explicitly implemented.
-[Materialization verification](../../crates/kagari-contract/src/types/materialization.rs)
+[Materialization verification](../../crates/kagari-exec/src/exec_types/materialization.rs)
 checks placed Script identities against portable source/body records already checked
 against instructions by [bytecode verification](../../crates/kagari-bytecode/src/program.rs).
 These records do not require physical source text or a complete authored-source manifest,

@@ -4,7 +4,7 @@ use crate::{
     tests::authored_sources,
     types::TypeId,
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use kagari_types::names::NameNamespace;
 use std::collections::BTreeMap;

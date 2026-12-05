@@ -9,7 +9,7 @@ use crate::{
     test_support::bytecode::load_bytecode,
     value::view::ValueView,
 };
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use std::{array, hint::black_box, time::Instant};
 
 struct Case {

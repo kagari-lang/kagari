@@ -14,7 +14,7 @@ use crate::{
     resolver::resolved::ResolvedName,
     types::TypeId,
 };
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceDatabase,
 };
@@ -430,7 +430,7 @@ fn type_alias_expansion_limits_and_cancellation_do_not_expand_unbounded_targets(
     let result = analyze_with_standard(&SourceFile::new("alias-expansion.kgr", source)).unwrap();
     assert!(result.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidTypeAlias { reason, .. } if reason.contains("expansion"))), "{:?}", result.diagnostics());
     assert!(result.into_codegen().is_err());
-    let cancelled = kagari_common::cancellation::CancellationToken::default();
+    let cancelled = kagari_base::cancellation::CancellationToken::default();
     cancelled.cancel();
     assert!(!crate::typeck::aliases::within_expansion_limit(
         &TypeId::Builtin(BuiltinType::I32),

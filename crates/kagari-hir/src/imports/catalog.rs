@@ -13,7 +13,7 @@ use crate::{
     lower::LoweredModule,
     resolver::table::NameTable,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };

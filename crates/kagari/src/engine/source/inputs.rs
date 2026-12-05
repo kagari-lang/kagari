@@ -12,10 +12,10 @@ use crate::{
     },
     error::EmbeddingError,
 };
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::KAGARI_COMPILER_FINGERPRINT;
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
-use kagari_contract::source::MAX_SOURCE_BYTES;
+use kagari_exec::source::MAX_SOURCE_BYTES;
 use kagari_hir::analysis::{AnalysisSnapshot, inputs::AnalysisInputs};
 use kagari_mir::passes::PassOptions;
 use kagari_source::{

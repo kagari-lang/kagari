@@ -1,14 +1,14 @@
 use crate::tests::common::compilation;
 use crate::tests::standard::capture;
 use crate::{source::program::lower_program_to_mir, tests::bytecode::*};
+use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget as KagaribytecodeCallTarget, Slot},
     module::CallableTarget,
     program::verify_program,
 };
-use kagari_common::identity::ModuleIdentity;
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
@@ -305,7 +305,7 @@ fn concrete_interface_methods_have_verified_executable_slots() {
     assert_eq!(identity.declaration.name().unwrap(), "get");
     assert_eq!(
         identity.declaration.segments().first().unwrap().kind,
-        kagari_common::identity::DefinitionKind::Impl
+        kagari_base::identity::DefinitionKind::Impl
     );
     assert!(identity.arguments.is_empty());
     verify_program(&module, &Default::default()).unwrap();
@@ -415,7 +415,7 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
             _ => None,
         })
         .unwrap();
-    let kagari_contract::types::bridges::InterfaceTableKey::Authored(declaration) = implementation
+    let kagari_exec::exec_types::bridges::InterfaceTableKey::Authored(declaration) = implementation
     else {
         unreachable!()
     };

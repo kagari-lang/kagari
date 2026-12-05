@@ -7,18 +7,18 @@ use crate::{
         standard,
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
+use kagari_core_source::include_foundation;
+use kagari_exec::declarations::{
     FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
     callable::CallableImplementation,
     executable::ExecutableModule,
     host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
     path::{HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration},
 };
-use kagari_core_source::include_foundation;
 use kagari_hir::{
     analysis::AnalysisDatabase, compile_input::native::checked_native_signature,
     resolver::resolved::ResolvedName,

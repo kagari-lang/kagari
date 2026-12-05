@@ -20,10 +20,10 @@ use crate::{
     value::{carriers::RootedValue, view::ValueView},
     value_check::scoped,
 };
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{instruction::ModuleSlot, program::ModuleRef};
-use kagari_common::cancellation::CancellationToken;
 
-use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects};
+use kagari_exec::declarations::host::{HostCallPolicy, HostFunctionEffects};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::{
     Arc, Mutex,

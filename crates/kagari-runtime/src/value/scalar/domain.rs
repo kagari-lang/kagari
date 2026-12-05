@@ -1,5 +1,5 @@
 //! Canonical scalar payloads and checked semantic integer domains.
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_types::scalar::BuiltinType;
 
 pub(crate) fn decode_char(bits: u64) -> Option<char> {

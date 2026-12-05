@@ -1,5 +1,5 @@
 use crate::AnalyzerQueries;
-use kagari_common::cancellation::*;
+use kagari_base::cancellation::*;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::{hir::ids::*, resolver::resolved::*, types::*};
 

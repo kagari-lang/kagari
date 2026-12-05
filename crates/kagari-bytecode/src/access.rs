@@ -11,18 +11,18 @@ use crate::{
     trait_bounds,
     verifier::{BytecodeVerificationError as Error, flow::FlowResult},
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{
-    callable::receiver::accepts_owned,
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    abi::representation::builtin_representation,
+    builtin_bridges::RuntimePrimitive as S,
+    call_contracts::receiver::accepts_owned,
     declarations::reference::ReferenceAccess,
-    ids::FunctionRef,
-    representation::builtin_representation,
-    standard::RuntimePrimitive as S,
-    types::{
+    exec_types::{
         PublicItem,
         inherent::executable_signature_matches,
         named::verify::{SignatureScope, signature_matches},
     },
+    ids::FunctionRef,
 };
 use kagari_types::{
     scalar::BuiltinType as B,

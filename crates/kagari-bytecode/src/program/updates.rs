@@ -3,7 +3,7 @@ mod canonical;
 mod context;
 use crate::artifact::wire::definition_error;
 use crate::program::updates::context::Context;
-use kagari_common::identity::wire::PortableDefinitionTable;
+use kagari_base::identity::wire::PortableDefinitionTable;
 #[cfg(test)]
 pub(crate) mod fixtures;
 mod inventory;
@@ -23,18 +23,18 @@ pub(crate) fn empty() -> UpdateEvidence {
 }
 
 use crate::module::BytecodeModule;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{references::DefinitionReferenceError, references::DefinitionReferences},
 };
-use kagari_contract::updates::wire::UpdateEvidenceRecord;
-use kagari_contract::{
-    types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
+use kagari_exec::{
+    exec_types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
     updates::{
         BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, SourceRecord,
         StaticInitializer, UpdateEvidence,
         admission::{self, Inventory},
         limits::{Budget, Limits, MAX_NESTED, UpdateError},
+        wire::UpdateEvidenceRecord,
     },
 };
 use std::collections::{HashMap, HashSet};

@@ -7,8 +7,8 @@ use kagari::{
     },
     program::Program,
 };
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::{
     error::RuntimeErrorKind,
     module::entry::ProgramEntry,

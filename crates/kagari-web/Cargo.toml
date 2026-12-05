@@ -12,7 +12,7 @@ default = ["source"]
 source = ["kagari/stdlib", "dep:kagari-source"]
 
 [dependencies]
-kagari-common.workspace = true
+kagari-base.workspace = true
 kagari-stdlib.workspace = true
 kagari = { workspace = true, default-features = false, features = ["web"] }
 kagari-runtime.workspace = true

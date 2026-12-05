@@ -1,6 +1,6 @@
 use super::*;
 use crate::AnalyzerQueries;
-use kagari_common::{identity::ModuleIdentity, span::Span};
+use kagari_base::{identity::ModuleIdentity, span::Span};
 use kagari_source::{
     declaration_tree::{DEFAULT_DIRECTORY, publish},
     source_database::normalize_source_name,

@@ -2,19 +2,19 @@
 
 use super::types::TypeDeclarations;
 use crate::{module::VerifiedProgram, reload::ReloadValidationError};
-use kagari_bytecode::{module::BytecodeModule, program::verified::VerifiedBytecodeProgram};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::declarations::FnDecl;
-use kagari_contract::{
+use kagari_bytecode::{module::BytecodeModule, program::verified::VerifiedBytecodeProgram};
+use kagari_exec::{
+    declarations::FnDecl,
     decode_limits::MAX_TABLE_RECORDS,
-    exports::{ProgramExports, TypeExport},
-    types::named::{
+    exec_types::named::{
         NamedContract,
         correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
     },
+    exports::{ProgramExports, TypeExport},
 };
 use kagari_types::{callable::Signature, ty::GenericBound};
 use std::collections::{BTreeMap, HashMap, HashSet};

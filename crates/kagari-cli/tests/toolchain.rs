@@ -8,8 +8,8 @@ use kagari::{
     program::Program,
     runtime::LoadOptions,
 };
+use kagari_base::identity::MAX_IDENTITY_PATH_BYTES;
 use kagari_bytecode::artifact::ArtifactCompatibility;
-use kagari_common::identity::MAX_IDENTITY_PATH_BYTES;
 use kagari_package::{
     filesystem::FilesystemSources,
     project::{ProjectInputs, ProjectOptions},

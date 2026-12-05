@@ -9,7 +9,7 @@ use crate::{
     typeck::{GenericBounds, inference},
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };

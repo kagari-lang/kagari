@@ -6,13 +6,15 @@ use crate::module::execution::{
     ExecutionModule, instruction::ExecutionInstruction, layout::Location,
     managed::ManagedOperation, tail::TailCall,
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget, Slot},
     module::CallableTarget,
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_contract::callable::{interface::InterfaceCallContract, witness::OperationWitness};
+use kagari_exec::{
+    abi::representation::ValueType,
+    call_contracts::{interface::InterfaceCallContract, witness::OperationWitness},
+};
 use kagari_types::ty::Ty;
 
 #[derive(Debug)]

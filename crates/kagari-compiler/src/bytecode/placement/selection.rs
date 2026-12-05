@@ -1,11 +1,11 @@
 //! Bounded operand and control selection with preserved source observations.
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     instruction::{
         BinaryOp, BytecodeInstruction as I, ConstantOperand, ScalarOperand, Slot, UnaryOp,
     },
     module::BytecodeFunction,
 };
+use kagari_exec::abi::representation::ValueType;
 use kagari_types::ty::Ty;
 use std::ops::Range;
 

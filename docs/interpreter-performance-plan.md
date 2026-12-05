@@ -536,7 +536,7 @@ cargo test -p kagari-runtime --lib async_owned_drive_contract
 IP10 reuses passing unaffected call evidence and selects cancellation boundaries:
 
 ```text
-cargo test -p kagari-common --lib cancellation
+cargo test -p kagari-base --lib cancellation
 cargo test -p kagari-runtime --lib cancellation_after_a_host_effect_releases_frames_and_preserves_the_effect
 cargo test -p kagari-runtime --lib cancellation_at_observed_boundaries_cleans_callback_scopes
 ```

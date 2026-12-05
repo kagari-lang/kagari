@@ -21,10 +21,12 @@ checked HIR --compiler source--> verified MIR --compiler core--> verified byteco
   encoding and bounded public optimization passes. It does not depend on HIR.
 - `kagari-compiler` owns source lowering, reachable monomorphization, MIR-to-bytecode
   emission, canonical artifact correspondence and native input correspondence.
-- `kagari-abi` owns physical representations, helper signatures, native calling
-  conventions, version constants, physical descriptors and executable page owners.
-- `kagari-contract` owns semantic types/layouts, checked call/operation contracts
-  and the native product's logical function, safepoint and debug metadata. Native
+- `kagari-exec::abi` owns physical representations, helper signatures, native calling
+  conventions, version constants, physical descriptors and the executable page
+  ownership interface.
+- `kagari-types` owns semantic types and declaration headers. `kagari-exec` owns
+  executable declarations, logical layouts, checked call/operation contracts and
+  the native product's logical function, safepoint and debug metadata. Native
   logical Register/Local stack-map entries remain MIR coordinates, not the unified
   bytecode `Slot` namespace or physical machine locations.
 - `kagari-codegen` owns the compilation interface and diagnostics. It consumes MIR
@@ -114,7 +116,7 @@ The current zero-argument scalar entry uses the C ABI:
 (context: *const NativeInvocationContext, result: *mut JitValue) -> i32 status
 ```
 
-`kagari-abi::native_call` defines tagged Unit/Bool/i32 results and status codes.
+`kagari-exec::abi::native_call` defines tagged Unit/Bool/i32 results and status codes.
 Runtime translates them into values or structured failures. Cranelift stores fields
 at ABI-defined offsets rather than assuming the layout of runtime Rust `Value`.
 

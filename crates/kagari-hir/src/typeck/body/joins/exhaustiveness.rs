@@ -14,7 +14,7 @@ use crate::{
     typeck::{body::BodyChecker, completion, scalar::ScalarValue},
     types::{GenericParameterType, NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::scalar::BuiltinType;
 

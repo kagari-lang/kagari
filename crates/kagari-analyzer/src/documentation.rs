@@ -10,7 +10,7 @@ use kagari_hir::{
 use kagari_syntax::ast::borrow::AstNode;
 
 use {
-    kagari_common::identity::ModuleIdentity,
+    kagari_base::identity::ModuleIdentity,
     kagari_source::identity::{FileId, FileSpan},
 };
 

@@ -14,7 +14,7 @@ use crate::{
     resolver::resolved::ResolvedName,
     types::TypeId,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
 };

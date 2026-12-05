@@ -13,7 +13,7 @@
 //! # Examples
 //!
 //! ```
-//! use kagari_common::cancellation::CancellationToken;
+//! use kagari_base::cancellation::CancellationToken;
 //! use kagari_source::source::SourceFile;
 //! use kagari_syntax::{ast::views::ItemView, parser::{ParseOptions, parse}};
 //!
@@ -26,7 +26,7 @@
 //! };
 //! assert_eq!(function.name_text().as_deref(), Some("total"));
 //! assert!(function.body().and_then(|body| body.tail_expr()).is_some());
-//! # Ok::<(), kagari_common::cancellation::Cancelled>(())
+//! # Ok::<(), kagari_base::cancellation::Cancelled>(())
 //! ```
 
 use kagari_source::diagnostic::Diagnostic;

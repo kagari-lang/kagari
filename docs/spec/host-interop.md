@@ -103,11 +103,12 @@ callbacks still use `bind`; path read/write hooks implement storage operations,
 including preparation, commit and dirty reporting.
 
 `HostPathDeclaration` and its bounded wire representation belong to
-`kagari_types::declaration::path` and `declaration::wire::path`. They use common `Ty`
-and `TypeDeclaration` schemas without a second host type DSL. Lowering binds checked
-Host field IDs to an exact path declaration; MIR carries the contract and bytecode
-records the requirement in `BytecodeModule::path_declarations`. Source-free loading requires exact
-installed schemas and path bindings, including unused path declarations.
+`kagari-exec::declarations::path` and `kagari-exec::declarations::wire::path`.
+They use shared `kagari-types::ty::Ty` and executable `TypeDeclaration` schemas
+without a second host type DSL. Lowering binds checked Host field IDs to an exact
+path declaration; MIR carries the contract and bytecode records the requirement in
+`BytecodeModule::path_declarations`. Source-free loading requires exact installed
+schemas and path bindings, including unused path declarations.
 `Runtime::resolve_host_path` looks up an installed scoped declaration without
 registering another descriptor. The runnable
 [atomic path example](../../crates/kagari-runtime/examples/atomic_host_path.rs)

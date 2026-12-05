@@ -412,7 +412,7 @@ existing APIs. Split further only if responsibilities or effective LOC require i
 | New `crates/kagari-runtime/src/frame/cursor/progress.rs` | Segment-local next/executing state and explicit writeback for every exit path. No persistent frame field or second execution state machine. |
 | `crates/kagari-runtime/src/frame/cursor.rs`, `cursor/kernel.rs` | Publish segment state before existing managed/transition handlers; cache only proved segment-invariant poll inputs. Preserve existing completion publication owner. |
 | `crates/kagari-types/src/arithmetic.rs`, `integer.rs` | Reuse `i32_binary`, `i64_binary`, narrow/unsigned helpers and existing shift semantics. Avoid rewriting their checked rules. |
-| `crates/kagari-types/src/payload.rs` and ordinary child modules if needed | Separate direct, inlineable scalar semantics from checked dynamic payload adaptation. Remove `ScalarKernel` and function-pointer selector APIs after all consumers migrate. Preserve cast bit behavior, scalar domains and diagnostic distinctions. |
+| Executable scalar payload adapters (now `kagari-exec::numeric_exec`) | Separate direct, inlineable scalar semantics from checked dynamic payload adaptation. Remove `ScalarKernel` and function-pointer selector APIs after all consumers migrate. Preserve cast bit behavior, scalar domains and diagnostic distinctions. |
 | `crates/kagari-runtime/src/numeric.rs` | Migrate Value-based callers to the checked direct evaluator sharing those semantics; no old function-pointer adapter retained for compatibility. |
 | `frame/values/operands.rs`, `frame/values.rs`, `module/execution/layout.rs`, `value/scalar.rs`, `frame.rs` | Audit admission and all scalar writers. Change only helpers necessary for the typed access contract; public access, initialization, lifetime and representation checks stay authoritative. |
 | Existing runtime/type/VM tests and `module/execution.rs::tests` | Update their semantic owners and physical-storage accounting; add only distinct uncovered contracts. |
@@ -781,7 +781,7 @@ Keep portable encoding distinct from hot prepared representation; no four-byte
 instruction requirement or stored-byte/dispatch-count equivalence is assumed.
 
 Typed logical slots carry semantic facts, not only physical ValueType tags. Current
-[SemanticSlots](../crates/kagari-contract/src/slots.rs) is shared with MIR and has
+[SemanticSlots](../crates/kagari-exec/src/slots.rs) is shared with MIR and has
 separate local/register maps; compiler lowering currently clones it. Define an
 explicit projection from MIR facts to bytecode slot metadata and wire records.
 Renumber full Ty/access facts and parameter-entry mappings together; equal physical
@@ -958,7 +958,7 @@ same coherent checkpoint. Include these existing coupled consumers explicitly:
   origins as well as descriptors, and their
   [runtime validation](../crates/kagari-runtime/src/backend/native.rs).
 - [AOT loading](../crates/kagari/src/aot.rs) and
-  [manifest validation](../crates/kagari-contract/src/native_bundle.rs) currently
+  [manifest validation](../crates/kagari-exec/src/native_bundle.rs) currently
   constrain safepoints to bytecode instruction counts/continuous indices. Replace
   those one-to-one assumptions with the selected mapping contract; source-free
   deployment must retain and independently validate the needed mapping without MIR.
@@ -1961,9 +1961,8 @@ The original private catalog lived in `kagari-runtime/src/scalar_catalog.rs`, sh
 lexically by enum/preparation and cursor macros. The later
 [explicit generation migration](architecture/runtime/scalar-execution.md) replaces
 that source organization while preserving these numeric execution contracts.
-`module/execution/scalar.rs` owns input
-selection; `kagari-types/src/payload/operation.rs` and `operation/select.rs` own
-dynamic semantic identities/admission. This replaces the proposed separate opcode
+`module/execution/scalar.rs` owns input selection; the executable numeric adapters
+(now `kagari-exec::numeric_exec`) own dynamic operation identities and admission. This replaces the proposed separate opcode
 and handler modules without duplicating semantic implementations. All previous
 kernel/site APIs and scalar-site arrays are removed. Canonical code is unchanged.
 
@@ -2057,8 +2056,8 @@ IntegerBinaryKK { dst, lhs_bits: u64, rhs_bits: u64, operation_and_domain }
 The scalar instruction catalog enumerates these families instead of multiplying every
 semantic identity by every shape. `module/execution/scalar.rs` owns verified
 selection and inline admission; `frame/cursor/scalars.rs` owns slot reads, commits
-and dispatch. `kagari-types::payload` and its existing numeric owners retain one
-semantic implementation shared by direct and parameterized paths. Shared KR/KK
+and dispatch. The executable numeric adapters (now `kagari-exec::numeric_exec`)
+reuse the shared numeric rules for direct and parameterized paths. Shared KR/KK
 and conversion dispatch should be bounded out-of-line helpers, not a copy of the
 361-way evaluator in each handler. Shift-count decoding must not instantiate all
 eight right domains in every left-domain/shape handler. An operation/domain enum

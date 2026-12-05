@@ -6,7 +6,7 @@ use crate::{
         conversion::KagariType, payload::Opaque, storage::NativePayload, types::Type,
     },
 };
-use kagari_contract::declarations::{FieldDef, TypeDef, TypeDefKind};
+use kagari_exec::declarations::{FieldDef, TypeDef, TypeDefKind};
 use kagari_types::{
     declaration::VariantDef,
     ty::{NominalTy, Ty},

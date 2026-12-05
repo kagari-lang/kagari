@@ -4,7 +4,7 @@ use crate::query_tests::{
     native::{bindings_module, insert_bindings},
     project_packages, set_fixture,
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::{
     declarations::DeclarationId,

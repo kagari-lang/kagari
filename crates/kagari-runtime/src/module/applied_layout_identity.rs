@@ -8,7 +8,7 @@ use crate::{
         layout_scope::LayoutScope,
     },
 };
-use kagari_contract::layout::{EnumLayout, StructLayout};
+use kagari_exec::layout::{EnumLayout, StructLayout};
 use kagari_types::ty::Ty;
 use std::{hash::Hash, sync::Arc};
 

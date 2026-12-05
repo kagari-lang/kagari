@@ -70,7 +70,7 @@ use kagari_bytecode::{
     source_package::{SourcePackageError, VerifiedSourcePackage},
 };
 
-use kagari_contract::{
+use kagari_exec::{
     exports::ProgramExports,
     ids::FunctionRef,
     layout::{EnumLayout, EnumVariantLayout, StructLayout},
@@ -78,7 +78,7 @@ use kagari_contract::{
     updates::UpdateEvidence,
 };
 
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };

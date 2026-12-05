@@ -8,8 +8,8 @@ use crate::{
         types::{AppliedTrait, MethodRef, ParameterRef, Type},
     },
 };
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_contract::declarations::{
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_exec::declarations::{
     FnDecl, NativeDeclaration,
     callable::{CallableImplementation, MethodPolicy},
     host::HostCallPolicy,

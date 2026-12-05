@@ -3,7 +3,7 @@
 //! Only static expressions retain non-trivia tokens and local checked resolutions.
 //! Ordinary bodies contribute identities, never their computations or dependencies.
 
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

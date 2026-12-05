@@ -6,7 +6,7 @@
 
 use self::update::SourceBodyKind;
 use crate::source::admission::{CheckedCompilation, CheckedModule};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

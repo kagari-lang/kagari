@@ -17,14 +17,16 @@ use crate::{
     test_support::cancellation::CancelAt,
 };
 use contracts::alter_bindings;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     artifact::{ArtifactValidationError, KbcArtifact},
     program::updates,
     verifier::BytecodeVerificationError,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::FnDecl;
-use kagari_contract::types::{PublicItem, named::NamedContract};
+use kagari_exec::{
+    declarations::FnDecl,
+    exec_types::{PublicItem, named::NamedContract},
+};
 use kagari_gc::heap::HeapStats;
 use kagari_runtime::{
     Runtime,

@@ -1,6 +1,6 @@
 //! Definition reference traversal for the owning records.
 use crate::artifact::{FunctionLayoutMetadata, KbcArtifact, VerificationMetadata};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

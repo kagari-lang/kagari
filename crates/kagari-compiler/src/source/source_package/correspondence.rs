@@ -1,9 +1,9 @@
 //! Compare checked declarations as well as body tokens before pairing independent products.
 use crate::source::{admission::CheckedCompilation, lower::module_contract};
+use kagari_base::{cancellation::CancellationToken, identity::references::check_cancel};
 use kagari_bytecode::{
     program::verified::VerifiedBytecodeProgram, source_package::SourcePackageError,
 };
-use kagari_common::{cancellation::CancellationToken, identity::references::check_cancel};
 
 pub(super) fn validate(
     checked: &CheckedCompilation<'_>,

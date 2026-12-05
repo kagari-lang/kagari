@@ -1448,9 +1448,10 @@ locally; full workspace tests and exhaustive matrices remain CI-only.
    I/O-only export (`alias: None`) preserves an explicit local `std` binding while
    alias-providing standard contributions still offer `std` without a published
    prelude.
-   The pre-existing full feature graph check still rejects HIR's existing
-   `kagari-contract`/`kagari-abi` dependencies. It is separate from these
-   library-source graph checks.
+   At this checkpoint, the separate full-feature graph check still rejected
+   HIR's `kagari-contract`/`kagari-abi` dependencies. The current
+   [shared-crate boundary](architecture.md#crate-responsibility-target) keeps
+   executable dependencies out of HIR.
 2. **Package prefixes seed the Type slot.**
    [`add_package_prefixes`](../crates/kagari-hir/src/imports/builder.rs) now checks
    only `NameNamespace::Type`, allowing a child module prefix (such as
@@ -2171,7 +2172,9 @@ authority. [FA01](frontend-and-identity-architecture-plan.md#fa01-checkpoint--co
 passed local acceptance; the full test and platform/feature matrices remain in CI.
 [FA02](frontend-and-identity-architecture-plan.md#fa02-completion) completed the
 HIR/compiler boundary and typed executable identity cutover with local acceptance.
-FA03 and later frontend changes remain queued; the full matrices remain CI-only.
+[FA03](frontend-and-identity-architecture-plan.md#fa03b--crate-consolidation-renames--boundary-enforcement)
+completed the shared-crate split and dependency gates. FA04 and later frontend
+changes remain queued; the full matrices remain CI-only.
 
 The 2026-11-09 post-migration repair resolves the 24 reported SDK language
 failures. Executable recipes retain product-local IDs; operation/associated-output

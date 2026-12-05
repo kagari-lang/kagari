@@ -32,12 +32,12 @@ use crate::{
     },
     value::{carriers::ScopedValue, scalar as scalar_value},
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, ConstantOperand, Slot},
     module::{BytecodeModule, CallableTarget},
     suspension::AwaitLiveness,
 };
+use kagari_exec::abi::representation::ValueType;
 use kagari_types::ty::Ty;
 use std::collections::BTreeMap;
 

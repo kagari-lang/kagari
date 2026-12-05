@@ -39,7 +39,7 @@ use crate::{
     },
     types::{GenericParameterType, NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
     span::Span,

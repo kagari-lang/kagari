@@ -8,7 +8,7 @@ use crate::{
     report::{MessageFormat, Report},
     tool_config::ToolConfig,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
     error::PackageError,
     modules::{ModuleDiscovery, ModuleLimits},

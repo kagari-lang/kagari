@@ -12,7 +12,7 @@ use crate::{
     module::ExecutableModule,
     objects::calls::interface_binding,
 };
-use kagari_contract::callable::{
+use kagari_exec::call_contracts::{
     construction::evidence::{ConstructionSelection, ConstructionWitness},
     witness::OperationWitness,
 };

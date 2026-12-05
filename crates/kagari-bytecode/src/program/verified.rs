@@ -7,9 +7,9 @@ use crate::{
     },
     suspension::{AwaitLiveness, ProgramSuspensions},
 };
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 
-use kagari_contract::updates::demands::Coverage;
+use kagari_exec::updates::demands::Coverage;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]

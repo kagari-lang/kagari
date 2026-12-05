@@ -16,7 +16,7 @@ use crate::{
     },
     types::TypeId,
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::scalar::BuiltinType;
 use std::mem;

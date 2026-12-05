@@ -23,7 +23,7 @@ use crate::{
         semantic::{lower_nominal_type, lower_type},
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,

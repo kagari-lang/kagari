@@ -7,7 +7,7 @@ use crate::{
         substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };

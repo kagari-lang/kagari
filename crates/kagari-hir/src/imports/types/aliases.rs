@@ -14,7 +14,7 @@ use crate::{
     typeck::{GenericBounds, aliases},
     types::{GenericParameterType, TypeId, TypeSubstitution},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
 };

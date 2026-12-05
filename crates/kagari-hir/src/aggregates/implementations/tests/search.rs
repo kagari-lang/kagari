@@ -1,6 +1,6 @@
 use crate::aggregates::implementations::*;
 use crate::{tests::common, types::TypeId};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_types::scalar::BuiltinType;
 
 fn definition(kind: DefinitionKind, name: &str) -> DefinitionId {

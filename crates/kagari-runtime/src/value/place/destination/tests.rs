@@ -8,7 +8,7 @@ use crate::{
     resource::ResourceState,
     value::{carriers::ScopedValue, strings::StringObject, view::ValueView},
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::error::GcError;
 use kagari_types::scalar::BuiltinType;
 

@@ -10,16 +10,16 @@ use crate::{
     artifact::wire::slots::BytecodeSemanticSlotsRecord, instruction::Slot,
     module::InstructionOrigin,
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_contract::{
-    effects::EffectSet, ids::FunctionRef, types::wire::module::ConcreteFunctionIdentityRecord,
+use kagari_exec::{
+    abi::representation::ValueType, effects::EffectSet,
+    exec_types::wire::module::ConcreteFunctionIdentityRecord, ids::FunctionRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +32,7 @@ pub(in crate::artifact) struct BytecodeFunctionRecord {
     parameter_count: u16,
     slot_count: u32,
     metadata: FunctionMetadataRecord,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::instructions")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::instructions")]
     instructions: Vec<BytecodeInstructionRecord>,
 }
 
@@ -95,21 +95,21 @@ impl BytecodeFunctionRecord {
 #[derive(Serialize, Deserialize)]
 pub(in crate::artifact) struct FunctionMetadataRecord {
     semantic: BytecodeSemanticSlotsRecord,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     params: TypeLayoutBuffer,
     return_type: ValueType,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     slots: TypeLayoutBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     parameter_slots: Vec<Slot>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::instructions")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::instructions")]
     self_tail_calls: Vec<usize>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     origins: Vec<InstructionOrigin>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::instructions")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::instructions")]
     instruction_origins: Vec<usize>,
     roots: RootSlotLayout,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     control_flow_targets: ControlFlowTargetBuffer,
     effects: EffectSet,
     debug: BytecodeDebugMetadata,
@@ -178,7 +178,7 @@ pub(in crate::artifact) struct FunctionRecordWire {
     id: FunctionRef,
     identity: Option<ConcreteFunctionIdentityRecord>,
     name: String,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     params: TypeLayoutBuffer,
     return_type: ValueType,
     effects: EffectSet,
@@ -232,7 +232,7 @@ impl FunctionRecordWire {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_common::{identity::wire::PortableDefinitionTable, span::Span};
+    use kagari_base::{identity::wire::PortableDefinitionTable, span::Span};
 
     #[test]
     fn source_free_wire_rejects_missing_and_forged_instruction_origin_choices() {

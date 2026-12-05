@@ -1,10 +1,9 @@
-use kagari_abi::representation::ValueType;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
-use kagari_contract::types::ConcreteFunctionIdentity;
+use kagari_exec::{abi::representation::ValueType, exec_types::ConcreteFunctionIdentity};
 
 use crate::{
     function::{BasicBlock, MirFunction, MirModule},

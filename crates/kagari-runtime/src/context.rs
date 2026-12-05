@@ -5,7 +5,7 @@ use crate::{
 };
 
 use crate::session::{DeterministicInputs, ExecutionOptions, ExecutionPhase};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum JitPolicy {

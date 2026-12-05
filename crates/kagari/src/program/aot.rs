@@ -4,15 +4,17 @@ use crate::{
     program::Compilation,
 };
 use blake3::hash;
-use kagari_abi::{
-    native::{ExecutableEntryPoint, NativeLinkDescription},
-    version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
-};
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{ArtifactBuildOptions, KbcArtifact};
 use kagari_codegen::{BackendFunctionInput, object::ObjectBackend};
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::native_bundle::{
-    BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, NativeBundleManifest, TARGET,
+use kagari_exec::{
+    abi::{
+        native::{ExecutableEntryPoint, NativeLinkDescription},
+        version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
+    },
+    native_bundle::{
+        BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, NativeBundleManifest, TARGET,
+    },
 };
 use kagari_mir::ids::InstanceId;
 use kagari_runtime::module::entry::ProgramEntry;

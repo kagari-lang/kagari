@@ -1,7 +1,7 @@
 pub(crate) mod scalars;
 
 use crate::{Runtime, error::RuntimeErrorKind};
-use kagari_abi::native_call::{
+use kagari_exec::abi::native_call::{
     JIT_STATUS_CANCELLED, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_HEAP_REFERENCE,
     JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK, JIT_STATUS_RESOURCE_LIMIT, NativeHelperTable,
 };

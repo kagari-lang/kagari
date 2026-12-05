@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind, Severity},
     presentation::DiagnosticRecord,

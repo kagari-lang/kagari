@@ -22,27 +22,27 @@ use crate::{
         storage::NativeStorage,
     },
 };
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
 use kagari_bytecode::{
     instruction::NativeImportId,
     module::{BytecodeModule, CallableTarget},
     program::ModuleRef,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
-};
-use kagari_contract::declarations::{
-    NativeDeclaration, TraitDef, callable::CallableImplementation,
-    verify::validate_native_declarations,
-};
-use kagari_contract::{
-    callable::witness::OperationWitness,
+use kagari_exec::{
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::witness::OperationWitness,
+    declarations::{
+        NativeDeclaration, TraitDef, callable::CallableImplementation,
+        verify::validate_native_declarations,
+    },
     native_import::{
         NativeImport,
         callables::{NativeCallableApplication, NativeCallableOrigin},
         foundation::FoundationNative,
     },
-    standard::RuntimePrimitive,
 };
 use kagari_types::{
     callable::Signature,

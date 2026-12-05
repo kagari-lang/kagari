@@ -13,7 +13,7 @@ use crate::{
     },
     value::{aggregates::tuples::TupleObject, carriers::ScopedValue, view::ValueView},
 };
-use kagari_contract::declarations::host::{
+use kagari_exec::declarations::host::{
     HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
     PathAccess,
 };

@@ -1,6 +1,6 @@
 //! Capture example entrypoints and their exact authored provider documents.
 use kagari::declaration_export::ModuleDecl;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };

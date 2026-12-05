@@ -3,8 +3,8 @@ use crate::native::{
     assembly::{ModuleDefinition, ModuleSetBuilder},
     catalog::DeclarationCatalog,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{TraitDef, module::ModuleDecl, names::ExportName};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::declarations::{TraitDef, module::ModuleDecl, names::ExportName};
 use kagari_types::{names::NameNamespace, ty::NominalTy};
 
 fn owner(name: &str) -> ModuleIdentity {

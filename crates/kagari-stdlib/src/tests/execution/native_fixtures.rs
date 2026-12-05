@@ -11,11 +11,11 @@ use kagari_runtime::{
 
 use kagari_bytecode::instruction::{BytecodeInstruction, ConstantId, ConstantOperand, Slot};
 use {
-    kagari_abi::{
+    kagari_exec::abi::{
         native::{BackendId, BackendTarget, ExecutableEntryPoint, NativeCodeOwner},
         native_call::{JIT_STATUS_OK, JitCompiledFunction, JitValue, NativeInvocationContext},
     },
-    kagari_contract::native::{
+    kagari_exec::native::{
         ExecutableDebugInfo, ExecutableDebugPoint, ExecutableFunctionArtifact,
         NativeCompilationProduct,
     },

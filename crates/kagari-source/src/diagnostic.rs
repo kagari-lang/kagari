@@ -1,6 +1,6 @@
 use std::fmt::{self, Display, Formatter};
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {

@@ -1,6 +1,6 @@
 //! Emit a planned interface construction and its optional bounded view.
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_hir::{hir::ids::ExprId, typeck::table::ResolvedInterfaceCoercion};
 use kagari_mir::instruction::{Instruction, MirValue};
 use kagari_types::ty::Ty;

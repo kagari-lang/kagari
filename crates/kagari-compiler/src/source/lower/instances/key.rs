@@ -1,8 +1,8 @@
 //! Convert specialization keys into artifact-independent executable applications.
 use super::{Instance, MirLoweringOptions, instantiate, unresolved_type};
 use crate::source::lower::MirLoweringError;
-use kagari_common::{identity::definition::DefinitionId, span::Span};
-use kagari_contract::types::{ConcreteFunctionIdentity, GeneratedEntry};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::exec_types::{ConcreteFunctionIdentity, GeneratedEntry};
 use kagari_hir::{
     aggregates::AggregateCatalog,
     types::{TypeId, semantic::lower_type},

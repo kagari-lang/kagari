@@ -6,7 +6,7 @@ use crate::{
     typeck::GenericBounds,
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::{cancellation::CancellationToken, span::Span};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 
 pub(super) fn validate_type(

@@ -8,8 +8,8 @@ use crate::{
     metadata::TypeId,
     native::registry::NativeRegistry,
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::host::PathAccess;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::declarations::host::PathAccess;
 use std::collections::HashMap;
 
 /// Checked registration facts without host roots, dirty state or registry identity.

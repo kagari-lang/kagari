@@ -7,9 +7,10 @@ use crate::{
         register_ty, verify_jump,
     },
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::{
-    contracts, operations::object_identity_type, representation::builtin_representation,
+use kagari_exec::{
+    abi::representation::{ValueType, builtin_representation},
+    contracts,
+    operations::object_identity_type,
 };
 
 pub(super) fn operand_type(

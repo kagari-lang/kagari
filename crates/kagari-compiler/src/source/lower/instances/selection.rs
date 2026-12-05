@@ -1,6 +1,6 @@
 //! Instantiate assumptions and select implementations within the compilation budget.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_hir::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
     language::semantics::ProtocolSemantics,

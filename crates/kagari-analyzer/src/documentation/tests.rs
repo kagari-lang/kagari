@@ -3,7 +3,7 @@ use crate::query_tests::{
     definition_path, fixture_module, project_packages, set_fixture, standard_documents,
     with_standard_sources,
 };
-use kagari_common::{identity::DefinitionKind, span::Span};
+use kagari_base::{identity::DefinitionKind, span::Span};
 use kagari_core_source::packaged_modules;
 use kagari_hir::{
     analysis::AnalysisDatabase,
@@ -138,12 +138,12 @@ impl Items for Values {
         (
             "Item;",
             "Contract item.",
-            kagari_common::identity::DefinitionKind::Trait,
+            kagari_base::identity::DefinitionKind::Trait,
         ),
         (
             "Item =",
             "Implementation item.",
-            kagari_common::identity::DefinitionKind::Impl,
+            kagari_base::identity::DefinitionKind::Impl,
         ),
     ] {
         let declaration = file
@@ -157,7 +157,7 @@ impl Items for Values {
         assert_eq!(segments[0].kind, owner);
         assert_eq!(
             segments[1].kind,
-            kagari_common::identity::DefinitionKind::AssociatedType
+            kagari_base::identity::DefinitionKind::AssociatedType
         );
         assert!(identities.insert(identity.clone()));
         assert_eq!(file.declarations().get(&declaration.id), Some(declaration));

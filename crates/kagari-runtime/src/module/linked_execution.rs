@@ -24,7 +24,7 @@ use crate::{
         },
     },
 };
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]

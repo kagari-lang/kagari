@@ -28,7 +28,7 @@ use kagari_runtime::{
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
 
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 
 use std::{
     num::NonZeroUsize,

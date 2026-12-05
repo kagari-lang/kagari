@@ -7,15 +7,15 @@ use crate::{
         TypeId,
     },
 };
-use kagari_bytecode::artifact::ArtifactFingerprint;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, definition::DefinitionId, references::DefinitionReferences,
         wire::PortableDefinitionTable,
     },
 };
-use kagari_contract::{
+use kagari_bytecode::artifact::ArtifactFingerprint;
+use kagari_exec::{
     declarations::{
         NativeDeclaration, TraitDef,
         wire::{declarations::TraitDefRecord, native::NativeDeclarationRecord},

@@ -7,12 +7,12 @@ use crate::{
     value::carriers::RootedValue,
 };
 
+use kagari_base::span::Span;
 use kagari_bytecode::{
     instruction::Slot,
     module::{BytecodeFunction, CallableTarget, SafeDebugPoint},
 };
-use kagari_common::span::Span;
-use kagari_contract::ids::{DebugPointId, FunctionRef};
+use kagari_exec::ids::{DebugPointId, FunctionRef};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DebugFrameId(u64);

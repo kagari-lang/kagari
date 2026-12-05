@@ -7,8 +7,8 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::native_import::foundation::FoundationNative;
+use kagari_base::identity::DefinitionKind;
+use kagari_exec::native_import::foundation::FoundationNative;
 use kagari_types::{language::binding, ty::Ty};
 
 pub(super) fn binding(entry: FoundationNative) -> NativeBinding {

@@ -4,9 +4,9 @@ use crate::{
     module::VerifiedProgram,
     native::{binding::NativeResult, catalog::DeclarationCatalog, registry::NativeRegistry},
 };
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::module::BytecodeModule;
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_contract::types::{PublicItem, trait_contract, type_contract};
+use kagari_exec::exec_types::{PublicItem, trait_contract, type_contract};
 use std::collections::{BTreeMap, btree_map::Entry};
 
 impl NativeRegistry {

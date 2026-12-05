@@ -4,9 +4,8 @@ use crate::host::HostCallContext;
 use crate::test_support::bytecode::load_bytecode;
 use crate::test_support::native::program::ProgramFixture;
 use crate::value::{arrays::ArrayObject, carriers::RootedValue, view::ValueView};
-use kagari_abi::representation::ValueType;
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::declarations::path::HostPathDeclaration;
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{abi::representation::ValueType, declarations::path::HostPathDeclaration};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},

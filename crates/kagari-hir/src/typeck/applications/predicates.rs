@@ -18,7 +18,7 @@ use crate::{
     typeck::{GenericBounds, ModuleSignatures, constraints, table::TypeTable},
     types::TypeId,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 
 pub(super) fn check(

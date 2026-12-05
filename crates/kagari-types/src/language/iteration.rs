@@ -5,7 +5,7 @@ use crate::{
     declaration::{Param, TraitDef},
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 
 pub(super) fn valid(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
     if !actual.bounds.is_empty()

@@ -2584,7 +2584,7 @@ returning Result. Checked overflow, source width, trap position and cancellation
 are real contracts; source code alone does not prove which checks survive LLVM or
 their elapsed shares. The current token check is inline, unlike the old Windows
 assembly finding. See [scalar execution](../crates/kagari-runtime/src/frame/cursor/scalars.rs)
-and [payload kernels](../crates/kagari-types/src/payload.rs).
+and [payload kernels](https://github.com/kagari-lang/kagari/blob/03246d94/crates/kagari-types/src/payload.rs).
 
 **Small script calls (calls, fibonacci, helper, concrete_generic, string_calls).**
 Helper takes 19.87 times direct time, although it dispatches only 1.25 times as many
@@ -4483,7 +4483,7 @@ emission (477 ms), `VerificationMetadata::from_program` (492 ms), and
 repeated work at distinct boundaries, not permission to remove safety checks.
 
 Largest self-time entries: `Ty::within_wire_limits` about 613 ms, allocator malloc
-301 ms, free 205 ms. [The limit predicate](../crates/kagari-types/src/ty/wire.rs)
+301 ms, free 205 ms. [The limit predicate](https://github.com/kagari-lang/kagari/blob/98f5c39d/crates/kagari-types/src/ty/wire.rs)
 constructs temporary wire-node vectors merely to return `wire_nodes().is_ok()`;
 [type matching](../crates/kagari-types/src/ty/matching.rs) invokes it on candidate
 and requested receiver types. Sampled stacks connect this to trait proof and
@@ -5286,7 +5286,7 @@ from its release runtime object using llvm-objdump. It confirms that:
 - Fetch checks instruction range, publishes executing-PC state and advances the PC.
 - Operand initialization/range checks and result initialization writes survive.
 - The normal logical-boundary path calls the out-of-line
-  [`CancellationToken::check`](../crates/kagari-common/src/cancellation.rs), then
+  [`CancellationToken::check`](https://github.com/kagari-lang/kagari/blob/88e87fd4/crates/kagari-common/src/cancellation.rs), then
   checks observer/collection/abandonment state. The cancellation check is not merely
   an inlined atomic load on this build. There is no active unbounded countdown.
 - Numeric execution performs an indirect call through the prepared kernel pointer.
@@ -5294,7 +5294,7 @@ from its release runtime object using llvm-objdump. It confirms that:
   tests the status and reloads the payload. This is in addition to opcode dispatch.
 
 The i32 Add, Rem and Lt
-[kernels](../crates/kagari-types/src/payload.rs) were inspected separately. Carrier
+[kernels](https://github.com/kagari-lang/kagari/blob/88e87fd4/crates/kagari-types/src/payload.rs) were inspected separately. Carrier
 range validation remains; addition uses native 32-bit add plus an overflow branch,
 and remainder uses 32-bit idiv, not an i128 division helper. Source-level overlapping
 numeric checks must not be counted twice without machine-code evidence. Prepared
@@ -6974,7 +6974,7 @@ against the i32 domain, including prepared constants: 60,002 carrier checks.
 These are dynamic operation counts derived from the verified stream and inspected
 handlers, not time shares.
 
-The [kernel ABI](../crates/kagari-types/src/payload.rs),
+The kernel ABI in the measured `kagari-types/src/payload.rs`,
 `fn(u64, u64) -> Result<u64, &'static str>`, also survives unchanged in machine
 code. The caller passes a stack result address; successful kernels store the
 payload and success status there, and the caller reloads both. Caller-saved bank

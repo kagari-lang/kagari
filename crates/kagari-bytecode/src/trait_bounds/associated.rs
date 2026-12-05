@@ -1,8 +1,8 @@
 use crate::{module::BytecodeModule, trait_bounds::contract};
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
     declarations::{TraitDef, TypeDefKind, applications::ApplicationValidator},
-    types::{InterfaceTable, proofs::ProofCatalog, type_contract},
+    exec_types::{InterfaceTable, proofs::ProofCatalog, type_contract},
 };
 use kagari_types::ty::{
     GenericBound, GenericParam, NominalTy, Ty,

@@ -20,18 +20,18 @@ use crate::{
     },
     verifier::BytecodeVerificationError,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::{
-    callable::interface::dynamic_interface_valid,
+use kagari_exec::{
+    abi::representation::builtin_representation,
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::interface::dynamic_interface_valid,
     declarations::{TraitDef, callable::CallableImplementation},
+    exec_types as abi,
+    exec_types::{PublicItem, proofs::ProofCatalog, verify},
     native_import::foundation::FoundationNative,
-    representation::builtin_representation,
-    standard::RuntimePrimitive,
-    types as abi,
-    types::{PublicItem, proofs::ProofCatalog, verify},
 };
 use kagari_types::{
     language::Protocol,

@@ -4,9 +4,9 @@ use crate::disassembly::{
     presentation::{DisplayContext, effects},
     resolution::Resolution,
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::{
-    callable::{
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    call_contracts::{
         adapter::SharedAdapterWitness,
         construction::evidence::{ConstructionSelection, ConstructionWitness},
         interface::{InterfaceCallContract, TypeNormalization},
@@ -14,8 +14,8 @@ use kagari_contract::{
         witness::{OperationWitness, SharedMethodWitness},
     },
     declarations::{callable::CallableImplementation, reference::ReferenceAccess},
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 use kagari_types::{callable::Signature, language::operation::NativeCallableRequirement, ty::Ty};
 use std::io::{self, Write};

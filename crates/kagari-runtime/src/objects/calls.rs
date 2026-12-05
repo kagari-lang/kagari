@@ -21,11 +21,11 @@ use crate::{
 use std::sync::Arc;
 
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
-use kagari_contract::declarations::callable::CallableImplementation;
-use kagari_contract::{
-    callable::witness::{OperationWitness, SharedMethodWitness},
-    types as abi,
-    types::{InterfaceTableApplication, PublicItem},
+use kagari_exec::{
+    call_contracts::witness::{OperationWitness, SharedMethodWitness},
+    declarations::callable::CallableImplementation,
+    exec_types as abi,
+    exec_types::{InterfaceTableApplication, PublicItem},
 };
 use kagari_types::{language::operation::NativeCallableRequirement, ty::Ty};
 

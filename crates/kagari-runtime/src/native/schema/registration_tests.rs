@@ -10,7 +10,7 @@ use crate::{
         types::Type,
     },
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::ty::{NominalTy, Ty};
 
 #[path = "../../../tests/support/schema_leaf.rs"]

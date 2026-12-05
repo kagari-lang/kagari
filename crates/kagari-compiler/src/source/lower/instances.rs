@@ -5,22 +5,21 @@ use crate::source::{
         instances::{lexical_sites::LexicalSites, state::InstanceState},
     },
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
-use kagari_contract::declarations::NativeDeclaration;
-use kagari_contract::{
-    native_import::NativeImport,
-    representation::semantic_representation,
-    statics::StaticDescriptor,
-    types::{
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    declarations::NativeDeclaration,
+    exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
         MAX_EXECUTABLE_NESTING,
         bridges::{InterfaceTableKey, ProtocolHelper},
     },
+    native_import::NativeImport,
+    statics::StaticDescriptor,
     updates::BodyClassification,
 };
 use kagari_hir::{

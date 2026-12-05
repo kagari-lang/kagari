@@ -6,14 +6,14 @@ use kagari::engine::{
     KagariEngine,
     source::{ArtifactOptions, NativeInputExport},
 };
-use kagari_bytecode::artifact::KbcArtifact;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
 };
-use kagari_contract::declarations::executable::ExecutableModule;
+use kagari_bytecode::artifact::KbcArtifact;
 #[cfg(feature = "stdlib")]
 use kagari_core_source::packaged_modules;
+use kagari_exec::declarations::executable::ExecutableModule;
 #[cfg(feature = "stdlib")]
 use kagari_runtime::host::HostError;
 use kagari_runtime::native::{bundled::Target, catalog::DeclarationCatalog};

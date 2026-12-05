@@ -7,7 +7,7 @@ use crate::{
     frame::types::{arguments::TypeArgument, bindings::TypeBindings, compatibility::TypeIdentity},
     module::{ExecutableModule, descriptor_index::DescriptorIndex},
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_types::ty::{GenericParam, Ty};
 use std::{num::NonZeroUsize, sync::Arc};
 

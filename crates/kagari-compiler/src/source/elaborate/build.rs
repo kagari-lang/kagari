@@ -12,7 +12,7 @@ use crate::source::elaborate::{
         ValueBinding,
     },
 };
-use kagari_common::{cancellation::CancellationToken, span::Span};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_hir::{
     compile_input::{
         body::{BodyRoot, CheckedBodyInput, bindings::BindingId, flow::BodyCompletion},

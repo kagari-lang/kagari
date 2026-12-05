@@ -1,7 +1,7 @@
 //! Optional findings receive levels here; language diagnostics never enter this policy.
 
 use crate::{Finding, LintError, attributes, registry::LintId};
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::ModuleIdentity,
     span::Span,

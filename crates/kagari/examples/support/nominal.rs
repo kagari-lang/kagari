@@ -1,5 +1,5 @@
 //! Adapt derived codecs to ordinary authored records instead of generating declarations.
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_runtime::{
     error::RuntimeError,
     frame::types::arguments::TypeArgument,

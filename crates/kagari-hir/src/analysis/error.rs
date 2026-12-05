@@ -1,7 +1,7 @@
 //! Failures of query preparation and conversion, separate from script diagnostics.
 
 use crate::imports::solver::ImportSolveError;
-use kagari_common::{
+use kagari_base::{
     cancellation::Cancelled,
     identity::{ModuleIdentityError, references::DefinitionReferenceError},
 };

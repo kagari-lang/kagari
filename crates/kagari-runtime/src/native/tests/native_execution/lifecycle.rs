@@ -1,8 +1,8 @@
 //! Exact-version ownership and bounded R13 retention controls.
 use super::*;
 use crate::module::retention::RetentionOrigin;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{TypeDeclaration, TypeDef, TypeDefKind};
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::declarations::{TypeDeclaration, TypeDef, TypeDefKind};
 
 #[cfg(feature = "execution-diagnostics")]
 mod probes;

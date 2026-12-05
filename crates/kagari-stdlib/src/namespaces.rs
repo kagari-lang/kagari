@@ -1,5 +1,5 @@
 //! Canonical declaration ownership and public package spelling of the bundled library.
-use kagari_common::identity::{ModuleIdentity, ModuleIdentityError};
+use kagari_base::identity::{ModuleIdentity, ModuleIdentityError};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 /// Resolves a public package spelling and a `::`-separated path.

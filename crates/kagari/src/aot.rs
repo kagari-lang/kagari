@@ -1,12 +1,10 @@
 //! Explicit loading of trusted native bundles without compiler dependencies.
 use crate::{program::Program, runtime::Runtime};
 use blake3::hash;
-use kagari_abi::{
-    native::NativeCodeOwner, native_call::JitCompiledFunction, representation::ValueType,
-};
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{KbcArtifact, MAX_ARTIFACT_BYTES};
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{
+use kagari_exec::{
+    abi::{native::NativeCodeOwner, native_call::JitCompiledFunction, representation::ValueType},
     native::NativeCompilationProduct,
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES,

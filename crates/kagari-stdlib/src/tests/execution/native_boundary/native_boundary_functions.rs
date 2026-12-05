@@ -43,8 +43,8 @@ use kagari_runtime::{
     value::view::ValueView,
 };
 
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::cancellation::CancellationToken;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use std::{

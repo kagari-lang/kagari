@@ -2,7 +2,7 @@
 
 use std::iter;
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 
 use crate::{
     ast::{

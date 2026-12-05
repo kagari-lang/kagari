@@ -12,7 +12,7 @@ use crate::{
     program::Program,
     update::Update,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };

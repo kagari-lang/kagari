@@ -7,7 +7,7 @@ use crate::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 
 pub(crate) const HASH_METHOD: &str = "hash";
 

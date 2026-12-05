@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_hir::lower::lower_module;
 use kagari_source::source::SourceFile;
 use kagari_syntax::{

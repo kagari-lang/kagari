@@ -6,8 +6,8 @@ use crate::{
         builder::inherent::InherentMethodsBuilder,
     },
 };
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_contract::declarations::module::ImplDecl;
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_exec::declarations::module::ImplDecl;
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     ty::{GenericBound, GenericParam, Ty, substitution::TypeSubstitution},

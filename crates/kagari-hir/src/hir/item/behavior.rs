@@ -4,7 +4,7 @@ use crate::hir::{
     ids::{ConstId, FunctionId, GenericParamId, ImplId, TraitId, TraitMethodId, TypeRefId},
     origin::NodeOrigin,
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_types::visibility::Visibility;
 
 /// A trait's inline member declarations, generic inputs and parent requirements.

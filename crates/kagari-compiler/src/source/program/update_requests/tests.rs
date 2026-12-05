@@ -5,17 +5,17 @@ use super::*;
 use crate::source::lower::{
     ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions, module_contract,
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::callable::CallableImplementation;
-use kagari_contract::{
-    callable::{
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    call_contracts::{
         construction::evidence::{
             ConstructionRequirement, ConstructionSelection, ConstructionWitness,
         },
         interface::InterfaceCallContract,
         shared::SharedCall,
     },
-    types::named::NamedContract,
+    declarations::callable::CallableImplementation,
+    exec_types::named::NamedContract,
     updates::{
         BodyApplication, CallRequirement, UpdateEvidence,
         demands::{Coverage, expand_requests},

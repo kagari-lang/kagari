@@ -4,13 +4,17 @@ use crate::{
     declaration_export::ModuleDecl,
     engine::source_bindings::{NativeBindings, NativeTarget},
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::instruction::BytecodeInstruction;
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::{
-    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-    host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-    path::{HostPathDeclaration, HostPathSegmentDeclaration},
+use kagari_exec::{
+    abi::representation::ValueType,
+    declarations::{
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+        host::{
+            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+        },
+        path::{HostPathDeclaration, HostPathSegmentDeclaration},
+    },
 };
 use kagari_gc::heap::HeapStats;
 use kagari_runtime::{

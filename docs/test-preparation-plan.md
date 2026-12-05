@@ -1003,7 +1003,10 @@ src/
 The 2026-10-28 survey inspected paths and module declarations, not every private
 access or fixture dependency. Recheck the actual owner before moving each group;
 this is a bounded migration inventory, not a claim that every listed file must move.
-Paths below are relative to `crates/`.
+Paths below are relative to `crates/` and use the survey's names. For current
+ownership, `kagari-common` became `kagari-base`; `kagari-exec` owns the former
+`kagari-contract` groups under `exec_types` and `call_contracts`, as well as the
+former `kagari-types` verification tests under `declarations/verify/`.
 
 | Priority / owner | Observed layout | Intended treatment |
 | --- | --- | --- |

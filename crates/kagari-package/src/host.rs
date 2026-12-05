@@ -5,7 +5,7 @@ use crate::{
     modules::VirtualSources,
 };
 use blake3::Hasher;
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 
 /// An immutable package revision explicitly supplied by a host.
 ///

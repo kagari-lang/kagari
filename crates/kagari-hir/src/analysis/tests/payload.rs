@@ -2,7 +2,7 @@ use crate::aggregates::{AggregateCatalog, EnumSignature, VariantSignature};
 use crate::analysis::*;
 use crate::tests::with_standard_sources;
 use crate::types::*;
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{language::binding, scalar::BuiltinType};
 use std::collections::BTreeMap;

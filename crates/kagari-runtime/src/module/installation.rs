@@ -11,7 +11,7 @@ use crate::{
     resource::ResourceState,
 };
 
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_gc::{error::GcError, heap::Phase, root::Root};
 use std::{mem, sync::Arc};
 

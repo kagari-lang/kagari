@@ -20,9 +20,9 @@ use crate::{
         carriers::RootedValue, host_values::HostRootObject, kind::ObjectKind, view::ValueView,
     },
 };
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FieldDef, fingerprint,
     host::{
         HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,

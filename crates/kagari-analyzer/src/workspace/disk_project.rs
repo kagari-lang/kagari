@@ -4,7 +4,7 @@ mod local;
 
 use self::local::LocalGraph;
 use super::EditorWorkspace;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };

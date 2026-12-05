@@ -9,7 +9,7 @@ use crate::{
     path,
     workspace::{WorkspaceInputs, WorkspacePackage},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use semver::Version;
 use std::{collections::BTreeMap, sync::Arc};
 

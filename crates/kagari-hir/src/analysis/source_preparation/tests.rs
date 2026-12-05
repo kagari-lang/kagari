@@ -2,7 +2,7 @@ use super::*;
 use crate::analysis::{
     AnalysisDatabase, AnalysisSnapshot, FileAnalysis, declarations::DeclarationSnapshot,
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::{
     source::SourceExtent,
     source_database::{SourceDatabase, SourceLayer},

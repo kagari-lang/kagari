@@ -8,9 +8,9 @@ use kagari::{
     },
     program::Program,
 };
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_bytecode::module::CallableTarget;
-use kagari_common::identity::{ModuleIdentity, PackageId};
-use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
+use kagari_exec::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use kagari_runtime::{
     Runtime,
     error::RuntimeError,

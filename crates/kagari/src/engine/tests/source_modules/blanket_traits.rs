@@ -1,13 +1,13 @@
 use super::{compile, insert};
 use crate::engine::tests::source_snapshots::standard_session;
 use crate::{BytecodeArtifact, context::ExecutionContext, program::Program};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     module::BytecodeFunction,
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::types::named::NamedContract;
+use kagari_exec::exec_types::named::NamedContract;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 

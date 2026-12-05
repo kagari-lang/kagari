@@ -5,7 +5,7 @@ use crate::{
     filesystem::FilesystemSources,
     modules::{ModuleDiscovery, ModuleLimits, ModuleTree, VirtualSources},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError},
 };

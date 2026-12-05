@@ -14,11 +14,11 @@ use crate::{
         verified::{VerifiedBytecodeProgram, VerifiedProductIdentity},
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::references::{DefinitionReferenceError, check_cancel},
 };
-use kagari_contract::source::{ExecutableSource, SourcePackage};
+use kagari_exec::source::{ExecutableSource, SourcePackage};
 use std::sync::Arc;
 
 /// Immutable source records checked against one exact canonical executable product.

@@ -3,8 +3,8 @@ use crate::source::{
     admission::CheckedModule,
     lower::{MirLoweringError, instances::InstancePlanner},
 };
-use kagari_contract::{
-    callable::witness::OperationWitness,
+use kagari_exec::{
+    call_contracts::witness::OperationWitness,
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
 };
 use kagari_hir::types::{NominalType, TypeId, TypeSubstitution, semantic::raise_type};

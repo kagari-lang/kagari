@@ -1,5 +1,5 @@
 use crate::{AnalyzerQueries, query_tests::with_foundation};
-use kagari_common::identity::*;
+use kagari_base::identity::*;
 use kagari_hir::imports::*;
 use kagari_source::identity::*;
 

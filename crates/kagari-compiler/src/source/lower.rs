@@ -7,18 +7,18 @@ use crate::source::{
         layouts::Layouts,
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::{DefinitionId, DefinitionIdError},
         references::DefinitionReferenceError,
     },
 };
-use kagari_contract::declarations::NativeDeclaration;
-use kagari_contract::{
+use kagari_exec::{
+    declarations::NativeDeclaration,
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     updates::{BodyClassification, limits::UpdateError},
 };
 use kagari_hir::{

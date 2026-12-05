@@ -12,7 +12,7 @@ use crate::{
     },
 };
 
-use kagari_contract::updates::{BodyRecord, CallRequirement};
+use kagari_exec::updates::{BodyRecord, CallRequirement};
 
 use std::sync::Arc;
 

@@ -11,7 +11,7 @@ use crate::{
     parser::{ParseOptions, parse},
     tests::common,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 
 #[test]

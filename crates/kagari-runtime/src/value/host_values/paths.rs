@@ -8,7 +8,7 @@ use crate::{
         properties::ValueProperties,
     },
 };
-use kagari_contract::declarations::host::PathAccess;
+use kagari_exec::declarations::host::PathAccess;
 use kagari_gc::{
     access::Scope,
     error::GcError,

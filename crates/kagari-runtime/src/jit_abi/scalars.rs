@@ -3,7 +3,7 @@
 mod tests;
 
 use crate::value::carriers::RootedValue;
-use kagari_abi::{
+use kagari_exec::abi::{
     native_call::{JIT_VALUE_TAG_BOOL, JIT_VALUE_TAG_I32, JIT_VALUE_TAG_UNIT, JitValue},
     representation::ValueType,
 };

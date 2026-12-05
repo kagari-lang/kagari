@@ -8,7 +8,7 @@ use crate::{
     hir::ids::{ExprId, TypeRefId},
     types::TypeId,
 };
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::scalar::BuiltinType;
 
 /// Constraint storage belongs to one function body, never to a cached signature.

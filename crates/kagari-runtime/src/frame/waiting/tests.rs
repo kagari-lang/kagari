@@ -17,9 +17,8 @@ use crate::{
         place::{PublishedResult, ResultPlace},
     },
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::instruction::Slot;
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::{abi::representation::ValueType, ids::FunctionRef};
 use kagari_gc::root::Root;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{

@@ -1,6 +1,6 @@
 use crate::{error::PackageError, path};
 use blake3::Hasher;
-use kagari_common::identity::{PackageDependency, PackageId};
+use kagari_base::identity::{PackageDependency, PackageId};
 use kagari_source::package::PackageSelectionFingerprint;
 use semver::Version;
 

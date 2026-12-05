@@ -2,7 +2,7 @@ use super::{Probe, program, run};
 use super::{after_failure_source, array_i32, inspect_retained};
 use crate::authored_standard;
 use kagari_analyzer::AnalyzerQueries;
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     RuntimeConfig, module::entry::ProgramEntry, native::conversion::context::ConversionContext,
@@ -12,7 +12,7 @@ use kagari_runtime::{
 use crate::tests::support::bytecode::load_bytecode;
 use crate::tests::support::bytecode::reload_bytecode;
 
-use kagari_contract::declarations::module::ModuleDecl;
+use kagari_exec::declarations::module::ModuleDecl;
 use kagari_types::language::Protocol;
 use std::sync::atomic::Ordering;
 

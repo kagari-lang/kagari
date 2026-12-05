@@ -23,7 +23,7 @@ pub mod bindings;
 pub mod facts;
 pub mod flow;
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 
 use kagari_source::identity::{FileId, Revision};
 

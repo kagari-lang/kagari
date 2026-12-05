@@ -397,7 +397,7 @@ KbcArtifact {
 
 The current format identifiers are defined in
 [artifact.rs](../../crates/kagari-bytecode/src/artifact.rs),
-[version.rs](../../crates/kagari-abi/src/version.rs) and the
+[version.rs](../../crates/kagari-exec/src/abi/version.rs) and the
 [MIR codec](../../crates/kagari-mir/src/codec.rs). They remain unchanged for
 unpublished internal schema edits; development artifacts must be regenerated.
 There is no compatibility reader for retired layouts.

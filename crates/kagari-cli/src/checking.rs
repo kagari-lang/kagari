@@ -13,7 +13,7 @@ use kagari::{
     engine::{KagariEngine, source::analysis::SourceAnalysis},
     error::EmbeddingError,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_lint::{
     LintError, lint,
     policy::Policy,

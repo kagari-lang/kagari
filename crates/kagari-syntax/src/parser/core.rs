@@ -5,7 +5,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     literal::decode_string_literal_with_cancellation,

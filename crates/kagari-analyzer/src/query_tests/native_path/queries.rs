@@ -6,7 +6,7 @@ use crate::{
     AnalyzerQueries,
     query_tests::{fixture_module, set_fixture},
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_hir::{
     analysis::AnalysisDatabase, declarations::DeclarationId, hir::expr::ExprKind,
     semantic::signatures::FunctionImplementation, types::TypeId,

@@ -1,6 +1,6 @@
 use super::PackageFamily;
 use crate::{host::HostPackage, modules::VirtualSources};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::{collections::BTreeSet, sync::Arc};
 
 #[test]

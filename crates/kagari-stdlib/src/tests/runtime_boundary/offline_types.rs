@@ -1,9 +1,9 @@
 //! Cold nominal schemas and explicit trait contracts use common declarations and KBC.
 use crate::tests::support::bytecode::load_bytecode;
 use crate::{authored_standard, test_library};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{artifact::KbcArtifact, program::BytecodeProgram};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FieldDef, FnDecl, TypeDef, TypeDefKind,
     callable::{CallableImplementation, MethodPolicy},
     fingerprint,

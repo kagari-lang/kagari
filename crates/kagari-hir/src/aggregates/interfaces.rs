@@ -7,7 +7,7 @@ use crate::{
     },
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_types::{
     language::Protocol,
     ty::substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},

@@ -1,6 +1,6 @@
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::{BytecodeArtifact, context::ExecutionContext, program::Program};
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::source_database::SourceLayer;
 

@@ -1,6 +1,6 @@
 use super::EditorWorkspace;
 use crate::{AnalyzerQueries, query_tests::standard_documents, workspace::ContextAnalysis};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };

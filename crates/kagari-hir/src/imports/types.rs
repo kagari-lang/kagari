@@ -13,7 +13,7 @@ use crate::{
 
 use std::{cell::RefCell, collections::BTreeMap};
 use {
-    kagari_common::{
+    kagari_base::{
         cancellation::{CancellationToken, Cancelled},
         identity::definition::DefinitionId,
     },

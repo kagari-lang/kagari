@@ -9,11 +9,11 @@ use crate::{
     },
     error::EmbeddingError,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_contract::declarations::host::{HostCallPolicy, HostPassingStyle};
+use kagari_exec::declarations::host::{HostCallPolicy, HostPassingStyle};
 use kagari_runtime::{
     host::HostError,
     native::{assembly::authoring::PendingBinding, host},

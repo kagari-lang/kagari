@@ -12,15 +12,15 @@ use crate::{
         storage::NativeStorage,
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
+use kagari_core_image::owns as is_builtin_owner;
+use kagari_exec::declarations::{
     TraitDef, TypeDefKind, callable::CallableImplementation, module::ModuleDecl,
     path::HostPathDeclaration,
 };
-use kagari_core_image::owns as is_builtin_owner;
 use std::{
     collections::{BTreeMap, BTreeSet},
     iter, slice,

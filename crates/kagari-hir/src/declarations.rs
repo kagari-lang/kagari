@@ -24,7 +24,7 @@ use crate::{
     },
     types::GenericParameterType,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
         DefinitionKind, ModuleIdentity,

@@ -5,7 +5,7 @@ use crate::{
     registry::LintId,
     usage::{self, BindingKind},
 };
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::analysis::FileAnalysis;
 use kagari_source::identity::FileSpan;
 use kagari_syntax::ast::{borrow::Ast, misc::ParamList, visit::NodeRef};

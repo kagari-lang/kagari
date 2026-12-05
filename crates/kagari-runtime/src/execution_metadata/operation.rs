@@ -6,7 +6,7 @@ use crate::{
     objects::interfaces::description::InterfaceResultBinding,
 };
 use kagari_bytecode::module::CallableTarget;
-use kagari_contract::standard::RuntimePrimitive;
+use kagari_exec::builtin_bridges::RuntimePrimitive;
 use kagari_types::{
     callable::Signature,
     language::operation::NativeCallableRequirement,

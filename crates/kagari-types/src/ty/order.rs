@@ -1,6 +1,6 @@
 //! Canonical semantic ordering over bounded types and context-free identities.
 use crate::ty::{Ty, shape, substitution::TypeTransformError};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::cmp::Ordering;
 
 impl Ty {

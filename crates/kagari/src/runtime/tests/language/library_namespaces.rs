@@ -2,7 +2,7 @@ use crate::{
     CompileResult,
     engine::{EngineConfig, KagariEngine, source::CheckedModule, source_bindings::NativeBindings},
 };
-use kagari_common::identity::PackageId;
+use kagari_base::identity::PackageId;
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::SourceLayer,

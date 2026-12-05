@@ -11,11 +11,11 @@ use crate::{
     program::Program,
     runtime::Runtime,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
     host::{
         HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,

@@ -19,7 +19,7 @@ use kagari_runtime::{
 };
 
 use kagari_bytecode::instruction::BytecodeInstruction;
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 fn runtime() -> Runtime {

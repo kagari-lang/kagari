@@ -2,7 +2,7 @@ use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::test_support::bytecode::load_bytecode;
 
 use crate::{BytecodeArtifact, engine::EngineConfig};
-use kagari_contract::declarations::module::ModuleDecl;
+use kagari_exec::declarations::module::ModuleDecl;
 use kagari_runtime::{error::reason::ErrorReason, value::carriers::RootedValue};
 use kagari_source::source::SourceFile;
 use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};

@@ -6,7 +6,7 @@ mod normalize;
 mod tests;
 
 use crate::error::PackageError;
-use kagari_common::{cancellation::CancellationToken, identifier::is_package_alias};
+use kagari_base::{cancellation::CancellationToken, identifier::is_package_alias};
 use semver::{Version, VersionReq};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -181,7 +181,7 @@ fn default_root() -> String {
 #[cfg(test)]
 mod declaration_import_tests {
     use super::Manifest;
-    use kagari_common::cancellation::CancellationToken;
+    use kagari_base::cancellation::CancellationToken;
     use rstest::rstest;
 
     #[rstest]

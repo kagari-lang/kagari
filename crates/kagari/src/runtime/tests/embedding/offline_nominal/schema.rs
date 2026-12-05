@@ -8,8 +8,8 @@ use crate::{
     },
     runtime::tests::embedding::providers::{bind_host, declaration},
 };
-use kagari_common::identity::{DefinitionKind, PackageId, definition::DefinitionId};
-use kagari_contract::declarations::{
+use kagari_base::identity::{DefinitionKind, PackageId, definition::DefinitionId};
+use kagari_exec::declarations::{
     FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
     host::{
         HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy,

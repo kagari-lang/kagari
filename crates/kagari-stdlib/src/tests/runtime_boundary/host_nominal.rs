@@ -3,12 +3,12 @@ use crate::tests::{runtime_boundary::support::compile_program, support::bytecode
 use crate::{authored_standard, test_library};
 
 use crate::tests::support::native::{invoke::invoke, program::free_function_program};
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{
     artifact::KbcArtifact,
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FieldDef, TypeDeclaration,
     host::{
         HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,

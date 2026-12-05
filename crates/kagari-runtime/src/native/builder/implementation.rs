@@ -11,11 +11,11 @@ use crate::{
     },
 };
 use authored::AuthoredMethods;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FnDecl,
     host::HostCallPolicy,
     module::{ImplDecl, ModuleDecl},

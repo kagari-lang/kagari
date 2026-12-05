@@ -20,8 +20,8 @@ use kagari_compiler::{
         source_package::build_source_package,
     },
 };
-use kagari_contract::{
-    types::named::NamedDeclaration,
+use kagari_exec::{
+    exec_types::named::NamedDeclaration,
     updates::{DemandEnvelope, limits::UpdateError},
 };
 use kagari_mir::{

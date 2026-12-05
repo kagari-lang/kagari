@@ -1,16 +1,16 @@
 //! Inspect verified struct layouts and interface identities without executing the program.
 
-use kagari_bytecode::{instruction::BytecodeInstruction, module::CallableTarget};
-use kagari_common::identity::definition::DefinitionId;
-use kagari_common::{
+use kagari_base::identity::definition::DefinitionId;
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
 };
+use kagari_bytecode::{instruction::BytecodeInstruction, module::CallableTarget};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_hir::{
     analysis::AnalysisDatabase,
     compile_input::provider::{ProviderModule, project_provider_modules},

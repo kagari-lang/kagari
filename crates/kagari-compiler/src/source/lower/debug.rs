@@ -5,7 +5,7 @@ use kagari_mir::{
 };
 use std::collections::BTreeSet;
 use {
-    kagari_common::cancellation::CancellationToken,
+    kagari_base::cancellation::CancellationToken,
     kagari_source::{line_index::PositionEncoding, source::SourceFile},
 };
 
@@ -45,7 +45,7 @@ pub(super) fn capture_origin(
 mod tests {
     use super::*;
     use crate::{tests::common, tests::common::lower_root};
-    use kagari_common::span::Span;
+    use kagari_base::span::Span;
     use kagari_hir::analysis::AnalysisDatabase;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
 

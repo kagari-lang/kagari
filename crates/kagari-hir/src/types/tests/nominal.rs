@@ -1,6 +1,6 @@
 use crate::collections::HashSet;
 use crate::types::*;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 
 fn definition(module: &str, kind: DefinitionKind) -> DefinitionId {
     let root = DefinitionId::root(ModuleIdentity::single_file(module)).unwrap();

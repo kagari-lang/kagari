@@ -9,10 +9,10 @@ use crate::{
     value::carriers::RootedValue,
     value_check,
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{

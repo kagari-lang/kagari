@@ -14,7 +14,7 @@ use kagari::{
         source_bindings::{NativeBindings, NativeTarget},
     },
 };
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_package::manifest::MANIFEST_NAME;
 use kagari_runtime::{module::entry::ProgramEntry, native::typed::NativeContext};
 use kagari_source::{

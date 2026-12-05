@@ -15,12 +15,12 @@ use crate::{
         function_handle::PreparedFunction,
     },
 };
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget, NativeImportId},
     module::CallableTarget,
 };
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{callable::shared::SharedCall, ids::FunctionRef};
+use kagari_exec::{call_contracts::shared::SharedCall, ids::FunctionRef};
 use kagari_types::{callable::Signature, ty::Ty};
 use std::{
     slice,

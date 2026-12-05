@@ -8,10 +8,10 @@ use crate::{
     },
     instruction::ConstantOperand,
 };
-use kagari_contract::{
+use kagari_exec::{
+    abi::representation::semantic_representation,
     ids::FunctionRef,
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
-    representation::semantic_representation,
     statics::StaticDescriptor,
 };
 use kagari_types::visibility::Visibility;

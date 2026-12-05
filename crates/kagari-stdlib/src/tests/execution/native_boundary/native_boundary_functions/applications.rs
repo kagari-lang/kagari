@@ -21,7 +21,7 @@ use kagari_runtime::{
     value::view::ValueView,
 };
 
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 
 use std::{
     slice,

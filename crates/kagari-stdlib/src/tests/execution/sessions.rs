@@ -27,8 +27,8 @@ use kagari_runtime::{
     value::{carriers::RootedValue, view::ValueView},
 };
 
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::cancellation::CancellationToken;
 use kagari_gc::heap::HeapStats;
 use kagari_runtime::module::InstalledProgram;
 use kagari_types::{scalar::BuiltinType, ty::Ty};

@@ -5,13 +5,13 @@ use crate::{
     instruction::{Constant, Instruction as I, MirValue, PathRef, Terminator},
     verify::{Context, MirVerificationErrorKind, verify_function},
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::{
+    abi::representation::ValueType,
     contracts::ContractError,
     effects::EffectSet,
+    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
     slots::SemanticSlots,
-    types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
 };
 use kagari_types::{
     scalar::BuiltinType,

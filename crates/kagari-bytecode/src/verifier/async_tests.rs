@@ -15,10 +15,10 @@ use crate::{
     },
     verifier::{BytecodeVerificationError, verify_module},
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
-use kagari_contract::{
+use kagari_base::identity::definition::DefinitionId;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
+use kagari_exec::{
+    abi::representation::ValueType,
     declarations::{
         FnDecl, TypeDeclaration, TypeDef, TypeDefKind,
         host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
@@ -26,11 +26,11 @@ use kagari_contract::{
         native::NativeStorageLayout,
         path::{HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration},
     },
-    ids::FunctionRef,
-    types::{
+    exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, MAX_EXECUTABLE_NESTING, PublicItem,
         named::NamedContract,
     },
+    ids::FunctionRef,
     updates::BodyClassification,
 };
 use kagari_types::{

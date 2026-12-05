@@ -6,7 +6,7 @@ use crate::{
     suspension::{AwaitLiveness, FlowBudget},
     verifier::BytecodeVerificationError as Error,
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_types::ty::Ty;
 use std::{collections::BTreeSet, mem};
 

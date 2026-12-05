@@ -11,7 +11,7 @@ use crate::{
     manifest::PackageManifest,
     workspace::{WorkspaceInputs, WorkspaceLimits},
 };
-use kagari_common::{cancellation::CancellationToken, identity::PackageDependency};
+use kagari_base::{cancellation::CancellationToken, identity::PackageDependency};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

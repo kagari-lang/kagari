@@ -3,7 +3,7 @@ use crate::{
     package::PackageEnvironment,
     source_database::{CapturedSource, SourceDatabase, SourceDatabaseError, SourceLayer},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, ModuleIdentityError},
 };

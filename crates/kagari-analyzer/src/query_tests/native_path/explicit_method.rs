@@ -1,6 +1,6 @@
 use super::{inputs, insert_client, insert_left, left_method};
 use crate::AnalyzerQueries;
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_hir::{analysis::AnalysisDatabase, declarations::DeclarationId, types::TypeId};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use kagari_types::scalar::BuiltinType;

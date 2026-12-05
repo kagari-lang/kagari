@@ -13,16 +13,16 @@ use crate::{
     program::Compilation,
     update::{Edit, FunctionUpdateTarget, Update},
 };
-use kagari_bytecode::{
-    artifact::KAGARI_COMPILER_FINGERPRINT, source_package::VerifiedSourcePackage,
-};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
+use kagari_bytecode::{
+    artifact::KAGARI_COMPILER_FINGERPRINT, source_package::VerifiedSourcePackage,
+};
 use kagari_compiler::source::provenance::{collect_authored_sources, update::SourceBodyKind};
-use kagari_contract::{
+use kagari_exec::{
     exports::path::PublicPathError,
     source::{AuthoredDeclaration, AuthoredKind, MAX_SOURCE_BYTES},
 };

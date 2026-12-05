@@ -19,7 +19,7 @@ use crate::{
     },
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::language::Protocol;
 

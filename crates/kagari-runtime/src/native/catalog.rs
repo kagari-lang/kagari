@@ -18,15 +18,18 @@ use crate::{
         catalog::{rust_types::RustTypes, source::CheckedSource},
     },
 };
-use kagari_bytecode::program::verified::VerifiedProductIdentity;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::declarations::path::HostPathDeclaration;
-use kagari_contract::declarations::{NativeDeclaration, TraitDef, TypeDef, module::ImplDecl};
-use kagari_contract::types::InterfaceTable;
+use kagari_bytecode::program::verified::VerifiedProductIdentity;
 use kagari_core_image::owns as is_builtin_owner;
+use kagari_exec::{
+    declarations::{
+        NativeDeclaration, TraitDef, TypeDef, module::ImplDecl, path::HostPathDeclaration,
+    },
+    exec_types::InterfaceTable,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

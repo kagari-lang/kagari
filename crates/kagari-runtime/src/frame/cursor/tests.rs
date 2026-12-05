@@ -25,13 +25,13 @@ use crate::{
     value::view::ValueView,
 };
 
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     program::updates,
 };
+use kagari_exec::abi::representation::ValueType;
 
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

@@ -15,8 +15,8 @@ use crate::{
     },
     value_check::{data::candidate_access, scoped},
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::module::CallableTarget;
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::error::GcError;
 
 impl ExecutionFrame {

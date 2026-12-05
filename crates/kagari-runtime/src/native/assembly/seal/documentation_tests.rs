@@ -10,8 +10,8 @@ use crate::native::{
     declarations::MethodDecl,
     types::Type,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::module::ModuleDecl;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::declarations::module::ModuleDecl;
 
 fn owner(name: &str) -> ModuleIdentity {
     ModuleIdentity::new("documentation", [name]).unwrap()

@@ -12,9 +12,9 @@ use kagari::{
         source_bindings::{NativeBindings, NativeTarget},
     },
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::declarations::module::ModuleDecl as NativeModuleDecl;
+use kagari_base::identity::DefinitionKind;
 use kagari_derive::KagariValue;
+use kagari_exec::declarations::module::ModuleDecl as NativeModuleDecl;
 use kagari_runtime::native::{
     payload::Opaque, storage::NativeStorage, typed::NativeContext, types::TypeRef,
 };

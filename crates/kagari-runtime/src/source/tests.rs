@@ -18,13 +18,13 @@ use crate::{
     },
     test_support::authored::{self, ProviderSource},
 };
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
     artifact::{ArtifactCompatibility, KbcArtifact},
     module::CallableTarget,
     program::verified::VerifiedBytecodeProgram,
     source_package::VerifiedSourcePackage,
 };
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
@@ -32,7 +32,7 @@ use kagari_compiler::{
         source_package::build_source_package,
     },
 };
-use kagari_contract::source::ExecutableOrigin;
+use kagari_exec::source::ExecutableOrigin;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::SourceDatabase;
 use rstest::rstest;

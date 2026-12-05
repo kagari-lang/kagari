@@ -8,7 +8,7 @@ use crate::source::elaborate::{
         CheckedPlaceKind, CheckedStmt, CheckedStmtKind, IndexWrite,
     },
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_hir::hir::{
     expr::Condition,
     ids::{BlockId, LocalId, PatternId, PlaceId, StmtId},

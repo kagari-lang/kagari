@@ -7,6 +7,6 @@ description = "Verified executable evidence for the bundled Kagari core and allo
 
 [dependencies]
 kagari-bytecode.workspace = true
-kagari-common.workspace = true
-kagari-contract.workspace = true
+kagari-base.workspace = true
+kagari-exec.workspace = true
 kagari-types.workspace = true

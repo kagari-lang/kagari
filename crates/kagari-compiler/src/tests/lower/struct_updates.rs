@@ -1,6 +1,6 @@
 use crate::tests::common;
 use crate::tests::common::lower_root;
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_mir::instruction::{CallTarget, Instruction, Terminator};
 
 #[test]

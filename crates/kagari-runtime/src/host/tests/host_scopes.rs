@@ -19,9 +19,9 @@ use crate::{
     value_check,
 };
 
+use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-use kagari_common::identity::ModuleIdentity;
-use kagari_contract::declarations::host::{
+use kagari_exec::declarations::host::{
     HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
     HostTypePolicy, PathAccess,
 };

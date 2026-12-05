@@ -13,7 +13,7 @@ use crate::{
         InterfaceTableRecord, InterfaceViewRecord,
     },
 };
-use kagari_contract::declarations::FnDecl;
+use kagari_exec::declarations::FnDecl;
 use std::io::{self, Write};
 
 pub(super) fn write(

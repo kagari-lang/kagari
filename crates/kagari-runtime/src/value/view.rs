@@ -6,7 +6,7 @@ use crate::{
         kind::ObjectKind,
     },
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::error::GcError;
 use std::marker::PhantomData;
 

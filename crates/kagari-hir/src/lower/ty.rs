@@ -1,6 +1,6 @@
 //! Exhaustive typed-syntax lowering; source maps retain whole-node origins.
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_syntax::ast::{
     borrow::Ast,
     misc::{GenericArgList, TuplePayload},

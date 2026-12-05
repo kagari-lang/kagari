@@ -6,8 +6,8 @@ use crate::{
     reload::ReloadValidationError,
     test_support::update_programs::{bytecode, source_code, source_free_reload_results},
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::types::named::NamedContract;
+use kagari_base::identity::DefinitionKind;
+use kagari_exec::exec_types::named::NamedContract;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use rstest::rstest;
 

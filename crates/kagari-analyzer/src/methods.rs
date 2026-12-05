@@ -1,6 +1,6 @@
 use crate::file::FileQueries;
 
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_hir::{
     aggregates::implementations::ImplementationSearchLimits,
     declarations::DeclarationId,

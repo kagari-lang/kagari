@@ -22,13 +22,13 @@ use kagari_runtime::{
     },
 };
 
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{BytecodeInstruction, CallTarget, NativeImportId},
     program::{BytecodeProgram, verify_program},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_core_source::add_foundation;
 use kagari_source::{package::PackageEnvironment, source::SourceFile};
 use kagari_std_source::add_standard_defaults;

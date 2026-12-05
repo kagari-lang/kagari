@@ -1,12 +1,12 @@
 //! Immutable graph resources with admission reused only for identical visibility.
 use crate::verify::ValidatedMirModule;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::{
+use kagari_exec::{
     declarations::ownership::ReceiverOwners,
-    types::{
+    exec_types::{
         PublicItem,
         proofs::{
             ProofCatalog,

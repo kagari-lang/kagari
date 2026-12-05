@@ -16,14 +16,14 @@ use crate::{
         },
     },
 };
-use kagari_bytecode::source_package::VerifiedSourcePackage;
-use kagari_common::{
+use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
-use kagari_contract::{
+use kagari_bytecode::source_package::VerifiedSourcePackage;
+use kagari_exec::{
+    exec_types::ConcreteFunctionIdentity,
     source::{AuthoredKind, ExecutableSource},
-    types::ConcreteFunctionIdentity,
 };
 use std::{collections::HashMap, sync::Arc};
 

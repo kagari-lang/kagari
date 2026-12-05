@@ -13,13 +13,12 @@ use crate::{
     program::{Compilation, native::NativePreparationError},
     runtime::Runtime as SdkRuntime,
 };
-use kagari_abi::native::NativeCodeOwner;
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_codegen::{
     BackendConfiguration, BackendFunctionInput, CodegenBackend, diagnostic::BackendCompileError,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::{ModuleIdentity, PackageId};
-use kagari_contract::native::NativeCompilationProduct;
+use kagari_exec::{abi::native::NativeCodeOwner, native::NativeCompilationProduct};
 #[cfg(feature = "native")]
 use kagari_runtime::error::RuntimeErrorKind;
 use kagari_runtime::execution::{JitExecutionStatus, native::PreparedNativeEntry};

@@ -19,8 +19,8 @@ use crate::{
     },
     error::CompilationPhase,
 };
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{ArtifactCompatibility, ArtifactValidationError, KbcArtifact};
-use kagari_common::cancellation::CancellationToken;
 #[cfg(feature = "native")]
 use kagari_compiler::native_input::{NativeInputError, verify_native_input};
 #[cfg(feature = "native")]

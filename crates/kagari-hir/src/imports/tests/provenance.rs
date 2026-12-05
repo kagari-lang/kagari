@@ -10,7 +10,7 @@ use crate::{
     lower::lower_module,
     tests::with_standard_sources,
 };
-use kagari_common::{identity::ModuleIdentity, span::Span};
+use kagari_base::{identity::ModuleIdentity, span::Span};
 use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceDatabase,
 };

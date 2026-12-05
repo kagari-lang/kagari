@@ -20,7 +20,7 @@ use crate::{
     },
     value_check::{data::candidate_access, scoped},
 };
-use kagari_contract::representation::builtin_representation;
+use kagari_exec::abi::representation::builtin_representation;
 use kagari_gc::error::GcError;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 

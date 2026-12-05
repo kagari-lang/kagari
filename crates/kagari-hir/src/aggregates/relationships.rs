@@ -8,7 +8,7 @@ use crate::{
     typeck::{GenericBounds, inference},
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 
 impl AggregateCatalog {
     /// Enumerate declared applications and their parents. Intrinsic operator

@@ -1,5 +1,5 @@
 use crate::AnalyzerQueries;
-use kagari_common::{cancellation::*, identity::definition::DefinitionId};
+use kagari_base::{cancellation::*, identity::definition::DefinitionId};
 use kagari_hir::*;
 use kagari_hir::{
     aggregates::implementations::{

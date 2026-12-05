@@ -5,7 +5,7 @@ use crate::{
     host::HostRegistryId,
     module::{ExecutableModule, InstallationId, ModuleKey, dispatch::identity::PublicationMapping},
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_types::ty::{NominalTy, Ty, substitution::TypeSubstitution};
 use std::{borrow::Cow, collections::HashSet, ptr};
 

@@ -7,7 +7,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::{
     source::SourceFile,

@@ -4,16 +4,16 @@ use crate::reload::ReloadValidationError;
 use crate::test_support::bytecode::load_bytecode;
 use crate::test_support::native::program::{ProgramFixture, certify};
 use crate::{module::dispatch::CallRouteKind, test_support::update_programs, value::EnumTag};
+use kagari_base::identity::ModuleIdentity;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::module::CallableTarget;
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{CallTarget, EnumId},
     program::verified::VerifiedBytecodeProgram,
 };
-use kagari_common::identity::ModuleIdentity;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{TypeDeclaration, TypeDef, TypeDefKind};
-use kagari_contract::{
+use kagari_exec::{
+    declarations::{TypeDeclaration, TypeDef, TypeDefKind},
     effects::EffectSet,
     layout::{EnumLayout, EnumVariantLayout},
 };

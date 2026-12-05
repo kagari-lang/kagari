@@ -49,7 +49,7 @@ use kagari::{
         source_bindings::{NativeBindings, NativeTarget},
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
@@ -199,9 +199,8 @@ codec and the **same sealed catalog** to capture a symbolic variant handle. It
 never captures an engine, bundle, heap root or runtime-specific enum layout.
 
 ```rust
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId,
-};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::declarations::TypeDefKind;
 use kagari_runtime::native::{
     assembly::{
         ModuleAssembly, ModuleDefinition, ModuleSetBuilder,
@@ -214,8 +213,7 @@ use kagari_runtime::native::{
     primitive::NativePrimitive,
     types::Type,
 };
-
-use kagari_types::{declaration::{TypeDefKind, VariantDef}, scalar::BuiltinType};
+use kagari_types::{declaration::VariantDef, scalar::BuiltinType};
 
 fn owner(module: &str) -> ModuleIdentity {
     ModuleIdentity::new("demo", [module]).expect("fixed example module name")
@@ -380,7 +378,7 @@ that they are fulfilled. `DraftMember::projection`/`bind` express associated out
 `bound_draft` expresses an admission bound. A bound alone is not a selected call.
 Preserve requirement insertion order: distinct slots remain distinct even when
 they describe the same obligation. A
-[`NativeCallableRequirement`](../crates/kagari-types/src/declaration/requirement.rs)
+[`NativeCallableRequirement`](../crates/kagari-types/src/language/operation.rs)
 is symbolic member-call evidence, not a function pointer or runtime argument list:
 its `arguments` are method type arguments; trait arguments belong to `interface`.
 
@@ -407,7 +405,7 @@ method inherits its default; a signature-compatible explicit implementation wins
 with its own body, and with its own binding if it is Native. The real impl/member binders are substituted before
 existing proofs run.
 
-[Trait impl ownership](../crates/kagari-types/src/declaration/ownership.rs) is package-based.
+[Trait impl ownership](../crates/kagari-types/src/ownership.rs) is package-based.
 A package can implement its own trait. For a foreign trait, scan the receiver then
 the trait arguments: there must be a local input type, with no uncovered impl
 parameter before the first local type. Overlap, bounds, visibility and signatures

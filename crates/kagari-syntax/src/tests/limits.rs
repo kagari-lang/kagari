@@ -5,7 +5,7 @@ use crate::parser::{ParseLimits, ParseOptions, parse};
 use crate::tests::common;
 
 use {
-    kagari_common::cancellation::CancellationToken,
+    kagari_base::cancellation::CancellationToken,
     kagari_source::{diagnostic::DiagnosticKind, source::SourceFile},
 };
 

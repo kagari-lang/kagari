@@ -7,10 +7,10 @@ use crate::source::{
         state::{FunctionLowerer, LoweringSignature},
     },
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::{
-    standard::RuntimePrimitive,
-    types::{GeneratedEntry, bridges::ProtocolHelper},
+use kagari_exec::{
+    abi::representation::ValueType,
+    builtin_bridges::RuntimePrimitive,
+    exec_types::{GeneratedEntry, bridges::ProtocolHelper},
 };
 use kagari_hir::{
     compile_input::body::{BodyRoot, bindings::BindingId},

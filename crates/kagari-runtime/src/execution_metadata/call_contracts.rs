@@ -16,7 +16,7 @@ use crate::{
     },
     module::{ExecutableModule, linked_execution::calls::LinkedCall},
 };
-use kagari_contract::{callable::interface::InterfaceCallContract, ids::FunctionRef};
+use kagari_exec::{call_contracts::interface::InterfaceCallContract, ids::FunctionRef};
 use kagari_types::ty::{NominalTy, Ty};
 use std::{slice, sync::Arc};
 

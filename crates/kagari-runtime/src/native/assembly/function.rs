@@ -6,7 +6,7 @@ use crate::native::{
     declarations::{FunctionBuilder, FunctionDecl},
     types::Type,
 };
-use kagari_contract::declarations::host::HostCallPolicy;
+use kagari_exec::declarations::host::HostCallPolicy;
 
 #[cfg(test)]
 mod tests;

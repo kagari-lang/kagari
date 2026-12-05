@@ -18,7 +18,7 @@ use crate::{
     lower::LoweredModule,
     resolver::resolved::ResolvedName,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
     span::Span,

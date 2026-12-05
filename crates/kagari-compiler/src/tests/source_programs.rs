@@ -14,14 +14,14 @@ use crate::{
     },
     tests::common,
 };
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     artifact::{ArtifactFingerprint, KbcArtifact, encode_program_facts},
     instruction::BytecodeInstruction,
     program::{BytecodeProgram, verify_program as verify_bytecode_program},
     verifier::{BytecodeVerificationError, verify_module},
 };
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_contract::types::{ConcreteFunctionIdentity, GeneratedEntry, PublicItem};
+use kagari_exec::exec_types::{ConcreteFunctionIdentity, GeneratedEntry, PublicItem};
 use kagari_hir::{
     analysis::AnalysisDatabase,
     program::{CheckedProgram, ProgramCheckError},

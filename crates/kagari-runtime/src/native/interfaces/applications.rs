@@ -17,7 +17,7 @@ use crate::{
     },
 };
 use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget};
-use kagari_contract::{callable::interface::InterfaceCallContract, ids::FunctionRef};
+use kagari_exec::{call_contracts::interface::InterfaceCallContract, ids::FunctionRef};
 use kagari_gc::root::Root;
 use kagari_types::ty::Ty;
 use std::slice;

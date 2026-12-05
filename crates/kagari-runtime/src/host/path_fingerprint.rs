@@ -1,5 +1,5 @@
 //! Versioned fixed-width encoding of resolved path contracts, independent of slots.
-use kagari_contract::representation::semantic_representation;
+use kagari_exec::abi::representation::semantic_representation;
 
 use crate::{
     error::RuntimeError,
@@ -7,11 +7,13 @@ use crate::{
     metadata::{TypeId, TypeRegistry},
     module::LinkedHostBindings,
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{instruction::BytecodeInstruction, module::BytecodeModule};
-use kagari_contract::declarations::{
-    host::PathAccess,
-    path::{HostPathContract, HostPathDeclaration, HostPathInput},
+use kagari_exec::{
+    abi::representation::ValueType,
+    declarations::{
+        host::PathAccess,
+        path::{HostPathContract, HostPathDeclaration, HostPathInput},
+    },
 };
 use kagari_types::ty::Ty;
 use std::collections::HashMap;

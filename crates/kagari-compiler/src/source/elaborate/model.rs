@@ -15,8 +15,8 @@
 //! stream. Planning/lowering must walk the root, preserve branches and stop at
 //! terminating operands; iterating `operations` is not an execution schedule.
 
-use kagari_common::{identity::definition::DefinitionId, span::Span};
-use kagari_contract::numeric::NumericConversion;
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::numeric_exec::NumericConversion;
 use kagari_hir::{
     callable::AppliedCallSignature,
     compile_input::body::{BodyKey, BodyRoot, bindings::BindingId},

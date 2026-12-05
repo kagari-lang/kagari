@@ -59,8 +59,9 @@ pub mod loading;
 mod objects;
 mod observer;
 
-use kagari_contract::declarations::path::HostPathDeclaration;
-use kagari_contract::{ids::FunctionRef, standard::RuntimePrimitive};
+use kagari_exec::{
+    builtin_bridges::RuntimePrimitive, declarations::path::HostPathDeclaration, ids::FunctionRef,
+};
 use kagari_gc::{
     error::GcError,
     heap::{CollectionReport, HeapStats, Phase},

@@ -11,10 +11,13 @@ use crate::{
     value::{aggregates::tuples::TupleObject, carriers::ScopedValue},
     value_check,
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{TypeDef, TypeDefKind};
-use kagari_contract::{callable::generic::GenericBody, types::PublicItem};
+use kagari_exec::{
+    call_contracts::generic::GenericBody,
+    declarations::{TypeDef, TypeDefKind},
+    exec_types::PublicItem,
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{

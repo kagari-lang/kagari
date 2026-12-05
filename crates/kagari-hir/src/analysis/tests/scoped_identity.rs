@@ -1,7 +1,7 @@
 //! Canonical declaration names do not carry source or binding authority.
 
 use crate::{analysis::AnalysisDatabase, declarations::DeclarationId};
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 #[test]

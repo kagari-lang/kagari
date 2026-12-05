@@ -8,16 +8,16 @@ use crate::{
     reload::updates::headers,
 };
 
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_contract::{
+use kagari_exec::{
     decode_limits::MAX_TABLE_RECORDS,
-    types::named::{
+    exec_types::named::{
         NamedDeclaration,
         correspondence::{
             DeclarationCorrespondence,

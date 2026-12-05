@@ -14,7 +14,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 use kagari_types::scalar::BuiltinType;
 use std::iter;
 

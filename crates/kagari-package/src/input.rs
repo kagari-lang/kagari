@@ -4,7 +4,7 @@ use crate::{
     modules::{SourceInput, VirtualSources},
     path,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::collections::BTreeSet;
 
 /// Directory discovery within the same approved root used for source reads.

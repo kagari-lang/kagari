@@ -1,0 +1,60 @@
+//! Physical slots and their mapping from checked semantic types.
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ValueType {
+    /// No runtime value can inhabit this representation.
+    Never,
+    #[default]
+    Unit,
+    Bool,
+    I32,
+    I64,
+    U64,
+    F32,
+    F64,
+    Str,
+    // Execution-layer reference to a heap-backed runtime object. This is intentionally
+    // broader than concrete semantic types and covers tuples, arrays, structs, enums, and
+    // future runtime-managed objects such as closures or reflected values.
+    HeapObject,
+    HostHandle,
+    /// Tagged runtime Value in a checked shared generic body. Its semantic type
+    /// is a scoped parameter or projection, supplied by the call environment.
+    Generic,
+    /// A Unicode scalar carried in the scalar bank, never a numeric alias.
+    Char,
+}
+
+impl ValueType {
+    pub fn may_contain_gc_reference(self) -> bool {
+        matches!(self, Self::HeapObject | Self::Generic)
+    }
+}
+
+/// Physical slots preserve the existing numeric representation policy.
+pub fn builtin_representation(ty: BuiltinType) -> ValueType {
+    match ty {
+        BuiltinType::Never => ValueType::Never,
+        BuiltinType::Unit => ValueType::Unit,
+        BuiltinType::Bool => ValueType::Bool,
+        BuiltinType::I8 | BuiltinType::I16 | BuiltinType::I32 => ValueType::I32,
+        BuiltinType::I64 | BuiltinType::U8 | BuiltinType::U16 | BuiltinType::U32 => ValueType::I64,
+        BuiltinType::U64 => ValueType::U64,
+        BuiltinType::F32 => ValueType::F32,
+        BuiltinType::F64 => ValueType::F64,
+        BuiltinType::String => ValueType::Str,
+        BuiltinType::Char => ValueType::Char,
+    }
+}
+
+/// Lower a semantic type to the physical slot required by checked execution.
+pub fn semantic_representation(ty: &Ty) -> ValueType {
+    match ty {
+        Ty::Host(_) => ValueType::HostHandle,
+        Ty::Builtin(ty) => builtin_representation(*ty),
+        Ty::Parameter { .. } | Ty::Projection { .. } | Ty::SelfType(_) => ValueType::Generic,
+        _ => ValueType::HeapObject,
+    }
+}

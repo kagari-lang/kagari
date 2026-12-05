@@ -5,7 +5,7 @@ use crate::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 
 fn bare(declaration: DefinitionId) -> NominalTy {
     NominalTy {

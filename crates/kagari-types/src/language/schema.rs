@@ -4,7 +4,7 @@ use crate::{
     declaration::{TypeDef, TypeKind},
     ty::GenericParam,
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 
 /// Authored String and range constructors name value families, not external storage.
 pub fn constructor_shape_valid(owner: &DefinitionId, actual: &TypeDef) -> bool {

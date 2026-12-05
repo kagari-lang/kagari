@@ -7,11 +7,11 @@ use crate::{
         program::{SourceProgramError, lower_program_to_mir},
     },
 };
-use kagari_bytecode::program::{BytecodeProgram, updates as bytecode_updates};
-use kagari_common::identity::{
+use kagari_base::identity::{
     ModuleIdentity,
     definition::{DefinitionId, DefinitionSegment},
 };
+use kagari_bytecode::program::{BytecodeProgram, updates as bytecode_updates};
 use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
 use kagari_mir::{
     function::MirModule,

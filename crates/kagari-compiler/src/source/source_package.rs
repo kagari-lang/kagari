@@ -3,16 +3,16 @@ use crate::source::{
     admission::CheckedCompilation,
     provenance::{collect_authored_sources, update::SourceBodyKind},
 };
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::references::{DefinitionReferenceError, check_cancel},
+};
 use kagari_bytecode::{
     artifact::ArtifactFingerprint,
     program::verified::VerifiedBytecodeProgram,
     source_package::{SourcePackageError, VerifiedSourcePackage, executable_sources},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::references::{DefinitionReferenceError, check_cancel},
-};
-use kagari_contract::source::{
+use kagari_exec::source::{
     AuthoredDeclaration, AuthoredKind, SourceDocument, SourcePackage, checked_text_fingerprint,
     manifest::{SourceDocumentAnchor, SourceManifest},
 };

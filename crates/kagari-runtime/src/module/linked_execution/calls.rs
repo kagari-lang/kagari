@@ -20,8 +20,8 @@ use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     module::{BytecodeFunction, CallableTarget},
 };
-use kagari_contract::{
-    callable::{interface::InterfaceCallContract, shared::SharedCall},
+use kagari_exec::{
+    call_contracts::{interface::InterfaceCallContract, shared::SharedCall},
     ids::FunctionRef,
 };
 use kagari_types::ty::Ty;

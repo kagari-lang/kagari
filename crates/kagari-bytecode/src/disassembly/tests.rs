@@ -12,23 +12,23 @@ use crate::{
     native_input::PortableMir,
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_common::{
+use kagari_base::identity::definition::DefinitionId;
+use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity},
     span::Span,
 };
-use kagari_contract::{
+use kagari_exec::{
+    abi::representation::ValueType,
     declarations::{
         FnDecl, callable::CallableImplementation, host::HostCallPolicy, module::ModuleDecl,
+    },
+    exec_types::{
+        ConcreteFunctionIdentity, PublicItem,
+        named::{NamedContract, NamedDeclaration},
     },
     ids::FunctionRef,
     native_import::NativeImport,
     statics::{StaticContract, StaticDescriptor},
-    types::{
-        ConcreteFunctionIdentity, PublicItem,
-        named::{NamedContract, NamedDeclaration},
-    },
 };
 use kagari_types::{
     callable::Signature, declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty,

@@ -17,14 +17,16 @@ use crate::source::{
     admission::CheckedModule,
     lower::{MirLoweringError, statics::static_contract},
 };
-use kagari_contract::declarations::{
-    ConstDef, FnDecl, NativeDeclaration,
-    callable::{CallableImplementation, MethodPolicy},
-    host::requires_host_policy,
-};
-use kagari_contract::types::{
-    InterfaceTable, ModuleContract, PublicItem, inherent::InherentTable, materialization,
-    named::FunctionOrigin,
+use kagari_exec::{
+    declarations::{
+        ConstDef, FnDecl, NativeDeclaration,
+        callable::{CallableImplementation, MethodPolicy},
+        host::requires_host_policy,
+    },
+    exec_types::{
+        InterfaceTable, ModuleContract, PublicItem, inherent::InherentTable, materialization,
+        named::FunctionOrigin,
+    },
 };
 use kagari_hir::{
     aggregates::{AggregateCatalog, traits::MethodDefault},

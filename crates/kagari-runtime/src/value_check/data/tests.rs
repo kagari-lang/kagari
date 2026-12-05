@@ -15,9 +15,9 @@ use crate::{
     },
     value_check::data::{DataWalk, async_scoped},
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::declarations::host::{
-    HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+use kagari_exec::{
+    abi::representation::ValueType,
+    declarations::host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
 };
 use kagari_gc::{
     access::{EdgeField, Scope},

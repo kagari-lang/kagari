@@ -1,9 +1,8 @@
 use crate::instruction::Constant;
-use kagari_abi::representation::ValueType;
-use kagari_contract::{
-    numeric::NumericOperation,
+use kagari_exec::{
+    abi::representation::{ValueType, builtin_representation},
+    numeric_exec::NumericOperation,
     operations::{BinaryOp, UnaryOp},
-    representation::builtin_representation,
 };
 use kagari_types::{
     arithmetic, arithmetic::IntegerBinaryOp, integer, integer::IntegerOp, scalar::BuiltinType,

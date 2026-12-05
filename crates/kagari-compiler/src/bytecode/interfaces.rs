@@ -1,20 +1,20 @@
 //! Executable interface slots use checked declaration applications, without bodies
 //! or per-library method selection for registered native entries.
 use crate::bytecode::BytecodeLoweringError;
+use kagari_base::identity::{
+    DefinitionKind, definition::DefinitionId, definition::DefinitionSegment,
+};
 use kagari_bytecode::{
     instruction::NativeImportId,
     module::{CallableTarget, InterfaceMethodSlot, InterfaceTableRecord},
 };
-use kagari_common::identity::{
-    DefinitionKind, definition::DefinitionId, definition::DefinitionSegment,
-};
-use kagari_contract::declarations::callable::CallableImplementation;
-use kagari_contract::{
-    ids::FunctionRef,
-    native_import::NativeImport,
-    types::{
+use kagari_exec::{
+    declarations::callable::CallableImplementation,
+    exec_types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, bridges::InterfaceTableKey,
     },
+    ids::FunctionRef,
+    native_import::NativeImport,
 };
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{

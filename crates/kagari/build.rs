@@ -55,9 +55,8 @@ fn fingerprint() {
         manifest.join("build.rs"),
     ];
     for name in [
-        "kagari-abi",
-        "kagari-contract",
-        "kagari-common",
+        "kagari-base",
+        "kagari-exec",
         "kagari-types",
         "kagari-bytecode",
         "kagari-runtime",

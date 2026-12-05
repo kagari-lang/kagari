@@ -2,7 +2,7 @@ use crate::{
     AnalyzerQueries,
     query_tests::{fixture_module, native::insert_bindings, project_packages, set_fixture},
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
     hir::expr::ExprKind, resolver::resolved::ResolvedName, typeck::table::CallTarget,

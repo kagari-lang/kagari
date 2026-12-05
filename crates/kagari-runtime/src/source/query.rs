@@ -16,7 +16,7 @@ use crate::{
     value::carriers::RootedValue,
 };
 use kagari_bytecode::module::CallableTarget;
-use kagari_contract::source::{AuthoredDeclaration, ExecutableOrigin, ExecutableSource};
+use kagari_exec::source::{AuthoredDeclaration, ExecutableOrigin, ExecutableSource};
 use std::{ptr, sync::Arc};
 
 impl FunctionSourceTarget {

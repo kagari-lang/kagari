@@ -5,7 +5,7 @@ use crate::{
     program::Program,
     runtime::{LoadOptions, ReloadOptions, Runtime},
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     artifact::{ArtifactBuildOptions, KbcArtifact},
     instruction::{
@@ -17,15 +17,15 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{
-    exports::ProgramExports,
-    ids::FunctionRef,
-    native_import::NativeImport,
-    types::{
+use kagari_exec::{
+    abi::representation::ValueType,
+    exec_types::{
         ConcreteFunctionIdentity, PublicItem,
         named::{NamedContract, NamedDeclaration},
     },
+    exports::ProgramExports,
+    ids::FunctionRef,
+    native_import::NativeImport,
 };
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
@@ -42,7 +42,7 @@ use kagari_runtime::{
     value::view::ValueView,
 };
 
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FieldDef, TypeDeclaration,
     callable::CallableImplementation,
     host::{

@@ -22,7 +22,7 @@ use crate::{
     },
     types::TypeId,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     arithmetic::IntegerBinaryOp,

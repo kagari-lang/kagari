@@ -1,15 +1,18 @@
 //! Compile immutable products outside Runtime; bind native authority at installation.
 use crate::{program::Compilation, runtime::Runtime};
-use kagari_abi::{
-    native::{BackendId, ExecutableEntryPoint, NativeLinkDescription},
-    version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
-};
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::ModuleRef;
 use kagari_codegen::{
     BackendConfiguration, BackendFunctionInput, CodegenBackend, diagnostic::BackendCompileError,
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{ids::FunctionRef, native::NativeCompilationProduct};
+use kagari_exec::{
+    abi::{
+        native::{BackendId, ExecutableEntryPoint, NativeLinkDescription},
+        version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
+    },
+    ids::FunctionRef,
+    native::NativeCompilationProduct,
+};
 use kagari_mir::ids::InstanceId;
 use kagari_runtime::{
     backend::BackendInvocationError,

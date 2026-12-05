@@ -4,9 +4,10 @@ use crate::{
     module::CallableTarget,
     program::ModuleRef,
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::{
-    callable::{
+use kagari_exec::{
+    abi::representation::ValueType,
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::{
         adapter::SharedAdapterWitness,
         interface::{InterfaceCallContract, TypeNormalization},
         shared::SharedCall,
@@ -14,10 +15,9 @@ use kagari_contract::{
     },
     declarations::{callable::CallableImplementation, reference::ReferenceAccess},
     effects::EffectSet,
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     ids::FunctionRef,
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
-    standard::RuntimePrimitive,
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 use kagari_types::{
     callable::Signature, language::operation::NativeCallableRequirement, scalar::BuiltinType,

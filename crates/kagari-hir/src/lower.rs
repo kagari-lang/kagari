@@ -6,7 +6,7 @@
 //! syntax transformations. No import lookup or type inference happens here.
 
 use crate::{hir::item::Module, lower::context::Lowerer};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::source::{SourceExtent, SourceFile};
 use kagari_syntax::{
     ast::module::ModuleSyntax,

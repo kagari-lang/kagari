@@ -9,18 +9,19 @@ use crate::{
     verifier,
     verifier::BytecodeVerificationError,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, references::DefinitionReferenceError, wire::MAX_PORTABLE_IDENTITY_RECORDS,
     },
 };
-use kagari_contract::{
+use kagari_exec::{
     declarations::TypeDefKind,
+    exec_types as abi,
+    exec_types::{PublicItem, materialization, named::correspondence::validate_inventory, verify},
     exports::ProgramExports,
     host::external::bindings_match as external_bindings_match,
-    layout, types as abi,
-    types::{PublicItem, materialization, named::correspondence::validate_inventory, verify},
+    layout,
     updates::{UpdateEvidence, limits::UpdateError},
 };
 use kagari_types::{language::Protocol, ty::Ty};

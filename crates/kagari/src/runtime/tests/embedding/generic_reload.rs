@@ -11,7 +11,7 @@ use crate::{
     runtime::Runtime,
 };
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_contract::declarations::module::ModuleDecl;
+use kagari_exec::declarations::module::ModuleDecl;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
     Runtime as CoreRuntime, RuntimeConfig,

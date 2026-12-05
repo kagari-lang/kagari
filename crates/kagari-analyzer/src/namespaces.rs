@@ -2,7 +2,7 @@ use crate::{
     navigation::{NavigationIndex, NavigationTarget},
     snapshot::SnapshotQueries,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_hir::imports::{BindingOrigin, ImportKind};
 use kagari_source::identity::FileId;
 

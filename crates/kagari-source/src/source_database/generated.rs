@@ -2,7 +2,7 @@ use super::{
     CapturedSource, Document, SourceDatabase, SourceDatabaseError, SourceSnapshot, validate_module,
 };
 use crate::{identity::FileId, source::SourceFile};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

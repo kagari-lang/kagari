@@ -22,7 +22,7 @@ use crate::{
     analysis::{AnalysisDatabase, error::AnalysisError},
     tests::standard_sources::StandardSources,
 };
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_core_source::include_foundation;
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},

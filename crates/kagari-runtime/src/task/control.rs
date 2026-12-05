@@ -4,7 +4,7 @@ use crate::{
     task::{CancellationCause, ScopeId, TaskId},
     value::carriers::RootedValue,
 };
-use kagari_common::cancellation::{CancellationSubscription, CancellationToken};
+use kagari_base::cancellation::{CancellationSubscription, CancellationToken};
 use std::{
     fmt, mem,
     panic::{AssertUnwindSafe, catch_unwind},

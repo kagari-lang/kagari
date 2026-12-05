@@ -28,7 +28,7 @@ use crate::{
     },
     value_check::data::check_captures,
 };
-use kagari_contract::declarations::native::NativeStorageLayout;
+use kagari_exec::declarations::native::NativeStorageLayout;
 use kagari_gc::root::Root;
 use kagari_types::ty::Ty;
 

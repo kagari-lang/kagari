@@ -13,7 +13,7 @@ use crate::{
         definition_registration,
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_source::source::SourceFile;
 use kagari_syntax::parser::{ParseOptions, parse};
 use std::sync::Arc;

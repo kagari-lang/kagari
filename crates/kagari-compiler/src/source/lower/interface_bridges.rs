@@ -8,13 +8,13 @@ use crate::source::{
         instances::{InstancePlanner, InterfaceBridgeRequest, tuple_bridges::bare_tuple_protocol},
     },
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{FnDecl, callable::CallableImplementation};
-use kagari_contract::{
-    callable::generic::GenericBody,
-    representation::semantic_representation,
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    abi::representation::semantic_representation,
+    call_contracts::generic::GenericBody,
+    declarations::{FnDecl, callable::CallableImplementation},
+    exec_types::{ConcreteFunctionIdentity, InterfaceTable, ModuleContract, PublicItem},
     slots::SemanticSlots,
-    types::{ConcreteFunctionIdentity, InterfaceTable, ModuleContract, PublicItem},
     updates::BodyClassification,
 };
 use kagari_hir::types::semantic::raise_type;

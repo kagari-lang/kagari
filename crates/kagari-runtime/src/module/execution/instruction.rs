@@ -1,10 +1,12 @@
 //! Prepared scalar instruction definitions.
 use crate::module::execution::{managed::PreparedManagedOperation, operands::ScalarSlot};
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::instruction::JumpTarget;
-use kagari_contract::payload::{
-    comparison::{Comparison, ComparisonDomain},
-    operation::{FloatOperation, FloatType, ShiftKind},
+use kagari_exec::{
+    abi::representation::ValueType,
+    numeric_exec::payload::{
+        comparison::{Comparison, ComparisonDomain},
+        operation::{FloatOperation, FloatType, ShiftKind},
+    },
 };
 use kagari_types::{integer::IntegerOp, scalar::IntegerType};
 

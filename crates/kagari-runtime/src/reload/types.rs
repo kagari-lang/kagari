@@ -1,10 +1,9 @@
 //! Normalize verified declaration leaves without reconstructing alias syntax.
 
 use crate::reload::ReloadValidationError;
+use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::module::BytecodeModule;
-use kagari_common::identity::ModuleIdentity;
-use kagari_contract::declarations::TypeDefKind;
-use kagari_contract::{exports::TypeExport, types::PublicItem};
+use kagari_exec::{declarations::TypeDefKind, exec_types::PublicItem, exports::TypeExport};
 use kagari_types::{
     language::constructors::NativeTypeConstructor,
     range::RangeKind,

@@ -17,7 +17,7 @@ use kagari_runtime::{
 };
 use kagari_runtime::{module::entry::ProgramEntry, value::carriers::RootedValue};
 
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
     host::{
         HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy, HostTypePolicy,

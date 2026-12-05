@@ -13,15 +13,15 @@ use crate::{
     },
 };
 
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::instruction::StructId;
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::TypeDefKind;
-use kagari_contract::{
+use kagari_exec::{
+    declarations::TypeDefKind,
+    exec_types::PublicItem,
     exports::{
         TypeExport,
         path::{PublicPathKind, PublicPathTarget},
     },
-    types::PublicItem,
 };
 use kagari_types::ty::Ty;
 use std::{

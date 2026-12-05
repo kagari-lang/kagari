@@ -3,7 +3,7 @@
 //! Timings include the counting allocator's atomic bookkeeping overhead.
 #[cfg(feature = "native")]
 use kagari::program::native::NativeCompiler;
-use kagari_abi::native::NativeLinkDescription;
+use kagari_exec::abi::native::NativeLinkDescription;
 use kagari_runtime::module::entry::ProgramEntry;
 
 mod memory;
@@ -17,7 +17,7 @@ use kagari_bytecode::artifact::{ArtifactBuildOptions, KbcArtifact};
 use kagari_codegen::{BackendFunctionInput, CodegenBackend};
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_compiler::native_input::verify_native_input;
-use kagari_contract::native::NativeCompilationProduct;
+use kagari_exec::native::NativeCompilationProduct;
 
 use kagari_mir::{ids::InstanceId, verify::verify_mir};
 use kagari_runtime::execution::JitExecutionStatus;

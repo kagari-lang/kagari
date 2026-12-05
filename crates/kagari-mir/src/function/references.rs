@@ -1,6 +1,6 @@
 //! Visit identity references in the owning MIR records.
 use crate::function::{BasicBlock, MirFunction, MirModule};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

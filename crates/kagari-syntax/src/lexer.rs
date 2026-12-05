@@ -12,7 +12,7 @@ use crate::tests::cancellation::{Checkpoint, checkpoint};
 
 mod string;
 use {
-    kagari_common::{
+    kagari_base::{
         cancellation::{CancellationToken, Cancelled},
         identifier::Keyword,
         span::Span,

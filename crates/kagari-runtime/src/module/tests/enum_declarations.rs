@@ -10,8 +10,8 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::declarations::TypeDefKind;
+use kagari_base::identity::DefinitionKind;
+use kagari_exec::declarations::TypeDefKind;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},

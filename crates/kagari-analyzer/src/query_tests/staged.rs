@@ -1,5 +1,5 @@
 use crate::AnalyzerQueries;
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_hir::analysis::{AnalysisDatabase, body::FunctionAnalysis};
 use kagari_hir::{declarations::DeclarationId, types::TypeId};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};

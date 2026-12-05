@@ -11,7 +11,7 @@ use crate::{
     session::{ExecutionOptions, owned::OwnedExecution},
     value::carriers::RootedValue,
 };
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 
 pub(crate) trait FixtureExecution {
     fn execute_fixture(

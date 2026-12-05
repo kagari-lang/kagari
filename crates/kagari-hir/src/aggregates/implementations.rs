@@ -19,7 +19,7 @@ use crate::{
     },
     types::{AssociatedTypeFamily, GenericParameterType, NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, definition::DefinitionId},
 };

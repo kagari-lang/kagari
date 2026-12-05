@@ -8,7 +8,7 @@ use crate::source::{
     },
     types::native_representation,
 };
-use kagari_contract::declarations::{FieldDef, TypeDeclaration, TypeDef, TypeDefKind};
+use kagari_exec::declarations::{FieldDef, TypeDeclaration, TypeDef, TypeDefKind};
 use kagari_hir::{hir::item::Item, resolver::resolved::ResolvedName};
 use kagari_types::{declaration::VariantDef, visibility::Visibility};
 

@@ -11,7 +11,7 @@ mod driver;
 pub(crate) mod native;
 
 use kagari_bytecode::module::CallableTarget;
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use std::{
     cell::{Ref, RefMut},
     num::NonZeroUsize,

@@ -15,7 +15,7 @@ use crate::{
         value_handle::ScriptValue,
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use std::{marker::PhantomData, sync::Arc};
 
 #[derive(Debug, Clone)]

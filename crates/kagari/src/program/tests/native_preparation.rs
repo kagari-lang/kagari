@@ -34,19 +34,19 @@ use kagari_codegen::{
 };
 use kagari_mir::instruction::{Constant, Instruction, Terminator};
 use kagari_runtime::execution::{JitExecutionStatus, native::PreparedNativeEntry};
+use {kagari_base::cancellation::CancellationToken, kagari_source::source::SourceFile};
 use {
-    kagari_abi::{
+    kagari_exec::abi::{
         native::{BackendId, BackendTarget, ExecutableEntryPoint, NativeCodeOwner},
         native_call::{
             JIT_STATUS_INTEGER_OVERFLOW, JIT_STATUS_OK, JitValue, NativeInvocationContext,
         },
     },
-    kagari_contract::{
+    kagari_exec::{
         ids::FunctionRef,
         native::{ExecutableFunctionArtifact, NativeCompilationProduct},
     },
 };
-use {kagari_common::cancellation::CancellationToken, kagari_source::source::SourceFile};
 
 #[derive(Debug)]
 struct Owner(Arc<AtomicUsize>);

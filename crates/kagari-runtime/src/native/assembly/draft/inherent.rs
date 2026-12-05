@@ -10,7 +10,7 @@ use crate::native::{
     catalog::DeclarationCatalog,
     types::Type,
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_types::ty::{GenericBound, GenericParam, Ty};
 use std::collections::BTreeMap;
 

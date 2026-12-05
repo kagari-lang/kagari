@@ -16,7 +16,7 @@ use crate::{
     types::{TypeId, TypeSubstitution, semantic::ImplHeader},
 };
 
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     span::Span,

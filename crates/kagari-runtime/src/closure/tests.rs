@@ -15,7 +15,7 @@ use crate::{
     value::{carriers::RootedValue, view::ValueView},
 };
 use kagari_bytecode::module::CallableTarget;
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 
 fn rooted_closure(
     runtime: &mut Runtime,

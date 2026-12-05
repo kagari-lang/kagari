@@ -1,8 +1,8 @@
 use crate::tests::common;
 
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
@@ -45,7 +45,7 @@ fn interface_tables_require_distinct_local_impl_identities() {
         else {
             unreachable!()
         };
-        let kagari_contract::types::bridges::InterfaceTableKey::Authored(declaration) =
+        let kagari_exec::exec_types::bridges::InterfaceTableKey::Authored(declaration) =
             &mut table.key
         else {
             unreachable!()

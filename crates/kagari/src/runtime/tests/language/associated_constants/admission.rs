@@ -1,8 +1,7 @@
 use crate::BytecodeArtifact;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::declarations::AssociatedConstDef;
-use kagari_contract::types::PublicItem;
+use kagari_base::identity::DefinitionKind;
+use kagari_exec::{declarations::AssociatedConstDef, exec_types::PublicItem};
 use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 

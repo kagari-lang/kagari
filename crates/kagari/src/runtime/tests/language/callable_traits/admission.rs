@@ -1,11 +1,11 @@
 use crate::BytecodeArtifact;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     program::verify_program,
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::callable::witness::OperationWitness;
+use kagari_exec::call_contracts::witness::OperationWitness;
 use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 

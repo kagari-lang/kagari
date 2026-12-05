@@ -19,7 +19,7 @@ use kagari_types::visibility::Visibility;
 use smallvec::SmallVec;
 use std::sync::Arc;
 use {
-    kagari_common::{cancellation::CancellationToken, span::Span},
+    kagari_base::{cancellation::CancellationToken, span::Span},
     kagari_source::diagnostic::{Diagnostic, DiagnosticKind},
 };
 

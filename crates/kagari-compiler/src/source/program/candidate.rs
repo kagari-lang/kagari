@@ -10,8 +10,8 @@ use crate::source::{
         update_requests,
     },
 };
-use kagari_common::identity::ModuleIdentity;
-use kagari_contract::{
+use kagari_base::identity::ModuleIdentity;
+use kagari_exec::{
     exports::ProgramExports,
     source::manifest::SourceManifest,
     updates::{

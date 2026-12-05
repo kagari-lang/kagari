@@ -5,12 +5,12 @@ use crate::{
     program::BytecodeProgram,
     trait_bounds::callables,
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{
-    callable::generic::GenericBody,
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    call_contracts::generic::GenericBody,
     declarations::{callable::CallableImplementation, reference::ReferenceAccess},
+    exec_types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
     native_import::foundation::FoundationNative,
-    types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
 };
 use kagari_types::{callable::Signature, ty::substitution::TypeTransformError};
 

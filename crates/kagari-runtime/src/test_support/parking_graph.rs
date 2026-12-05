@@ -14,7 +14,7 @@ use crate::{
     value::{carriers::RootedValue, native::NativeObject},
 };
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_gc::{
     access::EdgeField,
     error::GcError,

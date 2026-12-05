@@ -13,13 +13,13 @@ use crate::{
         carriers::{RootedValue, ScopedValue},
     },
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::{TypeDeclaration, TypeDef, TypeDefKind};
-use kagari_contract::{
+use kagari_exec::{
+    abi::representation::ValueType,
+    declarations::{TypeDeclaration, TypeDef, TypeDefKind},
+    exec_types::PublicItem,
     layout::{EnumLayout, EnumVariantLayout},
-    types::PublicItem,
 };
 use kagari_types::{
     declaration::VariantDef,

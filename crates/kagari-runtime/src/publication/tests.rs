@@ -19,7 +19,6 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     instruction::BytecodeInstruction,
     module::{
@@ -27,8 +26,11 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects};
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::{
+    abi::representation::ValueType,
+    declarations::host::{HostCallPolicy, HostFunctionEffects},
+    ids::FunctionRef,
+};
 use kagari_gc::{
     error::GcError,
     object::GcObject,

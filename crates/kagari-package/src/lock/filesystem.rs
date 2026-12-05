@@ -6,7 +6,7 @@ use crate::{
     modules::SourceInput,
     path,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::{
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},

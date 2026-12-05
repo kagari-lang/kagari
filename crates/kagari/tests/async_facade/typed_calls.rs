@@ -5,7 +5,7 @@ use kagari::{
     engine::KagariEngine,
     program::Program,
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{BytecodeInstruction, CallTarget, ConstantId, ConstantOperand, Slot},
@@ -18,7 +18,6 @@ use kagari_bytecode::{
         updates::{self, EvidenceInputs},
     },
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
@@ -26,20 +25,19 @@ use kagari_compiler::{
         source_package::build_source_package,
     },
 };
-use kagari_contract::declarations::{
-    FnDecl, TypeDef, TypeDefKind, callable::CallableImplementation,
-};
-use kagari_contract::{
-    callable::{generic::GenericBody, shared::SharedCall},
-    ids::FunctionRef,
-    source::ExecutableOrigin,
-    types::{
+use kagari_core_source::include_foundation;
+use kagari_exec::{
+    abi::representation::ValueType,
+    call_contracts::{generic::GenericBody, shared::SharedCall},
+    declarations::{FnDecl, TypeDef, TypeDefKind, callable::CallableImplementation},
+    exec_types::{
         ConcreteFunctionIdentity, PublicItem,
         named::{NamedContract, NamedDeclaration},
     },
+    ids::FunctionRef,
+    source::ExecutableOrigin,
     updates::{BodyClassification, SourceRecord},
 };
-use kagari_core_source::include_foundation;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     Runtime,

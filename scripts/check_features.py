@@ -18,16 +18,17 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "target" / "architecture-features"
-BASE_ONLY_FORBIDDEN = {"kagari-types", "kagari-exec", "bincode"}
 
 
 def read_workspace_graph(
     output: Path, label: str, package: str, *, edges: str = "normal",
-    features: tuple[str, ...] = ("--no-default-features",), offline: bool = True,
+    features: tuple[str, ...] = ("--no-default-features",),
+    all_targets: bool = False, offline: bool = True,
 ) -> set[str]:
     graph = subprocess.check_output([
         "cargo", "tree", "--locked", *(["--offline"] if offline else []), "-p", package,
         "--edges", edges, "--prefix", "none", *features,
+        *(["--target", "all"] if all_targets else []),
     ], cwd=ROOT, text=True)
     (output / f"{label}-graph.log").write_text(graph)
     packages = {line.split()[0] for line in graph.splitlines() if line.strip()}
@@ -38,8 +39,8 @@ def read_workspace_graph(
 def check_library_source_boundaries(output: Path) -> None:
     cases = {
         "package": ([], set(), {"kagari-core-source", "kagari-std-source"}),
-        "core-source": (["--all-features"], {"kagari-source"}, BASE_ONLY_FORBIDDEN | {"kagari-package", "kagari-std-source", "kagari-core-image", "kagari-runtime"}),
-        "std-source": (["--all-features"], {"kagari-source"}, BASE_ONLY_FORBIDDEN | {"kagari-core-source", "kagari-core-image", "kagari-runtime"}),
+        "core-source": (["--all-features"], {"kagari-source"}, {"kagari-package", "kagari-std-source"}),
+        "std-source": (["--all-features"], {"kagari-source"}, {"kagari-core-source"}),
         "compiler": (["--features", "source"], {"kagari-core-source", "kagari-core-image"}, {"kagari-package", "kagari-std-source", "kagari-stdlib"}),
         "analyzer": ([], {"kagari-core-source", "kagari-std-source"}, {"kagari-runtime", "kagari-stdlib"}),
         "stdlib": ([], {"kagari-runtime"}, {"kagari-source", "kagari-core-source", "kagari-std-source"}),
@@ -54,7 +55,38 @@ def check_library_source_boundaries(output: Path) -> None:
     print("Library source, project acquisition and source-free dependency graphs pass", flush=True)
 
 
+def check_source_layer_boundaries(output: Path) -> None:
+    base_tools = {"syntax", "source", "package", "format", "core-source", "std-source", "syntax-fuzz"}
+    base_layer = base_tools | {"base"}
+    frontend_layer = base_layer | {"types", "hir", "analyzer", "lint"}
+    # "Base-only" restricts the shared layer; peers such as format still use syntax.
+    allowed = {
+        "base": {"base"},
+        "types": {"base", "types"},
+        **dict.fromkeys(sorted(base_tools - {"format"}), base_layer),
+        "format": {"base", "format", "source", "syntax"},
+        "hir": frontend_layer - {"format", "lint"},
+        "analyzer": frontend_layer,
+        "lint": frontend_layer - {"format"},
+    }
+    for crate, allowed_crates in allowed.items():
+        label = f"{crate}-production"
+        # Optional or non-host dependencies may not be cached by host-only builds.
+        packages = read_workspace_graph(
+            output, label, f"kagari-{crate}", features=("--all-features",),
+            all_targets=True, offline=False,
+        )
+        restricted = {
+            name for name in packages
+            if name in {"kagari", "bincode"} or name.startswith("kagari-")
+        }
+        unexpected = restricted - {f"kagari-{name}" for name in allowed_crates}
+        assert not unexpected, (label, "forbidden dependencies", sorted(unexpected))
+    print(f"{len(allowed)} base and frontend normal dependency graphs pass", flush=True)
+
+
 def check_crate_boundaries(output: Path = OUTPUT) -> None:
+    check_source_layer_boundaries(output)
     check_library_source_boundaries(output)
     source = {
         "kagari-core-source", "kagari-std-source", "kagari-source", "kagari-hir",
@@ -63,11 +95,7 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     compiling = {"kagari-mir", "kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"}
     execution = {"kagari-runtime", "kagari", "kagari-bytecode", "kagari-core-image"}
     constraints = {
-        "common": source | compiling | execution | {"kagari-types", "kagari-abi", "kagari-contract"},
-        "types": source | compiling | execution | {"kagari-abi", "kagari-contract"},
-        "abi": source | compiling | execution | {"kagari-contract", "kagari-common", "kagari-types"},
-        "hir": compiling | execution | {"kagari-abi", "kagari-contract", "kagari-stdlib"},
-        "contract": source | compiling | execution,
+        "exec": source | compiling | execution,
         "mir": source | execution | {"kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"},
         "bytecode": source | compiling | {"kagari-core-image"},
         "core-image": source | compiling | {"kagari-runtime", "kagari"},
@@ -81,24 +109,11 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
         forbidden.update(tools | {"kagari-stdlib", "kagari-vm"})
     constraints["stdlib"] = source | compiling | {"kagari"}
     constraints["stdlib"].update(tools)
-    constraints["format"] = (source - {"kagari-source", "kagari-syntax"}) | compiling | execution | {"kagari-lint", "kagari-stdlib"}
-    constraints["lint"] = compiling | execution | {"kagari-format", "kagari-stdlib"}
     for crate, forbidden in constraints.items():
-        graph = subprocess.check_output([
-            "cargo", "tree", "--locked", "--offline", "-p", f"kagari-{crate}",
-            "--no-default-features", "--edges", "normal", "--prefix", "none",
-        ], cwd=ROOT, text=True)
-        (output / f"{crate}-production-graph.log").write_text(graph)
-        packages = {line.split()[0] for line in graph.splitlines() if line}
+        packages = read_workspace_graph(output, f"{crate}-production", f"kagari-{crate}")
         assert not packages & forbidden, (crate, packages & forbidden)
-    for crate in ["abi", "contract"]:
-        graph = subprocess.check_output([
-            "cargo", "tree", "--locked", "--offline", "-p", f"kagari-{crate}",
-            "--no-default-features", "--edges", "normal,build", "--prefix", "none",
-        ], cwd=ROOT, text=True)
-        (output / f"{crate}-build-graph.log").write_text(graph)
-        packages = {line.split()[0] for line in graph.splitlines() if line}
-        assert not packages & constraints[crate], (f"{crate} build", packages & constraints[crate])
+    exec_build = read_workspace_graph(output, "exec-build", "kagari-exec", edges="normal,build")
+    assert not exec_build & constraints["exec"], ("exec build", exec_build & constraints["exec"])
     host = next(line.removeprefix("host: ") for line in subprocess.check_output(
         ["rustc", "-vV"], cwd=ROOT, text=True,
     ).splitlines() if line.startswith("host: "))
@@ -107,6 +122,8 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
         "--filter-platform", host,
     ], cwd=ROOT, text=True))
     packages = {item["id"]: item for item in metadata["packages"]}
+    retired = {"kagari-common", "kagari-contract", "kagari-abi"} & {item["name"] for item in packages.values()}
+    assert not retired, ("retired Kagari packages", sorted(retired))
     nodes = {item["id"]: item for item in metadata["resolve"]["nodes"]}
     runtime = next(key for key, item in packages.items() if item["name"] == "kagari-runtime")
     assert all(dependency["name"] != "kagari-stdlib" for dependency in packages[runtime]["dependencies"])
@@ -128,7 +145,7 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     ), indent=2))
     print("Runtime production, build and test dependencies exclude stdlib", flush=True)
     print(f"{len(constraints)} production crate boundaries pass", flush=True)
-    print("ABI/contract build graphs are independent of source analysis and execution", flush=True)
+    print("Exec build graph is independent of source analysis and execution", flush=True)
 
 
 def write_consumer_manifest(output: Path, mode: str) -> Path:
@@ -149,7 +166,7 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
         dependencies.append("kagari-stdlib")
     if not minimal:
         dependencies += [
-            "kagari-common", "kagari-source", "kagari-abi", "kagari-contract", "kagari-types",
+            "kagari-base", "kagari-source", "kagari-exec", "kagari-types",
             "kagari-bytecode", "kagari-gc", "kagari-codegen", "kagari-mir", "kagari-codegen-cranelift",
         ]
     for name in dependencies:
@@ -203,8 +220,10 @@ def run(mode: str) -> None:
         return
     output = OUTPUT / mode if mode in {"core", "numeric"} else OUTPUT
     output.mkdir(parents=True, exist_ok=True)
-    if mode in {"matrix", "async"}:
+    if mode in {"boundaries", "matrix", "async"}:
         check_crate_boundaries(output)
+    if mode == "boundaries":
+        return
     manifest = write_consumer_manifest(output, mode)
     # Keep the repository's external dependency resolutions. Cargo may prune unused
     # packages and add the local consumer, but must not upgrade external packages.
@@ -300,6 +319,8 @@ def run(mode: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--boundaries-only", dest="mode", action="store_const", const="boundaries",
+                      help="check workspace dependency boundaries without compiling or running tests")
     mode.add_argument("--core-only", dest="mode", action="store_const", const="core",
                       help="emit Point without providers and run its ordinary KBC without source or stdlib")
     mode.add_argument("--async-only", dest="mode", action="store_const", const="async",

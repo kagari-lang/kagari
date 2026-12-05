@@ -13,16 +13,14 @@ use crate::{
         verify_jump, verify_standard_intrinsic_call,
     },
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::{
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
     contracts,
     declarations::{TypeDefKind, callable::CallableImplementation, native::NativeStorageLayout},
+    exec_types::{PublicItem, type_contract},
     native_import::foundation::FoundationNative,
-    numeric::NumericSignature,
-    operations,
-    operations::UnaryOp as MirUnaryOp,
-    representation::semantic_representation,
-    types::{PublicItem, type_contract},
+    numeric_exec::NumericSignature,
+    operations::{self, UnaryOp as MirUnaryOp},
 };
 use kagari_types::{
     callable::Signature,

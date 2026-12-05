@@ -5,8 +5,8 @@ use crate::{
     module::{BytecodeFunction, BytecodeModule, FunctionRecord, InstructionOrigin},
     program::{ModuleRef, updates},
 };
-use kagari_common::{identity::ModuleIdentity, span::Span};
-use kagari_contract::{
+use kagari_base::{identity::ModuleIdentity, span::Span};
+use kagari_exec::{
     ids::FunctionRef,
     source::{
         AuthoredDeclaration, AuthoredKind, ExecutableOrigin, SourceDocument,

@@ -9,8 +9,8 @@ use crate::native::{
     catalog::DeclarationCatalog,
     declarations::MethodDecl,
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::{
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::declarations::{
     callable::CallableImplementation, module::ModuleDecl, script::ScriptExpr,
 };
 use kagari_types::{

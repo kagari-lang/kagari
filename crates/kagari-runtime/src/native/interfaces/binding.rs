@@ -17,9 +17,11 @@ use crate::{
     },
     source::FunctionSourceTarget,
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::TraitDef;
-use kagari_contract::{callable::interface::InterfaceCallContract, types::PublicItem};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::{
+    call_contracts::interface::InterfaceCallContract, declarations::TraitDef,
+    exec_types::PublicItem,
+};
 use kagari_types::ty::{Ty, inheritance::interface_views};
 use std::{
     any::TypeId,

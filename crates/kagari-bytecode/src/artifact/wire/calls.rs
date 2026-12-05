@@ -4,19 +4,19 @@ use crate::{
     module::CallableTarget,
     program::ModuleRef,
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_contract::{
-    callable::wire::{InterfaceCallContractRecord, SharedCallRecord},
+use kagari_exec::{
+    abi::representation::ValueType,
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::wire::{InterfaceCallContractRecord, SharedCallRecord},
     decode_limits::ReservedZero,
     ids::FunctionRef,
-    standard::RuntimePrimitive,
     type_wire::WireType,
 };
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub(in crate::artifact) struct FieldRefRecord {
     structure: StructId,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     arguments: Vec<WireType>,
     slot: u32,
     // The retired reference access option occupied this byte. Only zero is valid.
@@ -96,7 +96,7 @@ pub(in crate::artifact) enum CallTargetRecord {
     Slot(Slot),
     ClosureRegister {
         register: Slot,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
         params: Vec<ValueType>,
         return_type: ValueType,
     },
@@ -226,7 +226,7 @@ mod tests {
         instruction::{CallTarget, RuntimeHelper},
     };
     use bincode::Options;
-    use kagari_common::identity::{
+    use kagari_base::identity::{
         references::DefinitionReferenceError, wire::PortableDefinitionTable,
     };
 

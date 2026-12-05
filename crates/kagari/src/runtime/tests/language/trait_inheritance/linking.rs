@@ -1,6 +1,6 @@
 use super::execute;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_source::source_database::SourceLayer;
 
 #[test]

@@ -8,7 +8,7 @@ use crate::{
     typeck::table::CallTarget,
     types::TypeId,
 };
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},

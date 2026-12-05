@@ -14,7 +14,7 @@ use crate::{
     typeck::table::CallTarget,
     types::TypeId,
 };
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},

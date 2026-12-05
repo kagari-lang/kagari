@@ -2,28 +2,28 @@ use crate::{
     instruction::{BytecodeInstruction, ConstantOperand, JumpTarget, NativeImportId, PathId, Slot},
     program::ModuleRef,
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,
 };
+use kagari_exec::abi::representation::ValueType;
 
-use kagari_contract::{
-    callable::generic::GenericBody,
+use kagari_exec::{
+    abi::representation::semantic_representation,
+    call_contracts::generic::GenericBody,
     declarations::{NativeDeclaration, TypeDeclaration, path::HostPathDeclaration},
     effects::EffectSet,
-    ids::{DebugPointId, FunctionRef},
-    layout::{EnumLayout, StructLayout},
-    native_import::NativeImport,
-    representation::semantic_representation,
-    slots::{self as semantic_slots, FunctionTypeFacts},
-    statics::StaticDescriptor,
-    types::{
+    exec_types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, TraitContract,
         bridges::InterfaceTableKey,
         named::{FunctionOrigin, NamedDeclaration},
     },
+    ids::{DebugPointId, FunctionRef},
+    layout::{EnumLayout, StructLayout},
+    native_import::NativeImport,
+    slots::{self as semantic_slots, FunctionTypeFacts},
+    statics::StaticDescriptor,
 };
 use kagari_types::{
     language::operation::NativeCallableRequirement,
@@ -118,7 +118,7 @@ pub struct FunctionRecord {
 /// Conservative logical roots derived from the complete executable slot layout.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootSlotLayout {
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub slots: Vec<Slot>,
 }
 
@@ -263,15 +263,15 @@ pub struct BytecodeDebugMetadata {
     pub source_uri: Option<String>,
     pub source_module: Option<ModuleRef>,
     pub function_span: Span,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub source_spans: InstructionSourceSpanBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub line_table: LineTableBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub safe_debug_points: SafeDebugPointBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub local_live_ranges: LocalLiveRangeBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub captured_bindings: CapturedBindingDebugBuffer,
     pub frame_layout: FrameLayout,
 }
@@ -331,9 +331,9 @@ pub struct CapturedBindingDebugInfo {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameLayout {
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub params: TypeLayoutBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub slots: TypeLayoutBuffer,
 }
 

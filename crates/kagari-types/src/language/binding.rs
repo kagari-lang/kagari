@@ -2,7 +2,7 @@
 //! These are declaration identities, not type shapes or runtime discriminants.
 //! Consumers must resolve and validate the actual installed declarations/layouts.
 use crate::ty::{NominalTy, Ty};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use std::sync::LazyLock;
 
 /// Match an exact declaration identity. This does not check membership.

@@ -1,6 +1,6 @@
 //! Declaration policy sites and module identities projected from typed attributes.
 
-use kagari_common::{
+use kagari_base::{
     identity::{ModuleIdentity, ModuleIdentityError},
     span::Span,
 };

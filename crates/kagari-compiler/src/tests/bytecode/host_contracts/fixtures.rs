@@ -3,18 +3,20 @@ use crate::{
     source::program::lower_program_to_mir,
     tests::{common, provider, standard::capture},
 };
+use kagari_base::identity::definition::DefinitionId;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
-use kagari_contract::declarations::{
-    FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
-    callable::CallableImplementation,
-    host::{
-        HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
-        PathAccess,
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+        callable::CallableImplementation,
+        host::{
+            HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
+            HostTypePolicy, PathAccess,
+        },
     },
+    exec_types::{PublicItem, named::NamedContract},
 };
-use kagari_contract::types::{PublicItem, named::NamedContract};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
 use kagari_runtime::{
     host::HostError,

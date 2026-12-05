@@ -4,7 +4,7 @@ use super::{
     AssociatedConstDef, AssociatedTypeDef, AssociatedTypeFamily, FieldDef, FnDecl, FnSignatureCore,
     ImplDecl, Param, TraitDef, TypeDef, VariantDef,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

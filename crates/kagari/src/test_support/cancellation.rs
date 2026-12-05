@@ -1,4 +1,4 @@
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
     Runtime,
     error::RuntimeError,

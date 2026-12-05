@@ -7,7 +7,7 @@ use crate::{
     lower::LoweredModule,
     types::semantic::ImplHeader,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, definition::DefinitionId},
     span::Span,

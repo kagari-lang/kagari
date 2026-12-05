@@ -27,7 +27,7 @@ use crate::{
         scoped::CheckError,
     },
 };
-use kagari_contract::declarations::native::NativeStorageLayout;
+use kagari_exec::declarations::native::NativeStorageLayout;
 use kagari_gc::{access::Scope, error::GcError, object::Gc, root::Root};
 use std::{slice, sync::Arc, task::Waker};
 

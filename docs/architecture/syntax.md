@@ -14,7 +14,7 @@ The [workspace architecture](../architecture.md) owns crate boundaries. The
 The lexer recognizes token kinds and UTF-8 byte ranges. The parser owns grammar,
 precedence, diagnostics, recovery, cancellation and resource limits. Filesystem
 acquisition, module discovery, name resolution, typing, execution and reload stay
-with their existing owners. Production dependencies are `kagari-common`,
+with their existing owners. Production dependencies are `kagari-base`,
 `kagari-source` and `smallvec`; syntax has no compiler/runtime dependency.
 
 | Entrypoint | Result policy |

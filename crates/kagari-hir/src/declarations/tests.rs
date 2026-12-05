@@ -3,7 +3,7 @@ use crate::{
     analysis::AnalysisDatabase,
     tests::{authored_sources, common::lower_ok},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, references::DefinitionReferenceError},
 };

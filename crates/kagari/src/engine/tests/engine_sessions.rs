@@ -10,7 +10,7 @@ use crate::{
     error::EmbeddingError,
     program::Program,
 };
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::{
     error::RuntimeErrorKind,
     module::entry::ProgramEntry,

@@ -11,7 +11,7 @@ use crate::{
         types::TypeRef,
     },
 };
-use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
+use kagari_exec::declarations::{TypeDefKind, native::NativeStorageLayout};
 use kagari_types::ty::{NominalTy, Ty};
 use std::{marker::PhantomData, sync::Arc};
 

@@ -28,11 +28,11 @@ use kagari_runtime::{
     value::{carriers::RootedValue, view::ValueView},
 };
 
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     program::BytecodeProgram,
 };
-use kagari_common::cancellation::CancellationToken;
 
 use std::{
     num::NonZeroUsize,

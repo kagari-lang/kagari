@@ -6,20 +6,20 @@ use crate::{
     program::{BytecodeProgram, ModuleRef, verify_program},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::{
+use kagari_exec::{
     declarations::{
         FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout,
     },
+    exec_types::{PublicItem, TraitContract, proofs::ProofCatalog},
     exports::{
         ExportNamespace, ProgramExports, TypeExport,
         type_validation::{TypeExportModule, TypeExportValidator},
     },
     layout::{StructFieldLayout, StructLayout},
-    types::{PublicItem, TraitContract, proofs::ProofCatalog},
 };
 use kagari_types::{
     scalar::BuiltinType,

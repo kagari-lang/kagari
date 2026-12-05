@@ -1,7 +1,7 @@
 //! Direct scalar dispatch; only the marked instruction arms are generated.
 use super::{InstructionSlice, ScalarCursor, ScalarExit, ScalarFailure};
 use crate::{frame::transfer::ReturnValue, module::execution::instruction::ExecutionInstruction};
-use kagari_contract::payload::{self, comparison, shared};
+use kagari_exec::numeric_exec::payload::{self, comparison, shared};
 use kagari_types::scalar::BuiltinType;
 
 impl ScalarCursor<'_, '_> {

@@ -39,7 +39,7 @@ use crate::{
     types::{NominalType, TypeId},
 };
 
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 pub(crate) mod aliases;
 pub(crate) mod applications;
 pub(crate) mod associated;

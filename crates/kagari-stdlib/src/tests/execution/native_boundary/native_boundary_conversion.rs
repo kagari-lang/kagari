@@ -32,12 +32,12 @@ use kagari_runtime::{
     value::{carriers::RootedValue, view::ValueView},
 };
 
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 
-use kagari_contract::declarations::module::ModuleDecl;
+use kagari_exec::declarations::module::ModuleDecl;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

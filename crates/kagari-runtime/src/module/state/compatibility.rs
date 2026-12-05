@@ -1,9 +1,11 @@
 //! Compare the applied storage closure, not a generation's specialization inventory.
 //! Values (including empty variants) never substitute for declared schema evidence.
 use crate::{frame::types::compatibility::TypeView, module::ExecutableModule};
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{FnDecl, TraitDef, TypeDef};
-use kagari_contract::types::{trait_contract, type_contract};
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    declarations::{FnDecl, TraitDef, TypeDef},
+    exec_types::{trait_contract, type_contract},
+};
 use kagari_types::ty::{
     GenericBound, NominalTy, Ty,
     substitution::{MAX_TYPE_NODES, TypeSubstitution, resolve_associated_outputs},

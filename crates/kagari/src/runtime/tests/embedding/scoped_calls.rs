@@ -9,7 +9,7 @@ use crate::{
     program::Program,
     runtime::Runtime,
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     host::{
         HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
         HostTypeOwnership, HostTypePolicy, PathAccess,

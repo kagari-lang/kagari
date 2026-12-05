@@ -15,10 +15,10 @@ use crate::{
     resource::ResourceState,
     value::{carriers::RootedValue, view::ValueView},
 };
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::instruction::BinaryOp;
-use kagari_common::identity::definition::DefinitionId;
 
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     host::{HostTypePolicy, PathAccess},
     path::{HostPathContract, HostPathDeclaration, HostPathSegmentDeclaration},
 };

@@ -18,10 +18,10 @@ use crate::{
     },
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{
-    callable::{shared::SharedCall, witness::OperationWitness},
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::{
+    abi::representation::ValueType,
+    call_contracts::{shared::SharedCall, witness::OperationWitness},
     declarations::{
         FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
         callable::{CallableImplementation, MethodPolicy},
@@ -36,6 +36,7 @@ use kagari_contract::{
         reference::ReferenceAccess,
     },
     effects::EffectSet,
+    exec_types::{ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem},
     ids::FunctionRef,
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
     native_import::{
@@ -44,7 +45,6 @@ use kagari_contract::{
         result::NativeResultAdapter,
     },
     statics::{StaticContract, StaticDescriptor},
-    types::{ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem},
 };
 use kagari_types::{
     callable::Signature,

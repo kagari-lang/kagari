@@ -6,15 +6,15 @@ use crate::{
     program::{ProgramErrorKind, records::MirProgram, verify_program},
     verify::MirVerificationErrorKind,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::{
+use kagari_exec::{
     declarations::{TraitDef, TypeDeclaration, TypeDef, TypeDefKind},
+    exec_types::PublicItem,
     exports::{ExportNamespace, ProgramExports, TypeExport},
     layout::StructLayout,
-    types::PublicItem,
 };
 use kagari_types::ty::{GenericParam, NominalTy, Ty};
 

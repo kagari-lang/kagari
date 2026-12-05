@@ -5,7 +5,7 @@ use crate::native::{
     types::Type,
 };
 
-use kagari_contract::declarations::{FnDecl, script::ScriptExpr};
+use kagari_exec::declarations::{FnDecl, script::ScriptExpr};
 
 pub(super) type ScriptBody = Box<dyn FnOnce(&ScriptMethodScope<'_>) -> NativeResult<ScriptExpr>>;
 

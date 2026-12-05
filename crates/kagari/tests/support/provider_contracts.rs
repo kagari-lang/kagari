@@ -1,7 +1,9 @@
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::{artifact::KbcArtifact, program::updates};
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{FnDecl, callable::CallableImplementation};
-use kagari_contract::types::{PublicItem, named::NamedContract};
+use kagari_exec::{
+    declarations::{FnDecl, callable::CallableImplementation},
+    exec_types::{PublicItem, named::NamedContract},
+};
 
 fn alter_function(function: &mut FnDecl, alter: &impl Fn(&mut DefinitionId)) {
     if let CallableImplementation::Native(id) = &mut function.implementation {

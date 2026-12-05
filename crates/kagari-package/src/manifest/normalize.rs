@@ -5,7 +5,7 @@ use crate::{
     },
     path,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_syntax::{lexer::lex, token::TokenKind};
 use std::collections::BTreeMap;
 

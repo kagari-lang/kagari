@@ -1,7 +1,7 @@
 use crate::analysis::*;
 use crate::declarations::DeclarationId;
 use crate::types::*;
-use kagari_common::{
+use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity},
     span::Span,
 };

@@ -5,11 +5,11 @@ use crate::native::{
     binding::NativeResult,
     declarations::{FunctionBuilder, FunctionDecl},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::declarations::{FnDecl, callable::CallableImplementation};
+use kagari_exec::declarations::{FnDecl, callable::CallableImplementation};
 use kagari_types::{callable::Signature, language::operation::NativeCallableRequirement, ty::Ty};
 use std::collections::BTreeMap;
 

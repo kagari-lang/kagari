@@ -7,7 +7,7 @@ use crate::{
     typeck::{BodyTypeEnv, body::BodyChecker, table::ResolvedIteration},
     types::TypeId,
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 use kagari_types::language::Protocol;
 
 impl BodyChecker<'_> {

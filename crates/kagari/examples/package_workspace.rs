@@ -1,7 +1,7 @@
 //! Load one source package closure and explicitly call several public entries.
 
 use kagari::engine::KagariEngine;
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
     filesystem::FilesystemSources,
     project::{ProjectInputs, ProjectOptions},

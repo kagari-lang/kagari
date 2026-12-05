@@ -1,5 +1,5 @@
 //! Source-free common free-function contracts, shared with VM boundary fixtures.
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::{
     module::BytecodeModule,
     program::{
@@ -7,18 +7,18 @@ use kagari_bytecode::{
         updates::{self, EvidenceInputs},
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::{
-    FnDecl, TypeDeclaration, TypeDefKind, callable::CallableImplementation, module::ModuleDecl,
-    native::NativeStorageLayout,
-};
-use kagari_contract::{
-    exports::ProgramExports,
-    native_import::NativeImport,
-    types::{
+use kagari_exec::{
+    abi::representation::ValueType,
+    declarations::{
+        FnDecl, TypeDeclaration, TypeDefKind, callable::CallableImplementation, module::ModuleDecl,
+        native::NativeStorageLayout,
+    },
+    exec_types::{
         ConcreteFunctionIdentity, PublicItem,
         named::{ImplementationContract, NamedContract, NamedDeclaration},
     },
+    exports::ProgramExports,
+    native_import::NativeImport,
     updates::{BodyClassification, SourceRecord, SourceToken, StaticInitializer, UpdateEvidence},
 };
 use kagari_types::declaration::FnSignatureCore;

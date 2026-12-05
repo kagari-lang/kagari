@@ -7,7 +7,7 @@ use crate::{
     },
     module::{BytecodeDebugMetadata, SafeDebugPointKind},
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use std::{
     collections::BTreeMap,
     io::{self, Write},

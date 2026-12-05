@@ -1,6 +1,6 @@
 //! Bounds and declaration references at the authored HIR boundary.
 use crate::types::{NominalType, TypeId};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

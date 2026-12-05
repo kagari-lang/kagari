@@ -11,9 +11,11 @@ use crate::{
     value_check::scoped::CheckError,
     value_semantics::comparison,
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::instruction::{BinaryOp, Slot, UnaryOp};
-use kagari_contract::numeric::{NumericConversion, NumericOperation};
+use kagari_exec::{
+    abi::representation::ValueType,
+    numeric_exec::{NumericConversion, NumericOperation},
+};
 use std::slice;
 
 impl FrameStack {

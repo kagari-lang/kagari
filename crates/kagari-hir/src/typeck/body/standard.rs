@@ -13,7 +13,7 @@ use crate::{
     },
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::language::{Protocol, binding};
 

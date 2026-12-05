@@ -7,7 +7,7 @@ use kagari::{
         source_bindings::{NativeBindings, NativeTarget},
     },
 };
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::native::{binding::NativeResult, typed::NativeContext};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},

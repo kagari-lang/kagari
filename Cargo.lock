@@ -524,16 +524,15 @@ version = "0.1.0"
 dependencies = [
  "bincode",
  "blake3",
- "kagari-abi",
  "kagari-analyzer",
+ "kagari-base",
  "kagari-bytecode",
  "kagari-codegen",
  "kagari-codegen-cranelift",
- "kagari-common",
  "kagari-compiler",
- "kagari-contract",
  "kagari-core-source",
  "kagari-derive",
+ "kagari-exec",
  "kagari-gc",
  "kagari-hir",
  "kagari-mir",
@@ -553,17 +552,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "kagari-abi"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "kagari-analyzer"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
+ "kagari-base",
  "kagari-core-source",
  "kagari-hir",
  "kagari-package",
@@ -579,13 +571,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kagari-base"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "rstest",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror",
+]
+
+[[package]]
 name = "kagari-bytecode"
 version = "0.1.0"
 dependencies = [
  "bincode",
- "kagari-abi",
- "kagari-common",
- "kagari-contract",
+ "kagari-base",
+ "kagari-exec",
  "kagari-stdlib",
  "kagari-types",
  "serde",
@@ -599,9 +602,9 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "kagari",
+ "kagari-base",
  "kagari-bytecode",
  "kagari-codegen-cranelift",
- "kagari-common",
  "kagari-format",
  "kagari-lint",
  "kagari-package",
@@ -622,9 +625,8 @@ dependencies = [
 name = "kagari-codegen"
 version = "0.1.0"
 dependencies = [
- "kagari-abi",
- "kagari-common",
- "kagari-contract",
+ "kagari-base",
+ "kagari-exec",
  "kagari-mir",
 ]
 
@@ -638,12 +640,11 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "cranelift-object",
- "kagari-abi",
+ "kagari-base",
  "kagari-bytecode",
  "kagari-codegen",
- "kagari-common",
  "kagari-compiler",
- "kagari-contract",
+ "kagari-exec",
  "kagari-hir",
  "kagari-mir",
  "kagari-runtime",
@@ -653,28 +654,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "kagari-common"
-version = "0.1.0"
-dependencies = [
- "bincode",
- "rstest",
- "serde",
- "serde_json",
- "smallvec",
- "thiserror",
-]
-
-[[package]]
 name = "kagari-compiler"
 version = "0.1.0"
 dependencies = [
  "bincode",
- "kagari-abi",
+ "kagari-base",
  "kagari-bytecode",
- "kagari-common",
- "kagari-contract",
  "kagari-core-image",
  "kagari-core-source",
+ "kagari-exec",
  "kagari-hir",
  "kagari-mir",
  "kagari-runtime",
@@ -689,23 +677,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "kagari-contract"
-version = "0.1.0"
-dependencies = [
- "bincode",
- "kagari-abi",
- "kagari-common",
- "kagari-types",
- "serde",
-]
-
-[[package]]
 name = "kagari-core-image"
 version = "0.1.0"
 dependencies = [
+ "kagari-base",
  "kagari-bytecode",
- "kagari-common",
- "kagari-contract",
+ "kagari-exec",
  "kagari-types",
 ]
 
@@ -714,7 +691,7 @@ name = "kagari-core-source"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "kagari-common",
+ "kagari-base",
  "kagari-source",
 ]
 
@@ -728,10 +705,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kagari-exec"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "kagari-base",
+ "kagari-types",
+ "serde",
+]
+
+[[package]]
 name = "kagari-format"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
+ "kagari-base",
  "kagari-source",
  "kagari-syntax",
  "rstest",
@@ -751,7 +738,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "kagari-analyzer",
- "kagari-common",
+ "kagari-base",
  "kagari-core-source",
  "kagari-source",
  "kagari-std-source",
@@ -769,7 +756,7 @@ dependencies = [
 name = "kagari-lint"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
+ "kagari-base",
  "kagari-hir",
  "kagari-source",
  "kagari-syntax",
@@ -782,9 +769,9 @@ name = "kagari-lua-benchmark"
 version = "0.1.0"
 dependencies = [
  "kagari",
+ "kagari-base",
  "kagari-bytecode",
  "kagari-codegen-cranelift",
- "kagari-common",
  "kagari-gc",
  "kagari-runtime",
  "kagari-source",
@@ -796,9 +783,8 @@ name = "kagari-mir"
 version = "0.1.0"
 dependencies = [
  "bincode",
- "kagari-abi",
- "kagari-common",
- "kagari-contract",
+ "kagari-base",
+ "kagari-exec",
  "kagari-types",
  "serde",
  "smallvec",
@@ -811,7 +797,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "glob",
- "kagari-common",
+ "kagari-base",
  "kagari-hir",
  "kagari-source",
  "kagari-syntax",
@@ -827,14 +813,13 @@ name = "kagari-runtime"
 version = "0.1.0"
 dependencies = [
  "bincode",
- "kagari-abi",
+ "kagari-base",
  "kagari-bytecode",
- "kagari-common",
  "kagari-compiler",
- "kagari-contract",
  "kagari-core-image",
  "kagari-core-source",
  "kagari-derive",
+ "kagari-exec",
  "kagari-gc",
  "kagari-hir",
  "kagari-mir",
@@ -852,7 +837,7 @@ dependencies = [
 name = "kagari-source"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
+ "kagari-base",
  "serde",
  "thiserror",
  "toml",
@@ -862,7 +847,7 @@ dependencies = [
 name = "kagari-std-source"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
+ "kagari-base",
  "kagari-source",
 ]
 
@@ -870,14 +855,13 @@ dependencies = [
 name = "kagari-stdlib"
 version = "0.1.0"
 dependencies = [
- "kagari-abi",
  "kagari-analyzer",
+ "kagari-base",
  "kagari-bytecode",
- "kagari-common",
  "kagari-compiler",
- "kagari-contract",
  "kagari-core-source",
  "kagari-derive",
+ "kagari-exec",
  "kagari-gc",
  "kagari-hir",
  "kagari-mir",
@@ -893,7 +877,7 @@ dependencies = [
 name = "kagari-syntax"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
+ "kagari-base",
  "kagari-source",
  "rstest",
  "serde",
@@ -905,7 +889,7 @@ dependencies = [
 name = "kagari-syntax-fuzz"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
+ "kagari-base",
  "kagari-source",
  "kagari-syntax",
  "libfuzzer-sys",
@@ -915,7 +899,7 @@ dependencies = [
 name = "kagari-types"
 version = "0.1.0"
 dependencies = [
- "kagari-common",
+ "kagari-base",
  "rstest",
  "serde",
  "thiserror",
@@ -926,7 +910,7 @@ name = "kagari-web"
 version = "0.1.0"
 dependencies = [
  "kagari",
- "kagari-common",
+ "kagari-base",
  "kagari-runtime",
  "kagari-source",
  "kagari-stdlib",

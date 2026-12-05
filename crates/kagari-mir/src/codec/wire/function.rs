@@ -9,8 +9,7 @@ use crate::{
     ids::{BlockId, InstanceId},
     instruction::Terminator,
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
@@ -19,41 +18,42 @@ use kagari_common::{
     },
     span::Span,
 };
+use kagari_exec::abi::representation::ValueType;
 
-use kagari_contract::{
+use kagari_exec::{
     declarations::wire::declarations::TypeDeclarationRecord,
     effects::EffectSet,
+    exec_types::wire::module::{
+        ConcreteFunctionIdentityRecord, InterfaceTableApplicationRecord, ModuleContractRecord,
+    },
     layout::wire::{EnumLayoutRecord, StructLayoutRecord},
     native_import::wire::NativeImportRecord,
     slots::wire::SemanticSlotsRecord,
     statics::wire::StaticDescriptorRecord,
-    types::wire::module::{
-        ConcreteFunctionIdentityRecord, InterfaceTableApplicationRecord, ModuleContractRecord,
-    },
 };
 use serde::{Deserialize, Serialize};
 
 /// File-local MirModule facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct MirModuleRecord {
-    #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     native_targets: Vec<NativeImportRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     interface_instances: Vec<InterfaceTableApplicationRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     external_types: Vec<TypeDeclarationRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     dependencies: Vec<ModuleIdentity>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     structures: Vec<StructLayoutRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     enumerations: Vec<EnumLayoutRecord>,
     identity: ModuleIdentity,
     source_name: String,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     module_slots: Vec<StaticDescriptorRecord<InstanceId>>,
     abi: ModuleContractRecord,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::functions")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::functions")]
     functions: Vec<MirFunctionRecord>,
 }
 
@@ -168,14 +168,14 @@ struct MirFunctionRecord {
     id: InstanceId,
     instance: ConcreteFunctionIdentityRecord,
     name: String,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     params: ParameterBuffer,
     return_type: ValueType,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     locals: LocalBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     temps: TempBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     blocks: Vec<BasicBlockRecord>,
     entry: BlockId,
     effects: EffectSet,
@@ -243,11 +243,11 @@ impl MirFunctionRecord {
 /// File-local BasicBlock facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 struct BasicBlockRecord {
-    #[serde(deserialize_with = "kagari_contract::decode_limits::instructions")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::instructions")]
     instructions: Vec<InstructionRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::instructions")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::instructions")]
     instruction_spans: SourceSpanBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::instructions")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::instructions")]
     instruction_scopes: Vec<usize>,
     terminator: Option<Terminator>,
     terminator_span: Option<Span>,

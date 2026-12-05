@@ -10,15 +10,15 @@ use crate::source::{
         update_requests::RequestQueue,
     },
 };
-use kagari_common::identity::ModuleIdentity;
-use kagari_contract::{
-    callable::{
+use kagari_base::identity::ModuleIdentity;
+use kagari_exec::{
+    call_contracts::{
         construction::{ConstructionBody, closed_constructions, native_construction},
         evidence::EvidenceRef,
         witness::OperationWitness,
     },
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 
 use kagari_mir::program::construction::{

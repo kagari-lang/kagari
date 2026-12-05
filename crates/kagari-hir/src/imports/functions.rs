@@ -11,7 +11,7 @@ use crate::{
 };
 
 use {
-    kagari_common::{
+    kagari_base::{
         cancellation::{CancellationToken, Cancelled},
         identity::definition::DefinitionId,
     },

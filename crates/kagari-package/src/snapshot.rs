@@ -6,7 +6,7 @@ use crate::{
     path,
 };
 use blake3::Hasher;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };

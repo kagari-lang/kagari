@@ -1,9 +1,9 @@
 //! Semantic native-default lowering without adapter preparation or publication.
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferences},
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FnDecl, TraitDef, callable::CallableImplementation, script::ScriptExpr,
 };
 use kagari_types::{

@@ -9,7 +9,7 @@ use crate::{
     },
     value::{aggregates::tuples::TupleObject, kind::ObjectKind, strings::StringObject},
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::{
     error::GcError,
     heap::{HeapConfig, Phase},

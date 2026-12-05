@@ -10,7 +10,7 @@ use crate::{
     frame::types::{EnvironmentRecord, TypeEnvironment},
     module::{ExecutableModule, descriptors::SharedScope, dispatch::SelectedTarget},
 };
-use kagari_contract::callable::shared::SharedCall;
+use kagari_exec::call_contracts::shared::SharedCall;
 
 impl Runtime {
     /// Transport an already applied semantic environment to one exact selection.

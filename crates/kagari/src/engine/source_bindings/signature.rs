@@ -4,7 +4,7 @@ use super::{
     BindingError,
     target::{OwnedTarget, SelectedTarget},
 };
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_hir::{
     analysis::signatures::FileSignatures,
     compile_input::{native::checked_native_signature, program::SourceInputError},

@@ -28,7 +28,7 @@ use crate::{
     resource::ResourceState,
     session::SessionState,
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 #[cfg(feature = "execution-diagnostics")]
 use std::mem::size_of;
 #[cfg(not(feature = "execution-diagnostics"))]

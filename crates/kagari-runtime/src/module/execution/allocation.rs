@@ -1,12 +1,12 @@
 //! Physical slot intervals consume verified control flow and binding availability.
 //! Logical identities remain stable; source names do not require a second bank.
 use crate::module::execution::layout::scalar_type;
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     availability::DebugAvailability,
     instruction::{BytecodeInstruction, Slot},
     module::BytecodeFunction,
 };
+use kagari_exec::abi::representation::ValueType;
 use std::collections::BTreeSet;
 
 const MAX_WORK: usize = 4_000_000;
@@ -365,11 +365,11 @@ fn charge(work: &mut usize, amount: usize) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_abi::representation::ValueType;
     use kagari_bytecode::{
         instruction::{BinaryOp, ConstantId, JumpTarget, Slot},
         module::{FunctionMetadata, LocalLiveRange},
     };
+    use kagari_exec::abi::representation::ValueType;
 
     #[test]
     fn sparse_debug_ranges_preserve_reuse_and_budget_fallback() {
@@ -509,7 +509,7 @@ mod tests {
                 BytecodeInstruction::Return(Some(r(0))),
             ];
             let mut fixture_metadata = kagari_bytecode::module::FunctionMetadata {
-                slots: vec![kagari_abi::representation::ValueType::I32; 5],
+                slots: vec![kagari_exec::abi::representation::ValueType::I32; 5],
                 ..Default::default()
             };
 
@@ -572,7 +572,7 @@ mod tests {
                 BytecodeInstruction::Return(Some(r(2))),
             ];
             let mut fixture_metadata = kagari_bytecode::module::FunctionMetadata {
-                slots: vec![kagari_abi::representation::ValueType::I32; 4],
+                slots: vec![kagari_exec::abi::representation::ValueType::I32; 4],
                 ..Default::default()
             };
 

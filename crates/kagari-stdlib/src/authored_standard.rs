@@ -1,8 +1,8 @@
 //! Ordinary source captures paired with independently verified standard provider evidence.
 
 use super::{io, namespaces, portable};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
@@ -10,8 +10,8 @@ use kagari_compiler::{
         program::lower_program_to_mir,
     },
 };
-use kagari_contract::declarations::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
 use kagari_core_source::include_foundation;
+use kagari_exec::declarations::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::native::{installation::NativeInstallation, module::NativeModule};
 use kagari_source::{

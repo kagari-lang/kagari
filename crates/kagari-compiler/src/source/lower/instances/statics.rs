@@ -7,8 +7,8 @@ use crate::source::lower::{
     },
     statics::static_contract,
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::statics::StaticDescriptor;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::statics::StaticDescriptor;
 use kagari_hir::{hir::item::Item, resolver::resolved::ResolvedName};
 use kagari_mir::ids::{InstanceId, ModuleSlotId};
 

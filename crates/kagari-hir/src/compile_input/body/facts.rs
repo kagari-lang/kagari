@@ -18,7 +18,7 @@ use crate::{
     },
     types::{NominalType, TypeId},
 };
-use kagari_common::{identity::definition::DefinitionId, span::Span};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
 
 /// Recorded operation selections for one expression in an admitted body.
 ///

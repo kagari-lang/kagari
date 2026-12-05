@@ -6,15 +6,17 @@ use crate::{
     tests::common,
 };
 use bincode::{DefaultOptions, Options};
-use kagari_abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     artifact::{ArtifactBuildOptions, ArtifactValidationError, KbcArtifact, encode_program_facts},
     instruction::{BytecodeInstruction, ConstantOperand},
     native_input::PortableMir,
     program::verified::VerifiedBytecodeProgram,
 };
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_contract::updates::UpdateEvidence;
+use kagari_exec::{
+    abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
+    updates::UpdateEvidence,
+};
 use kagari_mir::{
     codec::{MIR_FORMAT_VERSION, MIR_MAGIC, MirCodecError, decode_program, encode_program},
     function::MirModule,

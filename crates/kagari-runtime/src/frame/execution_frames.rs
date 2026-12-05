@@ -23,10 +23,7 @@ use crate::{
 };
 use std::num::NonZeroUsize;
 
-use kagari_abi::{
-    native_call::{JIT_STATUS_CANCELLED, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
-    representation::ValueType,
-};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, JumpTarget, Slot},
     module::{
@@ -35,8 +32,13 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_common::{cancellation::CancellationToken, span::Span};
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::{
+    abi::{
+        native_call::{JIT_STATUS_CANCELLED, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
+        representation::ValueType,
+    },
+    ids::FunctionRef,
+};
 use kagari_gc::error::GcError;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use rstest::rstest;

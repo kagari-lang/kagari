@@ -10,14 +10,7 @@ use crate::{
     reload::ReloadValidationError,
     resource::RuntimeLimits,
 };
-use kagari_abi::{
-    native::{BackendId, BackendTarget, ExecutableEntryPoint, NativeCodeOwner},
-    native_call::{
-        JIT_STATUS_INTEGER_OVERFLOW, JIT_STATUS_OK, JitCompiledFunction, JitValue,
-        NativeInvocationContext,
-    },
-    representation::ValueType,
-};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{BytecodeInstruction, JumpTarget},
@@ -26,8 +19,15 @@ use kagari_bytecode::{
     },
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
-use kagari_contract::{
+use kagari_exec::{
+    abi::{
+        native::{BackendId, BackendTarget, ExecutableEntryPoint, NativeCodeOwner},
+        native_call::{
+            JIT_STATUS_INTEGER_OVERFLOW, JIT_STATUS_OK, JitCompiledFunction, JitValue,
+            NativeInvocationContext,
+        },
+        representation::ValueType,
+    },
     ids::FunctionRef,
     layout::StructLayout,
     native::{
@@ -329,7 +329,7 @@ fn installation_retains_descriptors_and_rejects_unknown_functions_without_leakin
         .push(ExecutableSafepoint {
             instruction_offset: 0,
             kind: ExecutableSafepointKind::RuntimeHelperCall {
-                helper: kagari_abi::native_call::JIT_POLL_EXECUTION_SYMBOL.into(),
+                helper: kagari_exec::abi::native_call::JIT_POLL_EXECUTION_SYMBOL.into(),
             },
             stack_map: ExecutableStackMap::empty(),
         });

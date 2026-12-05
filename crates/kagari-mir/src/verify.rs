@@ -6,13 +6,12 @@ use crate::{
     program::bridges,
     verify::analysis::Budget,
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{cancellation::CancellationToken, span::Span};
-use kagari_contract::{
-    contracts,
-    contracts::ContractError,
+use kagari_base::{cancellation::CancellationToken, span::Span};
+use kagari_exec::{
+    abi::representation::ValueType,
+    contracts::{self, ContractError},
     effects::EffectSet,
-    types::{
+    exec_types::{
         InterfaceTableApplication, PublicItem,
         inherent::executable_signature_matches,
         named::verify::{SignatureScope, signature_matches},

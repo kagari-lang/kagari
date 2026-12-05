@@ -14,7 +14,7 @@ use kagari_runtime::module::entry::ProgramEntry;
 use kagari_runtime::reload::ReloadValidationError;
 
 use {
-    kagari_common::identity::ModuleIdentity,
+    kagari_base::identity::ModuleIdentity,
     kagari_source::{source::SourceFile, source_database::SourceLayer},
 };
 

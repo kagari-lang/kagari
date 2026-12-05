@@ -6,7 +6,7 @@ use crate::{
     resolver::resolved::ResolvedName,
     typeck::ModuleSignatures,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::references::{DefinitionReferenceError, check_cancel},
 };

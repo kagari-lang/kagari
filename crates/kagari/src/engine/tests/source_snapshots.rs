@@ -7,11 +7,11 @@ use crate::{
     program::Program,
 };
 use kagari_analyzer::AnalyzerQueries;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     TypeDeclaration, TypeDef, TypeDefKind,
     host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
 };

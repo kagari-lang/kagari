@@ -8,18 +8,20 @@ use crate::{
     },
     program::ModuleRef,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_contract::{
-    callable::{construction::wire::ConstructionRequirementRecord, wire::evidence::EvidenceRecord},
+use kagari_exec::{
+    call_contracts::{
+        construction::wire::ConstructionRequirementRecord, wire::evidence::EvidenceRecord,
+    },
     declarations::wire::leaf::NominalTyRecord,
     ids::FunctionRef,
-    numeric::{NumericConversion, NumericOperation},
+    numeric_exec::{NumericConversion, NumericOperation},
     type_wire::WireType,
 };
 use serde::{Deserialize, Serialize};
@@ -82,12 +84,12 @@ pub(in crate::artifact) enum BytecodeInstructionRecord {
     Call {
         dst: Option<Slot>,
         callee: CallTargetRecord,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::operands")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
         args: Vec<Slot>,
     },
     MakeTuple {
         dst: Slot,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::operands")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
         elements: Vec<Slot>,
     },
     // Keep the retired tag in Serde's positional decoder; conversion rejects it.
@@ -108,20 +110,20 @@ pub(in crate::artifact) enum BytecodeInstructionRecord {
     MakeArray {
         element: WireType,
         dst: Slot,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::operands")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
         elements: Vec<Slot>,
     },
     MakeFuture {
         dst: Slot,
         function: FunctionRef,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::operands")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
         arguments: Vec<Slot>,
         future: WireType,
     },
     MakeClosure {
         dst: Slot,
         function: FunctionRef,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::operands")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
         captures: Vec<Slot>,
     },
     MakeCell {
@@ -150,25 +152,25 @@ pub(in crate::artifact) enum BytecodeInstructionRecord {
     MakeStruct {
         dst: Slot,
         structure: StructId,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         arguments: Vec<WireType>,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::operands")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
         fields: Vec<Slot>,
     },
     MakeEnum {
         dst: Slot,
         enumeration: EnumId,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         arguments: Vec<WireType>,
         variant: u32,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::operands")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
         fields: Vec<Slot>,
     },
     TestEnumVariant {
         dst: Slot,
         value: Slot,
         enumeration: EnumId,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         arguments: Vec<WireType>,
         variant: u32,
     },
@@ -176,7 +178,7 @@ pub(in crate::artifact) enum BytecodeInstructionRecord {
         dst: Slot,
         value: Slot,
         enumeration: EnumId,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         arguments: Vec<WireType>,
         variant: u32,
         index: u32,
@@ -205,13 +207,13 @@ pub(in crate::artifact) enum BytecodeInstructionRecord {
         dst: Slot,
         root_or_view: Slot,
         path: PathId,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::operands")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
         dynamic_args: Vec<Slot>,
     },
     SetPath {
         root_or_view: Slot,
         path: PathId,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::operands")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
         dynamic_args: Vec<Slot>,
         value: Slot,
     },
@@ -219,7 +221,7 @@ pub(in crate::artifact) enum BytecodeInstructionRecord {
         dst: Option<Slot>,
         root_or_view: Slot,
         path: PathId,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::operands")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
         dynamic_args: Vec<Slot>,
         op: BinaryOp,
         value: Slot,
@@ -228,7 +230,7 @@ pub(in crate::artifact) enum BytecodeInstructionRecord {
         dst: Slot,
         root_or_view: Slot,
         path: PathId,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::operands")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
         dynamic_args: Vec<Slot>,
     },
     Jump {
@@ -887,11 +889,11 @@ pub(crate) enum ConstructionTargetRecord {
     Declared {
         module: ModuleRef,
         implementation: InterfaceTableRef,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         arguments: Vec<WireType>,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         operations: Vec<EvidenceRecord>,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         constructions: Vec<EvidenceRecord>,
     },
     Bound(ConstructionRequirementRecord),

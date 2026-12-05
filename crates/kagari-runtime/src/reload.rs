@@ -12,7 +12,7 @@ mod exports;
 mod types;
 pub mod updates;
 
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken, identity::references::DefinitionReferenceError,
 };
 

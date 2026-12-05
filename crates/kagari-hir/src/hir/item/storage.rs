@@ -5,7 +5,7 @@ use crate::hir::{
     origin::NodeOrigin,
     writeability::Writeability,
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_types::visibility::Visibility;
 
 /// A constant definition stored in Module.consts, with an expression initializer.

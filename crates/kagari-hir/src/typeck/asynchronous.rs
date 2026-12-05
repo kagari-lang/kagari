@@ -4,7 +4,7 @@ use crate::{
     declarations::Declarations,
     types::{NominalType, TypeId},
 };
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::language::{binding, constructors::language_type};
 
 pub(super) fn future_type(

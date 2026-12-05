@@ -10,7 +10,7 @@ use crate::{
     },
     value_semantics::storage_error,
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::{access::Scope, error::GcError, object::Gc};
 use kagari_types::language::binding;
 use std::cmp::Ordering;

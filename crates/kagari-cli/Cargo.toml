@@ -22,7 +22,7 @@ kagari-package.workspace = true
 kagari-types.workspace = true
 kagari-source.workspace = true
 thiserror.workspace = true
-kagari-common.workspace = true
+kagari-base.workspace = true
 kagari = { workspace = true, features = ["stdlib"] }
 kagari-bytecode.workspace = true
 kagari-codegen-cranelift = { workspace = true, optional = true }

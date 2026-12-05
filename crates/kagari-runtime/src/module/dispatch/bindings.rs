@@ -11,8 +11,8 @@ use crate::{
         },
     },
 };
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::module::CallableTarget;
-use kagari_common::cancellation::CancellationToken;
 use std::{
     collections::HashMap,
     sync::{Arc, Weak},

@@ -7,7 +7,7 @@ use crate::{
     declarations::DeclarationId,
     typeck::scalar::ScalarValue,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::scalar::IntegerType;
 use std::cell::RefCell;

@@ -1,5 +1,5 @@
 use crate::AnalyzerQueries;
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_hir::{
     analysis::{AnalysisDatabase, AnalysisSnapshot},
     compile_input::{body::BodyKey, program::CheckedSourceModule},

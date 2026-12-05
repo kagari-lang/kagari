@@ -1,6 +1,6 @@
 //! Binding usage projected from resolved identities and places for lint rules.
 
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::{
     analysis::{FileAnalysis, eligibility::BodyEligibility},
     declarations::Declaration,

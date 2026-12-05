@@ -338,7 +338,7 @@ source-view identity and body ownership; generated wrapper functions and string 
 not a replacement for a real fragment entrypoint. That generalized API remains deferred.
 Authored source retains complete Script blocks. Default methods can call private Native helpers
 using ordinary module-qualified references to avoid parameter capture. Runtime-only registration
-retains its own [ScriptExpr](../crates/kagari-types/src/declaration/script.rs) expression records;
+retains its own [ScriptExpr](../crates/kagari-exec/src/declarations/script.rs) expression records;
 these are not lowered by HIR.
 
 ### Origins, not mandatory generated text
@@ -1053,7 +1053,8 @@ an I/O failure without reading English text. This concerns the declaration paths
 HIR, Runtime registration and the SDK. It does not change the language, package selection, ABI,
 export layout or ordinary script diagnostics.
 
-At the time of the proposal, [`DeclarationError(pub String)`](../crates/kagari-types/src/declaration/module.rs)
+At the time of the proposal, `DeclarationError(pub String)` in the shared
+[declaration model](https://github.com/kagari-lang/kagari/blob/50e284f22/crates/kagari-types/src/declaration/module.rs)
 served all of those crates. A failure from HIR became `Debug` text during old engine
 construction and `Display` text during [source analysis](../crates/kagari/src/engine/source.rs).
 Changing the derive on the string wrapper would not preserve the structured cause.
@@ -1222,7 +1223,7 @@ installed Native entry selector or registered/external permission bit.
 [Checked signatures](../crates/kagari-hir/src/semantic/signatures.rs) distinguish Required, Script
 and Native(NativeContract), without a bound/unbound semantic split. Common declaration, body,
 application and bound checking needs no implementation registry. Coherence and conversion
-eligibility use the [package orphan rule](../crates/kagari-types/src/declaration/ownership.rs).
+eligibility use the [package orphan rule](../crates/kagari-types/src/ownership.rs).
 A local trait suffices. For a foreign trait, scan the receiver then trait arguments:
 require a local input type and no uncovered impl parameter before it. `From`/`TryFrom`
 follow this rule, including for Host types. A Host result must still be a genuine handle.
@@ -1259,7 +1260,7 @@ and [matches installed implementations](../crates/kagari-runtime/src/native/regi
 Native helper by its written path. Module-qualified references prevent same-named parameters from
 capturing those calls. Runtime-only [default authoring](../crates/kagari-runtime/src/native/builder/default_lowering.rs)
 can supply an ordinary Script expression and a separately declared private Native helper.
-[`ModuleDecl.script_bodies`](../crates/kagari-types/src/declaration/module.rs) retains those
+[`ModuleDecl.script_bodies`](../crates/kagari-exec/src/declarations/module.rs) retains those
 expressions for executable registration and authentication, not as an input to HIR.
 
 Resolution, [ordinary call facts](../crates/kagari-hir/src/typeck/table.rs), checked body views and
@@ -1272,7 +1273,7 @@ is introduced. Source-free materialization and semantic authentication have the 
 
 ### D. Remove NativeTypeKind as the mixed HIR type model
 
-**Implemented ownership.** [Language constructor identities](../crates/kagari-types/src/declaration/native.rs)
+**Implemented ownership.** [Language constructor identities](../crates/kagari-types/src/language/constructors.rs)
 and [HIR type interpretation](../crates/kagari-hir/src/language/types.rs) select String and Range semantics independently of Native storage classification.
 [Common declaration checking](../crates/kagari-hir/src/language/types.rs) checks visibility,
 arity, fields, bounds and Host conflicts at the canonical definition. Actual declarations establish constructor ownership; a table entry
@@ -1319,15 +1320,15 @@ Generic substitution, associated outputs, ordered effects, demand closure, unsup
 rejection and Native imports remain explicit. The static `concrete_result` constraint preserves
 the `C: I` proof and applied interface selection through
 [compiler result planning](../crates/kagari-compiler/src/source/lower/instances/results.rs),
-[portable adapter validation](../crates/kagari-contract/src/native_import/result.rs) and
+[portable adapter validation](../crates/kagari-exec/src/native_import/result.rs) and
 [Runtime result checks](../crates/kagari-runtime/src/native/result.rs); invocation does not run a
 trait solver to recover missing evidence.
 
 **Source-free provenance is not semantic authentication.** Portable interface `method_origins`
 associate an impl-owned placement with its canonical authored trait member.
-[Contract verification](../crates/kagari-contract/src/types/verify.rs) checks those relationships,
+[Contract verification](../crates/kagari-exec/src/exec_types/verify.rs) checks those relationships,
 applied signatures/bounds, placement and implementation identity.
-[Materialization verification](../crates/kagari-contract/src/types/materialization.rs) ties placed
+[Materialization verification](../crates/kagari-exec/src/exec_types/materialization.rs) ties placed
 Script identities to portable source/body records already checked against instructions by
 [bytecode program verification](../crates/kagari-bytecode/src/program.rs). These checks establish
 internal consistency and materialization provenance; they do not authenticate installed library

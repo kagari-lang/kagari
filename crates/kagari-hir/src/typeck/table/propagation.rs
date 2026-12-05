@@ -4,7 +4,7 @@ use crate::{
     typeck::table::{ResolvedCall, TypeTable},
     types::TypeId,
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 
 /// Checked branch/residual calls and ordinary enum variants selected for one postfix `?`.
 #[derive(Debug, Clone, PartialEq, Eq)]

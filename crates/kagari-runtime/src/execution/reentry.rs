@@ -9,7 +9,7 @@ use crate::{
 };
 
 use kagari_bytecode::module::CallableTarget;
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 
 /// Synchronously select the current implementation of a checked function.
 /// Host callbacks keep returned heap objects alive through this owned root.

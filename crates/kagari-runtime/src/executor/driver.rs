@@ -175,7 +175,6 @@ mod tests {
         executor::Interpreter, native::conversion::arguments::ArgumentValues,
         test_support::native::program::ProgramFixture,
     };
-    use kagari_abi::representation::ValueType;
     use kagari_bytecode::{
         instruction::BytecodeInstruction,
         module::{
@@ -183,9 +182,10 @@ mod tests {
         },
         program::ModuleRef,
     };
+    use kagari_exec::abi::representation::ValueType;
 
     use crate::{Runtime, error::RuntimeError};
-    use kagari_contract::ids::FunctionRef;
+    use kagari_exec::ids::FunctionRef;
 
     #[test]
     fn driver_admits_resource_errors_before_frames_unwind() {

@@ -7,12 +7,12 @@ use crate::source::{
     lower::{MirLoweringError, instances::InstancePlanner},
     types,
 };
-use kagari_common::{identity::definition::DefinitionId, span::Span};
-use kagari_contract::{
-    callable::interface::InterfaceCallContract,
-    numeric::{NumericConversion, NumericOperation},
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::{
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::interface::InterfaceCallContract,
+    numeric_exec::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
-    standard::RuntimePrimitive,
 };
 use kagari_hir::{
     aggregates::traits::MethodDefault,

@@ -6,15 +6,15 @@ use crate::{
     module::{ExecutableModule, Module, ModuleSnapshot, VerifiedProgram},
 };
 
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::program::exports::ExportTarget;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::{
+use kagari_exec::{
+    exec_types::named::NamedContract,
     exports::{
         ProgramExports,
         path::{PublicPathError, PublicPathKind, PublicPathTarget},
     },
     ids::FunctionRef,
-    types::named::NamedContract,
 };
 use kagari_types::callable::Signature;
 
@@ -210,19 +210,19 @@ mod tests {
         module::{Module, VerifiedProgram},
         test_support::native::program::ProgramFixture,
     };
+    use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
     use kagari_bytecode::{
         module::BytecodeModule,
         program::{BytecodeProgram, ModuleRef},
     };
-    use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
     use kagari_compiler::{
         bytecode::lower_program_to_bytecode,
         source::{admission::CheckedCompilation, program::lower_program_to_mir},
     };
-    use kagari_contract::declarations::{
+    use kagari_exec::declarations::{
         TypeDef, TypeDefKind, module::ModuleDecl, native::NativeStorageLayout,
     };
-    use kagari_contract::exports::{
+    use kagari_exec::exports::{
         ExportNamespace, ProgramExports,
         path::{PublicPathKind, PublicPathTarget},
     };

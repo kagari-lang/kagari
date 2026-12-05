@@ -10,14 +10,14 @@ use crate::{
         program::lower_program_to_mir,
     },
 };
+use kagari_base::span::Span;
 use kagari_bytecode::{
     artifact::{ArtifactCompatibility, KbcArtifact},
     program::{verified::VerifiedBytecodeProgram, verify_program as verify_bytecode_program},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::span::Span;
-use kagari_contract::{
-    types::{ClosureKind, GeneratedEntry, named::correspondence::DeclarationCorrespondence},
+use kagari_exec::{
+    exec_types::{ClosureKind, GeneratedEntry, named::correspondence::DeclarationCorrespondence},
     updates::{
         BodyClassification, CallRequirement, UpdateEvidence,
         correspondence::import_verified_evidence,

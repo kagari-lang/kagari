@@ -1,7 +1,7 @@
 //! Definition-independent callee storage and parameter placement.
 use crate::module::execution::layout::FrameLayout;
 use kagari_bytecode::module::BytecodeFunction;
-use kagari_contract::native_import::NativeImport;
+use kagari_exec::native_import::NativeImport;
 use std::sync::Arc;
 
 /// Reusable callee facts, separate from any caller's source/return locations.

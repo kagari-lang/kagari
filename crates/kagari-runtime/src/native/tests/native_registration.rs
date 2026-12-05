@@ -16,8 +16,8 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError};
-use kagari_contract::declarations::module::ModuleDecl;
+use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError};
+use kagari_exec::declarations::module::ModuleDecl;
 use kagari_types::scalar::BuiltinType;
 
 fn count(_cx: &mut NativeCall<'_>) -> NativeResult<u64> {

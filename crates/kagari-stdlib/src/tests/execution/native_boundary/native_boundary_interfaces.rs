@@ -5,7 +5,7 @@ use crate::tests::execution::native_boundary::support::round_trip_program;
 use crate::tests::support::bytecode::load_bytecode;
 use crate::tests::support::checked_provider;
 use crate::{namespaces, test_library};
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 use kagari_runtime::native::assembly::authoring::PendingBinding;
 use kagari_runtime::{
     error::{RuntimeError, RuntimeErrorKind},
@@ -24,7 +24,7 @@ use kagari_runtime::{
 };
 
 use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
-use kagari_contract::types::InterfaceTableApplication;
+use kagari_exec::exec_types::InterfaceTableApplication;
 
 use std::sync::{
     Arc,

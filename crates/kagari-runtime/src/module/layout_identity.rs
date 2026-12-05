@@ -1,13 +1,13 @@
 //! Canonical layout locations in one immutable, linked program.
 //! Hashes select candidates only; complete equality establishes identity at linking
 //! or application preparation. The table borrows no runtime/GC resources.
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::{
     instruction::{EnumId, StructId},
     module::BytecodeModule,
     program::ModuleRef,
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::layout::{EnumLayout, StructLayout};
+use kagari_exec::layout::{EnumLayout, StructLayout};
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},

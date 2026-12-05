@@ -7,7 +7,7 @@ use crate::{
         properties::ValueProperties,
     },
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::{
     access::Scope,
     error::GcError,

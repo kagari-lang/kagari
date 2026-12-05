@@ -10,7 +10,7 @@ use crate::{
         types::VariantRef,
     },
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 use kagari_types::ty::Ty;
 use std::sync::Arc;
 

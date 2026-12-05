@@ -4,13 +4,13 @@ use crate::{
     trait_bounds::{LinkedValidationError, declarations},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::{
+use kagari_exec::{
     declarations::{TraitDef, ownership::ReceiverOwners},
-    types::{
+    exec_types::{
         InterfaceTable, PublicItem,
         proofs::{
             ProofCatalog,

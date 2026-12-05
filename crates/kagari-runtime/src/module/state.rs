@@ -5,8 +5,8 @@ pub(super) mod cells;
 mod compatibility;
 pub(crate) mod initialization;
 
-use kagari_common::span::Span;
-use kagari_contract::ids::FunctionRef;
+use kagari_base::span::Span;
+use kagari_exec::ids::FunctionRef;
 use std::{collections::TryReserveError, fmt};
 
 /// A fixed introducing-generation recipe. A copy grants no initialization authority.

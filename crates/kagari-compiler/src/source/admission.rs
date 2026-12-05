@@ -7,7 +7,7 @@ mod tests;
 
 use self::source_registration::ProviderEvidence;
 use crate::source::provenance::update::{self, SourceBudget, SourceEvidence};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
@@ -15,10 +15,10 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_contract::declarations::{
+use kagari_core_image as core_image;
+use kagari_exec::declarations::{
     NativeDeclaration, TypeDeclaration, executable::ExecutableModule, path::HostPathDeclaration,
 };
-use kagari_core_image as core_image;
 use kagari_hir::{
     collections::HashMap,
     compile_input::{

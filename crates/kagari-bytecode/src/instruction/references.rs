@@ -1,7 +1,7 @@
 //! Definition reference traversal for the owning records.
 use crate::instruction::ConstructionTarget as BytecodeConstruction;
 use crate::instruction::{BytecodeInstruction, CallTarget, FieldRef};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

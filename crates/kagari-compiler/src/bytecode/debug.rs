@@ -1,4 +1,5 @@
 use crate::bytecode::lower_local;
+use kagari_base::span::Span;
 use kagari_bytecode::{
     module::{
         BytecodeDebugMetadata, CapturedBindingDebugInfo, FrameLayout, InstructionSourceSpan,
@@ -6,8 +7,7 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_common::span::Span;
-use kagari_contract::ids::DebugPointId;
+use kagari_exec::ids::DebugPointId;
 use kagari_mir::{
     analysis::{FunctionAnalysis, PointAnalysis},
     function::MirFunction,

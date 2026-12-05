@@ -1,7 +1,7 @@
 //! Select admitted associated constants after applying an instance's type arguments.
 
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::{identity::definition::DefinitionId, span::Span};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_hir::{
     aggregates::implementations::ImplementationSearchLimits,
     resolver::resolved::ResolvedName,

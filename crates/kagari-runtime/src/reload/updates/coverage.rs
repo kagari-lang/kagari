@@ -1,20 +1,20 @@
 //! Owned projection of the backend's checked construction catalog, not a resolver.
 use crate::reload::updates::proofs::ProofFacts;
-use kagari_bytecode::module::BytecodeModule;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_contract::{
-    callable::construction::ConstructionMethod,
-    native_import::NativeImport,
-    types::{
+use kagari_bytecode::module::BytecodeModule;
+use kagari_exec::{
+    call_contracts::construction::ConstructionMethod,
+    exec_types::{
         InterfaceTableApplication,
         named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
     },
+    native_import::NativeImport,
     updates::demands::{Coverage, NativeClosure},
 };
 use kagari_types::ty::Ty;

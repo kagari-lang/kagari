@@ -1,11 +1,11 @@
 use crate::{bytecode::lower_program_to_bytecode, tests::common};
+use kagari_base::identity::DefinitionKind;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::{artifact::KbcArtifact, program::verify_program};
-use kagari_common::identity::DefinitionKind;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{FnDecl, TraitDef, callable::CallableImplementation};
-use kagari_contract::{
+use kagari_exec::{
+    declarations::{FnDecl, TraitDef, callable::CallableImplementation},
+    exec_types::{PublicItem, TraitContract},
     statics::{StaticContract, StaticDescriptor},
-    types::{PublicItem, TraitContract},
     updates::{BodyClassification, UpdateEvidence},
 };
 use kagari_mir::{

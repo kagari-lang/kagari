@@ -1,13 +1,13 @@
 //! Selected native callbacks must have a matching concrete executable target.
 use crate::module::BytecodeModule;
-use kagari_contract::{
-    callable::witness::OperationWitness,
+use kagari_exec::{
+    abi::representation::semantic_representation,
+    call_contracts::witness::OperationWitness,
     declarations::callable::CallableImplementation,
     native_import::{
         callables::{NativeCallableApplication, NativeCallableOrigin},
         foundation::FoundationNative,
     },
-    representation::semantic_representation,
 };
 
 pub(super) fn witness_valid(operation: &OperationWitness, closure: &[&BytecodeModule]) -> bool {

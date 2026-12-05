@@ -14,7 +14,7 @@ use crate::{
 };
 use kagari_bytecode::program::ModuleRef;
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use kagari_types::scalar::BuiltinType;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},

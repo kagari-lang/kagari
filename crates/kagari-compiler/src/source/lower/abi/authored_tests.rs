@@ -5,9 +5,9 @@ use crate::{
         program::lower_program_to_mir,
     },
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_contract::declarations::{
+use kagari_base::identity::definition::DefinitionId;
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_exec::declarations::{
     FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
     callable::CallableImplementation,
     executable::ExecutableModule,

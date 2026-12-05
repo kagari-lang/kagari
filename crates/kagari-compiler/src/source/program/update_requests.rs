@@ -1,7 +1,7 @@
 //! Candidate-scoped historical demands and routing into the ordinary module planner.
 
 use crate::source::{admission::CheckedCompilation, lower::MirLoweringError};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
@@ -9,8 +9,8 @@ use kagari_common::{
         references::{DefinitionReferenceError, check_cancel},
     },
 };
-use kagari_contract::{
-    types::{
+use kagari_exec::{
+    exec_types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem,
         named::{
             NamedDeclaration,

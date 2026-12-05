@@ -1,7 +1,6 @@
 use crate::tests::bytecode::*;
 use kagari_bytecode::program::{BytecodeProgram, ModuleRef, verify_program};
-use kagari_contract::layout::validate_layouts;
-use kagari_contract::updates::UpdateEvidence;
+use kagari_exec::{layout::validate_layouts, updates::UpdateEvidence};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
@@ -113,7 +112,7 @@ fn executable_function_identities_survive_lowering_and_reject_mismatched_records
         .unwrap()
         .arguments = vec![
         Ty::Builtin(kagari_types::scalar::BuiltinType::I32);
-        kagari_contract::decode_limits::MAX_NESTED_RECORDS + 1
+        kagari_exec::decode_limits::MAX_NESTED_RECORDS + 1
     ];
     oversized.modules[oversized.root.index()].function_table[generic].identity =
         oversized.modules[oversized.root.index()].functions[generic]

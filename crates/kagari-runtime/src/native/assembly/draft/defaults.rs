@@ -13,11 +13,11 @@ use crate::native::{
     declarations::{FunctionBuilder, normalize_bounds},
     types::{FunctionRef, Type},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::declarations::callable::CallableImplementation;
+use kagari_exec::declarations::callable::CallableImplementation;
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     ty::{GenericBound, GenericParam, Ty},

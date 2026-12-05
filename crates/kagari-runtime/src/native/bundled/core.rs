@@ -16,7 +16,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 
 type Entry = for<'call> fn(&mut NativeCall<'call>) -> NativeResult<ValueView<'call>>;
 

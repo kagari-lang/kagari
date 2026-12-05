@@ -10,9 +10,9 @@ use crate::{
         layout_scope::{LayoutScope, LayoutScopes},
     },
 };
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::instruction::{EnumId, StructId};
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::layout::{EnumLayout, StructLayout};
+use kagari_exec::layout::{EnumLayout, StructLayout};
 use kagari_types::ty::{NominalTy, Ty};
 use std::{num::NonZeroUsize, sync::Arc};
 

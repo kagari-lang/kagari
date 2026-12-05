@@ -1,7 +1,7 @@
 //! Select interface construction evidence and its separately bounded view.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::span::Span;
-use kagari_contract::callable::construction::evidence::{
+use kagari_base::span::Span;
+use kagari_exec::call_contracts::construction::evidence::{
     ConstructionRequirement, ConstructionSelection,
 };
 use kagari_hir::{

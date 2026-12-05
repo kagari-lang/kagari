@@ -1,7 +1,7 @@
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::instruction::{BinaryOp, BytecodeInstruction, CallTarget};
-use kagari_common::identity::DefinitionKind;
 
 use kagari_hir::compile_input::provider::project_provider_modules;
 use kagari_source::source::SourceFile;

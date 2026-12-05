@@ -11,8 +11,8 @@ mod bytecode_fixture;
 use crate::bytecode_fixture::load_bytecode;
 #[path = "../../kagari-runtime/tests/native_allocations_counter.rs"]
 mod native_allocations_counter;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::module::ModuleDecl;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::declarations::module::ModuleDecl;
 use kagari_gc::heap::HeapStats;
 use kagari_runtime::{
     Runtime, RuntimeConfig, module::ExecutableModule,

@@ -15,8 +15,8 @@ use kagari_runtime::{
     value_semantics::{identity_equal, script_equal},
 };
 
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
+use kagari_base::identity::DefinitionKind;
+use kagari_exec::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use kagari_types::scalar::BuiltinType;
 use std::sync::{
     Arc,

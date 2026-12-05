@@ -24,7 +24,7 @@ use crate::{
     },
     value::place::{PublishedResult, ResultPlace},
 };
-use kagari_contract::declarations::native::NativeStorageLayout;
+use kagari_exec::declarations::native::NativeStorageLayout;
 use kagari_gc::root::Root;
 use std::{
     fmt,

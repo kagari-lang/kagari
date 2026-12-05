@@ -1,13 +1,13 @@
 //! Invocation-local indexes over immutable executable/declaration records.
 use crate::function::MirModule;
 use crate::instruction::Instruction;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::{
+use kagari_exec::{
     declarations::callable::CallableImplementation,
-    types::{ConcreteFunctionIdentity, PublicItem, named::NamedContract, trait_contract},
+    exec_types::{ConcreteFunctionIdentity, PublicItem, named::NamedContract, trait_contract},
     updates::limits::{Budget, UpdateError},
 };
 use kagari_types::ty::Ty;

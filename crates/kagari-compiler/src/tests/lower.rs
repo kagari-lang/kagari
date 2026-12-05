@@ -11,10 +11,9 @@ use crate::{
     },
     tests::common,
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::instruction::BytecodeInstruction;
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
-use kagari_contract::operations::BinaryOp;
+use kagari_exec::{abi::representation::ValueType, operations::BinaryOp};
 use kagari_hir::{aggregates::implementations::ImplementationSearchError, program::CheckedProgram};
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
@@ -1071,7 +1070,7 @@ fn verified_interface_instruction_lowers_to_a_linked_table_slot() {
     else {
         unreachable!()
     };
-    let kagari_contract::types::bridges::InterfaceTableKey::Authored(declaration) = implementation
+    let kagari_exec::exec_types::bridges::InterfaceTableKey::Authored(declaration) = implementation
     else {
         unreachable!()
     };

@@ -17,8 +17,8 @@ use crate::{
     value::{aggregates::enumerations::EnumObject, carriers::RootedValue, kind::ObjectKind},
     value_semantics::formatting,
 };
+use kagari_base::span::Span;
 use kagari_bytecode::{artifact::ArtifactFingerprint, module::CallableTarget, program::ModuleRef};
-use kagari_common::span::Span;
 use std::{
     fmt,
     fmt::{Display, Formatter},

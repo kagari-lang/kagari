@@ -17,7 +17,7 @@ use crate::{
         typed::receiver::ReceiverArguments,
     },
 };
-use kagari_contract::declarations::NativeDeclaration;
+use kagari_exec::declarations::NativeDeclaration;
 use kagari_gc::heap::CollectionReport;
 use std::sync::Arc;
 

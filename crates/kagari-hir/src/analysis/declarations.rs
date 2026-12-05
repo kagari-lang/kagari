@@ -13,7 +13,7 @@ use crate::{
     resolver::resolved::DeclarationNames,
 };
 
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     identity::{FileId, Revision},

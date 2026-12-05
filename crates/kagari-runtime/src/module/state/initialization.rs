@@ -14,7 +14,7 @@ use crate::{
     value::view::ValueView,
     value_check::scoped::CheckError,
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, AtomicUsize, Ordering},

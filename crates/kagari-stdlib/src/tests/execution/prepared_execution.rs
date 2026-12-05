@@ -13,13 +13,6 @@ use kagari_runtime::{
     resource::RuntimeLimits,
 };
 
-use kagari_abi::{
-    native::{BackendId, BackendTarget, ExecutableEntryPoint, NativeCodeOwner},
-    native_call::{
-        JIT_STATUS_INTEGER_OVERFLOW, JIT_STATUS_OK, JitCompiledFunction, JitValue,
-        NativeInvocationContext,
-    },
-};
 use kagari_bytecode::program::BytecodeProgram;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
@@ -28,7 +21,14 @@ use kagari_compiler::{
         program::lower_program_to_mir,
     },
 };
-use kagari_contract::{
+use kagari_exec::{
+    abi::{
+        native::{BackendId, BackendTarget, ExecutableEntryPoint, NativeCodeOwner},
+        native_call::{
+            JIT_STATUS_INTEGER_OVERFLOW, JIT_STATUS_OK, JitCompiledFunction, JitValue,
+            NativeInvocationContext,
+        },
+    },
     ids::FunctionRef,
     native::{ExecutableFunctionArtifact, NativeCompilationProduct},
 };

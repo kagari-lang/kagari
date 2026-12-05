@@ -12,8 +12,7 @@ use crate::{
     value::carriers::RootedValue,
 };
 
-use kagari_abi::native::BackendId;
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::{abi::native::BackendId, ids::FunctionRef};
 
 /// A preparation result, with no compiler or MIR types in the Runtime contract.
 /// Compilation failures other than unsupported input must be handled by the caller,

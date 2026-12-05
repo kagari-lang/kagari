@@ -1,7 +1,7 @@
 //! Immutable build-input snapshots and selected-root invalidation, without publication.
 
 use crate::{CompileResult, engine::KagariEngine, error::EmbeddingError};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_hir::analysis::inputs::AnalysisInputs;
 use kagari_package::{identity::PackageFamily, project::ProjectInputs, snapshot::ProgramInputs};
 use std::{

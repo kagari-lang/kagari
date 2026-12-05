@@ -1,6 +1,6 @@
 //! Async callables lower to an ordinary cold factory and a private resume body.
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_hir::hir::ids::ExprId;
 use kagari_mir::{
     ids::InstanceId,

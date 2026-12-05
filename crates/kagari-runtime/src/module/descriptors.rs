@@ -18,7 +18,7 @@ use crate::{
     native::application::NativeApplication,
 };
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
-use kagari_contract::callable::{shared::SharedCall, witness::OperationWitness};
+use kagari_exec::call_contracts::{shared::SharedCall, witness::OperationWitness};
 use std::sync::Arc;
 
 #[derive(Debug)]

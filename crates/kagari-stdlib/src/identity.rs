@@ -1,6 +1,6 @@
 //! Canonical lookup names for standard declarations. Names do not grant ownership.
 use crate::namespaces;
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 
 /// Build an explicit foundation registration identity. This creates no declaration
 /// and grants no language semantics; consumers must resolve its checked record.

@@ -1,6 +1,6 @@
 //! Source-free installation of the optional standard providers.
 use crate::{io::OutputBindings, namespaces, source};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::native::{
     binding::NativeResult, bundled::installation::OptionalImage, catalog::DeclarationCatalog,
     installation::NativeInstallation,

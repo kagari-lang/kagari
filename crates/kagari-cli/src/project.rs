@@ -10,7 +10,7 @@ use crate::{
     checking, cli_engine, print_source_error, run_prepared_program, source_preparation,
 };
 use kagari::{engine::source::ArtifactOptions, runtime::LoadOptions};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
     error::PackageError,
     filesystem::FilesystemSources,

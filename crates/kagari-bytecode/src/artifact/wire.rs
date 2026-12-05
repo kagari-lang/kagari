@@ -17,7 +17,7 @@ use crate::{
     module::BytecodeModule,
     program::BytecodeProgram,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},

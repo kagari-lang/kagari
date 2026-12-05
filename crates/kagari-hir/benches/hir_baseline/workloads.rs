@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use blake3::Hasher;
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_source::{
     identity::FileId,
     source_database::{SourceDatabase, SourceLayer},

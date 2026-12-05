@@ -18,7 +18,7 @@ use crate::{
         semantic::{lower_nominal_type, lower_type},
     },
 };
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_source::diagnostic::Severity;
 use kagari_types::{
     callable::CallableKind,

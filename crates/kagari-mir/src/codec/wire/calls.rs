@@ -6,20 +6,20 @@ use crate::{
         AggregateFieldRef, CallTarget, MirValue, PathRef, RuntimeHelper, SourceFunctionContract,
     },
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_contract::{
-    callable::wire::{InterfaceCallContractRecord, SharedCallRecord},
+use kagari_exec::{
+    abi::representation::ValueType,
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::wire::{InterfaceCallContractRecord, SharedCallRecord},
     declarations::wire::{leaf::NominalTyRecord, path::PathDeclarationRecord},
     decode_limits::ReservedZero,
     native_import::wire::NativeImportRecord,
-    standard::RuntimePrimitive,
     type_wire::WireType,
 };
 use serde::{Deserialize, Serialize};
@@ -131,7 +131,7 @@ pub(crate) enum CallTargetRecord {
     Value(MirValue),
     Closure {
         value: MirValue,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         params: Vec<ValueType>,
         return_type: ValueType,
     },
@@ -242,9 +242,9 @@ impl CallTargetRecord {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct SourceFunctionContractRecord {
     declaration: PortableDefinitionRef,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     arguments: Vec<WireType>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     params: Vec<ValueType>,
     return_type: ValueType,
 }

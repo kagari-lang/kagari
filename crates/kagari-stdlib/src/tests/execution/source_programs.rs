@@ -13,8 +13,8 @@ use crate::tests::execution::{
     native_fixtures,
 };
 
+use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::identity::ModuleIdentity;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},

@@ -1,7 +1,7 @@
 //! Declaration references exposed by checked body projections.
 
 use crate::typeck::table::{CallTarget, ResolvedCall, ResolvedInterfaceImplementation, TypeTable};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

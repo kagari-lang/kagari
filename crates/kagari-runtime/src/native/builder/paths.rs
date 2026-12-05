@@ -8,7 +8,7 @@ use crate::{
         types::FunctionRef,
     },
 };
-use kagari_contract::declarations::path::{
+use kagari_exec::declarations::path::{
     HostPathDeclaration, NativePathOperation, NativePathOperationKind,
 };
 

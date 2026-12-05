@@ -12,11 +12,9 @@ use crate::{
     error::EmbeddingError,
     program::Compilation,
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId};
 use kagari_bytecode::{artifact::KbcArtifact, program::verify_program};
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId,
-};
 use kagari_runtime::{
     host::{HostError, HostObjectId, HostPathAdapter, HostSchemaEpoch, PreparedHostPathWrite},
     module::entry::ProgramEntry,
@@ -25,7 +23,7 @@ use kagari_runtime::{
 };
 use kagari_source::source_database::SourceLayer;
 
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
     host::{
         HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,

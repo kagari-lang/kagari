@@ -1,6 +1,6 @@
 use crate::verify::interface_arguments_valid;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::types::InterfaceTableApplication;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::exec_types::InterfaceTableApplication;
 use kagari_types::ty::{
     GenericParam, Ty,
     binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},

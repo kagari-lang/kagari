@@ -16,7 +16,7 @@ use crate::{
 };
 use std::iter;
 
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 
 /// Control-flow summary: a path may complete normally and/or break its enclosing loop.
 #[derive(Clone, Copy, Default)]
@@ -615,7 +615,7 @@ impl<'a> Completion<'a> {
 #[cfg(test)]
 mod tests {
     use crate::hir::origin::NodeOrigin;
-    use kagari_common::span::Span;
+    use kagari_base::span::Span;
     use {
         crate::{hir::ids::StmtId, resolver::collect::resolve_names},
         kagari_source::source::SourceFile,

@@ -6,8 +6,8 @@ use crate::source::lower::{
         methods::{MethodOperation, MethodPlan},
     },
 };
-use kagari_common::{identity::definition::DefinitionId, span::Span};
-use kagari_contract::{native_import::NativeImport, types::ConcreteFunctionIdentity};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, native_import::NativeImport};
 use kagari_hir::{
     aggregates::traits::MethodDefault,
     callable::AppliedCallSignature,

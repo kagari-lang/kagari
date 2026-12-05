@@ -2,7 +2,7 @@
 
 use crate::protocol::source_uri;
 use kagari_analyzer::workspace::{ContextAnalysis, EditorWorkspace};
-use kagari_common::{cancellation::CancellationToken, span::Span};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 
 use kagari_source::{
     diagnostic::Severity,

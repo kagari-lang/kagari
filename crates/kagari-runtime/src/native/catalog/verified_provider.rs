@@ -10,16 +10,18 @@ use crate::native::{
         source::{CheckedSourceModule, check_cancel, conflict},
     },
 };
-use kagari_bytecode::{module::BytecodeModule, program::verified::VerifiedBytecodeProgram};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
-    FnDecl, NativeDeclaration, TraitDef, TypeDef, TypeDefKind, callable::CallableImplementation,
-    native::NativeStorageLayout,
+use kagari_bytecode::{module::BytecodeModule, program::verified::VerifiedBytecodeProgram};
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, TraitDef, TypeDef, TypeDefKind,
+        callable::CallableImplementation, native::NativeStorageLayout,
+    },
+    exec_types::{InterfaceTable, PublicItem, named::NamedContract},
 };
-use kagari_contract::types::{InterfaceTable, PublicItem, named::NamedContract};
 use kagari_types::{declaration::ImplDecl, ty::Ty};
 use std::{
     collections::{BTreeMap, BTreeSet},

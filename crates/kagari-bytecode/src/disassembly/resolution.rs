@@ -1,14 +1,14 @@
 //! Borrowed executable identity indexes for one immutable disassembly operation.
 
 use crate::program::BytecodeProgram;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::{
     declarations::{NativeDeclaration, TraitDef, callable::CallableImplementation},
-    native_import::callables::NativeCallableApplication,
-    types::{
+    exec_types::{
         ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem,
         bridges::InterfaceTableKey,
     },
+    native_import::callables::NativeCallableApplication,
 };
 use kagari_types::{
     callable::Signature,

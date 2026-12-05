@@ -4,7 +4,7 @@
 //! their parallel span/scope entries are deleted; fresh verification rebuilds
 //! logical offsets, roots, safepoints and debug facts. No charge-only operations
 //! survive. Pass work limits bound compilation, not script execution.
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 
 use crate::verify::{
     MirVerificationError, MirVerificationErrorKind, VerifiedMirModule, verify_mir,

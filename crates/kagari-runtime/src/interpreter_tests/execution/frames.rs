@@ -18,7 +18,7 @@ use kagari_bytecode::{
     instruction::{BytecodeInstruction, ConstantId, StructId},
     program::{ModuleRef, verify_program},
 };
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use std::{mem::size_of, num::NonZeroUsize};
 
 #[test]

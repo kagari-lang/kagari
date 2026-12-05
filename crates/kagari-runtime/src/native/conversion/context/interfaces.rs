@@ -18,7 +18,7 @@ use crate::{
 };
 
 use kagari_bytecode::instruction::ConstructionTarget;
-use kagari_contract::callable::construction::evidence::ConstructionRequirement;
+use kagari_exec::call_contracts::construction::evidence::ConstructionRequirement;
 use kagari_gc::{error::GcError, object::Gc};
 use kagari_types::ty::{NominalTy, Ty};
 

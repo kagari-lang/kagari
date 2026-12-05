@@ -5,8 +5,8 @@ use crate::{
     program::BytecodeProgram,
     verifier::BytecodeVerificationError as Error,
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::abi::representation::ValueType;
 use std::collections::HashSet;
 
 pub(super) fn verify(

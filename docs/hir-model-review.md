@@ -313,7 +313,7 @@ ProjectionAnswer = Known(TypeId) | Deferred
   framework is implied by this review.
 - **Preserve the checked handoff.** The compiler consumes checked calls and specializes them
   under retained assumptions; it does not repeat name lookup or body inference. The independent
-  [source-free proof path](../crates/kagari-contract/src/types/proofs/normalize.rs) continues
+  [source-free proof path](../crates/kagari-exec/src/exec_types/proofs/normalize.rs) continues
   to validate contracts without HIR. Compare behavior at that boundary rather than introduce
   an executable-to-frontend dependency. No performance claim or new cache is proposed.
 
@@ -452,7 +452,7 @@ original review; the input replacement does not close them.
    `get(self, amount: i32)`, naming the argument `delta` in the registered impl changes no call.
    [Source checking](../crates/kagari-hir/src/typeck/check.rs) does not require ordinary
    parameter names to match, so the old frontend discrepancy is gone for authored inputs.
-   The [Runtime-only registration path](../crates/kagari-types/src/declaration/module/implementation.rs)
+   The [Runtime-only registration path](../crates/kagari-exec/src/declarations/module/implementation.rs)
    still compares the entire `FnDecl`, including the name; that part remains open.
 7. **P2 — A pinned public trait can disappear from its owner unnoticed.** Install a provider
    that pins `Marker`, then load the defining module without the importer. The [existing test](../crates/kagari-runtime/src/native/registry/tests.rs)
@@ -460,7 +460,7 @@ original review; the input replacement does not close them.
    the [loader](../crates/kagari-runtime/src/native/registry/dependencies.rs) to inspect. Both
    changes should be rejected before the module is published.
 8. **P2 — A Host-valued path setter has no usable argument.** For writable `Player.partner: Player`,
-   the [declaration check](../crates/kagari-types/src/declaration/path/operation.rs) accepts
+   the [declaration check](../crates/kagari-exec/src/declarations/path/operation.rs) accepts
    `set_partner(self: Player, rhs: Player)`. The [runtime setter](../crates/kagari-runtime/src/host/path_calls.rs)
    requires a heap-storable RHS before calling the adapter, which excludes even a live Host root.
    Decide whether this operation is supported: accept a valid handle under the Host contract or

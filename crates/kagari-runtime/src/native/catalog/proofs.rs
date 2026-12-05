@@ -1,8 +1,10 @@
 //! Linked proofs borrow exact native declarations directly from their catalog.
 use crate::{error::RuntimeError, native::catalog::DeclarationCatalog};
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::declarations::NativeDeclaration;
-use kagari_contract::types::proofs::{ProofCatalog, implementation::Implementation};
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    declarations::NativeDeclaration,
+    exec_types::proofs::{ProofCatalog, implementation::Implementation},
+};
 use kagari_types::ty::Ty;
 use std::slice;
 

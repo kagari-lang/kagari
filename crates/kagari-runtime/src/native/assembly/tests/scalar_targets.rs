@@ -20,9 +20,9 @@ use crate::{
         view::ValueView,
     },
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
-use kagari_contract::declarations::callable::CallableImplementation;
+use kagari_exec::declarations::callable::CallableImplementation;
 use kagari_types::ty::Ty;
 
 // One Rust function, not two per-scalar implementations or a spelling dispatcher.

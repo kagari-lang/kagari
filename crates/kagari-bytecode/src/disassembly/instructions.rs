@@ -18,7 +18,7 @@ use crate::{
     },
     instruction::BytecodeInstruction,
 };
-use kagari_contract::numeric::NumericConversion;
+use kagari_exec::numeric_exec::NumericConversion;
 use kagari_types::ty::Ty;
 use std::io::{self, Write};
 

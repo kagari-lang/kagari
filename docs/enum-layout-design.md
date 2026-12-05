@@ -56,9 +56,9 @@ objects keep shared identity. Removing an enum wrapper need not change semantics
 
 Current physical ownership is nevertheless uniformly heap-based:
 
-- [Semantic representation](../crates/kagari-contract/src/representation.rs)
+- [Semantic representation](../crates/kagari-exec/src/abi/representation.rs)
   maps enums to `ValueType::HeapObject`.
-- [Enum layouts](../crates/kagari-contract/src/layout.rs) retain nominal type
+- [Enum layouts](../crates/kagari-exec/src/layout.rs) retain nominal type
   arguments, variant identities, payload types and `reports_failure` facts.
 - [Carriers](../crates/kagari-runtime/src/value/carriers.rs) transport scoped,
   stored or Host-rooted managed values; the actual
@@ -223,7 +223,7 @@ lifetime safety has been proved by another runtime's implementation.
 
 ## Layout ownership and preparation
 
-Keep HIR types nominal. `kagari-contract` owns the declarative representation
+Keep HIR types nominal. `kagari-exec` owns the declarative representation
 policy, validity rules and independent verification of enum layout evidence.
 The compiler consumes checked instantiated fields and semantic facts; backends
 consume verified layout operations without re-resolving syntax/types.
@@ -1080,7 +1080,7 @@ source-free validation and measured production gains remain outstanding.
 | Phase | Work and required exit condition |
 | --- | --- |
 | EL00: model and baseline | Locally complete: existing-runtime measurements and finite layout/retention/span/copy models pass. Select 24-byte packed records, scoped typed views, eight-byte non-reused tokens and bounded recursive fallback; freeze niche and numeric acceptance rules below. This is model evidence, not integrated Runtime/backend acceptance. |
-| EL01: coherent direct-layout cutover | Update contract/ABI facts, lowering, source-free validation, Runtime storage/roots/origins, stdlib/native codecs, interpreter and native/AOT consumers. Support mandatory Option/Result/user shapes with explicit tags and preserve all error origins. Remove superseded assumptions that every enum is a heap object. |
+| EL01: coherent direct-layout cutover | Update executable contracts and ABI facts, lowering, source-free validation, Runtime storage/roots/origins, stdlib/native codecs, interpreter and native/AOT consumers. Support mandatory Option/Result/user shapes with explicit tags and preserve all error origins. Remove superseded assumptions that every enum is a heap object. |
 | EL02: compositional niche encoding | Implement checked bool/char/discriminant reservations and nested propagation through the same layout model. Keep direct encoding as the fallback and independent reference. Complete boundary rejection and actual native niche execution. This phase is required for delivery. |
 | EL03: behavioral and cost acceptance | Complete selected generic/storage/GC/origin/reload/source-free/native regressions, batch artifact regeneration and paired measurements against EL00. Resolve carried failures and diagnose architectural regressions before adding further specializations. |
 | EL04: documentation closure | Publish lasting contracts at architecture/spec/host/backend owners, transfer explicit remaining work and GCR obligations, then retire this design/plan. |

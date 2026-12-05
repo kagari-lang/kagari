@@ -1,5 +1,5 @@
 use crate::modules::VirtualSources;
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::{
     fs,
     path::{Path, PathBuf},

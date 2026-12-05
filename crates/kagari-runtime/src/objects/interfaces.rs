@@ -23,9 +23,9 @@ use crate::{
         },
     },
 };
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::module::CallableTarget;
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::types::{self as abi, PublicItem};
+use kagari_exec::exec_types::{self as abi, PublicItem};
 use kagari_types::ty::{Ty, substitution::TypeSubstitution};
 use std::sync::Arc;
 

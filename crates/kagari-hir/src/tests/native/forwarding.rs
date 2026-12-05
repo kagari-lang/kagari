@@ -4,7 +4,7 @@ use crate::{
     typeck::table::CallTarget,
     types::{GenericParameterType, TypeId},
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use std::{slice, sync::Arc};
 

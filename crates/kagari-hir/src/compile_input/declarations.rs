@@ -16,7 +16,7 @@ use crate::{
     typeck::{GenericBounds, constraints, scalar::ScalarValue, table::TypeTable},
     types::{GenericParameterType, NominalType, TypeId},
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use std::borrow::Cow;
 
 /// Borrowed source declaration metadata in one checked module.

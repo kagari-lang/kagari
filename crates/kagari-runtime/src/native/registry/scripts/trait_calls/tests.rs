@@ -1,6 +1,6 @@
 use super::*;
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{TraitDef, callable::CallableImplementation};
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_exec::declarations::{TraitDef, callable::CallableImplementation};
 use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
     declaration::Param,

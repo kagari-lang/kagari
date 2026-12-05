@@ -2,21 +2,21 @@
 
 use crate::tests::{common::compilation_with, provider};
 use crate::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
 use kagari_bytecode::{
     artifact::KbcArtifact, program::verify_program as verify_bytecode,
     verifier::BytecodeVerificationError,
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
-};
-use kagari_contract::declarations::{
-    TypeDeclaration, TypeDef, TypeDefKind,
-    host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-};
-use kagari_contract::{
+use kagari_exec::{
+    declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind,
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    },
+    exec_types::PublicItem,
     exports::{ExportNamespace, TypeExport},
-    types::PublicItem,
 };
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_mir::{

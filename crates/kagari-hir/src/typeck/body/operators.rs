@@ -16,7 +16,7 @@ use crate::{
     typeck::{BodyTypeEnv, body::BodyChecker, completion, table::CallTarget, ty::display_type_id},
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::{cancellation::Cancelled, identity::DefinitionKind};
+use kagari_base::{cancellation::Cancelled, identity::DefinitionKind};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{language::Protocol, scalar::BuiltinType};
 

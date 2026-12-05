@@ -12,7 +12,7 @@ use crate::{
         scalar::{self, domain, fields},
     },
 };
-use kagari_contract::representation::{builtin_representation, semantic_representation};
+use kagari_exec::abi::representation::{builtin_representation, semantic_representation};
 use kagari_gc::{
     access::Scope,
     error::GcError,

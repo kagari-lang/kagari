@@ -8,7 +8,7 @@ mod syntax;
 mod tests;
 
 use crate::comments::Comments;
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_source::{presentation::DiagnosticRecord, source::SourceFile};
 use kagari_syntax::{
     ast::visit::{ElementRef, NodeRef},

@@ -12,7 +12,7 @@ use crate::{
         strings::StringObject,
     },
 };
-use kagari_contract::declarations::host::PathAccess;
+use kagari_exec::declarations::host::PathAccess;
 use kagari_gc::{error::GcError, heap::Heap};
 
 #[test]

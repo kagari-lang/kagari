@@ -3,8 +3,8 @@ use crate::source::{
     admission::CheckedModule,
     program::{SourceProgramError, update_requests::RequestQueue},
 };
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_contract::types::{ConcreteFunctionIdentity, InterfaceTableApplication};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_exec::exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication};
 use kagari_hir::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
 use kagari_mir::program::{ProgramError, ProgramErrorKind};
 use kagari_types::ty::GenericParam;

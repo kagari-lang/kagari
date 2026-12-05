@@ -14,7 +14,7 @@ use crate::{
     },
     value::{carriers::RootedValue, interfaces::InterfaceObject},
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_gc::error::GcError;
 use kagari_types::ty::{NominalTy, Ty};
 use std::sync::Arc;

@@ -1212,7 +1212,7 @@ keeps the authored `Future` reachable without inserting a name or an artificial
 import. Package membership still makes a participating package's modules reachable;
 reachability does not grant access to private members.
 
-The [orphan rule](../../crates/kagari-types/src/declaration/ownership.rs) uses the
+The [orphan rule](../../crates/kagari-types/src/ownership.rs) uses the
 impl package, not the defining module. Owning the trait suffices.
 For a foreign trait, scan the receiver then trait arguments: require a local input
 type with no uncovered impl parameter before the first local type. Bounds,
@@ -1288,8 +1288,8 @@ signatures before preparing Rust bindings. Retained snapshots keep checked facts
 and node tables together.
 
 Interface tables retain `method_origins` linking an impl-owned placement to its
-canonical authored trait member. [Contract verification](../../crates/kagari-contract/src/types/verify.rs)
-checks the claimed inheritance, placement and selected implementation identity; [body materialization validation](../../crates/kagari-contract/src/types/materialization.rs)
+canonical authored trait member. [Contract verification](../../crates/kagari-exec/src/exec_types/verify.rs)
+checks the claimed inheritance, placement and selected implementation identity; [body materialization validation](../../crates/kagari-exec/src/exec_types/materialization.rs)
 checks emitted Script identities against portable source/body records already validated
 against instructions by [bytecode program verification](../../crates/kagari-bytecode/src/program.rs).
 These establish internal consistency and materialization provenance, not installed

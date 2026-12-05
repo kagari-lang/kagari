@@ -1,6 +1,6 @@
 use super::*;
 use crate::package::PackageScope;
-use kagari_common::{identity::PackageId, span::Span};
+use kagari_base::{identity::PackageId, span::Span};
 use std::mem::discriminant;
 
 fn capture(key: &str, display: &str, owner: &str, text: &str) -> CapturedSource {

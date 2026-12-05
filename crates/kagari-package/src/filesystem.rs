@@ -6,7 +6,7 @@ use crate::{
     modules::{SourceInput, SourceText},
     path,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::declaration_tree::DEFAULT_DIRECTORY;
 use std::{
     fs::{self, File},

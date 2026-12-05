@@ -1,5 +1,5 @@
 //! Names of the Core declarations used by built-in adapters.
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 
 pub fn trait_id(name: &str) -> DefinitionId {
     let module = match name {

@@ -7,16 +7,16 @@ use crate::{
     program::ModuleRef,
     verifier::{BytecodeVerificationError, verify_interface_tables},
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{
-    callable::{adapter::SharedAdapterWitness, generic::GenericBody, shared::SharedCall},
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::{
+    abi::representation::ValueType,
+    call_contracts::{adapter::SharedAdapterWitness, generic::GenericBody, shared::SharedCall},
     declarations::{FnDecl, callable::CallableImplementation},
-    ids::FunctionRef,
-    types::{
+    exec_types::{
         ConcreteFunctionIdentity, GeneratedEntry, InterfaceTable, PublicItem,
         bridges::{InterfaceTableKey, ProtocolHelper},
     },
+    ids::FunctionRef,
 };
 use kagari_types::{
     callable::Signature,

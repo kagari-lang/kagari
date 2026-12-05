@@ -8,7 +8,7 @@ use crate::tests::{
     },
 };
 use crate::{namespaces, test_library};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };

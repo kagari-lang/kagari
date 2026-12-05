@@ -1,7 +1,6 @@
 //! Compact scalar fields preserve full domains before byte reads and writes.
 use crate::value::scalar::domain::admits_payload;
-use kagari_abi::representation::ValueType;
-use kagari_contract::representation::builtin_representation;
+use kagari_exec::abi::representation::{ValueType, builtin_representation};
 use kagari_types::scalar::BuiltinType;
 
 fn scalar_width(ty: BuiltinType) -> Option<usize> {

@@ -4,7 +4,7 @@
 //! Unlike [`SyntaxKind`], this vocabulary contains no tree nodes or combined shift
 //! operators. See [`crate::lexer::lex`] for a span-reading example.
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 
 use crate::kind::SyntaxKind;
 

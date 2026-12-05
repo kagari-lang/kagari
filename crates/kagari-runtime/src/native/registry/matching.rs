@@ -1,11 +1,13 @@
 //! Match checked executable contracts to implementation metadata without entry authority.
 
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::module::BytecodeModule;
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::{
-    FnDecl, NativeDeclaration, TraitDef, callable::CallableImplementation, module::ImplDecl,
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, TraitDef, callable::CallableImplementation, module::ImplDecl,
+    },
+    exec_types::{PublicItem, materialization},
 };
-use kagari_contract::types::{PublicItem, materialization};
 use kagari_types::ty::{
     GenericBound, Ty,
     substitution::{TypeTransformError, normalize_projections},

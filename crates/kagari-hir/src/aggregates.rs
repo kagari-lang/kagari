@@ -1,6 +1,6 @@
 //! Checked nominal contracts shared by local and imported member access.
 
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };

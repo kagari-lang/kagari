@@ -2,16 +2,16 @@ use crate::tests::common::compilation;
 use crate::{
     bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir, tests::common,
 };
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{BinaryOp, BytecodeInstruction, CallTarget},
     program::verify_program,
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::{
-    callable::witness::OperationWitness,
+use kagari_exec::{
+    call_contracts::witness::OperationWitness,
+    exec_types::{PublicItem, proofs::ProofCatalog},
     native_import::callables::NativeCallableOrigin,
-    types::{PublicItem, proofs::ProofCatalog},
 };
 use kagari_types::{
     integer::IntegerOp,

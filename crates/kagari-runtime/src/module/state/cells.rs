@@ -8,7 +8,7 @@ use crate::{
         state::compatibility,
     },
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use std::collections::{HashMap, HashSet};
 
 /// Monotonic within one runtime; IDs are never reused after retirement.

@@ -1,7 +1,7 @@
 //! Authored library contributions, independent of selection or runtime installation.
 
 use crate::{source::SourceFile, source_database::normalize_source_name};
-use kagari_common::identity::{ModuleIdentity, ModuleIdentityError, PackageId};
+use kagari_base::identity::{ModuleIdentity, ModuleIdentityError, PackageId};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -126,7 +126,7 @@ impl LibrarySource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_common::identity::MAX_IDENTITY_PATH_BYTES;
+    use kagari_base::identity::MAX_IDENTITY_PATH_BYTES;
 
     #[test]
     fn matching_alias_does_not_hide_an_unrepresentable_prelude() {

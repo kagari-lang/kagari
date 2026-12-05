@@ -9,7 +9,7 @@ blake3 = "1"
 kagari-types.workspace = true
 kagari-source.workspace = true
 
-kagari-common.workspace = true
+kagari-base.workspace = true
 kagari-syntax.workspace = true
 rustc-hash.workspace = true
 smallvec.workspace = true

@@ -11,9 +11,11 @@ use crate::{
     },
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{identity::ModuleIdentity, span::Span};
-use kagari_contract::ids::{DebugPointId, FunctionRef};
+use kagari_base::{identity::ModuleIdentity, span::Span};
+use kagari_exec::{
+    abi::representation::ValueType,
+    ids::{DebugPointId, FunctionRef},
+};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::io::{self, Write};
 

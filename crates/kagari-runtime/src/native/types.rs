@@ -3,8 +3,8 @@ use crate::{
     error::RuntimeError,
     native::binding::{Codec, NativeResult},
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::{TraitDef, TypeDef, TypeDefKind, module::ModuleDecl};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::declarations::{TraitDef, TypeDef, TypeDefKind, module::ModuleDecl};
 use kagari_types::{
     declaration::{TraitDef as TraitHeader, TypeDef as TypeHeader, TypeKind},
     language::constructors::NativeTypeConstructor,

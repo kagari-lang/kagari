@@ -19,8 +19,10 @@ use crate::{
         work_metrics::{self, Snapshot},
     },
 };
-use kagari_contract::types::GeneratedEntry;
-use kagari_contract::{types::PublicItem, updates::BodyClassification};
+use kagari_exec::{
+    exec_types::{GeneratedEntry, PublicItem},
+    updates::BodyClassification,
+};
 use kagari_mir::{codec::encode_program, program::VerifiedMirProgram};
 use kagari_source::{identity::FileId, source_database::SourceDatabase};
 use kagari_types::{scalar::BuiltinType, ty::Ty};

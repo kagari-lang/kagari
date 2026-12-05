@@ -19,7 +19,7 @@ use crate::{
     types::{NominalType, TypeId, TypeSubstitution},
 };
 
-use kagari_common::{cancellation::CancellationToken, span::Span};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{language::Protocol, range::RangeKind};
 
@@ -793,7 +793,7 @@ pub(crate) fn validate_signatures(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_common::cancellation::CancellationToken;
+    use kagari_base::cancellation::CancellationToken;
     use kagari_types::scalar::BuiltinType;
 
     #[test]

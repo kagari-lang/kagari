@@ -7,7 +7,7 @@ use crate::{
     typeck::{GenericBounds, members},
     types::{GenericParameterType, NominalType, TypeId, TypeSubstitution},
 };
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 
 /// Available implementation evidence at the inference site. Header matching
 /// passes None: finding a substitution does not authorize receiver conversion.
@@ -227,7 +227,7 @@ mod tests {
         tests::{analyze_with_standard, with_standard_sources},
         types::NominalType,
     };
-    use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+    use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
     use kagari_source::{
         diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
     };
@@ -378,7 +378,7 @@ fn make<T: Eq>() -> Cell<T> { loop {} }
             actual = TypeId::Array(Box::new(actual));
         }
         let mut substitution = TypeSubstitution::default();
-        let cancelled = kagari_common::cancellation::CancellationToken::default();
+        let cancelled = kagari_base::cancellation::CancellationToken::default();
         cancelled.cancel();
         infer(
             &expected,

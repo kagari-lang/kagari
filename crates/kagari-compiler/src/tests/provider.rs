@@ -1,4 +1,4 @@
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_hir::{
     analysis::signatures::SignatureSnapshot, compile_input::provider::project_provider_modules,
 };

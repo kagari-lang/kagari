@@ -1,7 +1,7 @@
 //! Portable identities of language protocols. Complete declarations live in the shared catalog.
 //! Recognition uses nominal identity; an application trait with the same name
 //! never acquires syntax or implicit-value semantics.
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use serde::{Deserialize, Serialize};
 
 pub mod adapter;

@@ -9,7 +9,7 @@ use crate::{
     variant::VariantShape,
     visibility::Visibility,
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use std::{error::Error, fmt};
 
 /// A declaration contract error reported while validating a native API.

@@ -1,7 +1,7 @@
 //! Declared module-tree discovery shared by virtual and filesystem sources.
 
 use crate::{error::PackageError, identity::validate_source_id, path};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentityError},
 };

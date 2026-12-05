@@ -4,7 +4,6 @@ use crate::reload::{ReloadValidationError, validate_reload_candidate};
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
 use crate::test_support::native::program::ProgramFixture;
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     artifact::{
         ArtifactBuildOptions, ArtifactCompatibility, ArtifactValidationError,
@@ -14,8 +13,12 @@ use kagari_bytecode::{
     module::{BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord},
     program::ModuleRef,
 };
-use kagari_contract::declarations::{FnDecl, callable::CallableImplementation};
-use kagari_contract::{ids::FunctionRef, types::PublicItem};
+use kagari_exec::{
+    abi::representation::ValueType,
+    declarations::{FnDecl, callable::CallableImplementation},
+    exec_types::PublicItem,
+    ids::FunctionRef,
+};
 use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -110,7 +113,7 @@ fn load_rejects_missing_function_terminator_before_publication() {
 
 fn artifact_with_loader_fingerprints() -> KbcArtifact {
     let dependency = BytecodeModule {
-        identity: kagari_common::identity::ModuleIdentity::single_file("pkg/dependency"),
+        identity: kagari_base::identity::ModuleIdentity::single_file("pkg/dependency"),
         ..Default::default()
     };
     let mut root = module_with_public_function(BuiltinType::I32);

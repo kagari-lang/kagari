@@ -25,12 +25,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 use {
-    kagari_abi::{
+    kagari_exec::abi::{
         native::{ExecutableEntryPoint, ExecutableTrap, NativeCodeOwner, NativeType},
         native_call::{JIT_POLL_EXECUTION_SYMBOL, JIT_STATUS_INTEGER_OVERFLOW, JIT_STATUS_OK},
         representation::ValueType,
     },
-    kagari_contract::{
+    kagari_exec::{
         ids::FunctionRef,
         native::{
             ExecutableFunctionArtifact, ExecutableSafepoint, ExecutableSafepointKind,

@@ -4,11 +4,11 @@ use crate::source::{
     admission::CheckedModule,
     provenance::update::{SourceBodyKind, SourceEvidence},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::references::{DefinitionReferenceError, check_cancel},
 };
-use kagari_contract::types::named::{NamedContract, NamedDeclaration};
+use kagari_exec::exec_types::named::{NamedContract, NamedDeclaration};
 
 /// Require authored function/constant owners in the named declaration inventory.
 /// Statics retain their separate owning contracts. Admission owns the shared budget.
@@ -49,7 +49,7 @@ mod tests {
     use super::*;
     use crate::source::lower::module_contract;
     use crate::tests::common::{compilation, program_ok};
-    use kagari_common::cancellation::CancellationToken;
+    use kagari_base::cancellation::CancellationToken;
 
     #[test]
     fn source_adapter_checks_provenance_inventory_without_collecting_function_contents() {

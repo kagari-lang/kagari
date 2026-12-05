@@ -4,7 +4,7 @@ use crate::{
     disassembly::{presentation::DisplayContext, resolution::contracts::types},
     instruction::{BinaryOp, FieldRef, ScalarOperand, Slot, UnaryOp},
 };
-use kagari_contract::numeric::NumericOperation;
+use kagari_exec::numeric_exec::NumericOperation;
 use kagari_types::{integer::IntegerOp, ty::Ty};
 use std::io::{self, Write};
 

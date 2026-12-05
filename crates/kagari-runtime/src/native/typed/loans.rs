@@ -10,7 +10,7 @@ use crate::{
     },
     resource::ResourceState,
 };
-use kagari_contract::declarations::{FnDecl, reference::ReferenceAccess};
+use kagari_exec::declarations::{FnDecl, reference::ReferenceAccess};
 use std::marker::PhantomData;
 
 /// Services available while Rust payload references are alive. A callback may

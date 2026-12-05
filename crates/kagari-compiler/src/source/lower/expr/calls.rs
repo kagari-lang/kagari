@@ -4,7 +4,7 @@ use crate::source::{
     elaborate::model::{CheckedCall, CheckedCallTarget, MethodOperands},
     lower::{MirLoweringError, state::FunctionLowerer},
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_hir::{hir::ids::ExprId, types::TypeId};
 use kagari_mir::instruction::{CallTarget, Instruction, MirValue};
 use std::{ops::ControlFlow, slice};

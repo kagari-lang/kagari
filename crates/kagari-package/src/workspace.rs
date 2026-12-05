@@ -6,7 +6,7 @@ mod loader;
 use crate::{
     error::PackageError, identity::PackageFamily, input::InputTree, manifest::PackageManifest,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Resource limits for configuration discovery, independent of source-body limits.

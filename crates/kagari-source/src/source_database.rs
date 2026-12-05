@@ -9,7 +9,7 @@ use crate::{
     package::{PackageEnvironment, PackageEnvironmentError},
     source::SourceFile,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, ModuleIdentityError, PackageId},
 };
@@ -793,7 +793,7 @@ mod tests {
         line_index::{Position, PositionEncoding},
         package::PackageScope,
     };
-    use kagari_common::span::Span;
+    use kagari_base::span::Span;
     use std::error::Error as _;
 
     #[test]

@@ -9,7 +9,7 @@ use crate::{
     value::view::ValueView,
     value_check,
 };
-use kagari_contract::standard::RuntimePrimitive;
+use kagari_exec::builtin_bridges::RuntimePrimitive;
 use kagari_types::ty::Ty;
 use std::slice;
 

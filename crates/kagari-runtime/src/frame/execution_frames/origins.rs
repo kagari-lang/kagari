@@ -4,6 +4,7 @@ use crate::{
     Runtime, error::RuntimeErrorKind, frame::cursor::kernel::RegionError, module::VerifiedProgram,
     value::view::ValueView,
 };
+use kagari_base::span::Span;
 use kagari_bytecode::{
     artifact::{ArtifactBuildOptions, KbcArtifact},
     instruction::{BytecodeInstruction, JumpTarget},
@@ -12,7 +13,6 @@ use kagari_bytecode::{
         LineTableEntry,
     },
 };
-use kagari_common::span::Span;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
@@ -20,7 +20,7 @@ use kagari_compiler::{
         program::lower_program_to_mir,
     },
 };
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 

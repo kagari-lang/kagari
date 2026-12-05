@@ -2,13 +2,13 @@ use crate::{
     function::MirModule,
     instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
 };
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_contract::{
-    callable::witness::OperationWitness,
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_exec::{
+    call_contracts::witness::OperationWitness,
     declarations::{
         TraitDef, TypeDefKind, applications::ApplicationValidator, native::NativeStorageLayout,
     },
-    types::applications::{
+    exec_types::applications::{
         validate_declarations, validate_function, validate_layouts, validate_slots, validate_types,
     },
 };

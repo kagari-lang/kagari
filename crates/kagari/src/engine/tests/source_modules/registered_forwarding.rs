@@ -1,6 +1,6 @@
 use super::{compile, insert};
 use crate::{BytecodeArtifact, context::ExecutionContext, engine::KagariEngine, program::Program};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_runtime::{
     Runtime,
     error::RuntimeError,

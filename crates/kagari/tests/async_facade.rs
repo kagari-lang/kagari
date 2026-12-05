@@ -10,7 +10,7 @@ use kagari::{
     },
     runtime::Runtime,
 };
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::error::RuntimeErrorKind;
 use kagari_runtime::{
     frame::types::arguments::TypeArgument,

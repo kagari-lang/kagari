@@ -9,7 +9,7 @@ use crate::{
 pub mod exports;
 
 use {
-    kagari_common::identity::{ModuleIdentity, definition::DefinitionId},
+    kagari_base::identity::{ModuleIdentity, definition::DefinitionId},
     kagari_source::{
         diagnostic::{Diagnostic, Severity},
         identity::{FileId, Revision},
@@ -22,7 +22,7 @@ use {
         analysis::AnalysisSnapshot,
         imports::{ModuleOrderError, SourceDeclRef, SourceUnit},
     },
-    kagari_common::cancellation::CancellationToken,
+    kagari_base::cancellation::CancellationToken,
     std::ptr,
 };
 
@@ -164,7 +164,7 @@ impl AnalysisSnapshot {
     /// # Example: follow an imported alias to its source function
     ///
     /// ```
-    /// use kagari_common::identity::ModuleIdentity;
+    /// use kagari_base::identity::ModuleIdentity;
     /// use kagari_hir::{analysis::AnalysisDatabase, imports::ResolvedTarget};
     /// use kagari_source::source_database::{SourceDatabase, SourceLayer};
     ///

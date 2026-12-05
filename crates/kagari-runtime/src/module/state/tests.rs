@@ -1,7 +1,7 @@
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
 use crate::test_support::native::program::ProgramFixture;
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use rstest::rstest;
 mod compatibility;
 mod contracts;
@@ -21,7 +21,7 @@ use crate::{
     native::conversion::context::ConversionContext,
     value::carriers::RootedValue,
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{BytecodeInstruction, ModuleSlot, Slot},
@@ -31,12 +31,11 @@ use kagari_bytecode::{
     },
     program::{BytecodeProgram, ModuleRef, verify_program},
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::declarations::ConstDef;
-use kagari_contract::{
-    representation::semantic_representation,
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    declarations::ConstDef,
+    exec_types::PublicItem,
     statics::{StaticContract, StaticDescriptor},
-    types::PublicItem,
 };
 use kagari_types::visibility::Visibility;
 use kagari_types::{scalar::BuiltinType, ty::Ty};

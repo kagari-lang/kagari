@@ -2,13 +2,14 @@ use crate::source::lower::{
     MirLoweringError, instances::selection::ProtocolPlan, state::FunctionLowerer,
 };
 use bincode::{DefaultOptions, Options};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::{
+use kagari_base::identity::{
     references::{DefinitionReferenceError, DefinitionReferences},
     wire::{PortableDefinitionError, PortableDefinitionTable},
 };
-use kagari_contract::declarations::wire::leaf::NominalTyRecord;
-use kagari_contract::{operations::BinaryOp, standard::RuntimePrimitive};
+use kagari_exec::{
+    abi::representation::ValueType, builtin_bridges::RuntimePrimitive,
+    declarations::wire::leaf::NominalTyRecord, operations::BinaryOp,
+};
 use kagari_hir::types::TypeId;
 use kagari_mir::instruction::{
     CallTarget, Constant, Instruction, MirValue, Terminator, ValueBuffer,

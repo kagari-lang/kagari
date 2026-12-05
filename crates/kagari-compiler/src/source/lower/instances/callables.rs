@@ -1,18 +1,18 @@
 //! Specialize declared native trait dependencies using the checked source catalog.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::{identity::definition::DefinitionId, span::Span};
-use kagari_contract::declarations::{NativeDeclaration, callable::CallableImplementation};
-use kagari_contract::{
-    callable::{
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::{
+    call_contracts::{
         adapter::SharedAdapterWitness,
         witness::{OperationWitness, SharedMethodWitness},
     },
+    declarations::{NativeDeclaration, callable::CallableImplementation},
     effects::EffectSet,
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::{
         NativeImport,
         callables::{NativeCallableApplication, NativeCallableOrigin},
     },
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
 };
 use kagari_hir::{
     aggregates::implementations::ImplementationSearchLimits,

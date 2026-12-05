@@ -1,6 +1,6 @@
 //! Source attribution of lowered records.
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 
 /// Attribution within the matching lowering and source revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

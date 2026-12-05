@@ -5,8 +5,8 @@ use crate::{
     tests::{authored_sources, edit_source, with_foundation_sources},
     types::TypeId,
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::DefinitionKind;
+use kagari_base::identity::ModuleIdentity;
 use kagari_core_source::packaged_modules;
 use kagari_source::{
     diagnostic::{DiagnosticKind, Severity},

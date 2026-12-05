@@ -1,5 +1,5 @@
 //! Closed type arguments retain the lexical scope that supplied their layouts.
-use kagari_common::identity::references::{DefinitionReferenceError, DefinitionReferences};
+use kagari_base::identity::references::{DefinitionReferenceError, DefinitionReferences};
 #[cfg(test)]
 mod identity_tests;
 mod nominal;

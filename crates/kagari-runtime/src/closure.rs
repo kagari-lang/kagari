@@ -19,10 +19,12 @@ use crate::{
     value::{carriers::RootedValue, closures::ClosureObject, kind::ObjectKind},
     value_check,
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget, program::ModuleRef};
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::{ids::FunctionRef, representation::semantic_representation};
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    ids::FunctionRef,
+};
 use kagari_gc::error::GcError;
 use kagari_types::ty::Ty;
 use std::{slice, sync::Arc};

@@ -3,15 +3,15 @@ use crate::reload::ReloadValidationError;
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
 use crate::test_support::native::program::ProgramFixture;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::verifier::BytecodeVerificationError;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{
-    FieldDef, FnDecl, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
-    callable::CallableImplementation,
-};
-use kagari_contract::{
+use kagari_exec::{
+    declarations::{
+        FieldDef, FnDecl, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
+        callable::CallableImplementation,
+    },
+    exec_types::TraitContract,
     layout::{StructFieldLayout, StructLayout},
-    types::TraitContract,
 };
 use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{

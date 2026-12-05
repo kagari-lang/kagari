@@ -16,21 +16,21 @@ use crate::{
 };
 use bincode::serialize_into;
 use blake3::Hasher;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity, PackageId, references::DefinitionReferences, wire::PortableDefinitionTable,
     },
 };
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
-use kagari_contract::declarations::{
+use kagari_core_source::include_foundation;
+use kagari_exec::declarations::{
     executable::ExecutableModule,
     wire::{
         declarations::TypeDeclarationRecord, native::NativeDeclarationRecord,
         path::PathDeclarationRecord,
     },
 };
-use kagari_core_source::include_foundation;
 use kagari_hir::{
     analysis::AnalysisDatabase,
     compile_input::{program::SourceInputError, provider::project_provider_modules},

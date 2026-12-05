@@ -2,7 +2,7 @@ use crate::{
     disassembly::instructions::tests::{Fixture, r},
     instruction::{BinaryOp, BytecodeInstruction, UnaryOp},
 };
-use kagari_contract::numeric::{NumericConversion, NumericOperation};
+use kagari_exec::numeric_exec::{NumericConversion, NumericOperation};
 use kagari_types::{integer::IntegerOp, scalar::BuiltinType};
 
 #[test]

@@ -4,7 +4,10 @@ use crate::{
     interpreter_tests::common::{compile_test_bytecode, load_test_module, test_runtime},
 };
 use crate::{RuntimeConfig, module::ModuleEpochRetention, resource::RuntimeLimits};
-use kagari_abi::representation::ValueType;
+use kagari_base::{
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    span::Span,
+};
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_bytecode::instruction::Slot;
 use kagari_bytecode::{
@@ -21,18 +24,15 @@ use kagari_bytecode::{
         updates::{self, EvidenceInputs},
     },
 };
-use kagari_common::{
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
-    span::Span,
-};
-use kagari_contract::declarations::{FnDecl, TraitDef, callable::CallableImplementation};
-use kagari_contract::statics::{StaticContract, StaticDescriptor};
-use kagari_contract::{
-    ids::{DebugPointId, FunctionRef},
-    types::{
+use kagari_exec::{
+    abi::representation::ValueType,
+    declarations::{FnDecl, TraitDef, callable::CallableImplementation},
+    exec_types::{
         ConcreteFunctionIdentity, InterfaceTable, PublicItem,
         named::{ImplementationContract, NamedContract, NamedDeclaration},
     },
+    ids::{DebugPointId, FunctionRef},
+    statics::{StaticContract, StaticDescriptor},
     updates::{BodyClassification, SourceRecord},
 };
 use kagari_types::declaration::FnSignatureCore;

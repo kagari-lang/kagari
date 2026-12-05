@@ -9,12 +9,12 @@ use crate::{
     program::Compilation,
     runtime::Runtime,
 };
-use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
-use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
+use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
+use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_runtime::execution::{
     ExecutionReport, JitExecutionStatus,
     native::{PreparedNativeEntry, PreparedNativeExecution},

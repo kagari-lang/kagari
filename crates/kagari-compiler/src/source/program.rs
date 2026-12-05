@@ -6,9 +6,9 @@ use crate::source::{
     program::{candidate::CandidateInputs, scheduler::Scheduler, update_requests::RequestQueue},
     source_package::build_source_manifest,
 };
-use kagari_common::identity::ModuleIdentity;
-use kagari_contract::{
-    types::named::NamedDeclaration,
+use kagari_base::identity::ModuleIdentity;
+use kagari_exec::{
+    exec_types::named::NamedDeclaration,
     updates::{
         DemandEnvelope,
         limits::{Budget, UpdateError},

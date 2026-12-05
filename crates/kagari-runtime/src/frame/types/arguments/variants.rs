@@ -1,6 +1,6 @@
 //! Applied enum members retain their generation-pinned layout and declaration.
 use crate::{error::RuntimeError, module::EnumVariantRef};
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 
 #[derive(Debug)]
 pub(crate) struct PreparedEnumMember {

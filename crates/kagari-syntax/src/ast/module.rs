@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::source::SourceFile;
 
 use crate::{
@@ -44,7 +44,7 @@ use crate::{
 /// drop(parsed);
 /// drop(root);
 /// assert!(child.text().contains("fn f()"));
-/// # Ok::<(), kagari_common::cancellation::Cancelled>(())
+/// # Ok::<(), kagari_base::cancellation::Cancelled>(())
 /// ```
 #[derive(Debug, Clone)]
 pub struct ModuleSyntax {

@@ -1,4 +1,4 @@
-use kagari_common::cancellation::Cancelled;
+use kagari_base::cancellation::Cancelled;
 use std::ops::Range;
 use thiserror::Error;
 

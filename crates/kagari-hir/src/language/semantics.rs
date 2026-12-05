@@ -7,7 +7,7 @@ use crate::{
     typeck::GenericBounds,
     types::{NominalType, TypeId},
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
     conversion as scalar_numeric,
     language::{Protocol, binding, role::LangRole},

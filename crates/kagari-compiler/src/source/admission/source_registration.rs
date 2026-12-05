@@ -2,14 +2,14 @@
 
 use super::AdmissionError;
 
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_contract::{
+use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
         callable::CallableImplementation,

@@ -1,6 +1,6 @@
 //! Analyzer-owned editor contracts; semantic preparation remains explicit.
 
-use kagari_common::identity::{
+use kagari_base::identity::{
     DefinitionKind, ModuleIdentity, PackageId,
     definition::{DefinitionId, DefinitionSegment},
 };

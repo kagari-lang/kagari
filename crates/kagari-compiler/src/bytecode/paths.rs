@@ -1,7 +1,7 @@
 //! Path-backed Native imports are ordinary calls. Only their link requirements change.
 use crate::bytecode::BytecodeLoweringError;
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{module::BytecodeModule, verifier::BytecodeVerificationError};
-use kagari_common::cancellation::CancellationToken;
 use kagari_mir::verify::VerifiedMirModule;
 use std::collections::HashMap;
 

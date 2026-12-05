@@ -7,10 +7,8 @@ use crate::{
         source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
     },
 };
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId,
-};
-use kagari_contract::declarations::{
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId};
+use kagari_exec::declarations::{
     TypeDeclaration, TypeDef, TypeDefKind,
     host::{HostCallPolicy, HostTypePolicy},
 };

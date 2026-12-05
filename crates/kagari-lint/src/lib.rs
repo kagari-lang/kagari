@@ -8,7 +8,7 @@ mod rules;
 mod usage;
 
 use crate::{policy::Policy, registry::LintId};
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, ModuleIdentityError},
 };

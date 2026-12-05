@@ -1,6 +1,6 @@
 //! Declare and bind manual paths once; prepare updates before committing them.
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::declarations::{
+use kagari_base::identity::DefinitionKind;
+use kagari_exec::declarations::{
     FieldDef,
     host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
     path::{HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration},

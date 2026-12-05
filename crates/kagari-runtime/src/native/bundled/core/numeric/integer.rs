@@ -18,8 +18,8 @@ use crate::{
         numeric::scalar_name,
     },
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::numeric::method::IntegerMethodContract;
+use kagari_base::identity::DefinitionKind;
+use kagari_exec::numeric_exec::method::IntegerMethodContract;
 use kagari_types::{integer::IntegerMethod, scalar::BuiltinType};
 
 const INTEGERS: [BuiltinType; 8] = [

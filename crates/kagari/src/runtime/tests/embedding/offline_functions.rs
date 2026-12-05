@@ -11,15 +11,15 @@ use crate::{
     program::Compilation,
     runtime::LoadOptions,
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId};
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_common::identity::{
-    DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId,
+use kagari_exec::{
+    declarations::{
+        callable::CallableImplementation,
+        host::{HostCallPolicy, HostPassingStyle},
+    },
+    exec_types::PublicItem,
 };
-use kagari_contract::declarations::{
-    callable::CallableImplementation,
-    host::{HostCallPolicy, HostPassingStyle},
-};
-use kagari_contract::types::PublicItem;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_runtime::{host::HostError, native::host, value::view::ValueView};
 use kagari_source::source_database::SourceLayer;

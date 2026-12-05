@@ -1,18 +1,20 @@
 //! Decide which linked declarations can be inputs to authoring, never executable providers.
-use kagari_bytecode::module::BytecodeModule;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError,
         references::DefinitionReferences,
     },
 };
-use kagari_contract::declarations::{
-    FnDecl, TypeDefKind,
-    callable::CallableImplementation,
-    schema::{constructor_shape_valid, future_shape_valid, operation_trait_shape_valid},
+use kagari_bytecode::module::BytecodeModule;
+use kagari_exec::{
+    declarations::{
+        FnDecl, TypeDefKind,
+        callable::CallableImplementation,
+        schema::{constructor_shape_valid, future_shape_valid, operation_trait_shape_valid},
+    },
+    exec_types::{InterfaceTable, PublicItem},
 };
-use kagari_contract::types::{InterfaceTable, PublicItem};
 use kagari_types::language::Protocol;
 use std::collections::HashSet;
 

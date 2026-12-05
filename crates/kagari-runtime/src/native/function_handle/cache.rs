@@ -13,8 +13,8 @@ use crate::{
         methods::InherentMember,
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::types::PublicItem;
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::exec_types::PublicItem;
 use std::{
     any::TypeId,
     marker::PhantomData,

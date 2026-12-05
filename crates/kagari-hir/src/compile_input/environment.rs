@@ -13,7 +13,7 @@ use crate::{
     typeck::scalar::ScalarValue,
     types::TypeId,
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 
 /// Borrowed declaration environment of one admitted module.
 ///

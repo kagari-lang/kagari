@@ -1,6 +1,6 @@
 //! Object emission retains symbolic metadata, never executable process addresses.
 use crate::{BackendConfiguration, BackendFunctionInput, diagnostic::BackendCompileError};
-use kagari_contract::native::ExecutableFunctionArtifact;
+use kagari_exec::native::ExecutableFunctionArtifact;
 
 #[derive(Debug)]
 pub struct NativeObjectProduct {

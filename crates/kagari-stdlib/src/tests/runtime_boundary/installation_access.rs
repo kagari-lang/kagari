@@ -8,15 +8,15 @@ use crate::namespaces;
 use crate::tests::support::native::invoke::invoke;
 use crate::tests::support::native::program::ProgramFixture;
 use crate::tests::support::native::program::free_function_program;
-use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
+use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
 
-use kagari_contract::{
+use kagari_exec::{
     declarations::{NativeDeclaration, TraitDef, host::HostCallPolicy},
-    types::{PublicItem, TraitContract},
+    exec_types::{PublicItem, TraitContract},
 };
 
 use kagari_runtime::{

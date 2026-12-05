@@ -1,7 +1,8 @@
 # Frontend, Identity and Shared-Crate Architecture Plan
 
-Status: FA01, FA02, and FA03a implementation and local acceptance complete;
-CI acceptance pending. FA03b is the next checkpoint. FA04–FA06 remain queued.
+Status: FA01–FA03 implementation and scoped local acceptance complete; CI
+acceptance pending. FA04–FA06 remain queued. The FA03b checkpoint records a
+pre-existing Runtime test failure.
 Source findings: [review.md](review.md#hir-crate-boundaries-and-data-model-review),
 [hir-model-review.md](hir-model-review.md).
 Target audience: implementing agents executing **one phase per PR/branch**.
@@ -769,6 +770,44 @@ limits; `kagari-common` supplies only the parameterized bounded collections.
   `kagari-hir`, `kagari-compiler`, `kagari-bytecode`, `kagari-core-image`,
   `kagari-runtime`, `kagari-analyzer`, and `kagari-lint`, plus source-free
   verification (`uv run python scripts/check_features.py --mixed-only`) pass.
+
+**FA03b checkpoint — crate consolidation complete.** The [shared-crate
+architecture](architecture.md#crate-responsibility-target) records the lasting
+ownership. `kagari-common` became `kagari-base`; `kagari-contract` became
+`kagari-exec` and absorbed `kagari-abi` without a forwarding crate. The
+physical `ValueType` and semantic-to-physical mapping now share the
+[`abi::representation`](../crates/kagari-exec/src/abi/representation.rs) owner.
+Executable call, proof, protocol, numeric/payload and bridge modules have
+names distinct from their semantic counterparts. No ABI/format identifiers,
+wire records, or external dependency resolutions changed. Regenerate older
+AOT bundles when required by the existing source-derived build fingerprint.
+
+- **Graph and gates.** `uv run python scripts/check_features.py --boundaries-only`
+  passed for 12 base/frontend normal graphs across features and targets, plus
+  production, build and Runtime test dependency checks. Structure, Rust format,
+  workspace all-target Clippy, changed documentation links and `git diff --check`
+  passed. This is not full-workspace test or full backend/platform acceptance.
+- **Compatibility.** The FA03a capture method produced identical complete
+  Host/Native and mixed Native KBC bytes and Host public ABI fingerprints
+  after the rename. `generate_standard_image --check` passed without
+  regenerating the four Core/Std products. `scripts/check_features.py --mixed-only`
+  passed ten tests in the independent source-free consumer. On Windows x64
+  MSVC, `scripts/check_aot.py` built a new bundle and a compiler-free consumer
+  which ran its native entry and returned `42`.
+- **Focused contracts.** Selected bounded decoding, executable layouts and
+  numeric operations, HIR provider projections, analyzer/lint, Compiler
+  admission/Host contracts, Bytecode artifact checks, and SDK registration
+  passed. Runtime checked source/storage, verified providers and Core without
+  Std passed (nine tests on the isolated Runtime route). Core image verification
+  was exercised through compiler admission and Runtime installation.
+- **Baseline Runtime failure.** A wider `declarations::` filter also picked up
+  `declared_native_enum_signatures_reject_missing_provider_contracts`. The same
+  failure reproduces at `3ec22ca25` with `cargo test -p kagari-runtime --lib
+  declared_native_enum_signatures_reject_missing_provider_contracts`: the
+  [Runtime declaration test](../crates/kagari-runtime/src/module/tests/enum_declarations.rs)
+  expects the type-application diagnostic, but the missing nominal ID is rejected
+  by native identity validation first. The fixture and assertion were not
+  changed; this remains follow-up work at the Runtime declaration boundary.
 
 ### Follow-up after FA03 — Replace the unmaintained artifact codec
 

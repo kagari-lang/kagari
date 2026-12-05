@@ -3,7 +3,7 @@ use crate::{
     function::MirModule,
     verify::{MirVerificationError, MirVerificationErrorKind},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
@@ -12,8 +12,8 @@ use kagari_common::{
         wire::MAX_PORTABLE_IDENTITY_RECORDS,
     },
 };
-use kagari_contract::{
-    types::identity::{AbiDeclarations, validate_membership},
+use kagari_exec::{
+    exec_types::identity::{AbiDeclarations, validate_membership},
     updates::UpdateEvidence,
 };
 use std::{

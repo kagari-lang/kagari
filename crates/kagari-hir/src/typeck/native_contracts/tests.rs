@@ -4,7 +4,7 @@ use crate::{
     analysis::{AnalysisDatabase, signatures::FileSignatures},
     compile_input::{native::checked_native_signature, program::SourceInputError},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity, definition::DefinitionId,

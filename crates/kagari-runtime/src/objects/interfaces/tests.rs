@@ -17,12 +17,11 @@ use crate::{
     value::{carriers::RootedValue, interfaces::InterfaceObject},
     value_semantics::identity_equal,
 };
-use kagari_abi::representation::ValueType;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_contract::types::PublicItem;
+use kagari_exec::{abi::representation::ValueType, exec_types::PublicItem};
 use kagari_gc::{access::Scope, error::GcError, object::Gc};
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};

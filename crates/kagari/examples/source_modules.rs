@@ -3,7 +3,7 @@
 use kagari_analyzer::AnalyzerQueries;
 
 use kagari_runtime::module::entry::ProgramEntry;
-use {kagari_contract::types::PublicItem, kagari_types::ty::Ty};
+use {kagari_exec::exec_types::PublicItem, kagari_types::ty::Ty};
 
 use kagari::{
     context::ExecutionContext,
@@ -13,8 +13,8 @@ use kagari::{
     },
     program::Program,
 };
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 
 use kagari_source::source_database::SourceLayer;
 

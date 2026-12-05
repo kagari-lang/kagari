@@ -1,6 +1,6 @@
 //! Built-in executable contracts for independent Runtime registrations.
 use crate::identity;
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 use kagari_runtime::native::{
     catalog::DeclarationCatalog,
     types::{TraitRef, TypeRef},

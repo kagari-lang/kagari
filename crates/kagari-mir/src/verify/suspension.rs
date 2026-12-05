@@ -8,8 +8,7 @@ use crate::{
     instruction::{Constant, Instruction},
     verify::{Context, MirVerificationError, MirVerificationErrorKind as Error, analysis::Budget},
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::contracts::ContractError;
+use kagari_exec::{abi::representation::ValueType, contracts::ContractError};
 use kagari_types::ty::Ty;
 use projections::{Projections, Shape};
 

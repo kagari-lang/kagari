@@ -2,8 +2,8 @@
 
 use super::InstancePlanner;
 use crate::source::lower::{MirLoweringError, host};
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::declarations::{
     host::PathAccess,
     path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };

@@ -4,11 +4,11 @@ use crate::{
     module::{BytecodeFunction, FunctionRecord},
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::{
+use kagari_base::identity::{
     DefinitionKind, MAX_IDENTITY_PATH_SEGMENTS,
     definition::{DefinitionId, DefinitionIdError},
 };
-use kagari_contract::{
+use kagari_exec::{
     declarations::{
         AssociatedConstDef, ConstDef, FieldDef, FnDecl, NativeDeclaration, TraitDef, TypeDef,
         TypeDefKind,
@@ -16,9 +16,9 @@ use kagari_contract::{
         host::PathAccess,
         path::{HostPathDeclaration, HostPathSegmentDeclaration},
     },
+    exec_types::{ConcreteFunctionIdentity, PublicItem, TraitContract},
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, PublicItem, TraitContract},
 };
 use kagari_types::{
     callable::Signature,

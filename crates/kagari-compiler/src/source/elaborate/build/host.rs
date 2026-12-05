@@ -3,7 +3,7 @@
 
 use super::Builder;
 use crate::source::elaborate::{ElaborationError, model::HostFields};
-use kagari_common::{identity::definition::DefinitionId, span::Span};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_hir::{
     hir::{
         expr::ExprKind,

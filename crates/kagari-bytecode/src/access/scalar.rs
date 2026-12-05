@@ -5,8 +5,10 @@ use crate::{
     module::BytecodeFunction,
     verifier::BytecodeVerificationError as Error,
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::{numeric::NumericOperation, representation::builtin_representation};
+use kagari_exec::{
+    abi::representation::{ValueType, builtin_representation},
+    numeric_exec::NumericOperation,
+};
 use kagari_types::{scalar::BuiltinType as B, ty::Ty};
 
 fn operand_flows(

@@ -275,7 +275,7 @@ list, with existing type depth/transform limits. Requests may tighten these boun
 Traversal observes cancellation and rejects overflow/exhaustion; it never truncates
 history or evidence to admit a publication. Retirement releases the summary; there
 is no claim of precise liveness pruning or an unlimited number of updates. The
-contract owner is [updates](../../crates/kagari-contract/src/updates.rs), shared by
+contract owner is [updates](../../crates/kagari-exec/src/updates.rs), shared by
 compiler, verifier and runtime rather than independently reimplemented solvers.
 
 ## Async activation

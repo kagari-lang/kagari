@@ -1,6 +1,6 @@
 //! Frontend-free preparation of portable native input against validated bytecode.
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::encode_program_facts, program::verified::VerifiedBytecodeProgram};
-use kagari_common::cancellation::CancellationToken;
 use kagari_mir::{
     codec::{MirCodecError, decode_program},
     program::VerifiedMirProgram,

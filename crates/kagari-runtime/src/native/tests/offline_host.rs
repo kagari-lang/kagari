@@ -11,13 +11,13 @@ use crate::{
     native::{builder::ModuleBuilder, host, module::NativeModule},
     value::{carriers::RootedValue, view::ValueView},
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     artifact::{ArtifactBuildOptions, ArtifactCompatibility, KbcArtifact},
     instruction::ModuleSlot,
     program::BytecodeProgram,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FnDecl, TypeDef, TypeDefKind,
     callable::{CallableImplementation, MethodPolicy},
     host::{

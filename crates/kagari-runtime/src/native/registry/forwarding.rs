@@ -1,10 +1,12 @@
 //! Admit only the installed forwarding implementation or the exact source-owned blanket.
 use super::{NativeRegistry, dependencies::implementation_matches};
 use crate::{error::RuntimeError, native::binding::NativeResult};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::module::BytecodeModule;
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::callable::{CallableImplementation, MethodPolicy};
-use kagari_contract::types::{InterfaceTable, PublicItem, named::NamedContract};
+use kagari_exec::{
+    declarations::callable::{CallableImplementation, MethodPolicy},
+    exec_types::{InterfaceTable, PublicItem, named::NamedContract},
+};
 use kagari_types::{
     language::{
         Protocol,

@@ -5,7 +5,7 @@ use crate::{
     scalar::BuiltinType,
     ty::{Ty, validation::nominal_identity_valid},
 };
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use std::iter;
 
 /// Inherent methods belong to the receiver's resolved defining module.

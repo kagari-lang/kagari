@@ -5,7 +5,7 @@ use crate::{
     lower::lower_module,
     tests::{authored_sources, with_foundation_sources},
 };
-use kagari_common::{cancellation::CancellationToken, identity::PackageId};
+use kagari_base::{cancellation::CancellationToken, identity::PackageId};
 use kagari_core_source::packaged_modules;
 use kagari_source::{
     diagnostic::DiagnosticKind,

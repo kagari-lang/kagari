@@ -56,7 +56,7 @@ use crate::{
     },
 };
 use analysis::AnalysisDatabase;
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{MAX_IDENTITY_PATH_SEGMENTS, references::DefinitionReferenceError},
     span::Span,

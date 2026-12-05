@@ -8,8 +8,8 @@ use crate::{
     runtime::{ReloadOptions, Runtime},
     update::Update,
 };
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_contract::source::AuthoredKind;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_exec::source::AuthoredKind;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_package::{modules::VirtualSources, project::ProjectInputs};
 use kagari_runtime::error::RuntimeErrorKind;

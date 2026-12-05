@@ -2,6 +2,7 @@
 #[cfg(feature = "stdlib")]
 use kagari::engine::KagariEngine;
 use kagari::program::Program;
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{BytecodeInstruction, CallTarget},
@@ -9,8 +10,7 @@ use kagari_bytecode::{
     program::{BytecodeProgram, ModuleRef, verify_program},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::types::{InterfaceTable, PublicItem, named::NamedContract};
+use kagari_exec::exec_types::{InterfaceTable, PublicItem, named::NamedContract};
 use kagari_runtime::{
     Runtime, RuntimeConfig, error::RuntimeErrorKind, module::entry::ProgramEntry,
 };

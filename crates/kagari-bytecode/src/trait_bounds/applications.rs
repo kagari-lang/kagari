@@ -3,11 +3,11 @@ use crate::{
     module::BytecodeModule,
     trait_bounds::contract,
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{
-    callable::witness::OperationWitness,
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    call_contracts::witness::OperationWitness,
     declarations::applications::ApplicationValidator,
-    types::{
+    exec_types::{
         PublicItem,
         applications::{
             validate_declarations, validate_function, validate_layouts, validate_slots,

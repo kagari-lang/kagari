@@ -9,7 +9,7 @@ use crate::{
     lower::LoweredModule,
     resolver::{resolved::ResolvedName, table::NameTable},
 };
-use kagari_common::identity::{ModuleIdentity, PackageId, definition::DefinitionId};
+use kagari_base::identity::{ModuleIdentity, PackageId, definition::DefinitionId};
 use kagari_source::{
     diagnostic::Diagnostic,
     identity::{FileId, FileSpan, Revision},

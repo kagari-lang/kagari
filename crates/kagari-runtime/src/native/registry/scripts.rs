@@ -7,20 +7,20 @@ mod trait_calls;
 
 use super::{NativeRegistry, forwarding::source_member};
 use crate::{error::RuntimeError, module::VerifiedProgram, native::binding::NativeResult};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction as I, CallTarget, Slot},
     module::{BytecodeFunction, BytecodeModule, CallableTarget},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, definition::DefinitionId},
-};
-use kagari_contract::declarations::{
-    FnDecl, callable::CallableImplementation, conversion::forwarding_expression,
-    module::ModuleDecl, script::ScriptExpr,
-};
-use kagari_contract::types::{
-    InterfaceTable, PublicItem, named::NamedContract, proofs::ProofCatalog,
+use kagari_exec::{
+    declarations::{
+        FnDecl, callable::CallableImplementation, conversion::forwarding_expression,
+        module::ModuleDecl, script::ScriptExpr,
+    },
+    exec_types::{InterfaceTable, PublicItem, named::NamedContract, proofs::ProofCatalog},
 };
 use kagari_types::{
     callable::Signature,

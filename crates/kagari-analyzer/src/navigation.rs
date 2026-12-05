@@ -1,7 +1,7 @@
 //! Demand-built path provenance after semantic settlement and fact remapping.
 
 use crate::sites::SourceSites;
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
 };

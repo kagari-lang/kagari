@@ -4,14 +4,14 @@ use crate::{
     program::{BytecodeProgram, ModuleRef},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_contract::{
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_exec::{
+    exec_types::proofs::ProofCatalog,
     exports::{
         entry_function_matches, public_function_matches, public_generic_function_matches,
         type_validation::{TypeExportModule, TypeExportValidator},
     },
     ids::FunctionRef,
-    types::proofs::ProofCatalog,
 };
 use std::collections::{HashMap, HashSet};
 

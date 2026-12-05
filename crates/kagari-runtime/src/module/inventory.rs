@@ -6,10 +6,7 @@ use crate::{
     reload::updates::coverage::CoverageFacts,
 };
 
-use kagari_bytecode::{
-    module::BytecodeModule, program::ModuleRef, source_package::VerifiedSourcePackage,
-};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind,
@@ -17,9 +14,12 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_contract::{
+use kagari_bytecode::{
+    module::BytecodeModule, program::ModuleRef, source_package::VerifiedSourcePackage,
+};
+use kagari_exec::{
+    exec_types::{PublicItem, identity::AbiDeclarations},
     exports::ProgramExports,
-    types::{PublicItem, identity::AbiDeclarations},
     updates::UpdateEvidence,
 };
 use kagari_types::ty::{

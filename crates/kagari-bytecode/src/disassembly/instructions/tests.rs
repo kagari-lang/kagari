@@ -12,12 +12,12 @@ use crate::{
     module::{BytecodeFunction, BytecodeModule, InterfaceTableRecord},
     program::{BytecodeProgram, ModuleRef},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::{
     declarations::{FnDecl, NativeDeclaration, TraitDef, callable::CallableImplementation},
+    exec_types::{ConcreteFunctionIdentity, InterfaceTable, PublicItem, TraitContract},
     ids::FunctionRef,
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, InterfaceTable, PublicItem, TraitContract},
 };
 use kagari_types::{
     callable::Signature,

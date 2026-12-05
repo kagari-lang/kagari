@@ -9,7 +9,7 @@ use crate::{
     resolver::resolved::{DeclarationNames, ResolvedName},
     types::TypeId,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
 };

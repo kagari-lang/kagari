@@ -1,7 +1,9 @@
 //! Encode checked source types at the compiler boundary.
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
-use kagari_contract::numeric::NumericOperation;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    declarations::{TypeDefKind, native::NativeStorageLayout},
+    numeric_exec::NumericOperation,
+};
 use kagari_hir::hir::expr::ops::BinaryOp;
 use kagari_types::{
     integer::IntegerOp,

@@ -9,7 +9,7 @@ use crate::{
     },
     error::EmbeddingError,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_hir::{
     analysis::{AnalysisSnapshot, FileAnalysis},
     imports::ModuleOrderError,

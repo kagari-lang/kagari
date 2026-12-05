@@ -1,11 +1,11 @@
 //! SDK diagnostics and execution error mapping.
 #[cfg(feature = "source")]
 use crate::engine::source_bindings::BindingError;
+#[cfg(feature = "source")]
+use kagari_base::identity::references::DefinitionReferenceError;
 use kagari_bytecode::artifact::ArtifactValidationError;
 #[cfg(feature = "source")]
 use kagari_bytecode::source_package::SourcePackageError;
-#[cfg(feature = "source")]
-use kagari_common::identity::references::DefinitionReferenceError;
 #[cfg(feature = "source")]
 use kagari_compiler::{bytecode::BytecodeLoweringError, source::lower::MirLoweringError};
 #[cfg(feature = "source")]

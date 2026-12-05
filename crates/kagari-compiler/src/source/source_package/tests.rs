@@ -4,10 +4,10 @@ use crate::{
     bytecode::lower_program_to_bytecode,
     source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
 };
+use kagari_base::{identity::ModuleIdentity, span::Span};
 use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
-use kagari_common::{identity::ModuleIdentity, span::Span};
-use kagari_contract::{source::ExecutableOrigin, updates::BodyClassification};
 use kagari_core_source::include_foundation;
+use kagari_exec::{source::ExecutableOrigin, updates::BodyClassification};
 use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},

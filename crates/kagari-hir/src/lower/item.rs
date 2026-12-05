@@ -44,7 +44,7 @@ use kagari_syntax::ast::{
 };
 use kagari_types::{variant::VariantShape, visibility::Visibility};
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 
 use smallvec::SmallVec;
 

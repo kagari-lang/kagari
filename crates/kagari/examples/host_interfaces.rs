@@ -14,18 +14,20 @@ use kagari::{
     },
     program::Program,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
-    TypeDeclaration, TypeDef, TypeDefKind,
-    host::{
-        HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-        HostTypeOwnership, HostTypePolicy, PathAccess,
+use kagari_exec::{
+    declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind,
+        host::{
+            HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
+            HostTypeOwnership, HostTypePolicy, PathAccess,
+        },
     },
+    exec_types::PublicItem,
 };
-use kagari_contract::types::PublicItem;
 use kagari_runtime::{
     host::{HostError, HostObjectId, HostSchemaEpoch},
     module::entry::ProgramEntry,

@@ -11,7 +11,7 @@ use crate::{
     resolver::resolved::{DeclarationNames, ResolvedName},
     typeck::{constant_facts::CheckedConstants, scalar::ScalarValue},
 };
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_source::{diagnostic::Severity, identity::FileId};
 
 /// A checked scalar and its original declaration, shared by every import alias.

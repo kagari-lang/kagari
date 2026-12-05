@@ -4,7 +4,7 @@ use crate::{
     context::ExecutionContext,
     engine::source_bindings::{NativeBindings, NativeTarget},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
     error::{RuntimeError, RuntimeErrorKind, fault::EngineFault},
     frame::types::arguments::TypeArgument,

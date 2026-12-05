@@ -10,7 +10,9 @@ use crate::{
     },
     module::CallableTarget,
 };
-use kagari_contract::{callable::witness::OperationWitness, types::InterfaceTableApplication};
+use kagari_exec::{
+    call_contracts::witness::OperationWitness, exec_types::InterfaceTableApplication,
+};
 use kagari_types::ty::Ty;
 
 impl References {

@@ -1,9 +1,9 @@
 //! Carry preselected interface links into the executable product.
 use crate::bytecode::BytecodeLoweringError;
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     module::BytecodeModule, trait_bounds::views, verifier::BytecodeVerificationError,
 };
-use kagari_common::cancellation::CancellationToken;
 use kagari_types::ty::substitution::TypeTransformError;
 
 pub(super) fn populate(

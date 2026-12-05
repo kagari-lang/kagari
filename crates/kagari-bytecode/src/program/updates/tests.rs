@@ -10,18 +10,18 @@ use crate::{
     trait_bounds::preparation::VerificationResources,
     verifier::{BytecodeVerificationError, verify_module},
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
-use kagari_contract::{
+use kagari_base::identity::definition::DefinitionId;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
+use kagari_exec::{
+    abi::representation::ValueType,
     declarations::{ConstDef, FnDecl, callable::CallableImplementation},
     effects::EffectSet,
-    ids::FunctionRef,
-    statics::{StaticContract, StaticDescriptor},
-    types::{
+    exec_types::{
         ClosureKind, GeneratedEntry, PublicItem,
         named::{NamedContract, NamedDeclaration},
     },
+    ids::FunctionRef,
+    statics::{StaticContract, StaticDescriptor},
     updates::{
         demands::{Coverage, check_coverage, publication_demands},
         initializers::compare_initializers,

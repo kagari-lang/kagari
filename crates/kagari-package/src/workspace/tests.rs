@@ -8,7 +8,7 @@ use crate::{
     modules::{SourceInput, VirtualSources},
     workspace::{MemberSelection, WorkspaceInputs, WorkspaceLimits},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::{fs, sync::Arc};
 use support::{link_directory, scratch};
 

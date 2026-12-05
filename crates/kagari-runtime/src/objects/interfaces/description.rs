@@ -6,8 +6,8 @@ use crate::{
     module::ExecutableModule,
     resource::ResourceState,
 };
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::module::CallableTarget;
-use kagari_common::identity::definition::DefinitionId;
 use kagari_types::ty::{GenericParam, NominalTy, Ty};
 use std::sync::OnceLock;
 

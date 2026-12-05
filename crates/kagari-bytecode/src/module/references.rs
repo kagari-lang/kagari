@@ -3,7 +3,7 @@ use crate::module::{
     BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, InterfaceMethodSlot,
     InterfaceParentRecord, InterfaceResultAdapter, InterfaceTableRecord, InterfaceViewRecord,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

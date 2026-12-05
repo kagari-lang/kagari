@@ -1,6 +1,6 @@
 //! Bounded binder substitution over executable types, without source inference.
 use crate::ty::{GenericBound, GenericParam, NominalTy, Ty, binder::BinderOwner};
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use std::collections::BTreeMap;
 
 pub const MAX_TYPE_DEPTH: usize = 64;

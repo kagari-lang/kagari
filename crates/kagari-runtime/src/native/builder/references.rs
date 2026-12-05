@@ -3,7 +3,7 @@ use crate::{
     error::RuntimeError,
     native::{binding::NativeResult, builder::ModuleBuilder, types::TraitRef},
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 
 impl ModuleBuilder {
     /// Pin a public source trait from the builder's `with_verified_modules` catalog.

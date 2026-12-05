@@ -36,10 +36,10 @@ use crate::{
     test_support::authored::{self, ProviderSource},
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::module::CallableTarget;
-use kagari_contract::{
-    callable::construction::evidence::ConstructionRequirement, types::PublicItem,
+use kagari_exec::{
+    abi::representation::ValueType,
+    call_contracts::construction::evidence::ConstructionRequirement, exec_types::PublicItem,
 };
 use kagari_types::{
     scalar::BuiltinType,

@@ -8,7 +8,7 @@ use crate::{
         properties::ValueProperties,
     },
 };
-use kagari_contract::representation::semantic_representation;
+use kagari_exec::abi::representation::semantic_representation;
 use kagari_gc::{
     access::Scope,
     error::GcError,

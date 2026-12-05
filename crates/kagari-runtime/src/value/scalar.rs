@@ -9,8 +9,7 @@ use crate::value::{
     scalar::domain::decode_char,
     view::ValueView,
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::representation::builtin_representation;
+use kagari_exec::abi::representation::{ValueType, builtin_representation};
 use kagari_types::scalar::{BuiltinType, error::ScalarError};
 
 /// Admit one exact script integer domain without widening managed transport.

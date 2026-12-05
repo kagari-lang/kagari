@@ -2,7 +2,7 @@ use crate::{
     AnalyzerQueries,
     query_tests::{definition_path, fixture_module, project_packages, set_fixture},
 };
-use kagari_common::{
+use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };

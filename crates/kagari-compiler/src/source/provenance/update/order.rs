@@ -1,7 +1,7 @@
 //! Deterministic authored inventory order, independent of allocation order.
 
 use super::SourceEvidence;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::references::{DefinitionReferenceError, check_cancel},
 };

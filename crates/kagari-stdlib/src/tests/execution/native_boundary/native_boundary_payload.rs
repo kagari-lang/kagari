@@ -26,7 +26,7 @@ use kagari_runtime::{
     value::{carriers::StoredValue, view::ValueView},
 };
 
-use kagari_contract::declarations::reference::ReferenceAccess;
+use kagari_exec::declarations::reference::ReferenceAccess;
 use kagari_gc::{
     error::GcError,
     object::{Gc, GcObject, ObjectCharge},

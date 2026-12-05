@@ -4,7 +4,7 @@ use crate::{
     module::{BytecodeFunction, BytecodeModule},
     program::ModuleRef,
 };
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_types::ty::Ty;
 
 pub(super) struct ConstructionTypes {

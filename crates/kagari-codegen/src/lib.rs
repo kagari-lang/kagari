@@ -6,8 +6,8 @@ use kagari_mir::{
     analysis::FunctionAnalysis, function::MirFunction, ids::InstanceId, verify::VerifiedMirModule,
 };
 use {
-    kagari_abi::native::{BackendId, BackendTarget, NativeLinkDescription},
-    kagari_contract::native::NativeCompilationProduct,
+    kagari_exec::abi::native::{BackendId, BackendTarget, NativeLinkDescription},
+    kagari_exec::native::NativeCompilationProduct,
 };
 
 #[derive(Debug, Clone, Copy)]

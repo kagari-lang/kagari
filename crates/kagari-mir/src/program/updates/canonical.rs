@@ -8,12 +8,12 @@ use crate::{
     program::updates::{call, context::Context, reference_error},
 };
 use bincode::{serialize, serialized_size};
-use kagari_common::identity::{references::DefinitionReferences, wire::PortableDefinitionTable};
-use kagari_contract::{
-    callable::construction::evidence::{
+use kagari_base::identity::{references::DefinitionReferences, wire::PortableDefinitionTable};
+use kagari_exec::{
+    call_contracts::construction::evidence::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
-    types::{ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication},
+    exec_types::{ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication},
     updates::{
         BodyApplication, BodyClassification, BodyRecord, BodyRequirement, CallRequirement,
         CanonicalInstruction, CanonicalOperand, UnknownReason,

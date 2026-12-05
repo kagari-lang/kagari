@@ -1,14 +1,16 @@
 use super::*;
-use kagari_abi::{
-    native::{ExecutableEntryPoint, NativeLinkDescription},
-    native_call::JIT_POLL_EXECUTION_SYMBOL,
-};
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_contract::native::ExecutableSafepointKind;
+use kagari_exec::{
+    abi::{
+        native::{ExecutableEntryPoint, NativeLinkDescription},
+        native_call::JIT_POLL_EXECUTION_SYMBOL,
+    },
+    native::ExecutableSafepointKind,
+};
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_mir::{program::VerifiedMirProgram, verify::VerifiedMirModule};
 use kagari_runtime::{

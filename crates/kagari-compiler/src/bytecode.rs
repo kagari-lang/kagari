@@ -2,7 +2,7 @@ use crate::bytecode::{
     debug::collect_debug_metadata,
     interfaces::{collect_interface_tables, interface_instances},
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_bytecode::{
     artifact::ArtifactValidationError,
@@ -18,18 +18,17 @@ use kagari_bytecode::{
     program::{BytecodeProgram, ModuleRef, updates, verified::VerifiedBytecodeProgram},
     verifier::{BytecodeVerificationError, verify_module},
 };
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
+use kagari_exec::abi::representation::ValueType;
 
-use kagari_contract::declarations::{callable::CallableImplementation, path::HostPathDeclaration};
-use kagari_contract::types::bridges::InterfaceTableKey;
-use kagari_contract::{
+use kagari_exec::{
+    abi::representation::semantic_representation,
+    declarations::{callable::CallableImplementation, path::HostPathDeclaration},
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, bridges::InterfaceTableKey},
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
     operations::{BinaryOp as MirBinaryOp, UnaryOp as MirUnaryOp},
-    representation::semantic_representation,
     statics::StaticDescriptor,
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::limits::UpdateError,
 };
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;

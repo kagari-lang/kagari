@@ -1,6 +1,6 @@
 use crate::analysis::*;
 use crate::types::TypeId;
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_source::diagnostic::DiagnosticKind;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{names::NameNamespace, scalar::BuiltinType};

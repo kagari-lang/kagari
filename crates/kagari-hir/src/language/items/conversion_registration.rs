@@ -3,7 +3,7 @@ use crate::{
     analysis::AnalysisDatabase, tests::with_foundation_sources, typeck::table::CallTarget,
     types::TypeId,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{language::binding, scalar::BuiltinType};
 

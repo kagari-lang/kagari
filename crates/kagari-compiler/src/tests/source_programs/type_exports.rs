@@ -9,8 +9,7 @@ use crate::{
         program::{SourceProgramError, lower_program_to_mir},
     },
 };
-use kagari_contract::declarations::TypeDefKind;
-use kagari_contract::exports::TypeExport;
+use kagari_exec::{declarations::TypeDefKind, exports::TypeExport};
 use kagari_hir::{analysis::AnalysisDatabase, program::ProgramCheckError};
 use kagari_mir::codec::{decode_program, encode_program};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};

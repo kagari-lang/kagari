@@ -4,19 +4,21 @@ use crate::{
     module::VerifiedProgram,
     native::{catalog::DeclarationCatalog, registry::matching},
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::module::BytecodeModule;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{
-    TraitDef, TypeDefKind,
-    module::ImplDecl,
-    schema::{
-        comparison_trait_shape_valid, constructor_shape_valid, future_shape_valid,
-        operation_trait_shape_valid,
+use kagari_exec::{
+    declarations::{
+        TraitDef, TypeDefKind,
+        module::ImplDecl,
+        schema::{
+            comparison_trait_shape_valid, constructor_shape_valid, future_shape_valid,
+            operation_trait_shape_valid,
+        },
     },
-};
-use kagari_contract::types::{
-    InterfaceTable, PublicItem, inherent::InherentTable, named::NamedContract, trait_contract,
-    type_contract,
+    exec_types::{
+        InterfaceTable, PublicItem, inherent::InherentTable, named::NamedContract, trait_contract,
+        type_contract,
+    },
 };
 
 use kagari_types::{
@@ -454,20 +456,20 @@ mod tests {
     use crate::test_support::bytecode::load_bytecode;
     use crate::test_support::native::program::ProgramFixture;
     use crate::{Runtime, RuntimeConfig, module::VerifiedProgram};
+    use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
     use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-    use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
     use kagari_compiler::source::{admission::CheckedCompilation, lower::module_contract};
-    use kagari_contract::declarations::{
+    use kagari_core_source::{include_foundation, packaged_modules};
+    use kagari_exec::declarations::{
         FnDecl, TypeDeclaration, TypeDef, TypeDefKind,
         callable::CallableImplementation,
         host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
         module::{ImplDecl, ModuleDecl},
     };
-    use kagari_contract::{
+    use kagari_exec::{
+        exec_types::{PublicItem, inherent::InherentTable},
         layout::{EnumLayout, EnumVariantLayout},
-        types::{PublicItem, inherent::InherentTable},
     };
-    use kagari_core_source::{include_foundation, packaged_modules};
     use kagari_hir::analysis::AnalysisDatabase;
     use kagari_types::{
         declaration::{FnSignatureCore, Param, VariantDef},

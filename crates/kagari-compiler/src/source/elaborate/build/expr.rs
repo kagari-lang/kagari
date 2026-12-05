@@ -8,8 +8,8 @@ use crate::source::elaborate::{
         MethodOperands, OperationId, OperatorSyntax,
     },
 };
-use kagari_common::span::Span;
-use kagari_contract::numeric::NumericConversion;
+use kagari_base::span::Span;
+use kagari_exec::numeric_exec::NumericConversion;
 use kagari_hir::{
     hir::{
         expr::{ExprKind, ops::BinaryOp},

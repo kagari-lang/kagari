@@ -18,10 +18,10 @@ use kagari_bytecode::{
     program::{BytecodeProgram, verify_program},
 };
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_contract::declarations::host::{
-    HostCallPolicy, HostPassingStyle, HostTypeOwnership, PathAccess,
+use kagari_exec::{
+    declarations::host::{HostCallPolicy, HostPassingStyle, HostTypeOwnership, PathAccess},
+    exec_types::{PublicItem, bridges::InterfaceTableKey},
 };
-use kagari_contract::types::{PublicItem, bridges::InterfaceTableKey};
 use kagari_runtime::{
     error::RuntimeErrorKind,
     execution::reentry::reenter,

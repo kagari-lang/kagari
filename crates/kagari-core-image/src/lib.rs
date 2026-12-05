@@ -1,16 +1,16 @@
 //! Shared source-free executable evidence for the built-in core and alloc providers.
-use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::{
+use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram};
+use kagari_exec::{
     declarations::{
         TypeDeclaration, TypeDefKind, callable::CallableImplementation,
         executable::ExecutableModule,
     },
+    exec_types::PublicItem,
     native_import::foundation::FoundationNative,
-    types::PublicItem,
 };
 use kagari_types::language::binding::future_declaration;
 use std::sync::LazyLock;

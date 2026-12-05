@@ -6,12 +6,12 @@ use kagari::{
         source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
     },
 };
-use kagari_bytecode::program::ModuleRef;
-use kagari_common::identity::{
+use kagari_base::identity::{
     DefinitionKind, ModuleIdentity, PackageId,
     definition::{DefinitionId, DefinitionSegment},
 };
-use kagari_contract::declarations::{
+use kagari_bytecode::program::ModuleRef;
+use kagari_exec::declarations::{
     TypeDeclaration, TypeDef, TypeDefKind,
     host::{
         HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,

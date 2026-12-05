@@ -1,4 +1,4 @@
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 use kagari_syntax::{
     ast::visit::{ElementRef, LexicalToken, NodeRef},

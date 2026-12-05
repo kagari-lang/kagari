@@ -9,9 +9,9 @@ use crate::{
     module::BytecodeModule,
     program::BytecodeProgram,
 };
-use kagari_common::identity::references::DefinitionReferenceError;
-use kagari_contract::{
-    callable::{
+use kagari_base::identity::references::DefinitionReferenceError;
+use kagari_exec::{
+    call_contracts::{
         construction::evidence::{
             ConstructionRequirement, ConstructionSelection, ConstructionWitness,
         },
@@ -19,7 +19,7 @@ use kagari_contract::{
         witness::OperationWitness,
     },
     declarations::{FnDecl, TypeDef, path::HostPathSegmentDeclaration},
-    types::{
+    exec_types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, key_limits::KeyResource,
         named::NamedContract,
     },

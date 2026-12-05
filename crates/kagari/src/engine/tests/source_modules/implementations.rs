@@ -9,7 +9,7 @@ use kagari_bytecode::{
     verifier::BytecodeVerificationError,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 

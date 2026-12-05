@@ -11,11 +11,11 @@ use crate::native::{
     storage::NativeStorage,
     types::{TraitRef, Type},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
 };
-use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
+use kagari_exec::declarations::{TypeDefKind, native::NativeStorageLayout};
 use kagari_types::ty::Ty;
 use std::{cell::Cell, rc::Rc};
 

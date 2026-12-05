@@ -18,7 +18,7 @@ use crate::{
     objects::calls::resolve_requirement,
 };
 use kagari_bytecode::module::{BytecodeFunction, CallableTarget};
-use kagari_contract::callable::adapter::SharedAdapterWitness;
+use kagari_exec::call_contracts::adapter::SharedAdapterWitness;
 use kagari_types::{callable::Signature, language::operation::NativeCallableRequirement};
 use std::{slice, sync::Arc};
 

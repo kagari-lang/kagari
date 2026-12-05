@@ -2,10 +2,10 @@
 use super::editable_artifact;
 use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::{BytecodeArtifact, engine::EngineConfig, test_support::execution};
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget};
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::{
-    callable::witness::OperationWitness, native_import::callables::NativeCallableOrigin,
+use kagari_exec::{
+    call_contracts::witness::OperationWitness, native_import::callables::NativeCallableOrigin,
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};

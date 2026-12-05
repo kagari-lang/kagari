@@ -10,7 +10,7 @@ use crate::{
     manifest::{DependencySource, LOCK_NAME},
     path,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

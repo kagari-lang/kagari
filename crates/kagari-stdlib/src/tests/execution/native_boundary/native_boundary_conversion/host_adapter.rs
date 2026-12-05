@@ -25,7 +25,7 @@ use kagari_runtime::{
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
 
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     host::{
         HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
         HostTypeOwnership, HostTypePolicy, PathAccess,

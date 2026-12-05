@@ -18,7 +18,7 @@ use crate::{
     },
     value_check,
 };
-use kagari_contract::declarations::host::{HostCallPolicy, HostPassingStyle, PathAccess};
+use kagari_exec::declarations::host::{HostCallPolicy, HostPassingStyle, PathAccess};
 use kagari_gc::error::GcError;
 use std::{fmt::Write, slice};
 

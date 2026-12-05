@@ -9,9 +9,11 @@ use crate::{
         scalar::{self, domain},
     },
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{instruction::Slot, module::BytecodeFunction};
-use kagari_contract::{native_import::NativeImport, representation::semantic_representation};
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    native_import::NativeImport,
+};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::iter;
 

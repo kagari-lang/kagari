@@ -30,11 +30,11 @@ use crate::{
     reload::ModuleEpoch,
     session::ExecutionPhase,
 };
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::{module::CallableTarget, program::ModuleRef};
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::{
-    callable::generic::GenericBody, native_import::NativeImport, types::ConcreteFunctionIdentity,
-    updates::BodyClassification,
+use kagari_exec::{
+    call_contracts::generic::GenericBody, exec_types::ConcreteFunctionIdentity,
+    native_import::NativeImport, updates::BodyClassification,
 };
 use kagari_types::callable::Signature;
 use std::{collections::HashMap, sync::Arc};

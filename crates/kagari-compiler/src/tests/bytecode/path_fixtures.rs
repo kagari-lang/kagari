@@ -1,16 +1,20 @@
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::DefinitionKind;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::{
     instruction::PathId,
     module::{BytecodeModule, PathRecord},
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{
-    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-    host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-    path::{HostPathDeclaration, HostPathSegmentDeclaration},
+use kagari_exec::{
+    abi::representation::ValueType,
+    declarations::{
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+        host::{
+            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+        },
+        path::{HostPathDeclaration, HostPathSegmentDeclaration},
+    },
+    exec_types::PublicItem,
 };
-use kagari_contract::types::PublicItem;
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 /// Build a source-free path fixture from the shared host schema and resolved contract.

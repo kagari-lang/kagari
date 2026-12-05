@@ -10,7 +10,7 @@ use crate::{
     value::{carriers::ScopedValue, closures::ClosureObject, strings::StringObject},
 };
 use kagari_bytecode::{instruction::Slot, module::CallableTarget};
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use kagari_gc::error::GcError;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::Arc;

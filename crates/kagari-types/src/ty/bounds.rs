@@ -1,6 +1,6 @@
 //! Canonical native bound merging over semantic types.
 use crate::ty::{GenericBound, NominalTy, Ty, substitution::TypeTransformError};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::collections::{BTreeMap, BTreeSet};
 
 impl GenericBound {

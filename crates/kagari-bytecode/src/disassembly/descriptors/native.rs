@@ -5,8 +5,8 @@ use crate::disassembly::{
     presentation::{DisplayContext, quoted},
     resolution::Resolution,
 };
-use kagari_contract::{
-    callable::generic::GenericBody,
+use kagari_exec::{
+    call_contracts::generic::GenericBody,
     declarations::{
         FnDecl, NativeDeclaration,
         callable::MethodPolicy,

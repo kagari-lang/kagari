@@ -1,7 +1,7 @@
 //! Exact package nodes own semantic bindings, not editable copies of their files.
 
 use super::{display_error, path_text};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };

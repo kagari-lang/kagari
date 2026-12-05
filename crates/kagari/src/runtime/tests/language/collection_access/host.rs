@@ -7,7 +7,7 @@ use crate::{
     program::Program,
     runtime::tests::language::library_namespaces::{check_with_provider, install_provider},
 };
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::{
     host::HostError,
     module::entry::ProgramEntry,
@@ -15,7 +15,7 @@ use kagari_runtime::{
     value::carriers::RootedValue,
 };
 
-use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects};
+use kagari_exec::declarations::host::{HostCallPolicy, HostFunctionEffects};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]

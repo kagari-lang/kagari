@@ -22,8 +22,8 @@ use crate::{
     test_support::{bytecode::load_bytecode, native::program::free_function_program},
     value::{carriers::ScopedValue, place::ResultPlace, view::ValueView},
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
+use kagari_exec::abi::representation::ValueType;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::{Arc, Mutex, OnceLock};
 

@@ -1,5 +1,6 @@
 //! Cold common declarations link before execution and retain session/reload behavior.
 //! Run with `cargo run -p kagari-runtime --example offline_host`.
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     artifact::{ArtifactBuildOptions, KbcArtifact},
     instruction::NativeImportId,
@@ -9,19 +10,18 @@ use kagari_bytecode::{
         updates::{self, EvidenceInputs},
     },
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{
-    FnDecl,
-    callable::{CallableImplementation, MethodPolicy},
-    host::{HostCallPolicy, HostFunctionEffects},
-    module::ModuleDecl,
-};
-use kagari_contract::{
-    native_import::NativeImport,
-    types::{
+use kagari_exec::{
+    declarations::{
+        FnDecl,
+        callable::{CallableImplementation, MethodPolicy},
+        host::{HostCallPolicy, HostFunctionEffects},
+        module::ModuleDecl,
+    },
+    exec_types::{
         ConcreteFunctionIdentity, PublicItem,
         named::{NamedContract, NamedDeclaration},
     },
+    native_import::NativeImport,
     updates::SourceRecord,
 };
 use kagari_runtime::module::VerifiedProgram;

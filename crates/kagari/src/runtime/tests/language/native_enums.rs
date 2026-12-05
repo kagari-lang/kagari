@@ -7,7 +7,7 @@ use crate::{
     program::Program,
     runtime::tests::language::library_namespaces::{check_with_provider, install_provider},
 };
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::module::entry::ProgramEntry;
 
 use rstest::rstest;

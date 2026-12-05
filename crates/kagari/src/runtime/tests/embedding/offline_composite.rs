@@ -9,7 +9,7 @@ use crate::{
 };
 use kagari_bytecode::artifact::KbcArtifact;
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
+use kagari_exec::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use kagari_runtime::execution::reentry::reenter;
 use kagari_runtime::{
     host::HostError,

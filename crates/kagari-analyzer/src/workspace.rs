@@ -2,7 +2,7 @@
 
 use self::disk_project::DiskProject;
 use crate::AnalyzerQueries;
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_core_source::include_foundation;
 use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_package::identity::PackageSelection;

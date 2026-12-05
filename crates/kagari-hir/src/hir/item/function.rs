@@ -5,7 +5,7 @@ use crate::hir::{
     item::behavior::TraitBound,
     origin::NodeOrigin,
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_types::visibility::Visibility;
 
 /// A function declaration's signature and implementation, stored in `Module.functions`.

@@ -1,10 +1,9 @@
 use crate::source::elaborate::model::{CheckedLocal, ValueBinding};
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
-use kagari_abi::representation::ValueType;
-use kagari_common::{identity::definition::DefinitionId, span::Span};
-use kagari_contract::{
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
     operations::{BinaryOp, UnaryOp},
-    representation::semantic_representation,
 };
 use kagari_hir::{
     compile_input::body::bindings::BindingId,

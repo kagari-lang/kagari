@@ -12,7 +12,7 @@ use crate::{
     },
     types::{GenericParameterType, NominalType, TypeId, TypeSubstitution, semantic::raise_type},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError},
     span::Span,

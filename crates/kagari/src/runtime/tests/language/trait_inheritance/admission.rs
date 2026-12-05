@@ -1,6 +1,6 @@
 use super::compile;
 use kagari_bytecode::program::verify_program;
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_types::ty::Ty;
 
 #[test]

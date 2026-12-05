@@ -1,6 +1,6 @@
 //! Materialize the concrete iterator witness used by an erased dynamic result.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::{identity::definition::DefinitionId, span::Span};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_hir::{
     aggregates::implementations::ImplementationSearchLimits,
     types::{TypeId, TypeSubstitution},

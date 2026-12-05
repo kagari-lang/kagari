@@ -4,7 +4,7 @@ use crate::{
     tests::{authored_sources, with_foundation_sources},
     types::TypeId,
 };
-use kagari_common::{identity::ModuleIdentity, span::Span};
+use kagari_base::{identity::ModuleIdentity, span::Span};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},

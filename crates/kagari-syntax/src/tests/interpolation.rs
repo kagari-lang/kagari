@@ -7,7 +7,7 @@ use crate::{
 };
 
 use {
-    kagari_common::cancellation::CancellationToken,
+    kagari_base::cancellation::CancellationToken,
     kagari_source::{diagnostic::DiagnosticKind, source::SourceFile},
 };
 

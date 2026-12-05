@@ -1,9 +1,9 @@
 //! Select native concrete-result interface construction while source proofs exist.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::span::Span;
-use kagari_contract::{
+use kagari_base::span::Span;
+use kagari_exec::{
+    exec_types::InterfaceTableApplication,
     native_import::{NativeImport, result::NativeResultAdapter},
-    types::InterfaceTableApplication,
 };
 use kagari_hir::{
     aggregates::implementations::ImplementationSearchLimits,

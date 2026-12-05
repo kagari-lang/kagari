@@ -5,7 +5,7 @@ use crate::{
     disassembly::presentation::{DisplayContext, physical},
     module::BytecodeFunction,
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_types::ty::Ty;
 use std::{
     collections::BTreeMap,

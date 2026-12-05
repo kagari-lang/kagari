@@ -22,7 +22,7 @@ use crate::{
     },
     value_check::scoped::CheckError,
 };
-use kagari_contract::declarations::host::PathAccess;
+use kagari_exec::declarations::host::PathAccess;
 use kagari_gc::{access::Scope, error::GcError};
 
 impl Runtime {

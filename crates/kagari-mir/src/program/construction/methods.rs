@@ -1,18 +1,18 @@
 //! Resolve construction dispatch against current borrowed output inventories.
 
 use crate::function::{MirFunction, MirModule};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
 };
-use kagari_contract::{
-    callable::construction::ConstructionMethod,
+use kagari_exec::{
+    call_contracts::construction::ConstructionMethod,
     declarations::callable::CallableImplementation,
-    native_import::NativeImport,
-    types::{
+    exec_types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract, PublicItem,
         trait_contract,
     },
+    native_import::NativeImport,
 };
 use kagari_types::ty::{GenericParam, Ty, substitution::TypeTransformError};
 use std::collections::HashSet;

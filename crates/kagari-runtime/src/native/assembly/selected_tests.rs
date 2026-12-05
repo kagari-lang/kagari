@@ -28,9 +28,9 @@ use crate::{
         view::ValueView,
     },
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::module::CallableTarget;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation};
+use kagari_exec::declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation};
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     ty::{NominalTy, Ty},
@@ -288,11 +288,10 @@ fn authored_and_sealed_tokens_execute_the_actual_selected_default_call() {
         assert_eq!(default.implementation, CallableImplementation::Script);
         let module = &snapshot.modules()[0];
         let method = module.script_bodies.values().next().unwrap();
-        let kagari_contract::declarations::script::ScriptExpr::Call { callee, .. } = method else {
+        let kagari_exec::declarations::script::ScriptExpr::Call { callee, .. } = method else {
             panic!("ordinary default call")
         };
-        let kagari_contract::declarations::script::ScriptExpr::Definition(template) = &**callee
-        else {
+        let kagari_exec::declarations::script::ScriptExpr::Definition(template) = &**callee else {
             panic!("declared helper")
         };
 

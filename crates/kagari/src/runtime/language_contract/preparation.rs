@@ -7,11 +7,11 @@ use crate::{
         source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
-use kagari_contract::declarations::host::HostCallPolicy;
+use kagari_exec::declarations::host::HostCallPolicy;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     host::{HostCallContext, HostError},

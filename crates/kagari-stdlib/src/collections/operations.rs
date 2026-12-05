@@ -1,7 +1,7 @@
 //! Library-authored collection equality and hashing over checked reads and callbacks.
 mod readers;
 use crate::collections::operations::readers::{Cursor, Reader};
-use kagari_contract::declarations::NativeDeclaration;
+use kagari_exec::declarations::NativeDeclaration;
 use kagari_runtime::{
     error::RuntimeError,
     native::{

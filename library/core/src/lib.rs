@@ -1,7 +1,7 @@
 //! Authored foundation resources, grouped by canonical Kagari package.
 
 use blake3::Hasher;
-use kagari_common::{cancellation::CancellationToken, identity::PackageId};
+use kagari_base::{cancellation::CancellationToken, identity::PackageId};
 use kagari_source::{
     library_source::{LibrarySource, ModuleSource, PackageSource},
     source::SourceFile,

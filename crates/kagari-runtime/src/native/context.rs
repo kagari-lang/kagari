@@ -45,7 +45,7 @@ use crate::{
     },
 };
 use kagari_bytecode::{module::CallableTarget, program::ModuleRef};
-use kagari_contract::standard::RuntimePrimitive;
+use kagari_exec::builtin_bridges::RuntimePrimitive;
 use kagari_gc::{error::GcError, heap::CollectionReport};
 use kagari_types::{language::operation::NativeCallableRequirement, ty::Ty};
 use std::{

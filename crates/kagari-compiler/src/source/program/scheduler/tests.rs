@@ -6,15 +6,15 @@ use crate::source::{
     program::{lower_program_to_mir, scheduler::Scheduler, update_requests::RequestQueue},
 };
 
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{
-    types::{
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_core_source::include_foundation;
+use kagari_exec::{
+    exec_types::{
         ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication, PublicItem,
         bridges::{InterfaceTableKey, ProtocolHelper},
     },
     updates::{BodyApplication, DemandRequests},
 };
-use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
 use kagari_mir::instruction::{CallTarget, Instruction};
 use kagari_source::{

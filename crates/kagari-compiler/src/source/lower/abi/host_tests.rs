@@ -12,17 +12,21 @@ use crate::{
         program::{SourceProgramError, lower_program_to_mir},
     },
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     artifact::{ArtifactBuildOptions, ArtifactCompatibility, KbcArtifact},
     program::verified::VerifiedBytecodeProgram,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{
-    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-    host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-    path::{HostPathDeclaration, HostPathSegmentDeclaration},
+use kagari_exec::{
+    declarations::{
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+        host::{
+            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+        },
+        path::{HostPathDeclaration, HostPathSegmentDeclaration},
+    },
+    exec_types::{PublicItem, verify},
 };
-use kagari_contract::types::{PublicItem, verify};
 use kagari_hir::{analysis::AnalysisDatabase, types::TypeId};
 use kagari_mir::{
     codec::{decode_program, encode_program},

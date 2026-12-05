@@ -1,6 +1,5 @@
 //! Reload comparison carries contracts, not ordinary executable images.
-use kagari_bytecode::module::{BytecodeModule, PathRecord, indexed_comparison::IndexedEvidence};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
@@ -8,16 +7,17 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_contract::declarations::{NativeDeclaration, TypeDeclaration};
-use kagari_contract::{
-    statics::StaticContract,
-    types::{
+use kagari_bytecode::module::{BytecodeModule, PathRecord, indexed_comparison::IndexedEvidence};
+use kagari_exec::{
+    declarations::{NativeDeclaration, TypeDeclaration},
+    exec_types::{
         PublicItem, TraitContract,
         named::{
             NamedDeclaration,
             correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
         },
     },
+    statics::StaticContract,
 };
 
 pub(super) struct ModuleContracts {

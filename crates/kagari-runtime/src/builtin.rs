@@ -10,7 +10,7 @@ use crate::{
 };
 pub mod standard;
 
-use kagari_contract::standard::RuntimePrimitive;
+use kagari_exec::builtin_bridges::RuntimePrimitive;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{error}")]

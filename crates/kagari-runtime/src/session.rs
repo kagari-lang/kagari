@@ -23,7 +23,7 @@ use crate::{
     resource::{ResourceCounters, ResourceState, candidate::CandidateOrigin},
 };
 
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use std::{
     any::Any,
     cell::{Cell, Ref, RefCell},

@@ -13,7 +13,9 @@ use crate::{
     objects::{calls, interfaces::description::InterfaceResultBinding},
 };
 use kagari_bytecode::module::CallableTarget;
-use kagari_contract::{callable::witness::OperationWitness, types as abi, types::PublicItem};
+use kagari_exec::{
+    call_contracts::witness::OperationWitness, exec_types as abi, exec_types::PublicItem,
+};
 use kagari_types::{callable::Signature, language::operation::NativeCallableRequirement, ty::Ty};
 use std::sync::Arc;
 

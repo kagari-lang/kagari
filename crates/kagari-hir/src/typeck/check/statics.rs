@@ -16,7 +16,7 @@ use crate::{
     },
     types::TypeId,
 };
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind, Severity};
 
 /// Resolve every explicit annotation before any initializer is visited.

@@ -1,5 +1,5 @@
 use crate::{FormatError, Newline, Options, format};
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::source::SourceFile;
 use rstest::rstest;
 use std::{

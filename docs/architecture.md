@@ -267,15 +267,14 @@ harness sharing production execution mechanics; they do not grant host entry acc
 
 | Crate | Current responsibility |
 | --- | --- |
-| kagari-common | Portable definition identities/tables/mappings, debug spans, cancellation and bounded decoding |
-| kagari-types | Semantic types, declarations, ordinary structured Script expressions, generic checks, numeric/range semantics and offline host schemas |
+| kagari-base | Portable definition identities and their codec, debug spans, identifiers, cancellation and shared bounded-decoding mechanisms |
+| kagari-types | Source-independent types and semantic declaration headers, generic checks, language roles and numeric/range semantics |
 | kagari-source | Source documents/revisions, immutable package scopes, diagnostics, literal grammar, line indices and navigation provenance |
 | kagari-syntax | Lexer, parser, CST and AST views |
 | kagari-package | Compilation-only manifests/workspaces, source-derived package identities, exact dependency graph/lock, virtual/filesystem source capture and atomic handoff to source analysis/SDK/CLI |
 | kagari-hir | Owned ID-linked HIR, recoverable resolution/typing and checked compiler admission |
 | kagari-lint | Optional rules and private binding-usage/attribute-policy projections |
-| kagari-abi | Physical value representations, helper ABI, native code descriptors and memory lifetime |
-| kagari-contract | Executable envelopes, checked call/layout/operation contracts, physical lowering and linked verification |
+| kagari-exec | Executable declarations and envelopes, checked call/layout/operation contracts, linked verification and the physical `abi` module |
 | kagari-mir | Typed CFGs, verification, bounded analyses/passes and portable encoding |
 | kagari-compiler | Checked source lowering, specialization, bytecode emission and native input correspondence |
 | kagari-bytecode | Interpreter model, independent verification, codec and artifact envelope |
@@ -287,40 +286,35 @@ harness sharing production execution mechanics; they do not grant host entry acc
 | kagari-analyzer | Protocol-neutral editor query library and demand-built indexes; stdio LSP lifecycle, URI adaptation and document synchronization |
 
 Runtime and bytecode have no production dependency on MIR, source/syntax/HIR or
-codegen. Types depends only on common among workspace crates. MIR depends on
-contract/ABI/types/common. Contract depends on ABI/types/common; ABI
-depends only on Serde and has no semantic model, foundation catalog or renderer.
-Compiler core works without `source`.
-Backends depend on codegen/MIR/ABI and backend libraries, not runtime, compiler,
-bytecode or SDK. ABI has no frontend/build-time source generator dependency.
+codegen. Among shared workspace crates, `kagari-types` depends only on
+`kagari-base`, and `kagari-exec` depends on both. The `abi` module is inside
+`kagari-exec`; its native call and entry descriptors are physical data, not
+semantic declarations or a runtime implementation. Compiler core works without
+`source`. Backends consume codegen/MIR and `kagari-exec` contracts and ABI data,
+not runtime, compiler, bytecode or SDK.
 Source-based dev-dependencies do not change those production constraints.
 LLVM remains deferred; no placeholder backend crate is required. Scalar AOT uses
 Cranelift object output and platform linking. SDK `aot-load` gates trusted DLL
 loading independently of source/MIR/compiler dependencies; `aot-build` adds object
-orchestration. Contract owns bounded persistent metadata, ABI owns invocation
-context/helper layout, and runtime retains the existing installation/lifetime
+orchestration. `kagari-exec` owns bounded persistent metadata, its `abi` module
+owns invocation context/helper layout, and runtime retains the installation/lifetime
 boundary. See [AOT deployment](spec/aot.md), including the unpublished workspace
 build-fingerprint policy.
 
-Native artifacts split physical `kagari-abi::native::NativeArtifact` from
-contract-owned executable function identity, logical stack maps and debug metadata.
+Native artifacts split physical `kagari-exec::abi::native::NativeArtifact` from
+executable function identity, logical stack maps and debug metadata in `kagari-exec`.
 `NativeCompilationProduct` retains the executable page owner alongside that checked
 envelope. Native `ExecutableStackMapLocation::Register/Local` entries name MIR's
 logical temporaries/locals, not bytecode storage banks or a physical native GC
 protocol. Bytecode's separate unified-slot semantic projection belongs to compiler
-lowering; shared semantic validation belongs to contract. SDK declaration export
+lowering; shared executable validation belongs to `kagari-exec`. SDK declaration export
 publishes exact authored `.kgr`; runtime installations expose checked executable
 contracts, not source documents.
 
-Shared declaration records belong to types, including `FnDecl`, `TraitDef`,
-`TypeDef`, `ModuleDecl` and native callable requirement templates. Implementation
-tags retain symbolic declaration/default links; they contain no Rust entry,
-physical signature or selected callback. Contract owns concrete native imports,
-interface execution tables, selected instances and linked proof catalogs. Types
-checks declarations, binders, substitutions, trait ancestry and applications
-against explicitly supplied records. Module declaration validation also receives
-an explicit receiver-ownership lookup; installed declaration providers supply
-canonical ownership without an implicit standard-library fallback.
+The [shared-crate boundaries](#crate-responsibility-target) distinguish semantic
+headers from similarly named executable declarations. Module declaration validation
+also receives an explicit receiver-ownership lookup; installed declaration providers
+supply canonical ownership without an implicit standard-library fallback.
 
 Shared substitution, implementation matching and trait ancestry use canonical
 `DefinitionId` names. Pure substitution preserves caller/family binders and
@@ -483,7 +477,7 @@ envelope metadata from the same sealed graph. See the [source preparation API](s
 
 Graph admission first validates every module's local structure, then builds one
 operation-owned set of proof resources and module/declaration/receiver indexes.
-`kagari-contract::types::proofs::resources::ProgramProofs` shares immutable records;
+`kagari-exec::exec_types::proofs::resources::ProgramProofs` shares immutable records;
 each module's catalog selects its exact dependency closure. Carried trait contracts
 record all supplying modules, and equal duplicate records share structural validation.
 Neither a global index nor a declaration's nominal owner grants visibility. Callable/
@@ -523,7 +517,7 @@ identities and outgoing planner-body references remain stable after later demand
 
 The [discovery owner](../crates/kagari-compiler/src/source/program/discovery.rs)
 extracts callable uses and construction summaries only from new bodies/imports.
-MIR owns extraction; contract owns the existing construction-closure algorithm.
+MIR owns extraction; `kagari-exec` owns the construction-closure algorithm.
 At closure barriers, method selection is refreshed over borrowed product views and
 closure runs over retained summaries. Late target availability therefore remains
 visible without rescanning old instructions. Shared applications can create new
@@ -675,7 +669,7 @@ paths and a complete fluent example.
 `kagari-source::literal` owns character decoding; syntax and HIR consume its
 validated scalar rather than defining competing escape policies. HIR owns checked
 constant, pattern and operation facts. `kagari-types` retains semantic Char, and
-`kagari-contract::representation` maps it to ABI's explicit Char representation.
+`kagari-exec::abi::representation` maps it to the explicit `ValueType::Char`.
 MIR/bytecode carry those facts through their existing codecs and verifiers;
 executable consumers do not reconstruct source spelling or infer types again.
 Runtime uses the existing scalar bank and compact Value with a distinct Char tag.
@@ -713,16 +707,15 @@ any native cursor remains responsible for its own payload and consistency checks
 
 ## Crate responsibility target
 
-Shared semantic models are separate from executable contracts. Source frontends
-use the package assembler to supply library and user documents to HIR; stdlib
-owns the optional native library.
-The [execution roadmap](implementation-roadmap.md) records implementation work,
-while these boundaries define continuing ownership.
+The three shared crates separate infrastructure, static language semantics and
+executable contracts. Source frontends use the package assembler to supply library
+and user documents to HIR; stdlib owns the optional native library.
+The [implementation roadmap](implementation-roadmap.md) records follow-up work.
 
-| Crate | Target responsibility |
+| Crate | Current responsibility |
 | --- | --- |
-| `kagari-common` | Spans, cooperative cancellation, canonical declaration names and their portable dictionary codec; no host or language API inventory |
-| `kagari-types` | Source-independent types, signatures, traits, generic/member constraints, module declarations/docs, semantic role metadata, offline host schemas, numeric semantics and declaration-level checks |
+| `kagari-base` | Spans, identifiers, cooperative cancellation, canonical declaration names and their portable dictionary codec, shared bounded-decoding machinery; no type or execution policy |
+| `kagari-types` | Source-independent types, declaration headers, generic/member constraints, semantic role metadata, numeric semantics and declaration-level checks |
 | `kagari-source` | Source documents/revisions, line indices, diagnostics, literal grammar and navigation provenance |
 | `kagari-package` | Package acquisition, graph resolution and capture of the selected project sources |
 | `kagari-syntax` | Lexer, parser, CST and AST |
@@ -731,8 +724,7 @@ while these boundaries define continuing ownership.
 | `kagari-lint` | Optional rules, binding usage and attribute-policy projections |
 | `kagari-compiler` | Checked HIR to MIR lowering, bounded specialization, semantic-to-execution conversion, bytecode emission and backend link preparation |
 | `kagari-mir` | Lowered typed CFGs/instructions, analyses, passes, verification and portable MIR encoding |
-| `kagari-contract` | Executable call/native dependencies, logical slots/layouts, operations/effects, semantic-to-physical mapping, executable envelopes and shared linked verification |
-| `kagari-abi` | Physical values, calls, helper ABI, backend descriptors and executable ownership interfaces |
+| `kagari-exec` | Executable declarations, logical slots/layouts, checked operations and calls, linked verification, and `abi` for lowering, physical values/calls, helper signatures, backend descriptors and code ownership interfaces |
 | `kagari-bytecode` | Interpreter instructions/programs, bounded artifact encoding and independent verification |
 | `kagari-codegen` | Compilation-only backend interface over verified MIR and owned native products |
 | `kagari-codegen-cranelift` | Cranelift machine-code emission |
@@ -744,57 +736,67 @@ while these boundaries define continuing ownership.
 | `kagari` | Source/MIR/backend preparation, artifacts and Engine composition over the canonical Runtime |
 | `kagari-cli` | Arguments, filesystem IO and presentation |
 
-The names identify responsibilities; reducing dependency count is not an
-acceptance criterion. MIR legitimately connects semantic records and execution
+The production dependency sketch below emphasizes the shared-crate boundaries;
+it does not list every edge. MIR connects semantic records and execution
 representations. HIR does not need execution models to understand a declaration.
 
 ```text
-types     -> common
-source    -> common
-syntax    -> source, common
+types     -> base
+source    -> base
+syntax    -> source, base
 package library assembly -> core-source, source
-HIR       -> source, syntax, types, common
-contract  -> types, ABI, common
-MIR       -> types, contract, ABI, common
-bytecode  -> types, contract, ABI, common
-core-image -> bytecode, contract, types, common
+HIR       -> source, syntax, types, base
+exec      -> types, base
+MIR       -> exec, types, base
+bytecode  -> exec, types, base
+core-image -> bytecode, exec, types, base
 compiler admission -> core-image
-runtime   -> types, contract, ABI, bytecode, common, core-image
+runtime   -> exec, types, bytecode, base, core-image
 stdlib    -> types, runtime registration/checked execution API
 ```
 
-Types has no production dependency on ABI, contract, frontend or runtime. Common
-has no reverse semantic dependency. ABI has no semantic, source or runtime
-dependency. HIR has neither direct nor transitive execution-layer dependencies.
-Compiler's source feature consumes HIR; compiler core, backends and runtime keep
-their source-free boundaries. Codegen/backends consume MIR/contracts/ABI, not
-runtime or stdlib. Hosts compose stdlib only when needed; standalone
-analysis receives declarations without installing a runtime. Generic runtime,
-HIR, compiler, MIR, bytecode and backends do not depend on concrete stdlib.
+`kagari-base` has no reverse semantic dependency. `kagari-types` depends on
+neither `kagari-exec`, frontend nor runtime; HIR has neither direct nor transitive
+execution-layer dependencies. Compiler's source feature consumes HIR; compiler
+core, `kagari-exec`, backends and runtime keep their source-free boundaries.
+Codegen/backends consume MIR and executable contracts, not runtime or stdlib.
+Hosts compose stdlib only when needed; standalone analysis receives authored
+declarations without installing a runtime.
 
-Pure `Ty`, nominal/generic/trait/function/member records, ModuleDecl/docs and
-general type operations belong to types. Collection access, range forms, numeric
-evaluation and offline host declarations belong to focused types modules. Numeric
-evaluation stays shared between constant evaluation and runtime so casts, widths, overflow and trap behavior remain consistent. Span and
-definition identity remain usable by runtime/debug metadata without pulling in
-source documents or analysis.
+[`kagari-types::declaration`](../crates/kagari-types/src/declaration.rs) owns
+semantic headers such as `FnDecl`, `TypeDef`, `TraitDef` and `ImplDecl`.
+It owns `FnSignatureCore`, shared by the semantic and executable callable records.
+`Ty`, substitution, trait ancestry, generic bounds, language roles and checked
+numeric rules also belong to `kagari-types`. HIR's inference/unknown/error types
+remain local. Neither semantic headers nor HIR carry installed bindings.
 
-Split mixed records rather than moving entire files mechanically. Declaration
-models can describe symbolic defaults and storage/role capabilities without
-owning selected executable targets, machine representations or Rust pointers.
-Concrete native imports, selected callback/result adapters, interface execution
-tables and linked dependency verification remain in contract. Pure type
-substitution and declaration-level constraint checks belong to types; checks
-that consume executable dependency records remain in contract. Runtime builders
-produce semantic declarations plus separate execution bindings. Host schemas
-describe declared access and passing; actual Rust borrow state remains runtime-local.
-Bounded codecs follow their records rather than creating a shared artifact catalog.
+[`kagari-exec::declarations`](../crates/kagari-exec/src/declarations.rs) owns native
+registration and portable executable declaration records: `ModuleDecl`,
+`ExecutableModule`, Native/Host storage and access policies, paths, retained Script
+expressions and bounded declaration wire records. The executable `FnDecl` uses
+the same `FnSignatureCore` but adds implementation and access policy. For example,
+HIR can check the signature of a Native `read` method without knowing the selected
+binding or receiver access policy. Compiler admission and installation check that
+additional executable evidence; `FnDecl::semantic()` projects the signature and
+callable kind without carrying that policy back into analysis. Actual Rust callbacks,
+storage, borrow state and publication remain runtime-owned.
 
-`Ty` has no execution representation method. Contract exposes explicit
-semantic-to-slot lowering used by compiler and executable verification. HIR's
-inference/unknown/error types remain local; checked portable types describe a
-different stage and need not absorb incomplete-source analysis state. HIR converts
-checked declarations to shared semantic records without depending on execution.
+The executable modules name their roles: `call_contracts` owns checked calls,
+construction evidence and witnesses; `exec_types` owns concrete executable type
+records and linked proofs; `numeric_exec` owns executable numeric contracts and
+scalar payload adapters over shared numeric semantics; `protocol_exec` owns
+executable protocol materialization; `builtin_bridges` owns closed runtime
+primitive identifiers, not library declarations. `declarations::callable` is
+separate from `call_contracts`: it describes implementation selectors and
+receiver policy on declarations, not evidence for executable calls. The
+`kagari-exec::source` module carries authored text and executable associations
+for artifacts; it does not acquire packages, parse or type-check source.
+
+`Ty` has no physical representation method. Compiler and executable verification
+use `abi::representation` for explicit semantic-to-slot lowering. That module owns
+`ValueType` and the lowering functions; the physical enum itself carries no
+nominal types, binders or proof information. Bounded codecs stay with their
+records; the shared decoding mechanism belongs to `kagari-base`.
 
 ```text
 user, packaged core/alloc and provider .kgr + package scopes
@@ -1044,12 +1046,11 @@ source declarations. Neither route publishes files.
 
 ### Responsibility boundaries
 
-| Owner | Target responsibility |
+| Owner | Current responsibility |
 | --- | --- |
-| `kagari-common` | Spans, cancellation and definition identity infrastructure |
-| `kagari-types` | Shared semantic types/declarations/docs, generic constraints, role metadata, offline host schemas and declaration-level validation |
-| `kagari-contract` | Executable call/layout/operation contracts, linked validation, representation conversion and bounded executable encoding |
-| `kagari-abi` | Execution representations, physical native calls, helper signatures and executable ownership interfaces |
+| `kagari-base` | Spans, cancellation and definition identity infrastructure |
+| `kagari-types` | Semantic types and declaration headers, generic constraints and role metadata |
+| `kagari-exec` | Executable declarations and Host schemas, call/layout/operation contracts, linked validation and bounded encoding; `abi` covers physical calls and representations |
 | `kagari-std-source` | Authored `kagari-std` source, docs and prelude |
 | `kagari-stdlib` | Optional std Rust adapters and verified portable provider installation |
 | `kagari-runtime` | Core/alloc bootstrap and bindings; generic native module builders, registration checks, linking, heap/host services and execution state |
@@ -1057,8 +1058,9 @@ source declarations. Neither route publishes files.
 | `kagari-hir` | Parse and lower authored documents, solve imports, check types and roles, and publish semantic facts |
 
 `TraitDef` is a shared types model; a particular Add or List declaration is an
-instance owned by its library. Neither types nor contract constructs the standard
-library, owns its public API inventory or requires a default global catalog.
+instance owned by its library. Neither `kagari-types` nor `kagari-exec` constructs
+the standard library, owns its public API inventory or requires a default global
+catalog.
 Split semantic and executable fields/algorithms at their actual responsibility
 boundaries; this migration does not create one crate per type or verifier.
 
@@ -1067,7 +1069,7 @@ optional `stdlib` feature. HIR, compiler, bytecode and generic Runtime have no
 production dependency on stdlib. Source-only tooling receives documents and package
 bindings, not an execution runtime. Standard adapters use generic checked Runtime
 operations, not unchecked heap access. Semantic language-role metadata belongs to
-types; executable role bindings belong to contract where needed for verification.
+`kagari-types`; executable role bindings belong to `kagari-exec` where needed for verification.
 Neither is a library API inventory.
 
 ### Core traits and static declaration checks
@@ -1314,7 +1316,7 @@ Runtime dispatch does not infer types, search implementations or specialize code
 See [traits](spec/traits.md) and [native declarations](spec/standard-declarations.md).
 
 Bound-derived interface construction has one evidence owner in
-[kagari-contract](../crates/kagari-contract/src/callable/construction/evidence.rs).
+[kagari-exec](../crates/kagari-exec/src/call_contracts/construction/evidence.rs).
 A requirement names the source receiver and complete applied interface, separately
 from method requirements. A caller supplies an exact implementation application
 and its dependencies, an existing interface view, or a forwarded capability from
@@ -1364,7 +1366,7 @@ offsets. Equality and ordering use package and segment values, not addresses.
 A cached hash accelerates in-memory map lookups; it is not a persistent
 fingerprint. See [module identity and limits](spec/module-loading.md#module-identity-and-package-roots).
 
-[`DefinitionId`](../crates/kagari-common/src/identity/definition.rs) is the shared,
+[`DefinitionId`](../crates/kagari-base/src/identity/definition.rs) is the shared,
 immutable declaration name used by HIR, Native/Host declarations, contracts, MIR,
 bytecode and Runtime metadata. A root names a module; each child adds a kind, name
 and occurrence. Clones share the parent chain, but independently constructed equal
@@ -1382,7 +1384,7 @@ actual hierarchy. Module order and reachability use the exact logical identities
 ### Executable identity
 
 The compiler plans bodies independently of declaration collection. Its instance
-keys lower to [`ConcreteFunctionIdentity`](../crates/kagari-contract/src/types.rs).
+keys lower to [`ConcreteFunctionIdentity`](../crates/kagari-exec/src/exec_types.rs).
 An authored callable uses its declaration and applied arguments; a static
 initializer uses the exact static declaration and has no callable dispatch entry.
 A generated entry uses the module root for placement, not as a function name.
@@ -1454,7 +1456,7 @@ type declarations use that same semantic ordering. This keeps layout/native slot
 and emitted bytes independent of name allocation order, without changing source expression
 traversal or evaluation order.
 
-[`identity::wire`](../crates/kagari-common/src/identity/wire.rs) retains the existing
+[`identity::wire`](../crates/kagari-base/src/identity/wire.rs) retains the existing
 portable KBC/MIR identity dictionaries and four-byte file-local references; format
 and ABI identifiers are unchanged. Encoding collects referenced names and their
 ancestors in canonical order. Decoding rejects out-of-range references, duplicate
@@ -1462,7 +1464,7 @@ identities, invalid parent order, paths above 64 segments and dictionaries above
 one million records. It resolves references to shared names and drops the temporary
 index. Dictionary entries do not declare anything, and decoding is not verification.
 Existing envelope and type limits still apply. Executable keys use a separate
-[flat chain codec](../crates/kagari-contract/src/types/wire/module.rs): at most 64
+[flat chain codec](../crates/kagari-exec/src/exec_types/wire/module.rs): at most 64
 entries, each enclosing reference pointing to its immediate predecessor. Terminal
 entries have no parent. Type and node budgets account for the complete key,
 including enclosing instances and typed bridge payloads. Decoding reconstructs
@@ -1670,7 +1672,7 @@ consumption and another publication while held. Staging builds metadata without
 initializers, callbacks or GC-driven host destruction; commit revalidates the base,
 installation and bindings before one visibility change.
 
-`kagari-contract::updates` owns frozen declaration comparison, retained application
+`kagari-exec::updates` owns frozen declaration comparison, retained application
 demands and static-only local initializer comparison. Explicit authored body provenance
 identifies each initializer's own recipe/generated bodies without following ordinary
 callees. Direct expression tokens (excluding trivia), checked bindings and local
@@ -2135,7 +2137,7 @@ Scalar operations prepare closed typed instructions after sealing. A private
 runtime catalog specializes source widths and RR/RK arithmetic. Comparison
 conditions, shift-count domains and conversion domains remain instruction data;
 KR/KK shapes use shared parameterized arithmetic without Value transport or
-numeric function pointers. `kagari-types::payload` owns direct and shared payload
+numeric function pointers. `kagari-exec::numeric_exec` owns direct and shared payload
 adaptation over the existing arithmetic/numeric semantics. Ordinary Value arithmetic
 admits matching full-width carriers once and calls the same typed checked primitives;
 narrow-domain and conversion adapters select `ScalarOperation`. This avoids rebuilding
@@ -2476,44 +2478,38 @@ records those gates. See [JIT](spec/jit.md), [AOT deployment](spec/aot.md) and
 
 ## Contract and common responsibility cleanup
 
-AC01-AC05 established an earlier partition. The
-[crate responsibility target](#crate-responsibility-target) refines it through
-CR01-CR02 and LR01-LR03: ABI owns physical binary interfaces, types owns shared
-semantic declarations and contract owns executable records and linked checks.
-Packaged source owns the language core; stdlib owns optional Rust implementations and facades;
-source/tooling utilities belong to source and HIR.
+AC01-AC05 established an earlier partition, refined by CR01-CR02 and LR01-LR03.
+FA03 then split semantic headers from executable declarations and consolidated the
+shared crates. The [current crate boundaries](#crate-responsibility-target) describe
+the resulting ownership; the [shared-crate review](review.md#shared-crates-boundary-and-consolidation-review)
+records the earlier audit and its rationale.
 
 ### Agreed implementation order
 
-The implemented checkpoints separate ABI/contract first (AC01), analyze source
-roles next (AC02), integrate native-generated views and declaration-driven library
-policy (AC03), then migrate loading/tooling/common ownership (AC04). The roadmap
-records final acceptance and phase commits.
-
-Shared types, generic binders/bounds and trait/impl/function declarations belong to
-types. Logical layouts, executable interface/call records and linked validation
-belong to contract; physical runtime/codegen interfaces belong to ABI. A generic
-TraitDef belongs to types, while `Add` is defined in core source and `List` in authored stdlib source. ABI never resolves script types or owns those declarations.
+AC01 first separated physical ABI data from executable contracts, followed by
+source roles (AC02), native-generated views and declaration-driven library policy
+(AC03), and loading/tooling ownership (AC04). Later consolidation moved the ABI
+into `kagari-exec` without merging physical descriptors with semantic declarations.
 
 ### Ownership boundaries
 
 | Responsibility | Implemented owner |
 | --- | --- |
-| Physical values, calling conventions, helper symbols/signatures, native entries and physical root locations | Narrow ABI; no semantic catalog, frontend or runtime implementation dependency |
-| Semantic types, declarations and generic/member checks | Types; source-independent and separate from physical/execution facts |
-| Logical layouts, executable imports/interface records and linked verification | Contract; uses types and ABI without a frontend |
+| Physical values, calling conventions, helper symbols/signatures, native entries and physical root locations | `kagari-exec::abi`; no semantic catalog, frontend or runtime implementation |
+| Semantic types, declaration headers and generic/member checks | `kagari-types`; source-independent and separate from executable facts |
+| Logical layouts, executable declarations, imports/interface records and linked verification | `kagari-exec`; consumes semantic and physical facts without a frontend |
 | Syntax-required trait declarations and role selection | Authored core declarations, types role identities and compiler semantics using ordinary parser/HIR |
 | Optional collection interfaces, extension methods and Rust bodies | Explicit native library registration; generated `.kgr` views support navigation |
-| Substitution and implementation proofs | Types performs semantic substitution/checks; contract validates linked executable proofs with bounds |
+| Substitution and implementation proofs | `kagari-types` performs semantic substitution/checks; `kagari-exec` validates linked executable proofs with bounds |
 | Source, navigation and diagnostics | Source owns documents/provenance; HIR owns semantic diagnostics; analyzer owns editor navigation over retained syntax and facts; SDK export copies authored text |
 
 ### Naming policy for the split
 
 Use short, meaning-based names with module ownership, following rustc's distinction
 between types, declarations/definitions, signatures and physical calling data.
-AC01 removes Abi prefixes/suffixes from semantic records. Do not replace
-them with a blanket Contract prefix/suffix. Keep `kagari-abi` as the physical crate
-name; a crate name need not be repeated in every type it owns.
+AC01 removed Abi prefixes/suffixes from semantic records. Do not replace them
+with a blanket Contract prefix/suffix. `kagari-exec::abi` names the physical
+boundary; a module name need not be repeated in every type it owns.
 
 The naming references are rustc's [type model](https://doc.rust-lang.org/nightly/nightly-rustc/rustc_middle/ty/index.html)
 (Ty, TraitDef, FieldDef, VariantDef and FnSig) and
@@ -2542,8 +2538,9 @@ interning, lifetimes, type system or record layouts.
 | ModuleAbi | ModuleContract | Executable module's carried declaration/verification metadata |
 
 ModuleContract names a specific responsibility, not a suffix applied to every
-semantic record. ModuleDecl owns native authoring registrations, documentation and templates;
-ModuleContract carries the checked executable subset. Their responsibilities differ.
+semantic record. The executable `declarations::module::ModuleDecl` owns native
+authoring registrations, documentation and templates; `ModuleContract` carries
+the checked executable subset.
 ImplDecl and TraitContract retain their existing meaningful names;
 PublicAbiItemBuffer is removed in favor of Vec<PublicItem>.
 
@@ -2661,16 +2658,15 @@ parallel model:
 | Executable memory lifetime | NativeCodeOwner, physical product portion of NativeCompilationProduct | An opaque owner retaining executable pages while installed code is reachable; no backend implementation or runtime state |
 | Physical safe points and roots | Physical portions of ExecutableSafepoint/ExecutableStackMap when supported | Native code offsets and real machine root locations understood by the runtime/backend |
 
-Keep ValueType's BuiltinType/Ty conversion policy in contract-side
-lowering; the ABI enum must not import semantic type definitions. A tagged generic
-representation does not erase generic typing: binders, arguments and proofs remain
-in the contract and are checked before execution.
+`abi::representation` owns both the physical `ValueType` enum and the explicit
+`BuiltinType`/`Ty` lowering functions. A tagged generic representation does not
+itself carry binders, arguments or proofs; executable contracts check them before
+execution.
 
-Split the current native artifact envelope. Function identities, logical
-register/local maps and source/debug metadata belong to executable contract/MIR
-metadata, which may wrap the physical ABI product. Keep only physical facts and
-opaque shared boundary identifiers in ABI; never make ABI depend on contract to
-recover a semantic function or type. Actual memory ownership remains explicit.
+The native artifact envelope keeps function identities, logical register/local maps
+and source/debug metadata outside its physical ABI product. Native invocation and
+helper descriptors do not recover semantic functions or consult linked proof
+catalogs. Actual memory ownership remains explicit.
 Current ExecutableStackMapLocation::Register/Local entries identify MIR semantic
 temporaries/locals, not unified bytecode slots or a proven native GC root protocol. Preserve their coverage at the
 logical owner; implement physical root publication only with the native feature
@@ -2683,23 +2679,21 @@ machine passing modes only when an implemented backend/helper needs them.
 
 The data moved out of ABI is equally explicit:
 
-| Data | Proposed owner |
+| Data | Current owner |
 | --- | --- |
-| AbiType/NominalAbiType, scalar semantic types, generic parameters/bounds, projections and substitutions | Contract type model and focused type operations |
-| Module/Function/Type/Trait/Impl declarations, associated members and semantic native import signatures | Contract declaration model |
-| InterfaceTableAbi, selected call records, generic bodies and implementation witnesses/proofs | Contract callable/interface model and verification |
-| StructLayout/EnumLayout and SemanticSlots | Contract logical layouts and semantic slot metadata; these are not byte-offset layouts |
+| Semantic and scalar types, generic parameters/bounds, projections and substitutions | `kagari-types` |
+| Function/type/trait/impl headers and associated members | `kagari-types::declaration`; executable declarations, module registrations and Native import requirements stay in `kagari-exec` |
+| Interface tables, selected calls, generic bodies and implementation witnesses/proofs | `kagari-exec` callable/interface contracts and linked verification |
+| StructLayout/EnumLayout and SemanticSlots | `kagari-exec` logical layouts and semantic slot metadata; these are not byte-offset layouts |
 | EffectSet and logical RuntimePrimitive/operation contracts | Checked execution/MIR contracts; their machine helper signatures remain ABI |
 | Protocol roles and language trait source | Language foundation and compiler role selection |
 | Native library trait/type definitions, defaults and collection-specific policy | Their native library owner, expressed through ordinary contract records |
 | Authored documents, spans and navigation | Source/tooling owners |
 
-Bounded decoding, shared numeric behavior, identities and host schemas follow
-their concrete consumers in AC01's module audit. This table does not relocate
-them wholesale into ABI or common. Contract retains source-independent signature,
-layout, access and generic/interface verification; narrowing ABI removes none of
-those loading checks. Keep runtime/helper ABI identifiers distinct from artifact
-format identifiers, without routine unpublished-version bumps.
+`kagari-exec` retains source-independent signature, layout, access and
+generic/interface verification; consolidating the ABI removes none of those loading
+checks. Keep runtime/helper ABI identifiers distinct from artifact format
+identifiers, without routine unpublished-version bumps.
 
 ### Library identities and representation boundaries
 
@@ -2848,15 +2842,15 @@ checked executable products + installed Rust implementations
 Authored declarations own complete Script blocks and Native signatures. Generic
 instance planning materializes selected Script defaults from checked body/call
 facts. A Runtime-only registration can retain a canonical
-[ScriptExpr](../crates/kagari-types/src/declaration/script.rs) for independent
+[`ScriptExpr`](../crates/kagari-exec/src/declarations/script.rs) for independent
 executable authentication; that expression is not HIR input. An authored Native
 trait default stays Native and inherits the declaring trait's binding unless an
 impl overrides it. A private adapter template does not change the checked member
 identity or create a separate binding for the inherited placement.
 
 Portable interface tables retain authored-member/impl-placement `method_origins`.
-[Contract checks](../crates/kagari-contract/src/types/verify.rs) verify the canonical
-trait member, its placement and the selected implementation identity, while [materialization checks](../crates/kagari-contract/src/types/materialization.rs)
+[Executable type checks](../crates/kagari-exec/src/exec_types/verify.rs) verify the canonical
+trait member, its placement and the selected implementation identity, while [materialization checks](../crates/kagari-exec/src/exec_types/materialization.rs)
 tie emitted Script bodies to instruction-validated portable source/body records during
 [bytecode program verification](../crates/kagari-bytecode/src/program.rs), independently
 of an optional authored-source manifest. These establish internal materialization
@@ -2876,24 +2870,14 @@ its own selected source capture; Runtime independently validates imports and
 installed contracts before publication. Signature queries remain body-free; cancelled analysis returns
 no partial result, and recovery facts cannot admit invalid bodies to compilation.
 
-The dependency direction is contract -> ABI, never ABI -> contract. Neither has
-syntax/HIR or frontend build dependencies. Semantic type-to-representation lowering
-belongs to contract and uses physical ABI facts. Split logical from physical layouts.
-Choose role/preparation owners from concrete consumers; add no empty/forwarding crates.
-
-Audit common by responsibility: source/diagnostic/literal tooling; portable identities
-versus source revisions/spans; shared numeric semantics; portable host schemas;
-cancellation and decode mechanisms. Preserve one checked numeric implementation and
-source-free executable consumers. A shared consumer count is not an ownership rule.
-
-AC04 implements the common audit with `kagari-source` owning source documents,
-FileId/Revision/FileSpan, diagnostics, line indices and literal grammar. Frontend
-consumers import that owner directly; compiler/SDK dependencies are gated by
-`source`, and backend/VM test dependencies do not enter their production graphs.
-CR01 leaves portable definition identities, debug spans, cancellation and bounded
-decoding in common. Shared numeric semantics, host schemas, CollectionAccess and
-RangeKind now belong to types; contract and runtime consume these semantic facts
-without source analysis or a concrete library API catalog.
+`kagari-source` owns documents, `FileId`/`Revision`/`FileSpan`, diagnostics, line
+indices and literal grammar. Frontend consumers import that owner directly;
+compiler/SDK dependencies are gated by `source`, and backend/VM test dependencies
+do not enter their production graphs. Portable definition identities, debug spans,
+cancellation and shared bounded decoding stay in `kagari-base`. `kagari-types` owns
+shared numeric and range semantics; executable Host schemas stay in `kagari-exec`.
+Neither `kagari-exec` nor runtime requires source analysis or a concrete library API
+catalog to consume those facts.
 
 Core documentation and navigation use the exact packaged source in the analysis
 snapshot. Editor ranges in exported copies likewise belong to the parsed

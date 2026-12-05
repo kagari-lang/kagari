@@ -1,6 +1,6 @@
 use crate::error::RuntimeError;
 use kagari_bytecode::module::BytecodeFunction;
-use kagari_contract::native::ExecutableDebugInfo;
+use kagari_exec::native::ExecutableDebugInfo;
 pub mod native;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

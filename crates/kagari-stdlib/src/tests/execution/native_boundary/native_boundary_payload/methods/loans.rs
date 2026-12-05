@@ -2,7 +2,7 @@ use super::{PROVIDER, SOURCE, registration};
 use crate::tests::execution::native_boundary::{
     native_boundary_functions::fixture, native_boundary_payload::PlayerState,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{context::ExecutionContext, error::RuntimeErrorKind, native::payload::Opaque};
 
 #[test]

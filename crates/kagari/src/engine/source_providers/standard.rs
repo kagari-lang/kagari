@@ -4,7 +4,7 @@ use crate::{
     CompileResult, declaration_export::ModuleDecl, engine::source_bindings::NativeBindings,
     error::EmbeddingError,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::native::installation::source::HostRegistrations;
 use kagari_source::package::PackageEnvironment;
 use kagari_std_source::LIBRARY;

@@ -9,7 +9,7 @@ use crate::{
         semantic::{lower_nominal_type, lower_type},
     },
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_types::{
     callable::Signature,
     language::{Protocol, adapter::adapter_contract, operation::NativeCallableRequirement},

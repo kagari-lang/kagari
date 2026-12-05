@@ -6,7 +6,7 @@ use kagari_bytecode::{
     verifier::BytecodeVerificationError,
 };
 
-use {kagari_abi::representation::ValueType, kagari_contract::contracts::ContractError};
+use {kagari_exec::abi::representation::ValueType, kagari_exec::contracts::ContractError};
 
 use kagari_mir::{
     ids::TempId,

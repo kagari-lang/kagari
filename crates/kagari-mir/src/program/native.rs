@@ -5,16 +5,16 @@ use crate::{
     program::shared,
     verify::ValidatedMirModule,
 };
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_contract::{
-    callable::witness::OperationWitness,
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_exec::{
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::witness::OperationWitness,
     declarations::callable::CallableImplementation,
-    native_import::{callables::NativeCallableOrigin, foundation::FoundationNative},
-    operations::BinaryOp,
-    standard::RuntimePrimitive,
-    types::{
+    exec_types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, proofs::ProofCatalog,
     },
+    native_import::{callables::NativeCallableOrigin, foundation::FoundationNative},
+    operations::BinaryOp,
 };
 use kagari_types::{
     callable::Signature,

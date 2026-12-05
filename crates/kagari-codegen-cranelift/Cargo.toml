@@ -7,9 +7,8 @@ license.workspace = true
 [dependencies]
 kagari-codegen.workspace = true
 kagari-mir.workspace = true
-kagari-abi.workspace = true
-kagari-contract.workspace = true
-kagari-common.workspace = true
+kagari-exec.workspace = true
+kagari-base.workspace = true
 thiserror.workspace = true
 cranelift-codegen.workspace = true
 cranelift-frontend.workspace = true

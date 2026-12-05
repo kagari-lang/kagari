@@ -1,6 +1,6 @@
 use crate::tests::common;
 use crate::tests::common::lower_root;
-use kagari_abi::representation::ValueType;
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::ArtifactFingerprint,
     instruction::{
@@ -9,16 +9,14 @@ use kagari_bytecode::{
     program::{ModuleRef, verify_program},
     verifier::BytecodeVerificationError,
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{
+use kagari_exec::{
+    abi::representation::ValueType,
     contracts::ContractError,
+    declarations::{FieldDef, TypeDefKind},
     effects::EffectSet,
+    exec_types::PublicItem,
     layout::{enum_abi_matches, struct_abi_matches},
     operations::BinaryOp,
-    types::PublicItem,
-};
-use kagari_contract::{
-    declarations::{FieldDef, TypeDefKind},
     type_wire::identity::PortableTypes,
 };
 use kagari_hir::types::{NominalType, TypeId, semantic::lower_type};
@@ -232,7 +230,7 @@ fn applied_nominal_abi_preserves_arguments_and_cannot_bind_to_a_bare_layout() {
 fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
     let source = "enum Event { Data(i32), Unused(i32) } fn main() -> Event { Event::Data(7) }";
     let mut public = common::bytecode_ok(&format!("pub {source}"));
-    let kagari_contract::types::PublicItem::Type(ty) =
+    let kagari_exec::exec_types::PublicItem::Type(ty) =
         &mut public.modules[public.root.index()].public_items[0]
     else {
         panic!("enum ABI")
@@ -296,7 +294,7 @@ fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
         assert!(verify_program(&bad, &Default::default()).is_err());
     }
     let second = kagari_bytecode::module::BytecodeModule {
-        identity: kagari_common::identity::ModuleIdentity::single_file("second.kgr"),
+        identity: kagari_base::identity::ModuleIdentity::single_file("second.kgr"),
         enumerations: good.modules[good.root.index()].enumerations.clone(),
         dependencies: vec![good.root],
         ..Default::default()
@@ -882,7 +880,7 @@ fn public_layout_matching_observes_cancellation_including_empty_inputs() {
                 items,
                 &cancel,
             ),
-            Err(kagari_common::cancellation::Cancelled)
+            Err(kagari_base::cancellation::Cancelled)
         );
         assert_eq!(
             enum_abi_matches(
@@ -891,7 +889,7 @@ fn public_layout_matching_observes_cancellation_including_empty_inputs() {
                 items,
                 &cancel,
             ),
-            Err(kagari_common::cancellation::Cancelled)
+            Err(kagari_base::cancellation::Cancelled)
         );
     }
     assert_eq!(

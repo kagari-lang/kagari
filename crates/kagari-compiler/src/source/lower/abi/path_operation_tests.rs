@@ -3,10 +3,10 @@ use crate::{
     source::program::lower_program_to_mir,
     tests::{common, provider},
 };
+use kagari_base::identity::definition::DefinitionId;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget};
-use kagari_common::identity::definition::DefinitionId;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
     callable::CallableImplementation,
     host::{

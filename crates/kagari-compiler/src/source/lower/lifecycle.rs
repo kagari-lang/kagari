@@ -9,7 +9,7 @@ use crate::source::{
         statics,
     },
 };
-use kagari_contract::{types::named::FunctionOrigin, updates::DemandRequests};
+use kagari_exec::{exec_types::named::FunctionOrigin, updates::DemandRequests};
 use kagari_hir::{
     hir::item::{Item, function::FunctionKind},
     resolver::resolved::ResolvedName,

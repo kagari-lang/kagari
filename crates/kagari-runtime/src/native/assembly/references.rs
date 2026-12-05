@@ -5,8 +5,8 @@ use crate::native::{
     catalog::DeclarationCatalog,
     types::{Type, constructor_type},
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::TypeDefKind;
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::declarations::TypeDefKind;
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     ty::{NominalTy, Ty},

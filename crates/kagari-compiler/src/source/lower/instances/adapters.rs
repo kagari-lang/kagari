@@ -1,8 +1,9 @@
 //! Compose tuple operation witnesses using the shared structural adapter body.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::span::Span;
-use kagari_contract::callable::shared::SharedCall;
-use kagari_contract::declarations::callable::CallableImplementation;
+use kagari_base::span::Span;
+use kagari_exec::{
+    call_contracts::shared::SharedCall, declarations::callable::CallableImplementation,
+};
 use kagari_hir::types::semantic::{raise_nominal_type, raise_type};
 use kagari_mir::ids::InstanceId;
 use kagari_types::{

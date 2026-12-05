@@ -8,20 +8,22 @@ use crate::{
     native::{builder::ModuleBuilder, storage::NativeStorage},
     value::carriers::RootedValue,
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     instruction::StructId,
     module::{BytecodeModule, InterfaceTableRecord},
     program::ModuleRef,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{
-    FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
-    host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-    path::HostPathSegmentDeclaration,
-};
-use kagari_contract::{
+use kagari_exec::{
+    declarations::{
+        FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
+        host::{
+            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+        },
+        path::HostPathSegmentDeclaration,
+    },
+    exec_types::{InterfaceTable, PublicItem},
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
-    types::{InterfaceTable, PublicItem},
 };
 use kagari_types::{
     declaration::VariantDef,

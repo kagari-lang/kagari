@@ -12,23 +12,23 @@ use crate::{
     verify::{MirVerificationErrorKind, verify_mir},
 };
 use bincode::Options;
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::{
+use kagari_base::identity::{
     DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
     references::DefinitionReferences, wire::PortableDefinitionTable,
 };
-use kagari_contract::{
+use kagari_exec::{
+    abi::representation::ValueType,
     contracts::ContractError,
     declarations::{
         TypeDeclaration, TypeDef, TypeDefKind,
         host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
     },
+    exec_types::{ConcreteFunctionIdentity, PublicItem},
     exports::wire::ProgramExportsRecord,
     layout::{EnumLayout, EnumVariantLayout},
-    numeric::NumericConversion,
+    numeric_exec::NumericConversion,
     operations::BinaryOp,
     statics::{StaticContract, StaticDescriptor},
-    types::{ConcreteFunctionIdentity, PublicItem},
     updates::{limits::Budget, wire::UpdateEvidenceRecord},
 };
 use kagari_types::{

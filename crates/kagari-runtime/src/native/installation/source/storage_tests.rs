@@ -12,8 +12,8 @@ use crate::{
     test_support::{bytecode::load_bytecode, native::program::ProgramFixture},
     value::{arrays::ArrayObject, native::NativeObject},
 };
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{
@@ -21,9 +21,11 @@ use kagari_compiler::{
         program::lower_program_to_mir,
     },
 };
-use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
-use kagari_contract::types::PublicItem;
 use kagari_core_source::include_foundation;
+use kagari_exec::{
+    declarations::{TypeDefKind, native::NativeStorageLayout},
+    exec_types::PublicItem,
+};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},

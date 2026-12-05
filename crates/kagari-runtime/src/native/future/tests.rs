@@ -26,7 +26,7 @@ use crate::{
     value::{carriers::ScopedValue, host_values::HostRootObject, strings::StringObject},
 };
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_gc::{error::GcError, object::GcObject, root::Root};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{

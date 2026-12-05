@@ -13,7 +13,7 @@ use crate::{
     lower::LoweredModule,
     resolver::resolved::{ResolvedName, lookup_named_fields},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, PackageId, definition::DefinitionId},
 };
@@ -202,7 +202,7 @@ fn collect_references<'a>(
 #[cfg(test)]
 mod tests {
     use crate::analysis::AnalysisDatabase;
-    use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
+    use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
     use kagari_core_source::packaged_modules;
     use kagari_source::{
         diagnostic::DiagnosticKind,

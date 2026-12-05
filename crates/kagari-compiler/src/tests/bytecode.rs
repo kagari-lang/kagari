@@ -1,5 +1,5 @@
 use crate::tests::common;
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_bytecode::{
     artifact::{
         ArtifactBuildOptions, ArtifactCompatibility, ArtifactFingerprint, ArtifactSectionId,
@@ -12,9 +12,10 @@ use kagari_bytecode::{
     module::{BytecodeFunction, BytecodeModule, FunctionMetadata, SafeDebugPointKind},
     verifier::{BytecodeVerificationError, verify_module},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
-use kagari_contract::declarations::TypeDefKind;
-use kagari_contract::{ids::FunctionRef, types::PublicItem};
+use kagari_exec::{
+    abi::representation::ValueType, declarations::TypeDefKind, exec_types::PublicItem,
+    ids::FunctionRef,
+};
 
 mod artifacts;
 mod byte_literals;

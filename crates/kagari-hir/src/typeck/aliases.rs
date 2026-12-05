@@ -21,7 +21,7 @@ use crate::{
     },
     types::{TypeId, TypeSubstitution},
 };
-use kagari_common::{cancellation::CancellationToken, span::Span};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use std::iter;
 

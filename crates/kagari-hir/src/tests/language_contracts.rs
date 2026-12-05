@@ -6,7 +6,7 @@ use crate::{
     tests::with_standard_sources,
     types::TypeId,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };

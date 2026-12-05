@@ -1,6 +1,6 @@
 //! Demand-built declaration-site selection in analysis coordinates.
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_hir::{
     analysis::declarations::{DeclarationSnapshot, FileDeclarations},
     declarations::{Declaration, Declarations},

@@ -9,7 +9,7 @@ use crate::{
     },
     native::{binding::NativeResult, catalog::DeclarationCatalog},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,

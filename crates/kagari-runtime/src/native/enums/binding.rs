@@ -9,9 +9,8 @@ use crate::{
         enums::{EnumMember, EnumType, EnumVariant, TypeRecord, VariantRecord},
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::TypeDefKind;
-use kagari_contract::types::PublicItem;
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::{declarations::TypeDefKind, exec_types::PublicItem};
 use kagari_types::ty::{NominalTy, Ty};
 use std::{marker::PhantomData, slice, sync::Arc};
 

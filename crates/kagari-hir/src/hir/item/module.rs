@@ -4,7 +4,7 @@ use crate::hir::{
     ids::{ModuleId, UseId},
     origin::NodeOrigin,
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_types::{names::NameNamespace, visibility::Visibility};
 use std::ops::Range;
 

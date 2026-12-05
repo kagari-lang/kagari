@@ -22,7 +22,7 @@ use crate::{
     source::FunctionSourceTarget,
     value::carriers::RootedValue,
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_types::ty::{GenericParam, Ty};
 
 /// Installed types expose public member evidence through the same resolver.

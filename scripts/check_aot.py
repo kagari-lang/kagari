@@ -24,7 +24,7 @@ def run(*args: str, **kwargs: object) -> subprocess.CompletedProcess[str]:
 def write_consumer_manifest(output: Path) -> None:
     manifest = ["[workspace]", "[package]", 'name = "kagari-aot-consumer"',
                 'version = "0.0.0"', 'edition = "2024"', "[dependencies]"]
-    for name in ["kagari", "kagari-common", "kagari-contract", "kagari-runtime", "kagari-stdlib", "kagari-types"]:
+    for name in ["kagari", "kagari-base", "kagari-exec", "kagari-runtime", "kagari-stdlib", "kagari-types"]:
         options = f'path = {json.dumps(str(ROOT / "crates" / name))}'
         if name == "kagari":
             options += ', default-features = false, features = ["aot-load"]'

@@ -19,8 +19,8 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::declarations::{
+use kagari_base::identity::DefinitionKind;
+use kagari_exec::declarations::{
     FieldDef, TypeDef, TypeDefKind,
     host::{
         HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,

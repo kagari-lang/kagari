@@ -1,15 +1,15 @@
 use crate::{module::CallableTarget, program::ModuleRef};
-use kagari_abi::representation::ValueType;
-use kagari_contract::{
-    callable::{
+use kagari_exec::{
+    abi::representation::ValueType,
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::{
         construction::evidence::{ConstructionRequirement, ConstructionWitness},
         interface::InterfaceCallContract,
         shared::SharedCall,
         witness::OperationWitness,
     },
     ids::FunctionRef,
-    numeric::{NumericConversion, NumericOperation},
-    standard::RuntimePrimitive,
+    numeric_exec::{NumericConversion, NumericOperation},
 };
 use kagari_types::{
     scalar::BuiltinType,

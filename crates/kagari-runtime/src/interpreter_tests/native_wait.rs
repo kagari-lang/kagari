@@ -33,21 +33,21 @@ use crate::{
     interpreter_tests::common::round_trip_bytecode,
     test_support::native::program::ProgramFixture,
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction as I, CallTarget, NativeImportId, Slot},
     module::{BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, RootSlotLayout},
     program::ModuleRef,
 };
+use kagari_exec::abi::representation::ValueType;
 
-use kagari_contract::{
-    ids::FunctionRef,
-    native_import::NativeImport,
-    representation::semantic_representation,
-    types::{
+use kagari_exec::{
+    abi::representation::semantic_representation,
+    exec_types::{
         ConcreteFunctionIdentity, PublicItem,
         named::{NamedContract, NamedDeclaration},
     },
+    ids::FunctionRef,
+    native_import::NativeImport,
 };
 
 use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty, visibility::Visibility};

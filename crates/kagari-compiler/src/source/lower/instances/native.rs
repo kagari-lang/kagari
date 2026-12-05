@@ -1,9 +1,9 @@
 //! Materialize native method contracts while the checked source catalog is available.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::{identity::definition::DefinitionId, span::Span};
-use kagari_contract::declarations::callable::CallableImplementation;
-use kagari_contract::{
-    callable::generic::GenericBody, native_import::NativeImport, types::ConcreteFunctionIdentity,
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::{
+    call_contracts::generic::GenericBody, declarations::callable::CallableImplementation,
+    exec_types::ConcreteFunctionIdentity, native_import::NativeImport,
 };
 use kagari_hir::{
     resolver::resolved::ResolvedName,

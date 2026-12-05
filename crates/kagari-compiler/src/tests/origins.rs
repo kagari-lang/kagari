@@ -2,7 +2,7 @@ use crate::tests::common;
 use crate::tests::common::lower_root;
 use kagari_mir::{debug::SourcePosition, verify::MirVerificationErrorKind};
 use std::sync::Arc;
-use {kagari_common::span::Span, kagari_source::line_index::PositionEncoding};
+use {kagari_base::span::Span, kagari_source::line_index::PositionEncoding};
 
 #[test]
 fn portable_origins_preserve_utf8_positions_after_source_and_codec_handoff() {

@@ -3,7 +3,7 @@ use crate::{
     language::{Protocol, comparison, requirements::HASH_METHOD},
     ty::substitution::TypeTransformError,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use serde::{Deserialize, Serialize};
 
 const MAX_TUPLE_BINDER_ARITY: u32 = 4_096;
@@ -136,7 +136,7 @@ mod tests {
         scalar::BuiltinType,
         ty::{GenericParam, Ty, substitution::TypeSubstitution},
     };
-    use kagari_common::{
+    use kagari_base::{
         cancellation::CancellationToken, identity::references::DefinitionReferences,
     };
 

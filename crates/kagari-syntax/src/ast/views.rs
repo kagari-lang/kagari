@@ -1,6 +1,6 @@
 //! Read-only alternatives derived from the stored enums; these never own nodes.
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::source::SourceFile;
 
 use crate::ast::{

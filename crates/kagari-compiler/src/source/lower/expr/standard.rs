@@ -1,6 +1,6 @@
 //! Declaration-driven enum operations used by protocol lowering.
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_hir::types::TypeId;
 use kagari_mir::instruction::{Instruction, MirValue};
 

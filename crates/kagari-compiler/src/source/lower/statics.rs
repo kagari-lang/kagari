@@ -9,7 +9,7 @@ use crate::source::{
         state::{FunctionLowerer, LoweringSignature},
     },
 };
-use kagari_contract::statics::StaticContract;
+use kagari_exec::statics::StaticContract;
 use kagari_hir::{
     hir::{ids::StaticId, writeability::Writeability},
     resolver::resolved::ResolvedName,

@@ -30,7 +30,7 @@ use crate::{
         view::ValueView,
     },
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction as I, CallTarget, NativeImportId, Slot},
     module::{
@@ -39,8 +39,7 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{ids::FunctionRef, types::PublicItem};
+use kagari_exec::{abi::representation::ValueType, exec_types::PublicItem, ids::FunctionRef};
 use kagari_gc::{error::GcError, heap::Phase};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{

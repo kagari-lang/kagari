@@ -1,6 +1,6 @@
 //! Convert checked HIR types to source-independent semantic facts in the same scope.
 use crate::types::{GenericParameterType, NominalType, TypeId};
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     ownership::trait_impl_orphan_error,
     ty::{NominalTy, Ty, matching::impl_headers_overlap},

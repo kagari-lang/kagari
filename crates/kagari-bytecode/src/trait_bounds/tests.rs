@@ -1,7 +1,7 @@
 use super::*;
-use kagari_common::identity::ModuleIdentity;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::{language::primitive, types::InterfaceTable};
+use kagari_base::identity::ModuleIdentity;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{exec_types::InterfaceTable, protocol_exec::primitive};
 use kagari_types::{
     declaration::{AssociatedTypeDef, AssociatedTypeFamily},
     scalar::BuiltinType,

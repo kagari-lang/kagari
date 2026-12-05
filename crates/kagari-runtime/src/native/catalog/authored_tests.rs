@@ -13,28 +13,28 @@ use crate::{
     },
     test_support::native::program::{ProgramFixture, free_function_program},
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     module::BytecodeModule,
     program::{ModuleRef, verified::VerifiedBytecodeProgram},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_contract::declarations::{
-    TypeDeclaration, TypeDef, TypeDefKind,
-    callable::CallableImplementation,
-    host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-    module::ModuleDecl,
-    names::ExportName,
-};
-use kagari_contract::{
-    exports::{ExportNamespace, TypeExport},
-    types::{PublicItem, TraitContract, type_contract},
-};
 use kagari_core_image as core_image;
 use kagari_core_source::include_foundation;
+use kagari_exec::{
+    declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind,
+        callable::CallableImplementation,
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+        module::ModuleDecl,
+        names::ExportName,
+    },
+    exec_types::{PublicItem, TraitContract, type_contract},
+    exports::{ExportNamespace, TypeExport},
+};
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{

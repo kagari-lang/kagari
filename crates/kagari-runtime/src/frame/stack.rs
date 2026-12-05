@@ -14,7 +14,7 @@ use crate::{
     value::{carriers::RootedValue, view::ValueView},
 };
 use kagari_bytecode::{instruction::Slot, module::CallableTarget, program::ModuleRef};
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use std::cell::{Ref, RefMut};
 
 impl FrameStack {

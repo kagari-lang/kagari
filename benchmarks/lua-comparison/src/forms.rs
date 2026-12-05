@@ -12,8 +12,8 @@ use kagari::{
     },
     program::Program,
 };
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_bytecode::instruction::BinaryOp;
-use kagari_common::identity::{ModuleIdentity, PackageId};
 use kagari_runtime::{
     native::{binding::NativeResult, context::NativeCall},
     numeric,

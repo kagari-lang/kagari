@@ -1,5 +1,5 @@
 //! Optional text output backed by an explicitly supplied host sink.
-use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
+use kagari_exec::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use kagari_runtime::{
     host::{HostCallContext, HostError},
     native::{assembly::authoring::PendingBinding, host},

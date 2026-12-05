@@ -12,10 +12,10 @@ use crate::{
     module::ExecutableModule,
     native::{builder::ModuleBuilder, module::NativeModule},
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{instruction::BinaryOp, module::BytecodeModule, program::ModuleRef};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FieldDef,
     host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
     path::{

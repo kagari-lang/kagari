@@ -1,6 +1,6 @@
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_bytecode::program::verify_program;
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_source::source::SourceFile;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 

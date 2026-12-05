@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 kagari-source.workspace = true
-kagari-common.workspace = true
+kagari-base.workspace = true
 smallvec.workspace = true
 
 [dev-dependencies]

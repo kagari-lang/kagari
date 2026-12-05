@@ -4,12 +4,14 @@ mod projection;
 use crate::reload::{
     ReloadValidationError, contracts::projection::ModuleContracts, identity_error,
 };
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_bytecode::module::BytecodeModule;
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_contract::declarations::{FnDecl, TypeDeclaration};
-use kagari_contract::types::{
-    InterfaceTable, PublicItem,
-    named::{NamedContract, NamedDeclaration, correspondence::DeclarationCorrespondence},
+use kagari_exec::{
+    declarations::{FnDecl, TypeDeclaration},
+    exec_types::{
+        InterfaceTable, PublicItem,
+        named::{NamedContract, NamedDeclaration, correspondence::DeclarationCorrespondence},
+    },
 };
 use kagari_types::ty::Ty;
 use std::collections::{HashMap, HashSet};

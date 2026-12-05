@@ -22,7 +22,7 @@ mod tests;
 use crate::diagnostics::{self, Event};
 
 use kagari_bytecode::{instruction::Slot, module::CallableTarget};
-use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
+use kagari_exec::declarations::{TypeDefKind, native::NativeStorageLayout};
 use kagari_gc::root::Root;
 use kagari_types::ty::Ty;
 use std::{slice, task::Poll};

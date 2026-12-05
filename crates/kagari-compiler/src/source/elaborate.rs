@@ -8,7 +8,7 @@ pub(super) mod build;
 pub mod model;
 
 use crate::source::elaborate::{build::Builder, model::CheckedBody};
-use kagari_common::{cancellation::CancellationToken, span::Span};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_hir::compile_input::body::CheckedBodyInput;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

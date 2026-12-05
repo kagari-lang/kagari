@@ -1,5 +1,5 @@
 use crate::jit_abi::scalars::decode_native_value;
-use kagari_abi::{
+use kagari_exec::abi::{
     native_call::{JIT_VALUE_TAG_I32, JitValue},
     representation::ValueType,
 };

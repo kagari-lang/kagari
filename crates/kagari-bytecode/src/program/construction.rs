@@ -6,13 +6,13 @@ use crate::{
     program::BytecodeProgram,
     verifier::BytecodeVerificationError,
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{
-    callable::construction::{
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    call_contracts::construction::{
         ConstructionBody, ConstructionMethod, ConstructionStep, closed_constructions,
         native_construction,
     },
-    types::{InterfaceTableApplication, PublicItem, trait_contract},
+    exec_types::{InterfaceTableApplication, PublicItem, trait_contract},
 };
 use kagari_types::ty::{NominalTy, Ty, substitution::TypeSubstitution};
 

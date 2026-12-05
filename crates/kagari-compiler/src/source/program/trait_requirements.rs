@@ -2,7 +2,7 @@
 
 use super::SourceProgramError;
 use crate::source::lower::MirLoweringError;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
@@ -10,8 +10,10 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_contract::declarations::{TraitDef, callable::CallableImplementation};
-use kagari_contract::types::{PublicItem, TraitContract};
+use kagari_exec::{
+    declarations::{TraitDef, callable::CallableImplementation},
+    exec_types::{PublicItem, TraitContract},
+};
 use kagari_mir::function::MirModule;
 use kagari_types::language::Protocol;
 use std::collections::{BTreeSet, HashMap, HashSet};

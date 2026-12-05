@@ -13,18 +13,18 @@ use crate::{
     },
 };
 use bincode::{serialize, serialized_size};
-use kagari_common::identity::wire::PortableDefinitionTable;
-use kagari_common::{
+use kagari_base::identity::wire::PortableDefinitionTable;
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{references::DefinitionReferences, wire::DefinitionEncoding},
 };
-use kagari_contract::{
-    callable::construction::evidence::{
+use kagari_exec::{
+    call_contracts::construction::evidence::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
     declarations::wire::path::PathDeclarationRecord,
+    exec_types::{ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication},
     ids::FunctionRef,
-    types::{ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication},
     updates::{
         BodyApplication, BodyClassification, BodyRecord, BodyRequirement, CallRequirement,
         CanonicalInstruction, CanonicalOperand, UnknownReason,

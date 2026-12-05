@@ -1,8 +1,8 @@
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::{BytecodeArtifact, engine::KagariEngine, program::Program};
+use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::instruction::EnumId;
-use kagari_common::identity::ModuleIdentity;
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
     error::RuntimeErrorKind,

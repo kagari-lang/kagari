@@ -1,6 +1,6 @@
 //! Source construction and matching shapes for enum variants.
 
-use kagari_common::{decode_limits::bounded_vec, identifier::is_identifier};
+use kagari_base::{decode_limits::bounded_vec, identifier::is_identifier};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashSet;
 

@@ -11,7 +11,7 @@ use crate::{
     codec::wire::function::MirModuleRecord,
     program::{VerifiedMirProgram, records::MirProgram},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
@@ -19,7 +19,7 @@ use kagari_common::{
         wire::{PortableDefinitionError, PortableDefinitionTable},
     },
 };
-use kagari_contract::{
+use kagari_exec::{
     decode_limits,
     exports::wire::ProgramExportsRecord,
     updates::{

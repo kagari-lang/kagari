@@ -1,7 +1,7 @@
 //! Match written selectors within one local lowering, without resolving names or types.
 
 use super::{BindingError, NativeTarget};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };

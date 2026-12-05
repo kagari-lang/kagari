@@ -9,9 +9,9 @@ use crate::{
     metadata::{TypeId, TypeRegistry},
     value::carriers::RootedValue,
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     host::HostTypeOwnership,
     path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };

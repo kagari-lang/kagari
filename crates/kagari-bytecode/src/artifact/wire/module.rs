@@ -7,7 +7,7 @@ use crate::{
     module::{BytecodeModule, BytecodeTypeTable, ConstantPool, PathTable},
     program::{BytecodeProgram, ModuleRef, updates::reference_error},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
@@ -15,23 +15,23 @@ use kagari_common::{
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_contract::{
+use kagari_exec::{
     declarations::wire::{
         declarations::TypeDeclarationRecord, native::NativeDeclarationRecord,
         path::PathDeclarationRecord,
     },
-    exports::wire::ProgramExportsRecord,
-    ids::FunctionRef,
-    layout::wire::{EnumLayoutRecord, StructLayoutRecord},
-    native_import::wire::NativeImportRecord,
-    statics::wire::StaticDescriptorRecord,
-    types::{
+    exec_types::{
         named::wire::{FunctionOriginRecord, NamedDeclarationRecord},
         wire::{
             PublicItemRecord,
             module::{ConcreteFunctionIdentityRecord, TraitContractRecord},
         },
     },
+    exports::wire::ProgramExportsRecord,
+    ids::FunctionRef,
+    layout::wire::{EnumLayoutRecord, StructLayoutRecord},
+    native_import::wire::NativeImportRecord,
+    statics::wire::StaticDescriptorRecord,
     updates::{
         limits::{Budget, Limits},
         wire::UpdateEvidenceRecord,
@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub(in crate::artifact) struct BytecodeProgramRecord {
     root: ModuleRef,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::modules")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::modules")]
     modules: Vec<BytecodeModuleRecord>,
     exports: ProgramExportsRecord,
     update_evidence: UpdateEvidenceRecord,
@@ -105,47 +105,47 @@ impl BytecodeProgramRecord {
 /// File-local BytecodeModule facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 pub(in crate::artifact) struct BytecodeModuleRecord {
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     dependencies: Vec<ModuleRef>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     external_types: Vec<TypeDeclarationRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     path_declarations: Vec<PathDeclarationRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     native_imports: Vec<NativeImportRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     native_declarations: Vec<NativeDeclarationRecord>,
     identity: ModuleIdentity,
     source_name: String,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     module_slots: Vec<StaticDescriptorRecord<FunctionRef>>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     constants: ConstantPool,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     types: BytecodeTypeTable,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     structures: Vec<StructLayoutRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     enumerations: Vec<EnumLayoutRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     interface_tables: Vec<InterfaceTableRecordWire>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     paths: PathTable,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     function_table: Vec<FunctionRecordWire>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     public_items: Vec<PublicItemRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     private_types: Vec<TypeDeclarationRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     named_declarations: Vec<NamedDeclarationRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     function_origins: Vec<FunctionOriginRecord<ConcreteFunctionIdentityRecord>>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     trait_references: Vec<TraitContractRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     trait_contracts: Vec<TraitContractRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::functions")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::functions")]
     functions: Vec<BytecodeFunctionRecord>,
 }
 

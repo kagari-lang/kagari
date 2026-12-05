@@ -1,7 +1,7 @@
 //! Named local placement keeps authored identity separate from receiving code.
 
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::{identity::definition::DefinitionId, span::Span};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_hir::{resolver::resolved::ResolvedName, types::TypeId};
 use kagari_mir::ids::InstanceId;
 

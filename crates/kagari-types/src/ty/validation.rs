@@ -9,7 +9,7 @@ use crate::{
         substitution::MAX_TYPE_NODES,
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
@@ -346,7 +346,7 @@ fn type_valid_with<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_common::identity::ModuleIdentity;
+    use kagari_base::identity::ModuleIdentity;
 
     fn interface(kind: DefinitionKind) -> DefinitionId {
         DefinitionId::root(ModuleIdentity::single_file("scope"))

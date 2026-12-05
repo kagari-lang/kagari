@@ -7,10 +7,11 @@ use crate::source::lower::{
     state::{FunctionLowerer, LoopScope},
     support::lower_scalar,
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::{
-    operations::UnaryOp, representation::semantic_representation, standard::RuntimePrimitive,
-    types::ClosureKind,
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    builtin_bridges::RuntimePrimitive,
+    exec_types::ClosureKind,
+    operations::UnaryOp,
 };
 use kagari_hir::{
     compile_input::body::BodyKey,

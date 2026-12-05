@@ -22,21 +22,21 @@ pub(crate) fn empty() -> UpdateEvidence {
 
 use crate::codec::wire::wire_error;
 use crate::function::MirModule;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, DefinitionReferences},
         wire::PortableDefinitionTable,
     },
 };
-use kagari_contract::updates::wire::UpdateEvidenceRecord;
-use kagari_contract::{
-    types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
+use kagari_exec::{
+    exec_types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
     updates::{
         BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, SourceRecord,
         StaticInitializer, UpdateEvidence,
         admission::{self, Inventory},
         limits::{Budget, Limits, MAX_NESTED, UpdateError},
+        wire::UpdateEvidenceRecord,
     },
 };
 use std::collections::{HashMap, HashSet};

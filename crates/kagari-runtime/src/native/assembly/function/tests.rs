@@ -6,8 +6,8 @@ use crate::native::{
     declarations::{FunctionDecl, MethodDecl, SelectedCall},
     types::Type,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::TypeDefKind;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::declarations::TypeDefKind;
 use kagari_types::ty::Ty;
 use std::{
     cell::Cell,

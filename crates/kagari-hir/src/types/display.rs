@@ -1,6 +1,6 @@
 //! Diagnostic spelling borrows names from the semantic snapshot that owns the IDs.
 use crate::types::TypeId;
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_types::{range::RangeKind, surface as standard_surface};
 
 fn name(id: &DefinitionId) -> &str {

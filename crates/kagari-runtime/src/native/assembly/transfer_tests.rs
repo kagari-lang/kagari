@@ -15,8 +15,8 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::ModuleIdentity;
-use kagari_contract::declarations::{FnDecl, TypeDefKind, native::NativeStorageLayout};
+use kagari_base::identity::ModuleIdentity;
+use kagari_exec::declarations::{FnDecl, TypeDefKind, native::NativeStorageLayout};
 use std::{
     cell::Cell,
     rc::Rc,

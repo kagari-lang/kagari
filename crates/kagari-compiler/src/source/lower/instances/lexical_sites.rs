@@ -4,7 +4,7 @@ use crate::source::lower::{
     MirLoweringError,
     instances::{Instance, InstanceBody, InstancePlanner},
 };
-use kagari_common::{cancellation::CancellationToken, span::Span};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_hir::compile_input::body::{BodyKey, BodyRoot};
 use kagari_syntax::{lexer::lex_with_cancellation, token::TokenKind};
 use std::collections::{HashMap, hash_map::Entry};

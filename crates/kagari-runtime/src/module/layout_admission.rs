@@ -192,16 +192,16 @@ mod tests {
         value::{EnumTag, carriers::RootedValue},
         value_check,
     };
+    use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
     use kagari_bytecode::{
         instruction::{EnumId, StructId},
         module::BytecodeModule,
         program::{BytecodeProgram, ModuleRef},
     };
-    use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-    use kagari_contract::declarations::{TypeDef, TypeDefKind};
-    use kagari_contract::{
+    use kagari_exec::declarations::{TypeDef, TypeDefKind};
+    use kagari_exec::{
+        exec_types::PublicItem,
         layout::{EnumLayout, EnumVariantLayout, StructLayout},
-        types::PublicItem,
     };
     use kagari_types::{
         declaration::VariantDef,

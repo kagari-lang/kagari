@@ -4,7 +4,7 @@ use crate::source::lower::{
     instances::{CallableInstance, Instance, InstanceClassification, InstancePlanner},
 };
 
-use kagari_contract::types::{CallableAdapterKey, GeneratedEntry};
+use kagari_exec::exec_types::{CallableAdapterKey, GeneratedEntry};
 use kagari_hir::types::TypeId;
 use kagari_mir::ids::InstanceId;
 

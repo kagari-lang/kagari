@@ -10,8 +10,7 @@ use crate::source::{
 };
 use crate::tests::common::compilation;
 use crate::tests::standard::capture;
-use kagari_abi::representation::ValueType;
-use kagari_contract::representation::semantic_representation;
+use kagari_exec::abi::representation::{ValueType, semantic_representation};
 use kagari_hir::{
     analysis::AnalysisDatabase,
     compile_input::body::bindings::BindingId,

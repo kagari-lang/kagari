@@ -14,15 +14,14 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{
     instruction::{BinaryOp, BytecodeInstruction, CallTarget, ConstantOperand, PathId, Slot},
     module::{BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, PathRecord},
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::{abi::representation::ValueType, ids::FunctionRef};
 
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FieldDef,
     host::{
         HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy,

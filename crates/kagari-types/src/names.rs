@@ -1,6 +1,6 @@
 //! Source binding categories, independent of canonical definition identity.
 
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 
 /// Independent lookup and conflict domains for source declarations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

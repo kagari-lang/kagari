@@ -4,16 +4,18 @@ use crate::{
     module::VerifiedProgram,
     native::catalog::{DeclarationCatalog, ownership::insert_contract, projection},
 };
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
 use kagari_bytecode::{
     module::BytecodeModule,
     program::verified::{VerifiedBytecodeProgram, VerifiedProductIdentity},
 };
-use kagari_common::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+use kagari_exec::{
+    declarations::{TypeDefKind, verify::trait_reference_valid},
+    exec_types::{PublicItem, type_contract},
 };
-use kagari_contract::declarations::{TypeDefKind, verify::trait_reference_valid};
-use kagari_contract::types::{PublicItem, type_contract};
 use kagari_types::language::binding::{future_declaration, option_declaration, result_declaration};
 use std::{
     collections::{BTreeSet, HashSet},

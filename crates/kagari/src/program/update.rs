@@ -8,9 +8,9 @@ use crate::{
     CompileResult, engine::source::compilation::Compilation as LoweredCompilation,
     error::EmbeddingError, program::Compilation, update::Update,
 };
+use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::source_package::{SourcePackageError, VerifiedSourcePackage};
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::source::{AuthoredDeclaration, AuthoredKind};
+use kagari_exec::source::{AuthoredDeclaration, AuthoredKind};
 use kagari_runtime::module::revision::ProgramRevision;
 
 /// Exact authored edit locator for one immutable base. It retains diagnostic

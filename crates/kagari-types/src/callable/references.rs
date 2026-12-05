@@ -1,6 +1,6 @@
 //! Definition references carried by callable signatures.
 use super::Signature;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

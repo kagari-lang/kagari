@@ -25,7 +25,7 @@ use crate::{
     types,
     types::TypeId,
 };
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{language::Protocol, range::RangeKind, scalar::BuiltinType};
 use smallvec::SmallVec;

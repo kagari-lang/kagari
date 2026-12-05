@@ -1,5 +1,5 @@
 use crate::AnalyzerQueries;
-use kagari_common::{identity::DefinitionKind, span::Span};
+use kagari_base::{identity::DefinitionKind, span::Span};
 use kagari_hir::declarations::DeclarationId;
 use kagari_hir::{analysis::*, types::*};
 use kagari_source::{

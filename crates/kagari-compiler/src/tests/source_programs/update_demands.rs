@@ -7,9 +7,11 @@ use crate::{
         program::{lower_program_to_mir, lower_program_to_mir_with_demands},
     },
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{
-    types::named::{NamedContract, NamedDeclaration, correspondence::DeclarationCorrespondence},
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    exec_types::named::{
+        NamedContract, NamedDeclaration, correspondence::DeclarationCorrespondence,
+    },
     updates::{BodyClassification, DemandEnvelope, demands::publication_demands, limits::Budget},
 };
 use kagari_mir::{

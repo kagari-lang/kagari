@@ -5,13 +5,13 @@ use crate::{
     Runtime, RuntimeConfig,
     module::{InstalledProgram, VerifiedProgram},
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{BytecodeInstruction, ConstantOperand},
     module::{BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, RootSlotLayout},
     program::{BytecodeProgram, ModuleRef, verified::VerifiedBytecodeProgram},
 };
+use kagari_exec::abi::representation::ValueType;
 
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
@@ -20,7 +20,7 @@ use kagari_compiler::{
         program::lower_program_to_mir,
     },
 };
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::iter;

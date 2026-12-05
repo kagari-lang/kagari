@@ -7,12 +7,12 @@ use crate::{
     module::VerifiedProgram,
     reload::{ReloadValidationError, prepare_program_update, updates::RetainedDemands},
 };
+use kagari_base::{
+    cancellation::CancellationToken, identity::references::DefinitionReferenceError,
+};
 use kagari_bytecode::{
     artifact::{ArtifactCompatibility, ArtifactValidationError, KbcArtifact},
     verifier::BytecodeVerificationError,
-};
-use kagari_common::{
-    cancellation::CancellationToken, identity::references::DefinitionReferenceError,
 };
 use std::sync::{Arc, Weak};
 

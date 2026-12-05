@@ -8,5 +8,5 @@ include = ["src/lib.rs", "*.kgr"]
 
 [dependencies]
 blake3 = "1"
-kagari-common.workspace = true
+kagari-base.workspace = true
 kagari-source.workspace = true

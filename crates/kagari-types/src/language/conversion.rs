@@ -4,7 +4,7 @@ use crate::{
     language::Protocol,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind,

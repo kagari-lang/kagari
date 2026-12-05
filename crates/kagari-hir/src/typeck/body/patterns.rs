@@ -14,7 +14,7 @@ use crate::{
     typeck::{BodyTypeEnv, body::BodyChecker, scalar::ScalarValue, ty::display_type_id},
     types::{NominalType, TypeId},
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{names::NameNamespace, scalar::BuiltinType};
 use std::collections::BTreeMap;

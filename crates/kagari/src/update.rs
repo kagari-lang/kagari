@@ -1,7 +1,7 @@
 //! Detached source changes. Building a batch never selects, compiles or publishes code.
 
 use crate::program::update::SourceEditTarget;
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 
 /// One existing public function path or opaque exact-base authored locator.
 /// Paths resolve once when submitted; declarations can identify private functions,

@@ -22,17 +22,17 @@ use crate::{
     },
     value::view::ValueView,
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     module::BytecodeModule,
     program::{ModuleRef, verified::VerifiedBytecodeProgram},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{
-    TypeDef, TypeDefKind, callable::CallableImplementation, native::NativeStorageLayout,
-};
-use kagari_contract::{
+use kagari_exec::{
+    declarations::{
+        TypeDef, TypeDefKind, callable::CallableImplementation, native::NativeStorageLayout,
+    },
+    exec_types::{ConcreteFunctionIdentity, PublicItem},
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, PublicItem},
 };
 use kagari_types::{
     callable::Signature,

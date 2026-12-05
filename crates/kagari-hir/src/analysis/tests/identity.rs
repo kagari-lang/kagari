@@ -1,6 +1,6 @@
 use crate::analysis::*;
 use crate::{collections::HashSet, declarations::DeclarationId, tests::analyze_with_foundation};
-use kagari_common::{
+use kagari_base::{
     identity::{
         DefinitionKind, MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,
         ModuleIdentityError,

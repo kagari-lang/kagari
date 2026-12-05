@@ -13,7 +13,7 @@ use crate::{
         view::ValueView,
     },
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::error::GcError;
 
 /// A linear return transition. A source-backed packet starts in its callee;

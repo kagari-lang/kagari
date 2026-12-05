@@ -6,7 +6,7 @@ use kagari_bytecode::{
     module::RootSlotLayout,
     program::{BytecodeProgram, verify_program},
 };
-use kagari_contract::standard::RuntimePrimitive;
+use kagari_exec::builtin_bridges::RuntimePrimitive;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, substitution::MAX_TYPE_DEPTH},

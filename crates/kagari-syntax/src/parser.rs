@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
 };
@@ -184,7 +184,7 @@ impl Parse {
 /// # Examples
 ///
 /// ```
-/// use kagari_common::cancellation::CancellationToken;
+/// use kagari_base::cancellation::CancellationToken;
 /// use kagari_source::source::SourceFile;
 /// use kagari_syntax::parser::{ParseOptions, parse};
 ///
@@ -193,7 +193,7 @@ impl Parse {
 /// let parsed = parse(&source, ParseOptions::default(), &cancel)?;
 /// assert!(parsed.diagnostics().is_empty());
 /// assert_eq!(parsed.module().text(), source.text());
-/// # Ok::<(), kagari_common::cancellation::Cancelled>(())
+/// # Ok::<(), kagari_base::cancellation::Cancelled>(())
 /// ```
 pub fn parse(
     source: &SourceFile,

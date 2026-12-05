@@ -45,7 +45,7 @@ fn main(point: Point) -> Point {
                         .source_declarations(names.items.source_unit().unwrap())
                         .unwrap()
                         .root(),
-                    kagari_common::identity::DefinitionKind::Struct,
+                    kagari_base::identity::DefinitionKind::Struct,
                     "Point",
                     0
                 )

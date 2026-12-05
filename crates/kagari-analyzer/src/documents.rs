@@ -1,7 +1,7 @@
 //! Open-document protocol metadata over source-owned identities, text and snapshots.
 use crate::{language, protocol::source_name};
 use kagari_analyzer::workspace::EditorWorkspace;
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use lsp_server::Notification;
 use lsp_types::{
     DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
@@ -177,7 +177,7 @@ impl Documents {
 mod tests {
     use super::*;
     use crate::protocol::source_uri;
-    use kagari_common::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
+    use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
     use kagari_source::{
         line_index::PositionEncoding,
         source_database::{CapturedSource, SourceDatabase, SourceLayer},

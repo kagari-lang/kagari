@@ -24,7 +24,7 @@ use crate::{
     imports::ModuleGraph,
     typeck::{ModuleSignatures, const_budget::ConstLimits},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::{
     diagnostic::Diagnostic,
     identity::{FileId, Revision},

@@ -17,11 +17,11 @@ use crate::{
 };
 
 use blake3::Hasher;
-use kagari_bytecode::artifact::{ArtifactBuildOptions, KAGARI_COMPILER_FINGERPRINT};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId, definition::DefinitionId},
 };
+use kagari_bytecode::artifact::{ArtifactBuildOptions, KAGARI_COMPILER_FINGERPRINT};
 use kagari_compiler::source::{
     admission::{AdmissionError, CheckedCompilation},
     lower::instances::MirLoweringOptions,

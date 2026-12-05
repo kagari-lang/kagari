@@ -1,12 +1,10 @@
 //! Shape checks on provider headers, before any executable policy is available.
 
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::{
-    declarations::native::NativeStorageLayout, decode_limits::MAX_NESTED_RECORDS,
-};
+use kagari_exec::{declarations::native::NativeStorageLayout, decode_limits::MAX_NESTED_RECORDS};
 use kagari_types::{
     callable::CallableKind,
     declaration::{FnDecl, FnSignatureCore, ImplDecl, TraitDef, TypeDef, TypeKind},

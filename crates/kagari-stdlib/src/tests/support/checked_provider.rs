@@ -1,15 +1,15 @@
 //! Test preparation for authored Native defaults, which own their lexical method IDs.
 use crate::authored_standard;
-use kagari_bytecode::program::BytecodeProgram;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
+use kagari_bytecode::program::BytecodeProgram;
+use kagari_core_source::include_foundation;
+use kagari_exec::declarations::{
     FnDecl, NativeDeclaration,
     callable::{CallableImplementation, MethodPolicy},
 };
-use kagari_core_source::include_foundation;
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding,

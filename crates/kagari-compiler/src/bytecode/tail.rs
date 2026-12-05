@@ -1,10 +1,9 @@
 //! Candidate facts come from checked MIR; ordinary instructions remain intact.
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     module::BytecodeFunction,
 };
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::{abi::representation::ValueType, ids::FunctionRef};
 use kagari_mir::{
     function::MirFunction,
     instruction::{CallTarget as MirCallTarget, Instruction, Terminator},

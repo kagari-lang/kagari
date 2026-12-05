@@ -18,7 +18,6 @@ use crate::{
         view::ValueView,
     },
 };
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, Slot},
     module::{
@@ -27,8 +26,9 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
+use kagari_exec::abi::representation::ValueType;
 
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use std::{
     hint::black_box,
     sync::{Arc, atomic::Ordering},

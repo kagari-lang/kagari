@@ -1,19 +1,19 @@
 //! Explicit Kagari trait registration can use a Rust trait as its callback body.
 //! Run with `cargo run -p kagari-stdlib --example host_trait_table`.
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_contract::{
+use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration,
         callable::{CallableImplementation, MethodPolicy},
         module::ModuleDecl,
         reference::ReferenceAccess,
     },
-    types::PublicItem,
+    exec_types::PublicItem,
 };
 use kagari_hir::{
     analysis::{AnalysisDatabase, signatures::SignatureSnapshot},

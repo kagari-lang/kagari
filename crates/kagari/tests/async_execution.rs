@@ -298,11 +298,11 @@ mod native {
         context::{ExecutionContext, JitPolicy},
         program::native::NativeCompiler,
     };
-    use kagari_abi::native::{BackendId, BackendTarget};
     use kagari_codegen::{
         BackendConfiguration, BackendFunctionInput, CodegenBackend, diagnostic::BackendCompileError,
     };
-    use kagari_contract::native::NativeCompilationProduct;
+    use kagari_exec::abi::native::{BackendId, BackendTarget};
+    use kagari_exec::native::NativeCompilationProduct;
     use kagari_runtime::execution::native::PreparedNativeEntry;
     use kagari_runtime::execution::owned::DriveResult;
     use kagari_runtime::native::completion::CompletionStatus;

@@ -1,9 +1,9 @@
 //! Source-free admission of standard implementation records and their prerequisites.
 use crate::BytecodeArtifact;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
+use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::program::verify_program;
-use kagari_common::identity::ModuleIdentity;
-use kagari_contract::types::PublicItem;
+use kagari_exec::exec_types::PublicItem;
 use kagari_source::source::SourceFile;
 use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 

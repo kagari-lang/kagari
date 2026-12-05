@@ -13,7 +13,7 @@ use crate::{
     lower::lower_module,
     resolver::table::NameTable,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},

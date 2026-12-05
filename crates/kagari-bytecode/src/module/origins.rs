@@ -60,7 +60,7 @@ impl FunctionMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_common::span::Span;
+    use kagari_base::span::Span;
 
     #[test]
     fn instruction_provenance_requires_an_explicit_choice_only_for_ambiguous_pcs() {

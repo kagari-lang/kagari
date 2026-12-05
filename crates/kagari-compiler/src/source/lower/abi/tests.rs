@@ -2,15 +2,17 @@ use super::{collect_module_abi, const_abi_value};
 use crate::source::lower::support::lower_scalar;
 use crate::tests::common::compilation;
 use crate::tests::standard::capture;
-use kagari_common::identity::DefinitionKind;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{
-    TraitDef, TypeDefKind, callable::CallableImplementation, native::NativeStorageLayout,
-    verify::validate_native_declarations,
-};
-use kagari_contract::{
-    types as abi,
-    types::{PublicItem, inherent::native_signatures_match, named::verify as named_verify, verify},
+use kagari_base::identity::DefinitionKind;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    declarations::{
+        TraitDef, TypeDefKind, callable::CallableImplementation, native::NativeStorageLayout,
+        verify::validate_native_declarations,
+    },
+    exec_types as abi,
+    exec_types::{
+        PublicItem, inherent::native_signatures_match, named::verify as named_verify, verify,
+    },
 };
 use kagari_hir::{
     aggregates::traits::MethodDefault, analysis::AnalysisDatabase, typeck::scalar::ScalarValue,

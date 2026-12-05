@@ -1,11 +1,11 @@
 //! Checked resume-body IR before source async syntax is enabled.
 use crate::{bytecode::lower_program_to_bytecode, tests::common};
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{artifact::KbcArtifact, instruction::BytecodeInstruction};
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
-use kagari_contract::{
-    types::{PublicItem, named::NamedContract},
+use kagari_exec::{
+    abi::representation::ValueType,
+    declarations::{TypeDefKind, native::NativeStorageLayout},
+    exec_types::{PublicItem, named::NamedContract},
     updates::UpdateEvidence,
 };
 use kagari_mir::{

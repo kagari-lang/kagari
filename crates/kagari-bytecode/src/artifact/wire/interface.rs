@@ -4,17 +4,17 @@ use crate::module::{
     CallableTarget, InterfaceMethodSlot, InterfaceParentRecord, InterfaceResultAdapter,
     InterfaceTableRecord, InterfaceViewRecord,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_contract::{
+use kagari_exec::{
     declarations::wire::leaf::NominalTyRecord,
+    exec_types::wire::{bridge::InterfaceTableKeyRecord, module::InterfaceTableApplicationRecord},
     type_wire::WireType,
-    types::wire::{bridge::InterfaceTableKeyRecord, module::InterfaceTableApplicationRecord},
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,12 +22,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub(in crate::artifact) struct InterfaceTableRecordWire {
     view: Option<InterfaceViewRecordWire>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     arguments: Vec<WireType>,
     key: InterfaceTableKeyRecord,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     methods: Vec<InterfaceMethodSlotRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     parents: Vec<InterfaceParentRecordWire>,
 }
 
@@ -148,7 +148,7 @@ impl InterfaceParentRecordWire {
 #[derive(Serialize, Deserialize)]
 pub(in crate::artifact) struct InterfaceViewRecordWire {
     interface: NominalTyRecord,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     results: Vec<InterfaceResultAdapterRecord>,
 }
 
@@ -238,7 +238,7 @@ impl InterfaceResultAdapterRecord {
 pub(in crate::artifact) struct InterfaceMethodSlotRecord {
     method: PortableDefinitionRef,
     target: CallableTarget,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     arguments: Vec<WireType>,
 }
 

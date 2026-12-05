@@ -1,6 +1,6 @@
 //! Exact Rust primitives for compact fixed-array storage, without Host codecs.
 use crate::value::{carriers::ScopedValue, scalar::domain};
-use kagari_contract::representation::builtin_representation;
+use kagari_exec::abi::representation::builtin_representation;
 use kagari_gc::error::GcError;
 use kagari_types::scalar::BuiltinType;
 

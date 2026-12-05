@@ -2,11 +2,13 @@
 
 use super::{abi_parameters, checked_bounds, const_abi_value, constraint_abi, method_abi};
 use crate::source::admission::CheckedModule;
-use kagari_contract::declarations::{
-    AssociatedConstDef, FnDecl, TraitDef,
-    callable::{CallableImplementation, MethodPolicy},
+use kagari_exec::{
+    declarations::{
+        AssociatedConstDef, FnDecl, TraitDef,
+        callable::{CallableImplementation, MethodPolicy},
+    },
+    exec_types::TraitContract,
 };
-use kagari_contract::types::TraitContract;
 use kagari_hir::{
     aggregates::traits::{MethodDefault, MethodSignature},
     declarations::DeclarationId,

@@ -7,11 +7,11 @@ mod types;
 mod tests;
 
 use crate::disassembly::presentation::escaping::{name, push_quoted};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_exec::{
+    abi::representation::ValueType,
     effects::EffectSet,
-    types::{
+    exec_types::{
         ConcreteFunctionIdentity, GeneratedEntry,
         bridges::{InterfaceTableKey, ProtocolHelper},
     },

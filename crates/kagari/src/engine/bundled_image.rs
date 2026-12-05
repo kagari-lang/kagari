@@ -9,16 +9,16 @@ use crate::{
     },
     error::EmbeddingError,
 };
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_contract::{
+use kagari_core_source::{include_foundation, packaged_modules};
+use kagari_exec::{
     declarations::executable::ExecutableModule, native_import::foundation::FoundationNative,
 };
-use kagari_core_source::{include_foundation, packaged_modules};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_runtime::native::{
     bundled::{Target, core_bindings},

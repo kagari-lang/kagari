@@ -4,7 +4,7 @@ use crate::{
     scalar::BuiltinType,
     ty::binder::{TupleBinder, TupleBinderRole, TupleProtocol},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use std::slice;
 
 fn owner(name: &str) -> DefinitionId {

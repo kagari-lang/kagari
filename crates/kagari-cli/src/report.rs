@@ -303,7 +303,7 @@ fn render_location(text: &mut String, location: &Location, label: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kagari_common::span::Span;
+    use kagari_base::span::Span;
     use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 
     #[test]

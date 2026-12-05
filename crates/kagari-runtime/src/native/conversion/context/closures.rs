@@ -22,7 +22,7 @@ use crate::{
     },
 };
 use kagari_bytecode::module::CallableTarget;
-use kagari_contract::{ids::FunctionRef, representation::semantic_representation};
+use kagari_exec::{abi::representation::semantic_representation, ids::FunctionRef};
 use kagari_gc::error::GcError;
 use std::{ptr, slice, sync::Arc};
 

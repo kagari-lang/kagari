@@ -3,18 +3,18 @@ use crate::{
     ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{CallTarget, ConstructionTarget, Instruction, InstructionBuffer, Terminator},
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{identity::ModuleIdentity, span::Span};
+use kagari_base::{identity::ModuleIdentity, span::Span};
+use kagari_exec::abi::representation::ValueType;
 
-use kagari_contract::{
-    callable::{evidence::EvidenceRef, witness::OperationWitness},
+use kagari_exec::{
+    call_contracts::{evidence::EvidenceRef, witness::OperationWitness},
     declarations::TypeDeclaration,
     effects::EffectSet,
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     layout::{EnumLayout, StructLayout},
     native_import::{NativeImport, callables::NativeCallableApplication},
     slots::SemanticSlots,
     statics::StaticDescriptor,
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
 };
 use kagari_types::ty::NominalTy;
 use serde::{Deserialize, Serialize};

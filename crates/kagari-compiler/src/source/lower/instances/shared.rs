@@ -4,8 +4,8 @@ use crate::source::lower::{
     abi::checked_bounds,
     instances::{Instance, InstancePlanner, constructions::BoundEvidence},
 };
-use kagari_common::{identity::definition::DefinitionId, span::Span};
-use kagari_contract::callable::{generic::GenericBody, interface::TypeNormalization};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::call_contracts::{generic::GenericBody, interface::TypeNormalization};
 use kagari_hir::{
     aggregates::AggregateCatalog,
     resolver::resolved::ResolvedName,

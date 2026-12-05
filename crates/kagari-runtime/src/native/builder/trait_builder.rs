@@ -9,8 +9,8 @@ use crate::{
         types::{AppliedTrait, FunctionRef, ParameterRef, TraitRef, Type},
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::{TraitDef, module::ModuleDecl};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::declarations::{TraitDef, module::ModuleDecl};
 use kagari_types::{
     declaration::AssociatedTypeDef,
     language::operation::NativeCallableRequirement,

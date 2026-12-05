@@ -1,6 +1,6 @@
 //! Local identity families and the storage each family addresses.
 //!
-//! These handles are not [`kagari_common::identity::definition::DefinitionId`] values.
+//! These handles are not [`kagari_base::identity::definition::DefinitionId`] values.
 //! Plain IDs contain a `u32`; body-local IDs contain `{ arena, owner, index }`;
 //! field/variant/trait method IDs contain `{ arena, owner, slot }`.
 //!

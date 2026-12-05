@@ -1,15 +1,16 @@
 //! File-local semantic slot types and generic callable facts.
 use crate::module::BytecodeSemanticSlots;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_contract::{
-    callable::wire::GenericBodyRecord, declarations::wire::native::NativeCallableRequirementRecord,
-    decode_limits, type_wire::WireType,
+use kagari_exec::{
+    call_contracts::wire::GenericBodyRecord,
+    declarations::wire::native::NativeCallableRequirementRecord, decode_limits,
+    type_wire::WireType,
 };
 use kagari_types::ty::Ty;
 use serde::{Deserialize, Serialize};

@@ -7,7 +7,7 @@ use crate::{
     module::{ExecutableModule, VerifiedProgram, execution::layout::ReusedSlot},
     value::view::ValueView,
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::span::Span;
 use kagari_bytecode::{
     artifact::KbcArtifact,
     instruction::{
@@ -19,8 +19,7 @@ use kagari_bytecode::{
     },
     program::ModuleRef,
 };
-use kagari_common::span::Span;
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::{abi::representation::ValueType, ids::FunctionRef};
 use std::mem::size_of;
 
 fn reused_bindings(runtime: &mut Runtime) -> ExecutableModule {

@@ -1,7 +1,7 @@
 use super::compile;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
 use crate::test_support::bytecode::load_bytecode;
-use kagari_common::identity::{
+use kagari_base::identity::{
     DefinitionKind,
     definition::{DefinitionId, DefinitionSegment},
 };

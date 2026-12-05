@@ -6,14 +6,14 @@ mod target;
 mod tests;
 
 use crate::declaration_export::ModuleDecl;
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
         DefinitionKind, ModuleIdentity,
         definition::{DefinitionId, DefinitionIdError},
     },
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FnDecl, NativeDeclaration,
     callable::{CallableImplementation, MethodPolicy},
     host::HostCallPolicy,

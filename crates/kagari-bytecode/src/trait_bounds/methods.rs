@@ -1,7 +1,7 @@
 //! Validate entry argument mappings and signatures in each interface slot.
 use crate::module::{BytecodeModule, CallableTarget};
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::types::{ConcreteFunctionIdentity, PublicItem, proofs::ProofCatalog};
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::exec_types::{ConcreteFunctionIdentity, PublicItem, proofs::ProofCatalog};
 use kagari_types::{
     callable::Signature,
     ty::{

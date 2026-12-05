@@ -9,21 +9,18 @@ use crate::{
         suspension::invalid_retained_slot,
     },
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::{
-    callable::receiver::accepts_owned,
-    contracts,
-    contracts::ContractError,
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    call_contracts::receiver::accepts_owned,
+    contracts::{self, ContractError},
     declarations::{
         TypeDefKind, callable::CallableImplementation, host::PathAccess,
         native::NativeStorageLayout,
     },
+    exec_types::{PublicItem, type_contract},
     native_import::foundation::FoundationNative,
-    numeric::NumericSignature,
-    operations,
-    operations::range_operands_valid,
-    representation::semantic_representation,
-    types::{PublicItem, type_contract},
+    numeric_exec::NumericSignature,
+    operations::{self, range_operands_valid},
 };
 use kagari_types::{
     callable::Signature,

@@ -6,7 +6,7 @@ use kagari_bytecode::{
     program::verify_program,
     verifier::BytecodeVerificationError,
 };
-use kagari_contract::types::{GeneratedEntry, PublicItem};
+use kagari_exec::exec_types::{GeneratedEntry, PublicItem};
 use kagari_source::source::SourceFile;
 use kagari_types::ty::Ty;
 

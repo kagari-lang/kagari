@@ -2,11 +2,11 @@
 
 use super::{AdmissionError, CheckedModule};
 
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferences},
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     TypeDeclaration,
     path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };

@@ -1,10 +1,10 @@
 //! Reconcile complete source inventories with verified body and native origins.
 use crate::{program::BytecodeProgram, source_package::SourcePackageError};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId, references::check_cancel},
 };
-use kagari_contract::{
+use kagari_exec::{
     source::{
         AuthoredDeclaration, AuthoredKind, ExecutableOrigin, ExecutableSource, SourcePackage,
         checked_text_fingerprint,

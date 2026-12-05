@@ -9,11 +9,11 @@ use crate::native::{
     declarations::MethodDecl,
     types::Type,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::declarations::TypeDefKind;
+use kagari_exec::declarations::TypeDefKind;
 use kagari_types::{declaration::VariantDef, scalar::BuiltinType};
 
 fn owner(name: &str) -> ModuleIdentity {

@@ -11,7 +11,7 @@ use crate::{
     snapshot::{ProgramCapture, ProgramInputs},
     workspace::{MemberSelection, WorkspaceInputs},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Acquisition and selection policy for one project request.

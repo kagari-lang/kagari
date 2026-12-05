@@ -1,6 +1,6 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::with_standard_sources;
-use kagari_common::{identity::DefinitionKind, span::Span};
+use kagari_base::{identity::DefinitionKind, span::Span};
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{declarations::DeclarationId, resolver::resolved::ResolvedName};
 use kagari_source::{

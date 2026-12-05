@@ -4,12 +4,12 @@ use crate::{
     function::MirFunction,
     instruction::{CallTarget, ConstructionTarget, Instruction},
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{
-    callable::witness::OperationWitness,
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    call_contracts::witness::OperationWitness,
     declarations::callable::CallableImplementation,
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::NativeImport,
-    types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::BodyApplication,
 };
 use kagari_types::ty::substitution::TypeTransformError;

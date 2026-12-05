@@ -8,13 +8,15 @@ use crate::{
     },
     native::catalog::DeclarationCatalog,
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{
-    TypeDeclaration, TypeDef, TypeDefKind, fingerprint,
-    host::{HostTypePolicy, PathAccess},
-    path::HostPathSegmentDeclaration,
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind, fingerprint,
+        host::{HostTypePolicy, PathAccess},
+        path::HostPathSegmentDeclaration,
+    },
+    host::external,
 };
-use kagari_contract::host::external;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{

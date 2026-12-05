@@ -7,7 +7,7 @@ use crate::types::{
     GenericParameterType, TypeId, TypeSubstitution,
     semantic::{lower_type, raise_type},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,

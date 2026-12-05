@@ -4,14 +4,14 @@ use crate::{
     instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
     program::construction::methods::{ConstructionModule, construction_methods},
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{
-    callable::construction::{
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    call_contracts::construction::{
         ConstructionBody, ConstructionMethod, ConstructionStep, closed_constructions,
         native_construction,
     },
     decode_limits::MAX_TABLE_RECORDS,
-    types::{InterfaceTableApplication, PublicItem},
+    exec_types::{InterfaceTableApplication, PublicItem},
 };
 use kagari_types::ty::{NominalTy, Ty, substitution::TypeTransformError};
 use std::{fmt, sync::Arc};

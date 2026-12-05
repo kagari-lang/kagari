@@ -7,7 +7,7 @@ use crate::{
         substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
     },
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use std::slice::from_ref;
 
 const INT: Ty = Ty::Builtin(BuiltinType::I32);

@@ -26,9 +26,9 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_contract::declarations::callable::CallableImplementation;
-use kagari_contract::{
-    callable::witness::OperationWitness,
+use kagari_exec::{
+    call_contracts::witness::OperationWitness,
+    declarations::callable::CallableImplementation,
     effects::EffectSet,
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
 };

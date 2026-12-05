@@ -1,7 +1,7 @@
 //! Allocation order is not diagnostic display order.
 
 use crate::types::{NominalType, TypeId};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::scalar::BuiltinType;
 
 #[test]

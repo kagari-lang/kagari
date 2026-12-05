@@ -6,10 +6,10 @@ use crate::{
         updates::{self, EvidenceInputs},
     },
 };
-use kagari_abi::representation::ValueType;
-use kagari_contract::{
+use kagari_exec::{
+    abi::representation::ValueType,
     declarations::{FnDecl, callable::CallableImplementation},
-    types::named::{NamedContract, NamedDeclaration},
+    exec_types::named::{NamedContract, NamedDeclaration},
     updates::{
         BodyClassification, SourceRecord, SourceToken, StaticInitializer, UpdateEvidence,
         limits::UpdateError,

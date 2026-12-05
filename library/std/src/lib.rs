@@ -1,6 +1,6 @@
 //! Optional authored standard library, independent of Rust bindings or activation.
 
-use kagari_common::identity::{ModuleIdentity, PackageId};
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_source::{
     library_source::{LibrarySource, ModuleSource, PackageSource},
     source::SourceFile,

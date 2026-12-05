@@ -7,11 +7,11 @@ use crate::{
         types::{CheckedTraitRef, CheckedTypeRef, TraitRef, TypeRef},
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     NativeDeclaration, TraitDef, TypeDef,
     module::{ImplDecl, ModuleDecl},
     ownership::ReceiverOwners,

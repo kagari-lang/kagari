@@ -1,6 +1,6 @@
 use crate::{error::RuntimeError, reload::ModuleEpoch};
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{TypeDef, host::PathAccess};
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::declarations::{TypeDef, host::PathAccess};
 use kagari_types::{ty::Ty, variant::VariantShape, visibility::Visibility};
 use std::{
     cell::RefCell,

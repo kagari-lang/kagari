@@ -61,7 +61,7 @@ impl AnalysisInputs {
 mod tests {
     use super::*;
     use crate::{tests::authored_sources, typeck::table::CallTarget};
-    use kagari_common::identity::DefinitionKind;
+    use kagari_base::identity::DefinitionKind;
     use kagari_source::source_database::SourceDatabase;
 
     #[test]

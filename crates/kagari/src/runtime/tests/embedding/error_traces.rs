@@ -8,8 +8,8 @@ use crate::{
     program::Compilation,
     runtime::LoadOptions,
 };
+use kagari_base::identity::ModuleIdentity;
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::ModuleIdentity;
 use kagari_runtime::execution::native::PreparedNativeEntry;
 use kagari_runtime::module::entry::ProgramEntry;
 #[cfg(feature = "native")]

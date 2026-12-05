@@ -10,7 +10,7 @@ use crate::{identity, test_library};
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
 
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 use kagari_runtime::{
     error::{RuntimeError, RuntimeErrorKind},
     frame::types::arguments::TypeArgument,

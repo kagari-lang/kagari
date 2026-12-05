@@ -7,17 +7,17 @@ use crate::{
     program::ModuleRef,
     trait_bounds::{contract, executable_interface},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::{
-    callable::interface::InterfaceCallContract,
+use kagari_exec::{
+    call_contracts::interface::InterfaceCallContract,
     declarations::TraitDef,
-    native_import::{NativeImport, result::NativeResultAdapter},
-    types::{
+    exec_types::{
         InterfaceTable, InterfaceTableApplication, PublicItem, matching::match_implementation,
     },
+    native_import::{NativeImport, result::NativeResultAdapter},
 };
 use kagari_types::ty::{
     GenericParam, NominalTy, Ty,

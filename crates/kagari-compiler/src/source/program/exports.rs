@@ -1,14 +1,14 @@
 //! Translate checked source references once; executable layers retain only identities.
 
 use crate::source::admission::CheckedCompilation;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,
         references::{DefinitionReferenceError, check_cancel},
     },
 };
-use kagari_contract::exports::{ExportNamespace, ProgramExports, TypeExport};
+use kagari_exec::exports::{ExportNamespace, ProgramExports, TypeExport};
 use kagari_hir::{
     imports::{SourceDeclRef, SourceItem},
     program::exports::TypeExport as SourceTypeExport,

@@ -1,8 +1,9 @@
 use crate::ids::{BlockId, InstanceId, LocalId, ModuleSlotId, TempId};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::{
-    callable::{
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    abi::representation::ValueType,
+    builtin_bridges::RuntimePrimitive,
+    call_contracts::{
         construction::evidence::{ConstructionRequirement, ConstructionWitness},
         interface::InterfaceCallContract,
         shared::SharedCall,
@@ -10,11 +11,10 @@ use kagari_contract::{
     },
     declarations::path::HostPathDeclaration,
     effects::{EffectSet, runtime_primitive_effects},
+    exec_types::bridges::InterfaceTableKey,
     native_import::NativeImport,
-    numeric::{NumericConversion, NumericOperation},
+    numeric_exec::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
-    standard::RuntimePrimitive,
-    types::bridges::InterfaceTableKey,
 };
 use kagari_types::ty::{NominalTy, Ty};
 use serde::{Deserialize, Serialize};

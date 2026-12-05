@@ -5,7 +5,7 @@ use crate::{
     typeck::table::CallTarget,
     types::TypeId,
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use kagari_types::scalar::BuiltinType;
 

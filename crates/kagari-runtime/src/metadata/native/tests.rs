@@ -3,8 +3,8 @@ use crate::{
     metadata::{MethodOrigin, TypeKind, TypeRegistration, TypeRegistry},
     native::catalog::DeclarationCatalog,
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::{
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::declarations::{
     FieldDef, FnDecl, TraitDef, TypeDef, TypeDefKind,
     callable::CallableImplementation,
     host::{

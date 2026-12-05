@@ -2,7 +2,7 @@ use crate::{
     AnalyzerQueries,
     query_tests::{definition_path, fixture_module, project_packages, set_fixture},
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 use kagari_hir::{analysis::AnalysisDatabase, types::TypeId};
 use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
 use kagari_types::scalar::BuiltinType;

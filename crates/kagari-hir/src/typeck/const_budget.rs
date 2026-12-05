@@ -2,7 +2,7 @@
 
 use crate::DiagnosticBuffer;
 use {
-    kagari_common::span::Span,
+    kagari_base::span::Span,
     kagari_source::diagnostic::{Diagnostic, DiagnosticKind},
 };
 

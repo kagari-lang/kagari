@@ -1,8 +1,10 @@
 use crate::source::elaborate::model::{CheckedLocal, CheckedMatchArm, CheckedPatternKind};
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer, support::lower_scalar};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::{operations::BinaryOp, representation::semantic_representation};
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    operations::BinaryOp,
+};
 use kagari_hir::{
     hir::ids::{ExprId, PatternId},
     types::{TypeId, semantic::lower_type},

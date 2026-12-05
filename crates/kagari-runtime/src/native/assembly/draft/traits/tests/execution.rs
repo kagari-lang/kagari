@@ -27,9 +27,9 @@ use crate::{
         view::ValueView,
     },
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
-use kagari_common::identity::DefinitionKind;
+use kagari_exec::abi::representation::ValueType;
 use std::{
     cell::Cell,
     rc::Rc,

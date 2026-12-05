@@ -8,8 +8,8 @@ use self::core::{bindings as core_adapters, identity::trait_id};
 use crate::native::{
     assembly::authoring::PendingBinding, binding::NativeResult, catalog::DeclarationCatalog,
 };
-use kagari_common::identity::ModuleIdentity;
-use kagari_contract::declarations::host::HostCallPolicy;
+use kagari_base::identity::ModuleIdentity;
+use kagari_exec::declarations::host::HostCallPolicy;
 use kagari_types::{
     declaration::FnSignatureCore,
     language::operation::NativeCallableRequirement,

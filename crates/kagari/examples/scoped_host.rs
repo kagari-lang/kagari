@@ -10,8 +10,9 @@ use kagari::{
         source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
     },
 };
-use kagari_contract::declarations::module::ModuleDecl as NativeModuleDecl;
-use kagari_contract::declarations::reference::ReferenceAccess;
+use kagari_exec::declarations::{
+    module::ModuleDecl as NativeModuleDecl, reference::ReferenceAccess,
+};
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding,
     payload::Opaque,

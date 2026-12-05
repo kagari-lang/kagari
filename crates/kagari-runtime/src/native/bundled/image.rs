@@ -8,14 +8,14 @@ use crate::{
         catalog::{DeclarationCatalog, source::check_cancel},
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
         definition::{DefinitionId, DefinitionSegment},
     },
 };
-use kagari_contract::declarations::NativeDeclaration;
+use kagari_exec::declarations::NativeDeclaration;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Display,

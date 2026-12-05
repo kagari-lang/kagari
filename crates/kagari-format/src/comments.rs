@@ -1,6 +1,6 @@
 //! Comment attachment is derived from original token neighbors, independent of width.
 
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_syntax::{
     ast::visit::{LexicalToken, NodeRef},
     kind::SyntaxKind,

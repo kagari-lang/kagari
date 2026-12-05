@@ -8,11 +8,11 @@ use crate::native::{
     binding::NativeResult,
     catalog::DeclarationCatalog,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, references::DefinitionReferences},
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     TypeDefKind, callable::CallableImplementation, module::ModuleDecl,
 };
 use std::{

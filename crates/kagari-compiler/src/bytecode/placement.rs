@@ -3,12 +3,11 @@ mod selection;
 mod transfers;
 
 use crate::bytecode::{collect_control_flow_targets, tail};
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction as I, ConstantOperand, JumpTarget, Slot},
     module::{BytecodeFunction, BytecodeSemanticSlots, RootSlotLayout},
 };
-use kagari_contract::{contracts, operations::BinaryOp};
+use kagari_exec::{abi::representation::ValueType, contracts, operations::BinaryOp};
 use kagari_mir::{
     analysis::{FunctionAnalysis, PointAnalysis},
     function::MirFunction,

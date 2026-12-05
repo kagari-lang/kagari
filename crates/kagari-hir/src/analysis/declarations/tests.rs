@@ -5,7 +5,7 @@ use crate::{
     resolver::resolved::ResolvedName,
     tests::{authored_sources, with_foundation_sources, with_standard_sources},
 };
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_source::{
     diagnostic::{DiagnosticKind, Severity},
     source_database::{SourceDatabase, SourceLayer},

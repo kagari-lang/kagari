@@ -3,7 +3,7 @@ use crate::tests::{
     execution::native_boundary::compile_without_foundation, support::bytecode::reload_bytecode,
 };
 use crate::{namespaces, test_library};
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_runtime::{
     error::RuntimeErrorKind,
     native::{

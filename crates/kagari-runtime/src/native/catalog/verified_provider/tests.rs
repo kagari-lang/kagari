@@ -14,19 +14,19 @@ use crate::{
     test_support::bytecode::load_bytecode,
     value::view::ValueView,
 };
-use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind, ModuleIdentity,
         definition::{DefinitionId, DefinitionSegment},
     },
 };
+use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
     callable::CallableImplementation, executable::ExecutableModule, native::NativeStorageLayout,
 };

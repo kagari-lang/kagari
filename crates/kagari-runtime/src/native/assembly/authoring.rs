@@ -7,8 +7,8 @@ use crate::native::{
     declarations::{FunctionBuilder, MethodDecl},
     types::Type,
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::declarations::{
     FnDecl, NativeDeclaration, host::HostCallPolicy, reference::ReferenceAccess,
 };
 use kagari_types::callable::Signature;

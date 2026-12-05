@@ -11,7 +11,7 @@ use crate::{
     project::{ProjectInputs, ProjectOptions},
     workspace::{WorkspaceInputs, WorkspaceLimits},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::source_database::SourceDatabase;
 use std::{collections::BTreeMap, fs, sync::Arc};
 use support::{link_directory, scratch};

@@ -13,25 +13,25 @@ use crate::{
     verifier::BytecodeVerificationError,
 };
 use bincode::{DefaultOptions, ErrorKind, Options};
-use kagari_abi::{
-    representation::ValueType,
-    version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
-};
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         ModuleIdentity,
         references::{DefinitionReferenceError, check_cancel},
     },
 };
-use kagari_contract::{
+use kagari_exec::{
+    abi::{
+        representation::ValueType,
+        version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
+    },
     decode_limits::{
         MAX_FUNCTIONS, MAX_INSTRUCTIONS, MAX_MODULES, MAX_NESTED_RECORDS, MAX_TABLE_RECORDS,
     },
     effects::EffectSet,
+    exec_types::{PublicItem, wire::PublicItemRecord},
     ids::FunctionRef,
     source::SourcePackage,
-    types::{PublicItem, wire::PublicItemRecord},
     updates::limits::{Budget, Limits},
 };
 use serde::{Deserialize, Serialize};
@@ -629,11 +629,11 @@ impl ArtifactFingerprint {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactTables {
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub sections: ArtifactSectionBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub source_files: SourceFileTable,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub debug_names: DebugNameTable,
 }
 
@@ -878,7 +878,7 @@ pub struct FunctionEffectMetadata {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlFlowTargetMetadata {
     pub function: FunctionRef,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub targets: Vec<JumpTarget>,
 }
 
@@ -905,11 +905,11 @@ pub struct LoaderValidationMetadata {
     pub module_identity: ModuleIdentity,
     pub runtime_abi_version: String,
     pub runtime_helper_abi_version: String,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub dependency_fingerprints: DependencyFingerprintBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub typed_path_fingerprints: PathFingerprintBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub public_abi_fingerprints: PublicAbiFingerprintBuffer,
 }
 
@@ -962,11 +962,11 @@ impl Default for ArtifactCompatibility {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DebugMetadata {
     pub stripped: bool,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub source_files: SourceFileTable,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub debug_names: DebugNameTable,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub functions: Vec<BytecodeDebugMetadata>,
 }
 
@@ -991,7 +991,7 @@ impl DebugMetadata {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactSignatures {
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub signatures: Vec<ArtifactSignature>,
 }
 

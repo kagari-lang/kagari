@@ -9,7 +9,7 @@ use crate::{
         typed::NativeContext,
     },
 };
-use kagari_contract::declarations::FnDecl;
+use kagari_exec::declarations::FnDecl;
 use std::marker::PhantomData;
 
 /// Inference marker for existing flat call-context scalar and scoped-view entries.

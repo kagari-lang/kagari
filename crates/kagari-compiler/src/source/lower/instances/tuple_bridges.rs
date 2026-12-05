@@ -3,8 +3,8 @@ use crate::source::lower::{
     MirLoweringError,
     instances::{InstancePlanner, InterfaceBridgeRequest},
 };
-use kagari_common::span::Span;
-use kagari_contract::types::{InterfaceTableApplication, bridges::InterfaceTableKey};
+use kagari_base::span::Span;
+use kagari_exec::exec_types::{InterfaceTableApplication, bridges::InterfaceTableKey};
 use kagari_hir::types::{GenericParameterType, NominalType, TypeId};
 use kagari_types::{
     language::Protocol,

@@ -1,3 +1,4 @@
+use kagari_base::identity::references::DefinitionReferenceError;
 use kagari_bytecode::{
     artifact::{
         ArtifactFingerprint, DependencyFingerprint, KbcArtifact, PathDescriptorFingerprint,
@@ -6,13 +7,12 @@ use kagari_bytecode::{
     module::BytecodeModule,
     program::BytecodeProgram,
 };
-use kagari_common::identity::references::DefinitionReferenceError;
 use std::{
     cell::{RefCell, RefMut},
     collections::HashMap,
 };
 
-use {kagari_abi::version::KAGARI_RUNTIME_HELPER_ABI_VERSION, kagari_contract::ids::FunctionRef};
+use {kagari_exec::abi::version::KAGARI_RUNTIME_HELPER_ABI_VERSION, kagari_exec::ids::FunctionRef};
 
 use crate::{
     error::RuntimeError,

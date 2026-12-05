@@ -9,7 +9,7 @@ use crate::{
     },
     native::{binding::NativeResult, storage::NativeStorage},
 };
-use kagari_contract::declarations::native::NativeStorageLayout;
+use kagari_exec::declarations::native::NativeStorageLayout;
 use kagari_types::ty::Ty;
 use std::marker::PhantomData;
 

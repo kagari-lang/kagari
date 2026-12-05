@@ -461,11 +461,11 @@ mod native {
     use kagari_runtime::jit_abi::jit_poll_execution;
     use std::sync::Arc;
     use {
-        kagari_abi::{
+        kagari_exec::abi::{
             native::{BackendId, BackendTarget, ExecutableEntryPoint, NativeCodeOwner},
             native_call::{JIT_STATUS_OK, JitValue, NativeInvocationContext},
         },
-        kagari_contract::{
+        kagari_exec::{
             ids::FunctionRef,
             native::{ExecutableFunctionArtifact, NativeCompilationProduct},
         },

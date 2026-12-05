@@ -8,7 +8,7 @@ use crate::{
     task::{TaskFailureOrigin, TaskId, store::Identity},
 };
 use kagari_bytecode::{artifact::ArtifactFingerprint, module::CallableTarget, program::ModuleRef};
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
 use std::{error::Error, sync::Arc};
 

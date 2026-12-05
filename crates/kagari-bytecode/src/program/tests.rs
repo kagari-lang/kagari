@@ -2,8 +2,8 @@
 use super::*;
 use crate::artifact::{ArtifactValidationError, KbcArtifact};
 use crate::verifier::verify_module;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::{
     declarations::{TypeDef, TypeDefKind},
     layout::StructLayout,
 };

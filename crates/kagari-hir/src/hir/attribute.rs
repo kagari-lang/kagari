@@ -4,7 +4,7 @@ use crate::hir::{
     ids::{FieldId, ImplId, TraitId, UseId, VariantId},
     item::Item,
 };
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 
 /// A trait/impl containing inline associated declarations.
 ///

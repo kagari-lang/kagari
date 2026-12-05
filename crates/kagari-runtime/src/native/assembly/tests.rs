@@ -10,11 +10,11 @@ use crate::native::{
     primitive::NativePrimitive,
     types::Type,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::declarations::{FnDecl, TypeDefKind, names::ExportName};
+use kagari_exec::declarations::{FnDecl, TypeDefKind, names::ExportName};
 use kagari_types::{
     declaration::VariantDef, language::constructors::NativeTypeConstructor, names::NameNamespace,
     scalar::BuiltinType,

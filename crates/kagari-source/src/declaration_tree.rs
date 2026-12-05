@@ -18,7 +18,7 @@ use self::{
     filesystem::{directory_exists, entry_kind, exact_path, rebuild, root_path, source_path},
 };
 use crate::source_database::CapturedSource;
-use kagari_common::identity::{MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, ModuleIdentityError};
+use kagari_base::identity::{MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, ModuleIdentityError};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     fs, io,

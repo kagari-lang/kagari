@@ -1,5 +1,5 @@
-use kagari_contract::declarations::executable::ExecutableModule;
 use kagari_core_source::add_foundation;
+use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_runtime::host::HostError;
 use kagari_source::source_database::SourceSnapshot;
 use kagari_std_source::{add_standard, output_modules};

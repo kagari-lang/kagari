@@ -7,9 +7,8 @@ use crate::source::{
         instances::{Instance, InstancePlanner},
     },
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::span::Span;
-use kagari_contract::effects::EffectSet;
+use kagari_base::span::Span;
+use kagari_exec::{abi::representation::ValueType, effects::EffectSet};
 use kagari_hir::{
     compile_input::{body::bindings::BindingId, environment::CheckedEnvironment},
     hir::ids::{LocalId as HirLocalId, ParamId},

@@ -15,7 +15,7 @@ use crate::{
     scheduler::result::ScheduledResult,
     session::ExecutionOptions,
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 
 impl ObjectType {
     fn method_receiver(&self) -> NativeResult<AppliedReceiver> {

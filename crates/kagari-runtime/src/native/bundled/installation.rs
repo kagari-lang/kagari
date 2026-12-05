@@ -16,8 +16,8 @@ use crate::{
         storage::NativeStorage,
     },
 };
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram};
-use kagari_common::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_core_image as core_image;
 use std::{fmt::Display, sync::LazyLock};
 

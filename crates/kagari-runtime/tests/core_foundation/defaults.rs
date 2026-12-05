@@ -1,12 +1,11 @@
 //! Shape and ownership of the built-in Default declaration and its implementations.
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_contract::declarations::callable::CallableImplementation;
-use kagari_contract::types::PublicItem;
 use kagari_core_image as core_image;
 use kagari_core_source::include_foundation;
+use kagari_exec::{declarations::callable::CallableImplementation, exec_types::PublicItem};
 use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_runtime::native::catalog::DeclarationCatalog;
 use kagari_types::{callable::CallableKind, language::binding::option_declaration, ty::Ty};

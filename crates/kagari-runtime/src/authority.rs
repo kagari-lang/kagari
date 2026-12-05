@@ -6,7 +6,7 @@ use crate::{
     value_check,
 };
 
-use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
+use kagari_exec::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use kagari_gc::error::GcError;
 
 impl Runtime {

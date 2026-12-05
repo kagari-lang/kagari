@@ -1,7 +1,7 @@
 use super::*;
 use crate::{policy::Level, usage::binding_usage};
 
-use kagari_common::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
+use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
 use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_source::{
     diagnostic::Severity,

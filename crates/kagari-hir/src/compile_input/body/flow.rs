@@ -8,7 +8,7 @@ use crate::{
     },
     typeck::completion::CompletionCache,
 };
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 
 /// A reusable view of whether evaluation can produce a value or a location.
 ///

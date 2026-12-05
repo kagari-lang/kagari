@@ -1,9 +1,9 @@
 //! Retained update products enter the same bounded queues as checked source calls.
 
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::span::Span;
-use kagari_contract::{
-    types::{
+use kagari_base::span::Span;
+use kagari_exec::{
+    exec_types::{
         ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
         bridges::{InterfaceTableKey, ProtocolHelper},
     },

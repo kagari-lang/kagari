@@ -7,8 +7,8 @@ use crate::{
         check_with_provider, install_provider, standard_engine,
     },
 };
-use kagari_common::identity::ModuleIdentity;
-use kagari_contract::declarations::host::HostCallPolicy;
+use kagari_base::identity::ModuleIdentity;
+use kagari_exec::declarations::host::HostCallPolicy;
 use kagari_runtime::{
     host::HostError,
     module::entry::ProgramEntry,

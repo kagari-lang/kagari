@@ -1,14 +1,14 @@
 //! Prepare constructor capabilities beside the existing bound method environment.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
-use kagari_common::span::Span;
-use kagari_contract::{
-    callable::{
+use kagari_base::span::Span;
+use kagari_exec::{
+    call_contracts::{
         construction::evidence::{
             ConstructionRequirement, ConstructionSelection, ConstructionWitness,
         },
         witness::OperationWitness,
     },
-    types::InterfaceTableApplication,
+    exec_types::InterfaceTableApplication,
 };
 use kagari_hir::{
     aggregates::implementations::ImplementationSearchLimits,

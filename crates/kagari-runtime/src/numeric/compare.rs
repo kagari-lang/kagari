@@ -1,7 +1,7 @@
 //! Scalar comparison has no heap access or externally supplied behavior.
 use crate::{error::RuntimeError, value::view::ValueView};
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::instruction::BinaryOp;
+use kagari_exec::abi::representation::ValueType;
 
 pub(super) fn compare<'call>(
     op: BinaryOp,

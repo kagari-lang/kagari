@@ -3,15 +3,15 @@ use crate::{
     instruction::{CallTarget, Instruction},
     verify::{Context, MirVerificationError, MirVerificationErrorKind as Error},
 };
-use kagari_contract::{
+use kagari_exec::{
     declarations::verify::validate_native_declarations,
-    host, layout,
-    layout::{LayoutValidationError, validate_layouts},
-    types::{
+    exec_types::{
         inherent::native_signatures_match,
         named::verify as named_verify,
         verify::{self as abi_verify, private_types},
     },
+    host, layout,
+    layout::{LayoutValidationError, validate_layouts},
 };
 use std::iter;
 

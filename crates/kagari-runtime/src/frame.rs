@@ -27,12 +27,12 @@ use crate::{
     value::view::ValueView,
 };
 
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, Slot},
     module::{BytecodeFunction, CallableTarget},
     program::ModuleRef,
 };
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::{error::GcError, heap::Phase};
 use std::{
     cell::Ref,

@@ -4,7 +4,7 @@ use kagari_bytecode::{
     program::{BytecodeProgram, ModuleRef},
 };
 
-use kagari_contract::updates::UpdateEvidence;
+use kagari_exec::updates::UpdateEvidence;
 use kagari_runtime::module::VerifiedProgram;
 use kagari_runtime::{
     Runtime, error::RuntimeErrorKind, native::conversion::context::ConversionContext,

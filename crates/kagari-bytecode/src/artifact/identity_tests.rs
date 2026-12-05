@@ -14,22 +14,22 @@ use crate::{
     verifier::BytecodeVerificationError,
 };
 use bincode::{DefaultOptions, Options};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_common::identity::wire::PortableDefinitionTable;
-use kagari_common::{
+use kagari_base::identity::definition::DefinitionId;
+use kagari_base::identity::wire::PortableDefinitionTable;
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, references::DefinitionReferenceError},
 };
-use kagari_contract::{
+use kagari_exec::{
+    abi::representation::ValueType,
     declarations::{
         FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
         host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
     },
     effects::EffectSet,
+    exec_types::{PublicItem, TraitContract},
     ids::FunctionRef,
     layout::{StructFieldLayout, StructLayout},
-    types::{PublicItem, TraitContract},
 };
 use kagari_types::{
     declaration::FnSignatureCore,
@@ -473,7 +473,7 @@ fn decoder_rejects_old_versions_trailing_bytes_and_oversized_lengths() {
 #[test]
 fn artifact_preserves_portable_virtual_path_declarations() {
     use crate::{program::updates::fixtures::certify, verifier::verify_module};
-    use kagari_contract::{
+    use kagari_exec::{
         declarations::{
             FnDecl, NativeDeclaration,
             callable::CallableImplementation,
@@ -484,11 +484,11 @@ fn artifact_preserves_portable_virtual_path_declarations() {
             },
             wire::declarations::TypeDeclarationRecord,
         },
-        native_import::NativeImport,
-        types::{
+        exec_types::{
             ConcreteFunctionIdentity,
             named::{NamedContract, NamedDeclaration},
         },
+        native_import::NativeImport,
     };
     use kagari_types::{callable::Signature, declaration::Param};
     let identity = ModuleIdentity::new("game", ["state"]).unwrap();

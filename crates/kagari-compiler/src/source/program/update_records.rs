@@ -6,15 +6,15 @@ use crate::source::{
     program::update_source,
     provenance::update::{FactKind, SourceBodyKind, SourceEvidence, SourceFact, TokenRange},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,
         references::{DefinitionReferenceError, check_cancel},
     },
 };
-use kagari_contract::{
-    types::{
+use kagari_exec::{
+    exec_types::{
         ConcreteFunctionIdentity,
         named::{NamedContract, NamedDeclaration},
     },

@@ -7,7 +7,7 @@ use kagari_hir::{
     types::TypeId,
 };
 use {
-    kagari_common::identity::ModuleIdentity,
+    kagari_base::identity::ModuleIdentity,
     kagari_source::{
         diagnostic::DiagnosticKind, line_index::PositionEncoding, source_database::SourceLayer,
     },

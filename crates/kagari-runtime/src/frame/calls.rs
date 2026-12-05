@@ -22,7 +22,7 @@ use crate::{
 };
 
 use kagari_bytecode::module::CallableTarget;
-use kagari_contract::callable::shared::SharedCall;
+use kagari_exec::call_contracts::shared::SharedCall;
 use kagari_gc::error::GcError;
 
 pub(super) enum PreparedCallOutcome {

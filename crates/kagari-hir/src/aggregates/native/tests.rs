@@ -7,7 +7,7 @@ use crate::{
     tests::with_foundation_sources,
     types::{TypeId, TypeSubstitution},
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_source::{
     identity::FileId,
     source_database::{SourceDatabase, SourceLayer},

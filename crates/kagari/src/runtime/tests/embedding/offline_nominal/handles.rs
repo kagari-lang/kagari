@@ -12,13 +12,15 @@ use crate::{
 use crate::{
     engine::source_bindings::NativeTarget, runtime::tests::embedding::providers::bind_host,
 };
-use kagari_abi::representation::ValueType;
 use kagari_analyzer::AnalyzerQueries;
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{artifact::KbcArtifact, program::verify_program};
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
-use kagari_contract::{representation::semantic_representation, types::PublicItem};
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
+    exec_types::PublicItem,
+};
 use kagari_hir::declarations::DeclarationId;
 use kagari_runtime::{error::RuntimeErrorKind, execution::reentry::reenter};
 use kagari_runtime::{

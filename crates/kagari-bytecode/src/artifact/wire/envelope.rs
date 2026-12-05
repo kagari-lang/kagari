@@ -10,15 +10,16 @@ use crate::{
     module::RootSlotLayout,
     native_input::PortableMir,
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_contract::{ids::FunctionRef, source::wire::SourcePackageRecord};
+use kagari_exec::{
+    abi::representation::ValueType, ids::FunctionRef, source::wire::SourcePackageRecord,
+};
 use serde::{Deserialize, Serialize};
 
 /// File-local KbcArtifact facts; no verification evidence is serialized.
@@ -91,17 +92,17 @@ impl KbcArtifactRecord {
 #[derive(Serialize, Deserialize)]
 pub(in crate::artifact) struct VerificationMetadataRecord {
     bytecode_verified: bool,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     function_layouts: Vec<FunctionLayoutMetadataRecord>,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     function_effects: FunctionEffectBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     control_flow_targets: ControlFlowTargetMetadataBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     typed_path_fingerprints: PathFingerprintBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     public_abi_fingerprints: PublicAbiFingerprintBuffer,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     dependency_fingerprints: DependencyFingerprintBuffer,
     loader: LoaderValidationMetadata,
 }
@@ -161,10 +162,10 @@ impl VerificationMetadataRecord {
 pub(in crate::artifact) struct FunctionLayoutMetadataRecord {
     semantic: BytecodeSemanticSlotsRecord,
     function: FunctionRef,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     params: Vec<ValueType>,
     return_type: ValueType,
-    #[serde(deserialize_with = "kagari_contract::decode_limits::table")]
+    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     slots: Vec<ValueType>,
     roots: RootSlotLayout,
 }

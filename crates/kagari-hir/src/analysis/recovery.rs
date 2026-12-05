@@ -10,7 +10,7 @@ use crate::{
     resolver::resolve::BodyResolver,
     typeck::check::prepare_body_signatures,
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::source::SourceFile;
 use kagari_syntax::parser::{ParseOptions, parse};
 use std::sync::Arc;

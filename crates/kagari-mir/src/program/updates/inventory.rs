@@ -1,11 +1,11 @@
 //! Declaration authority is independent of the supplied executable certificate.
 use crate::function::MirModule;
 use crate::program::updates::context::Context;
-use kagari_common::cancellation::CancellationToken;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::{
+use kagari_base::cancellation::CancellationToken;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    exec_types::{ConcreteFunctionIdentity, named::NamedContract},
     ids::FunctionRef,
-    types::{ConcreteFunctionIdentity, named::NamedContract},
     updates::{
         BodyClassification, BodyRecord, CallRequirement, CurrentTarget, StaticInitializer,
         admission::Inventory,

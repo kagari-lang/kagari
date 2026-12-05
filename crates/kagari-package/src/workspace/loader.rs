@@ -8,7 +8,7 @@ use crate::{
         discovery::{self, Discovery},
     },
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]

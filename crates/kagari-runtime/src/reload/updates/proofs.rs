@@ -1,6 +1,5 @@
 //! Candidate-owned proof contracts projected from independently verified bytecode.
-use kagari_bytecode::module::BytecodeModule;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         DefinitionKind,
@@ -8,14 +7,15 @@ use kagari_common::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_contract::declarations::NativeDeclaration;
-use kagari_contract::{
-    layout::EnumLayout,
-    types::named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
-    types::{
+use kagari_bytecode::module::BytecodeModule;
+use kagari_exec::{
+    declarations::NativeDeclaration,
+    exec_types::{
         InterfaceTable, PublicItem, TraitContract,
+        named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
         proofs::{ProofCatalog, implementation::Implementation},
     },
+    layout::EnumLayout,
 };
 use kagari_types::ty::substitution::TypeTransformError;
 

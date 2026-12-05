@@ -8,11 +8,11 @@ use crate::native::{
         source::{CheckedSource, check_cancel, check_record_limits, conflict},
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     AssociatedConstDef, FieldDef, FnDecl, NativeDeclaration, TraitDef, TypeDef, TypeDefKind,
     callable::CallableImplementation,
     module::ImplDecl,

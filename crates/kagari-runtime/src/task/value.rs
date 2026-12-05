@@ -11,7 +11,7 @@ use crate::{
     task::control::TaskScopeOwner,
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_contract::declarations::native::NativeStorageLayout;
+use kagari_exec::declarations::native::NativeStorageLayout;
 use kagari_types::ty::Ty;
 
 /// A cloneable script capability. Retaining it does not keep a scope open after

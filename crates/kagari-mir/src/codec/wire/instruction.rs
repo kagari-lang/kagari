@@ -5,20 +5,22 @@ use crate::{
     ids::{InstanceId, LocalId, ModuleSlotId},
     instruction::{Constant, Instruction, MirValue, StructFieldInitBuffer, ValueBuffer},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
         wire::{DefinitionDecoding, DefinitionEncoding},
     },
 };
-use kagari_contract::{
-    callable::{construction::wire::ConstructionRequirementRecord, wire::evidence::EvidenceRecord},
+use kagari_exec::{
+    call_contracts::{
+        construction::wire::ConstructionRequirementRecord, wire::evidence::EvidenceRecord,
+    },
     declarations::wire::leaf::NominalTyRecord,
-    numeric::{NumericConversion, NumericOperation},
+    exec_types::wire::bridge::InterfaceTableKeyRecord,
+    numeric_exec::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
     type_wire::WireType,
-    types::wire::bridge::InterfaceTableKeyRecord,
 };
 use serde::{Deserialize, Serialize};
 
@@ -733,11 +735,11 @@ impl InstructionRecord {
 pub(crate) enum ConstructionTargetRecord {
     Declared {
         implementation: InterfaceTableKeyRecord,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         arguments: Vec<WireType>,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         operations: Vec<EvidenceRecord>,
-        #[serde(deserialize_with = "kagari_contract::decode_limits::nested")]
+        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         constructions: Vec<EvidenceRecord>,
     },
     Bound(ConstructionRequirementRecord),

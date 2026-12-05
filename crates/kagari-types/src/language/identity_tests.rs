@@ -1,6 +1,6 @@
 //! Reserved language names are recognized by their complete declaration identity.
 use crate::language::{Protocol, binding};
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 
 #[test]
 fn protocol_recognition_requires_the_exact_language_identity() {

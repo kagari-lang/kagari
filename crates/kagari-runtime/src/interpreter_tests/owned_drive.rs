@@ -18,8 +18,8 @@ use crate::{
     session::ExecutionOptions,
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
     num::NonZeroUsize,

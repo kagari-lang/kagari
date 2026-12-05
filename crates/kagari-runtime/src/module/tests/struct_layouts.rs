@@ -8,9 +8,9 @@ use crate::{
     native::conversion::context::ConversionContext,
     value::{aggregates::structures::StructObject, carriers::RootedValue, view::ValueView},
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{instruction::StructId, program::ModuleRef};
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_exec::abi::representation::ValueType;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},

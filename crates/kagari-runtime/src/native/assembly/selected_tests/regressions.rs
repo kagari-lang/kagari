@@ -14,6 +14,7 @@ use crate::{
     value::view::ValueView,
 };
 use crate::{executor::Executor, native::conversion::arguments::ArgumentValues};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, ConstantId, ConstantOperand},
     program::{
@@ -21,15 +22,16 @@ use kagari_bytecode::{
         updates::{self, EvidenceInputs},
     },
 };
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
-use kagari_contract::declarations::{
-    FnDecl, TraitDef,
-    callable::CallableImplementation,
-    module::{ImplDecl, ModuleDecl},
-    script::ScriptExpr,
+use kagari_exec::{
+    declarations::{
+        FnDecl, TraitDef,
+        callable::CallableImplementation,
+        module::{ImplDecl, ModuleDecl},
+        script::ScriptExpr,
+    },
+    exec_types::PublicItem,
 };
-use kagari_contract::types::PublicItem;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_source::{
     diagnostic::DiagnosticKind,

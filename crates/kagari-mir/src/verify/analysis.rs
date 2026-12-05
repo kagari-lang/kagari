@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, mem};
 
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 
 use crate::{
     analysis::{BlockAnalysis, FunctionAnalysis, PointAnalysis, SafepointKind, SlotSet},
@@ -327,7 +327,7 @@ fn save(point: &mut PointAnalysis, state: &[u64], heap: &[u64]) {
 mod tests {
     use super::*;
     use crate::verify::MirVerificationErrorKind;
-    use kagari_common::cancellation::CancellationToken;
+    use kagari_base::cancellation::CancellationToken;
 
     #[test]
     fn work_is_bounded_across_fixed_points_and_observes_cancellation() {

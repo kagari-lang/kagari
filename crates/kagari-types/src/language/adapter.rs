@@ -9,7 +9,7 @@ use crate::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 
 pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protocol, Signature)> {
     let member_id = |name| {

@@ -2,7 +2,7 @@
 
 use crate::module::{ExecutableModule, VerifiedProgram};
 use kagari_bytecode::program::exports::ExportTarget;
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 
 /// Select a callable from the installed Program's verified export evidence.
 ///

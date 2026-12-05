@@ -8,11 +8,11 @@ use crate::{
         types::{ParameterRef, Type, TypeRef},
     },
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     FieldDef, TypeDef, TypeDefKind, host::HostTypePolicy, verify::type_definition_valid,
 };
 use kagari_types::ty::GenericParam;

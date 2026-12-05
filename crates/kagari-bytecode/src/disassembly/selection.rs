@@ -8,7 +8,7 @@ use crate::{
     module::{BytecodeFunction, BytecodeModule},
     program::verified::VerifiedBytecodeProgram,
 };
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use std::fmt::Write;
 
 /// Returns selected artifact-local buffer slots, preserving stored order.

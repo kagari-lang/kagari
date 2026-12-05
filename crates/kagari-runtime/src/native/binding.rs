@@ -20,12 +20,14 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::callable::receiver::accepts_owned;
-use kagari_contract::declarations::{
-    FnDecl,
-    host::{HostCallPolicy, requires_host_policy},
-    reference::ReferenceAccess,
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    call_contracts::receiver::accepts_owned,
+    declarations::{
+        FnDecl,
+        host::{HostCallPolicy, requires_host_policy},
+        reference::ReferenceAccess,
+    },
 };
 use kagari_types::{callable::Signature, ty::Ty};
 use std::{

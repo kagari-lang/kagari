@@ -2,7 +2,7 @@ use crate::{
     error::PackageError,
     manifest::{DependencySource, Inheritance, Manifest},
 };
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use rstest::rstest;
 
 const PACKAGE_PREFIX: &str = "[package]\nname = 'app'\nversion = '1.0.0'\n";

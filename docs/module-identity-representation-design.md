@@ -5,10 +5,9 @@ remain open. The [module-loading specification](spec/module-loading.md#module-id
 owns the path limits; [architecture](architecture.md#definition-identity-ownership)
 owns the current distinction between declaration names, membership and file-local references.
 The table-specific design below describes the original migration, not the current in-memory identity model.
-Owner crate: `kagari-common`. This document specifies the in-memory layout,
-public API, wire-compatibility contract, migration phases and acceptance gates
-for replacing the current `String`/`Vec<String>` representations of
-`PackageId` and `ModuleIdentity`.
+The current owner is `kagari-base`. This historical plan retains the crate names,
+commands and wire-compatibility contract used to replace the original
+`String`/`Vec<String>` representations of `PackageId` and `ModuleIdentity`.
 
 ## 1. Purpose and Scope
 
@@ -50,7 +49,7 @@ or changing the serialized wire format.
 ### Explicit deferrals (out of scope)
 
 - Migrating context-owning maps (such as `ExportTable.namespaces` in
-  [exports.rs](../crates/kagari-contract/src/exports.rs), `NativeCatalog`, or
+  [exports.rs](https://github.com/kagari-lang/kagari/blob/da562ee3a/crates/kagari-contract/src/exports.rs), `NativeCatalog`, or
   compiler `interface_tables`) from `ModuleIdentity` keys to `ModuleHandle`
   keys. That remains a separate ownership refactor.
 - Changing `DefinitionPath` storage layout beyond updating its `self.module`
@@ -62,7 +61,7 @@ or changing the serialized wire format.
 
 ## 2. Baseline Behavior and Diagnosis
 
-In [identity.rs](../crates/kagari-common/src/identity.rs), the types at the baseline
+In [identity.rs](https://github.com/kagari-lang/kagari/blob/da562ee3a/crates/kagari-common/src/identity.rs), the types at the baseline
 were:
 
 ```rust
@@ -102,7 +101,7 @@ Concrete defects in this layout:
 ## 3. Target Data Representation
 
 Add `smallvec.workspace = true` to
-[crates/kagari-common/Cargo.toml](../crates/kagari-common/Cargo.toml)
+[the baseline manifest](https://github.com/kagari-lang/kagari/blob/da562ee3a/crates/kagari-common/Cargo.toml)
 (`smallvec` is already a workspace dependency used by 6 other crates). Do not
 enable `serde/rc`.
 
@@ -364,7 +363,7 @@ single contiguous byte comparison.
 ## 5. Serde and Wire Compatibility Contract
 
 Existing `bincode` artifacts, portable definition tables
-([wire.rs](../crates/kagari-common/src/identity/wire.rs)), and any
+([the table codec](https://github.com/kagari-lang/kagari/blob/da562ee3a/crates/kagari-common/src/identity/table/wire.rs)), and any
 JSON/TOML consumers MUST observe the same wire format and segment-count preflight
 as before. Offsets are not serialized. The new decoder additionally rejects paths
 whose combined segment text exceeds 65,535 UTF-8 bytes; previously such paths
@@ -398,7 +397,7 @@ struct WireModuleIdentity {
 ```
 
 - `deserialize_packed_path` MUST replicate `bounded_vec`'s preflight check in
-  [decode_limits.rs](../crates/kagari-common/src/decode_limits.rs):
+  [decode_limits.rs](https://github.com/kagari-lang/kagari/blob/da562ee3a/crates/kagari-common/src/decode_limits.rs):
   1. Check `sequence.size_hint().is_some_and(|count| count > MAX_IDENTITY_PATH_SEGMENTS)`
      BEFORE decoding any element, returning
      `DecodeError::custom("module identity path segment count limit exceeded")`.
@@ -513,7 +512,7 @@ Migrate callers from struct literals/direct fields to the new API:
   - `source.rs` (`child` instead of `path.push`), `package.rs`,
     `library_source.rs`, `source_database.rs`, `declaration_tree/*`.
 - `kagari-contract`:
-  - [foundation.rs](../crates/kagari-contract/src/native_import/foundation.rs):
+  - [foundation.rs](https://github.com/kagari-lang/kagari/blob/da562ee3a/crates/kagari-contract/src/native_import/foundation.rs):
     match `definition.module().path_len() == 1` with `definition.module().segment(0)`
     (or `segments().next()`).
   - `native_import.rs`, `layout.rs`, `exports.rs`, and tests.

@@ -10,8 +10,7 @@ use kagari_bytecode::{
     artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram,
     verifier::BytecodeVerificationError,
 };
-use kagari_contract::declarations::callable::CallableImplementation;
-use kagari_contract::types::PublicItem;
+use kagari_exec::{declarations::callable::CallableImplementation, exec_types::PublicItem};
 use kagari_runtime::native::{builder::ModuleBuilder, declarations::FunctionDecl, types::Type};
 use kagari_runtime::{
     error::RuntimeErrorKind,

@@ -5,12 +5,14 @@ use crate::{
     value::{scalar, view::ValueView},
 };
 
-use kagari_abi::representation::ValueType;
 use kagari_bytecode::instruction::{BinaryOp, UnaryOp};
-use kagari_contract::payload::{self, ScalarBinaryOp, operation::ScalarOperation};
-use kagari_contract::{
-    numeric::{NumericConversion, NumericOperation, method::IntegerMethodContract},
-    representation::builtin_representation,
+use kagari_exec::{
+    abi::representation::{ValueType, builtin_representation},
+    numeric_exec::{
+        NumericConversion, NumericOperation,
+        method::IntegerMethodContract,
+        payload::{self, ScalarBinaryOp, operation::ScalarOperation},
+    },
 };
 use kagari_types::{
     arithmetic::{self, ArithmeticError, IntegerBinaryOp},

@@ -18,9 +18,9 @@ use crate::{
     value_check,
 };
 
+use kagari_base::cancellation::{CancellationSubscription, CancellationToken};
 use kagari_bytecode::module::CallableTarget;
-use kagari_common::cancellation::{CancellationSubscription, CancellationToken};
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use std::{
     cell::Ref,
     mem,

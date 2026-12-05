@@ -18,7 +18,7 @@ use crate::{
         view::ValueView,
     },
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::{error::GcError, heap::Phase};
 use std::ops::{Deref, DerefMut};
 

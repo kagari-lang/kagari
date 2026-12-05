@@ -10,8 +10,8 @@ use crate::{
         inventory::LexicalDefinitions,
     },
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::callable::generic::GenericBody;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::call_contracts::generic::GenericBody;
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     ty::{

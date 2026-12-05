@@ -10,8 +10,8 @@ use crate::{
         types::{FunctionRef, Type},
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::{FnDecl, callable::CallableImplementation};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::declarations::{FnDecl, callable::CallableImplementation};
 use kagari_types::{language::operation::NativeCallableRequirement, ty::Ty};
 use std::collections::BTreeMap;
 

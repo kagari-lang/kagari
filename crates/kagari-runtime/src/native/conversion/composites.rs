@@ -10,7 +10,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_types::{language::binding, ty::Ty};
 
 // Rust ownership indirection is transparent to the script type and layout.

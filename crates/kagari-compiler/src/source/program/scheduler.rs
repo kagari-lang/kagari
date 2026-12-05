@@ -8,9 +8,9 @@ use crate::source::{
     },
     program::{SourceProgramError, discovery::Discovery, update_requests::RequestQueue},
 };
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{
-    types::ConcreteFunctionIdentity,
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_exec::{
+    exec_types::ConcreteFunctionIdentity,
     updates::{BodyClassification, DemandRequests},
 };
 use kagari_hir::aggregates::AggregateCatalog;

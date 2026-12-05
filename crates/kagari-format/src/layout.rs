@@ -1,6 +1,6 @@
 //! Small layout documents and the sole owner of width decisions.
 
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 
 #[derive(Debug, Clone)]
 pub(crate) enum Doc {

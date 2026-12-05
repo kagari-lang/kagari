@@ -25,8 +25,8 @@ use crate::{
     },
     module::{ExecutableModule, entry::ProgramEntry},
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::{ids::FunctionRef, types::PublicItem};
+use kagari_base::identity::DefinitionKind;
+use kagari_exec::{exec_types::PublicItem, ids::FunctionRef};
 use kagari_types::ty::{NominalTy, Ty};
 use std::{collections::HashSet, slice};
 

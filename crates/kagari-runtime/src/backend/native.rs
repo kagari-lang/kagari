@@ -19,7 +19,7 @@ use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
 use std::{mem, sync::Arc};
 
 use {
-    kagari_abi::{
+    kagari_exec::abi::{
         native::ExecutableEntryPoint,
         native_call::{
             JIT_STATUS_CANCELLED, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INTEGER_OVERFLOW,
@@ -29,7 +29,7 @@ use {
         representation::ValueType,
         version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
     },
-    kagari_contract::native::{ExecutableFunctionArtifact, NativeCompilationProduct},
+    kagari_exec::native::{ExecutableFunctionArtifact, NativeCompilationProduct},
 };
 
 use kagari_bytecode::module::CallableTarget;

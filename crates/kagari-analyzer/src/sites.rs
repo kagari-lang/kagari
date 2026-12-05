@@ -1,6 +1,6 @@
 //! Query-local reference sites projected from the exact retained syntax and HIR origins.
 
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
 };

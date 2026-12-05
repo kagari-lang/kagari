@@ -25,7 +25,7 @@ use crate::{
 };
 use kagari_types::names::NameNamespace;
 
-use kagari_common::cancellation::{CancellationToken, Cancelled};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 
 /// Disposable semantic frame; snapshots freeze named-local-function environments.
 #[derive(Clone)]

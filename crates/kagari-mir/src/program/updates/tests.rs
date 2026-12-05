@@ -7,10 +7,10 @@ use crate::{
     instruction::{Constant, ConstructionTarget, Instruction, MirValue, Terminator},
     program::{ProgramErrorKind, records::MirProgram, verify_program},
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::{
-    callable::{
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::{
+    abi::representation::ValueType,
+    call_contracts::{
         construction::evidence::{
             ConstructionRequirement, ConstructionSelection, ConstructionWitness,
         },
@@ -18,14 +18,14 @@ use kagari_contract::{
         witness::OperationWitness,
     },
     declarations::{FnDecl, TraitDef, callable::CallableImplementation},
-    slots::SemanticSlots,
-    types::{
+    exec_types::{
         ClosureKind, GeneratedEntry, InterfaceTable, InterfaceTableApplication, ModuleContract,
         PublicItem,
         bridges::InterfaceTableKey,
         named::{ImplementationContract, NamedContract, NamedDeclaration},
         proofs::{ProofCatalog, implementation::Implementation},
     },
+    slots::SemanticSlots,
     updates::limits::MAX_APPLICATIONS,
 };
 use kagari_types::{

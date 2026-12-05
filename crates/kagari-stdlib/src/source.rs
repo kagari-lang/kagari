@@ -1,6 +1,6 @@
 //! Authored standard library documents and their separately selected Rust implementations.
 use crate::{collections, io::OutputBindings, math, namespaces};
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_runtime::native::bundled::Binding;
 
 #[cfg(any(feature = "authored-source", test))]

@@ -34,8 +34,8 @@ use crate::tests::execution::{
     native_fixtures,
 };
 
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{instruction::ModuleSlot, program::BytecodeProgram};
-use kagari_common::cancellation::CancellationToken;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},

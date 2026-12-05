@@ -5,7 +5,7 @@ use crate::{
     typeck::const_budget::ConstLimits,
 };
 use blake3::Hasher;
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 use kagari_syntax::parser::ParseLimits;
 
 impl AnalysisDatabase {
@@ -60,7 +60,7 @@ mod tests {
         analysis::{AnalysisDatabase, error::AnalysisError},
         typeck::const_budget::ConstLimits,
     };
-    use kagari_common::cancellation::CancellationToken;
+    use kagari_base::cancellation::CancellationToken;
     use kagari_syntax::parser::ParseLimits;
 
     #[test]

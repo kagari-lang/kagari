@@ -16,7 +16,7 @@ use crate::{
     program::CheckedProgram,
     semantic::signatures::FunctionImplementation,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,
@@ -75,7 +75,7 @@ fn require_definition(
 /// is a separate fact keyed by the expression ID; its span indexes the same source.
 ///
 /// ```
-/// use kagari_common::cancellation::CancellationToken;
+/// use kagari_base::cancellation::CancellationToken;
 /// use kagari_hir::{
 ///     analysis::AnalysisDatabase,
 ///     compile_input::{body::BodyRoot, program::CheckedSourceModule},

@@ -3,15 +3,17 @@ use crate::{
     error::RuntimeError,
     native::catalog::{DeclarationCatalog, ownership::insert_contract},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferences},
 };
-use kagari_contract::declarations::{
-    FnDecl, NativeDeclaration, TypeDef, TypeDefKind, callable::CallableImplementation,
-    module::ModuleDecl, path::HostPathSegmentDeclaration,
+use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, TypeDef, TypeDefKind, callable::CallableImplementation,
+        module::ModuleDecl, path::HostPathSegmentDeclaration,
+    },
+    decode_limits::MAX_NESTED_RECORDS,
 };
-use kagari_contract::decode_limits::MAX_NESTED_RECORDS;
 
 use kagari_types::{
     language::constructors::NativeTypeConstructor,
@@ -582,8 +584,8 @@ impl DeclarationCatalog {
 #[cfg(test)]
 mod tests {
     use super::DeclarationCatalog;
-    use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-    use kagari_contract::declarations::{
+    use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+    use kagari_exec::declarations::{
         FieldDef, FnDecl, TypeDef, TypeDefKind,
         callable::{CallableImplementation, MethodPolicy},
         host::{

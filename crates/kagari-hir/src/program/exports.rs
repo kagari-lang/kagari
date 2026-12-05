@@ -12,7 +12,7 @@ use crate::{
     semantic::signatures::FunctionImplementation,
     types::TypeId,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,

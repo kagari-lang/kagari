@@ -1,7 +1,7 @@
 //! Local checked static-expression facts, without transitive dependency protection.
 
 use super::{BodyBuilder, FactKind, SourceBudget, definition};
-use kagari_common::{identity::references::DefinitionReferenceError, span::Span};
+use kagari_base::{identity::references::DefinitionReferenceError, span::Span};
 use kagari_hir::{
     CheckedAnalysis,
     collections::HashMap,

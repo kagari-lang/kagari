@@ -14,15 +14,17 @@ use crate::{
     interpreter_tests::{common, common::test_runtime, native_fixtures},
     resource::RuntimeLimits,
 };
-use kagari_abi::{native::BackendId, representation::ValueType};
+use kagari_base::span::Span;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, ConstantId, ConstantOperand, Slot},
     module::{
         BytecodeModule, InstructionSourceSpan, LineTableEntry, SafeDebugPoint, SafeDebugPointKind,
     },
 };
-use kagari_common::span::Span;
-use kagari_contract::ids::{DebugPointId, FunctionRef};
+use kagari_exec::{
+    abi::{native::BackendId, representation::ValueType},
+    ids::{DebugPointId, FunctionRef},
+};
 use std::num::NonZeroUsize;
 
 #[test]

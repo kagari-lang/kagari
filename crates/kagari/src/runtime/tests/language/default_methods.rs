@@ -1,14 +1,14 @@
 use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::{BytecodeArtifact, context::ExecutionContext, program::Program};
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     program::{ModuleRef, verify_program},
 };
-use kagari_common::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_contract::declarations::callable::CallableImplementation;
-use kagari_contract::{
-    callable::{construction::evidence::ConstructionSelection, witness::OperationWitness},
-    types::PublicItem,
+use kagari_exec::{
+    call_contracts::{construction::evidence::ConstructionSelection, witness::OperationWitness},
+    declarations::callable::CallableImplementation,
+    exec_types::PublicItem,
 };
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::{source::SourceFile, source_database::SourceLayer};

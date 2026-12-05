@@ -1,6 +1,6 @@
 use crate::query_tests::{with_foundation, with_standard_sources};
 use crate::{AnalyzerQueries, query_tests::common::assert_source_spelling};
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{declarations::DeclarationId, hir::expr::ExprKind};
 use kagari_source::{

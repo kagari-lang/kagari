@@ -43,7 +43,7 @@ subset through a separate object/link/load route.
 
 The scalar entry accepts invocation-context and result pointers and returns an ABI status.
 The context borrows an opaque runtime pointer and immutable runtime helper table.
-Result tags/fields and helper signatures live in `kagari-abi`; runtime Rust `Value`
+Result tags/fields and helper signatures live in `kagari-exec::abi`; runtime Rust `Value`
 layout is not a machine-code contract. Backend implementation is trusted unsafe host
 code and must retain callable pages/links and avoid unwinding across the C ABI.
 

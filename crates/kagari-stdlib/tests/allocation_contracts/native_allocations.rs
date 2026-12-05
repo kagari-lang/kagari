@@ -3,7 +3,7 @@ use super::native_allocations_counter::{Counts, measured, verify_counter};
 use crate::bytecode_fixture::load_bytecode;
 use crate::{authored_standard, standard_library::catalog};
 use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget, Slot};
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use kagari_runtime::{
     Runtime,
     frame::cursor::kernel::RegionExit,

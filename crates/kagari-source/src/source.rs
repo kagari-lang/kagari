@@ -2,7 +2,7 @@ use crate::{
     identity::{FileId, FileSpan, Revision},
     line_index::{LineIndex, Position, PositionEncoding},
 };
-use kagari_common::{
+use kagari_base::{
     identity::{ModuleIdentity, ModuleIdentityError},
     span::Span,
 };

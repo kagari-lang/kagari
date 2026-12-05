@@ -67,14 +67,14 @@ The repository is organized as a Rust workspace so that major responsibilities a
 The [architecture](docs/architecture.md) describes the workspace crates;
 the [roadmap](docs/implementation-roadmap.md) records pending work.
 
-- `kagari-common`: portable identities, numeric semantics, limits and host schemas
+- `kagari-base`: portable identities, spans, cancellation and bounded decoding primitives
+- `kagari-types`: semantic types, declaration headers and language rules
 - `kagari-source`: source documents, revisions, diagnostics, literals and navigation provenance
 - `kagari-syntax`: lexer, parser, CST and AST views
 - `kagari-hir`: owned ID-linked HIR, recoverable resolution/typing and checked compiler admission
 - `kagari-analyzer`: protocol-neutral `.queries()` views and demand-built IDE indexes; separate stdio LSP lifecycle
 - `kagari-lint`: optional rules and private usage/attribute-policy projections
-- `kagari-abi`: physical representations, helper calls and native code ownership
-- `kagari-contract`: semantic declarations, checked calls/layouts and portable verification
+- `kagari-exec`: executable declarations, checked calls/layouts, portable verification and the physical ABI
 - `kagari-mir`: concrete CFGs, verification, analyses, passes and portable encoding
 - `kagari-compiler`: checked source-to-MIR and MIR-to-bytecode lowering, native links
 - `kagari-bytecode`: interpreter model, validation, codec and `.kbc` envelope

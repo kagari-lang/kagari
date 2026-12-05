@@ -1,6 +1,6 @@
 //! Filesystem export of authored module source for independent editor processes.
 
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, ModuleIdentityError},
 };

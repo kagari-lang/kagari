@@ -3,9 +3,9 @@ use crate::{
     function::MirModule,
     instruction::{CallTarget, Instruction},
 };
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_contract::{
-    exports::ProgramExports, representation::semantic_representation, types::PublicItem,
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_exec::{
+    abi::representation::semantic_representation, exec_types::PublicItem, exports::ProgramExports,
 };
 use kagari_types::visibility::Visibility;
 use std::{collections::HashSet, slice};

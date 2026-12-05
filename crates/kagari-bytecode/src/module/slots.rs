@@ -1,6 +1,6 @@
 //! Semantic slot type ownership, bounded tree sizes and contextual identity traversal.
 use crate::module::BytecodeSemanticSlots;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

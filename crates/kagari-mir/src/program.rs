@@ -20,14 +20,20 @@ use crate::{
         statics, verify_with_budget,
     },
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };
-use kagari_contract::{
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
     contracts,
     declarations::TypeDefKind,
+    exec_types as abi,
+    exec_types::{
+        ConcreteFunctionIdentity, PublicItem, materialization,
+        named::{correspondence::validate_inventory, origins},
+        verify::trait_references_match,
+    },
     exports::{
         ProgramExports, entry_function_matches, public_function_matches,
         public_generic_function_matches,
@@ -35,13 +41,6 @@ use kagari_contract::{
     },
     host::external::bindings_match as external_bindings_match,
     layout::LayoutValidationError,
-    representation::semantic_representation,
-    types as abi,
-    types::{
-        ConcreteFunctionIdentity, PublicItem, materialization,
-        named::{correspondence::validate_inventory, origins},
-        verify::trait_references_match,
-    },
     updates::{
         UpdateEvidence,
         demands::Coverage,

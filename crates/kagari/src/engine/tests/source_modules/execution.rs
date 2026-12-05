@@ -5,7 +5,7 @@ use kagari_bytecode::{
     module::BytecodeModule,
     program::ModuleRef,
 };
-use kagari_contract::ids::FunctionRef;
+use kagari_exec::ids::FunctionRef;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{

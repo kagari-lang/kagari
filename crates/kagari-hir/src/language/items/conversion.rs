@@ -1,6 +1,6 @@
 //! Identify the forward conversion from its defining scope and resolved method.
 use crate::{aggregates::traits::MethodSignature, types::TypeId};
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::language::{binding, conversion::ConversionAdapter};
 
 pub(crate) fn is_try_from(owner: &DefinitionId) -> bool {
@@ -51,7 +51,7 @@ mod tests {
         typeck::table::CallTarget,
         types::TypeId,
     };
-    use kagari_common::identity::DefinitionKind;
+    use kagari_base::identity::DefinitionKind;
     use kagari_core_source::packaged_modules;
     use kagari_source::{
         diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,

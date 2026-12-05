@@ -9,8 +9,8 @@ use crate::{
         },
     },
 };
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_contract::declarations::{callable::CallableImplementation, module::ModuleDecl};
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_exec::declarations::{callable::CallableImplementation, module::ModuleDecl};
 use kagari_types::ty::{GenericParam, Ty};
 
 impl TraitBuilder<'_> {

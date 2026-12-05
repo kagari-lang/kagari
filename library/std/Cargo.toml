@@ -7,5 +7,5 @@ description = "Authored Kagari standard library sources for frontends"
 include = ["src/lib.rs", "**/*.kgr"]
 
 [dependencies]
-kagari-common.workspace = true
+kagari-base.workspace = true
 kagari-source.workspace = true

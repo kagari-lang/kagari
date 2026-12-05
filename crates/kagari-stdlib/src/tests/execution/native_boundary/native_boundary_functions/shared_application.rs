@@ -10,14 +10,15 @@ use kagari_runtime::native::{conversion::context::ConversionContext, function_ha
 
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget, NativeImportId},
     module::CallableTarget,
     program::updates::{self, EvidenceInputs},
 };
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::callable::shared::SharedCall;
-use kagari_contract::declarations::callable::CallableImplementation;
+use kagari_exec::{
+    call_contracts::shared::SharedCall, declarations::callable::CallableImplementation,
+};
 use std::slice;
 
 #[test]

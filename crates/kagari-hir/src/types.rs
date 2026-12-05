@@ -7,7 +7,7 @@ use crate::{
     collections::{HashMap, HashSet},
     typeck::{GenericBounds, associated},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         definition::DefinitionId,

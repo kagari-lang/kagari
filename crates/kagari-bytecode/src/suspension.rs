@@ -1,5 +1,5 @@
 //! Non-serializable suspension facts derived from checked executable flow.
-use kagari_common::cancellation::CancellationToken;
+use kagari_base::cancellation::CancellationToken;
 
 /// Values read by execution or debugging at and after one reachable await.
 /// Bits index the verified unified logical slot layout.

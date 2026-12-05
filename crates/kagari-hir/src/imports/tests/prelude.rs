@@ -8,7 +8,7 @@ use crate::{
     lower::lower_module,
     tests::with_foundation_sources,
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };

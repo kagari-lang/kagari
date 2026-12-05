@@ -6,7 +6,7 @@ use crate::{
     execution::roots::ValueLocation,
     value::{kind::ObjectKind, view::ValueView},
 };
-use kagari_abi::representation::ValueType;
+use kagari_exec::abi::representation::ValueType;
 use kagari_gc::{
     access::{Init, Mutation, Scope},
     error::GcError,

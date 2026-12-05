@@ -2,10 +2,10 @@ use crate::source::{
     admission::CheckedCompilation,
     lower::{MirLoweringError, ModuleLoweringInputs},
 };
-use kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_contract::host as module_host;
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_exec::host as module_host;
 
-use kagari_contract::declarations::{
+use kagari_exec::declarations::{
     TypeDeclaration,
     path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };

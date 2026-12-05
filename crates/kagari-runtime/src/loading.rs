@@ -21,14 +21,14 @@ use crate::{
     },
 };
 
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::{ArtifactCompatibility, KbcArtifact},
     instruction::NativeImportId,
     module::BytecodeModule,
     program::BytecodeProgram,
 };
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::types::trait_contract;
+use kagari_exec::exec_types::trait_contract;
 use kagari_gc::root::Root;
 use std::sync::Arc;
 

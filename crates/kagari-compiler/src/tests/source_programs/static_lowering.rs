@@ -4,10 +4,11 @@ use crate::{
     bytecode::lower_program_to_bytecode,
     source::{lower::module_contract, program::lower_program_to_mir},
 };
-use kagari_abi::representation::ValueType;
+use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
-use kagari_common::identity::DefinitionKind;
-use kagari_contract::{standard::RuntimePrimitive, types::PublicItem};
+use kagari_exec::{
+    abi::representation::ValueType, builtin_bridges::RuntimePrimitive, exec_types::PublicItem,
+};
 use kagari_mir::{
     codec::{decode_program, encode_program},
     function::MirModule,

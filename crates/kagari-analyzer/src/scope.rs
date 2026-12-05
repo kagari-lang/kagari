@@ -1,6 +1,6 @@
 //! Demand-built lexical visibility over structural HIR and canonical binding identities.
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_hir::{
     hir::{
         expr::{Condition, ExprKind},

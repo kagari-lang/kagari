@@ -1,7 +1,7 @@
 use crate::tests::common::lower_root;
 use crate::{source::lower::instances::MirLoweringOptions, tests::common};
-use kagari_common::cancellation::CancellationToken;
-use kagari_contract::{effects::EffectSet, operations::BinaryOp};
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{effects::EffectSet, operations::BinaryOp};
 use kagari_mir::{
     ids::BlockId,
     instruction::{CallTarget, Constant, Instruction, Terminator},

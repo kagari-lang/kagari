@@ -8,7 +8,7 @@ use crate::{
     frame::types::{bindings::AssociatedInterface, compatibility::TypeIdentity},
     resource::ResourceState,
 };
-use kagari_common::identity::definition::DefinitionId;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_types::{language::operation::NativeCallableRequirement, ty::NominalTy};
 use std::{collections::HashMap, sync::Arc};
 

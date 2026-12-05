@@ -7,7 +7,7 @@ use crate::{
     value::{kind::ObjectKind, view::ValueView},
     value_check,
 };
-use kagari_contract::declarations::host::HostPassingStyle;
+use kagari_exec::declarations::host::HostPassingStyle;
 use kagari_gc::error::GcError;
 use kagari_types::ty::Ty;
 

@@ -3,10 +3,10 @@ use crate::{
     function::MirModule,
     instruction::{CallTarget, Instruction, Terminator},
 };
-use kagari_common::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_contract::{
-    callable::adapter::SharedAdapterWitness,
-    types::{GeneratedEntry, PublicItem},
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_exec::{
+    call_contracts::adapter::SharedAdapterWitness,
+    exec_types::{GeneratedEntry, PublicItem},
 };
 use kagari_types::{
     language::operation::NativeCallableRequirement,

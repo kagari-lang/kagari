@@ -2,7 +2,7 @@ use super::*;
 use crate::hir::expr::ExprKind;
 use crate::tests::analyze_with_standard;
 use crate::tests::common::definition;
-use kagari_common::identity::DefinitionKind;
+use kagari_base::identity::DefinitionKind;
 use kagari_source::diagnostic::DiagnosticKind;
 
 #[test]

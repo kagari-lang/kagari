@@ -3,9 +3,9 @@
 use crate::source::lower::instances::{
     Instance, InstanceKey, InterfaceBridgeRequest, lexical_sites::LexicalSites,
 };
-use kagari_common::{identity::definition::DefinitionId, span::Span};
-use kagari_contract::{
-    native_import::NativeImport, statics::StaticDescriptor, types::InterfaceTableApplication,
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_exec::{
+    exec_types::InterfaceTableApplication, native_import::NativeImport, statics::StaticDescriptor,
 };
 use kagari_hir::types::TypeId;
 use kagari_mir::ids::InstanceId;

@@ -1,9 +1,8 @@
 //! Contract tests for source-free presentation vocabulary and portable names.
 
 use crate::disassembly::presentation::{DisplayContext, effects, physical, quoted};
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_contract::effects::EffectSet;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_exec::{abi::representation::ValueType, effects::EffectSet};
 use kagari_types::{
     language::Protocol,
     range::RangeKind,

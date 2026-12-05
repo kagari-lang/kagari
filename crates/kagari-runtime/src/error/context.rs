@@ -1,6 +1,6 @@
 //! Owned diagnostic positions independent of Program and heap lifetimes.
 use crate::{error_trace::ErrorTrace, task::TaskFailureOrigin};
-use kagari_contract::standard::RuntimePrimitive;
+use kagari_exec::builtin_bridges::RuntimePrimitive;
 use std::sync::Arc;
 
 /// Positions are attached from inner to outer and displayed in reverse order.

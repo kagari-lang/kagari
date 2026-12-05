@@ -25,7 +25,7 @@ use crate::{
 
 use std::sync::Arc;
 use {
-    kagari_common::{cancellation::CancellationToken, identity::definition::DefinitionId},
+    kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId},
     kagari_source::{diagnostic::Diagnostic, source::SourceFile, source_database::SourceSnapshot},
 };
 

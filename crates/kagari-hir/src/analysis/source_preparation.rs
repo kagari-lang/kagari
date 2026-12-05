@@ -5,7 +5,7 @@ use crate::{
     collections::{HashMap, HashSet},
     lower::{LoweredModule, lower_module_controlled, supplied_module_syntax},
 };
-use kagari_common::{
+use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentityError},
 };

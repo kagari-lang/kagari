@@ -1,6 +1,6 @@
 //! Shared HIR construction state, synchronized allocation and source-range helpers.
 
-use kagari_common::{cancellation::CancellationToken, span::Span};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_syntax::ast::{borrow::AstNode, expr::BinaryOp as AstBinaryOp};
 use std::mem;
 

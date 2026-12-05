@@ -3,7 +3,7 @@ use crate::{
     artifact::{ArtifactTables, ArtifactValidationError, KbcArtifact},
     source_package::{SourcePackageError, VerifiedSourcePackage, validate_records},
 };
-use kagari_common::{cancellation::CancellationToken, identity::references::check_cancel};
+use kagari_base::{cancellation::CancellationToken, identity::references::check_cancel};
 
 impl From<SourcePackageError> for ArtifactValidationError {
     fn from(error: SourcePackageError) -> Self {

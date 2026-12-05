@@ -7,8 +7,8 @@ use crate::{
         types::{ParameterRef, Type, TypeRef, VariantRef},
     },
 };
-use kagari_common::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_contract::declarations::{TypeDef, TypeDefKind, module::ModuleDecl};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::declarations::{TypeDef, TypeDefKind, module::ModuleDecl};
 use kagari_types::{
     declaration::VariantDef,
     ty::{GenericParam, NominalTy, Ty},

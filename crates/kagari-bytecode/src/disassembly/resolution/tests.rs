@@ -14,22 +14,22 @@ use crate::{
     },
     program::{BytecodeProgram, ModuleRef, verified::VerifiedBytecodeProgram},
 };
-use kagari_abi::representation::ValueType;
-use kagari_common::identity::definition::DefinitionId;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
-use kagari_contract::{
-    callable::interface::InterfaceCallContract,
+use kagari_base::identity::definition::DefinitionId;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
+use kagari_exec::{
+    abi::representation::ValueType,
+    call_contracts::interface::InterfaceCallContract,
     declarations::{FnDecl, NativeDeclaration, TraitDef, callable::CallableImplementation},
     effects::EffectSet,
+    exec_types::{
+        ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem,
+        TraitContract,
+    },
     ids::FunctionRef,
     layout::StructLayout,
     native_import::{
         NativeImport,
         callables::{NativeCallableApplication, NativeCallableOrigin},
-    },
-    types::{
-        ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication, PublicItem,
-        TraitContract,
     },
 };
 use kagari_types::{

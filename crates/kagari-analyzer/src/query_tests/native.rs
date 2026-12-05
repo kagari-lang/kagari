@@ -1,5 +1,5 @@
 use crate::query_tests::{fixture_module, set_fixture};
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_source::{identity::FileId, source_database::SourceDatabase};
 
 pub(super) fn bindings_module() -> ModuleIdentity {

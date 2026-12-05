@@ -1,8 +1,8 @@
 use crate::namespaces;
 use crate::test_library;
-use kagari_common::identity::{DefinitionKind, ModuleIdentity};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 
-use kagari_contract::declarations::module::{ImplDecl, ModuleDecl};
+use kagari_exec::declarations::module::{ImplDecl, ModuleDecl};
 use kagari_runtime::{
     Runtime,
     native::{

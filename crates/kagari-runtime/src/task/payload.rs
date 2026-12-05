@@ -19,8 +19,8 @@ use crate::{
         properties::ValueProperties,
     },
 };
-use kagari_common::identity::definition::DefinitionId;
-use kagari_contract::declarations::{TypeDefKind, native::NativeStorageLayout};
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::declarations::{TypeDefKind, native::NativeStorageLayout};
 use kagari_gc::{
     access::Scope,
     error::GcError,

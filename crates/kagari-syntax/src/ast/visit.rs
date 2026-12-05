@@ -8,7 +8,7 @@ mod fields;
 
 use std::{iter, sync::Arc};
 
-use kagari_common::span::Span;
+use kagari_base::span::Span;
 use kagari_source::source::SourceFile;
 
 use crate::{

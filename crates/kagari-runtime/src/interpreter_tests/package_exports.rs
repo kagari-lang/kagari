@@ -6,8 +6,8 @@ use crate::{
     Runtime,
     module::{VerifiedProgram, entry::ProgramEntry},
 };
-use kagari_abi::native::BackendId;
 use kagari_bytecode::artifact::KbcArtifact;
+use kagari_exec::abi::native::BackendId;
 
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,

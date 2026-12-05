@@ -1,6 +1,6 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::{native::insert_bindings, project_packages, with_foundation};
-use kagari_common::identity::ModuleIdentity;
+use kagari_base::identity::ModuleIdentity;
 use kagari_hir::{
     aggregates::{
         implementations::{ImplementationSearchContext, ImplementationSearchLimits},
