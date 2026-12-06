@@ -58,13 +58,15 @@ impl BodyChecker<'_> {
             )
             .ok()?;
         }
-        let arguments = self.finish_inferred_arguments(
+        let Some(arguments) = self.finish_inferred_arguments(
             &mut substitution,
             &function.generic_params,
             &function.name,
             site,
             false,
-        );
+        ) else {
+            return Some(Ty::unknown());
+        };
         self.check_generic_call_bounds(
             &function.generic_params,
             &function.bounds,

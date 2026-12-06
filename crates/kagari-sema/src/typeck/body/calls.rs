@@ -300,13 +300,15 @@ impl<'a> BodyChecker<'a> {
                 });
             }
         }
-        let type_arguments = self.finish_inferred_arguments(
+        let Some(type_arguments) = self.finish_inferred_arguments(
             &mut substitution,
             function.generic_params(),
             function.name(),
             callee,
             suppress_missing,
-        );
+        ) else {
+            return Ty::unknown();
+        };
         self.type_table
             .insert_type_arguments(call_expr, type_arguments);
         self.check_generic_call_bounds(
@@ -555,7 +557,7 @@ impl<'a> BodyChecker<'a> {
         name: impl Display,
         site: ExprId,
         suppress_missing: bool,
-    ) -> Vec<Ty> {
+    ) -> Option<Vec<Ty>> {
         let mut arguments = Vec::with_capacity(parameters.len());
         for (index, parameter) in parameters.iter().enumerate() {
             if self.mode.uses_inference() && !suppress_missing {
@@ -569,6 +571,7 @@ impl<'a> BodyChecker<'a> {
             let inferred = substitution.get(parameter);
             if self.is_direct() && !suppress_missing && inferred.is_none_or(Ty::is_unresolved) {
                 self.require_inference();
+                return None;
             }
             let unknown = inferred.is_some_and(Ty::contains_unknown);
             if !self.mode.is_solving() && (unknown || (inferred.is_none() && !suppress_missing)) {
@@ -594,7 +597,7 @@ impl<'a> BodyChecker<'a> {
             substitution.insert(parameter.clone(), argument.clone());
             arguments.push(argument);
         }
-        arguments
+        Some(arguments)
     }
 
     pub(super) fn infer_generic_args(
@@ -622,12 +625,7 @@ impl<'a> BodyChecker<'a> {
         bounds: &GenericBounds,
         substitution: &mut TypeSubstitution,
     ) {
-        if !self.mode.uses_inference()
-            || !bounds.values().flatten().any(|interface| {
-                Protocol::from_definition(&interface.declaration) == Some(Protocol::Fn)
-                    || !interface.associated_types.is_empty()
-            })
-        {
+        if !self.mode.uses_inference() || !needs_callable_slots(bounds) {
             return;
         }
         // Later arguments can provide the input type of an earlier callback.
@@ -649,6 +647,18 @@ impl<'a> BodyChecker<'a> {
         bounds: &GenericBounds,
         env: &mut BodyTypeEnv,
     ) -> Vec<(ExprId, Ty)> {
+        // Explicit arguments and result context have already been applied. A
+        // remaining slot may get its type from a later argument, too late to
+        // check an earlier callback body or contextual expression in Direct.
+        if self.is_direct()
+            && generics
+                .iter()
+                .any(|parameter| substitution.get(parameter).is_none_or(Ty::is_unresolved))
+            && needs_callable_slots(bounds)
+        {
+            self.require_inference();
+            return Vec::new();
+        }
         let parameters = parameters.collect::<Vec<_>>();
         let mut actual = Vec::new();
         for (index, argument) in args.enumerate() {
@@ -774,4 +784,11 @@ impl<'a> BodyChecker<'a> {
             );
         }
     }
+}
+
+fn needs_callable_slots(bounds: &GenericBounds) -> bool {
+    bounds.values().flatten().any(|interface| {
+        Protocol::from_definition(&interface.declaration) == Some(Protocol::Fn)
+            || !interface.associated_types.is_empty()
+    })
 }

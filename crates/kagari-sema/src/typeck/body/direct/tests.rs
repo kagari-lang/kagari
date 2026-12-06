@@ -1,8 +1,15 @@
-use crate::{AnalysisResult, AnalyzedModule, analysis::error::AnalysisError, db::SemanticDb};
+use crate::{
+    AnalysisResult, AnalyzedModule, analysis::error::AnalysisError, db::SemanticDb,
+    typeck::table::ResolvedInterfaceImplementation,
+};
 use kagari_base::cancellation::CancellationToken;
-use kagari_hir::hir::ids::BodyOwner;
+use kagari_hir::hir::ids::{BodyOwner, HirOwner};
 use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
+};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
 };
 use std::{cell::RefCell, sync::Arc};
 
@@ -189,6 +196,99 @@ fn direct_and_fallback_match_forced_solving_before_body_publication() {
                 function.name
             );
         }
+    }
+}
+
+#[test]
+fn later_operands_restore_context_for_interface_coercions() {
+    let source = Arc::new(SourceFile::new(
+        "direct-later-context.kgr",
+        include_str!("../../../../tests/fixtures/typeck/direct-later-context.kgr"),
+    ));
+    let cancel = CancellationToken::default();
+    let (direct, routes) = observe(Probe::default(), || {
+        analyze(&source, usize::MAX, &cancel).unwrap()
+    });
+    let (legacy, forced) = observe(
+        Probe {
+            forced: true,
+            ..Probe::default()
+        },
+        || analyze(&source, usize::MAX, &cancel).unwrap(),
+    );
+    assert!(
+        legacy.diagnostics().is_empty(),
+        "{:?}",
+        legacy.diagnostics()
+    );
+    assert_eq!(direct.diagnostics(), legacy.diagnostics());
+
+    let facts = direct.facts();
+    let module = &facts.lowered.module;
+    let table = facts.typed.type_table();
+    for (name, route) in [
+        ("update_from_base", Route::Fallback),
+        ("update_with_context", Route::Direct),
+        ("associated_from_argument", Route::Fallback),
+        ("associated_with_explicit_context", Route::Direct),
+        ("callable_from_argument", Route::Fallback),
+        ("callable_with_result_context", Route::Direct),
+    ] {
+        assert!(
+            routes.iter().any(|(n, r)| n == name && *r == route),
+            "{name}: {routes:?}"
+        );
+        assert!(forced.iter().any(|(n, r)| n == name && *r == Route::Forced));
+        let owner = BodyOwner::Function(
+            module
+                .headers
+                .functions
+                .iter()
+                .find(|f| f.name == name)
+                .unwrap()
+                .id,
+        );
+        let old_owner = BodyOwner::Function(
+            legacy
+                .facts()
+                .lowered
+                .module
+                .headers
+                .functions
+                .iter()
+                .find(|f| f.name == name)
+                .unwrap()
+                .id,
+        );
+        let body = table.body(owner).unwrap();
+        assert!(body.is_valid(), "{name}");
+        assert_eq!(
+            Some(body),
+            legacy.facts().typed.type_table().body(old_owner),
+            "{name}"
+        );
+
+        let conversions: Vec<_> = module
+            .nodes
+            .expressions()
+            .filter(|(id, _)| id.owner() == HirOwner::Body(owner))
+            .filter_map(|(id, _)| table.interface_coercion(id))
+            .collect();
+        let [conversion] = conversions.as_slice() else {
+            panic!("{name}: {conversions:?}");
+        };
+        assert!(matches!(
+            conversion.implementation,
+            ResolvedInterfaceImplementation::Declared { .. }
+        ));
+        assert!(
+            matches!(conversion.concrete_type.kind(), TyKind::Struct(ty) if ty.declaration.name() == Some("Concrete"))
+        );
+        assert_eq!(conversion.interface_type.declaration.name(), Some("Reader"));
+        assert_eq!(
+            conversion.interface_type.arguments,
+            [Ty::builtin(BuiltinType::I64)]
+        );
     }
 }
 

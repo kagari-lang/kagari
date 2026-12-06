@@ -315,14 +315,19 @@ impl<'a> BodyChecker<'a> {
             &function.bounds,
             env,
         );
+        if self.interrupted() {
+            return Some(Ty::unknown());
+        }
         let suppress_missing = arg_tys.iter().any(|(_, ty)| ty.is_unresolved());
-        let type_arguments = self.finish_inferred_arguments(
+        let Some(type_arguments) = self.finish_inferred_arguments(
             &mut substitution,
             &function.generic_params,
             &function.name,
             callee,
             suppress_missing,
-        );
+        ) else {
+            return Some(Ty::unknown());
+        };
         self.type_table
             .insert_type_arguments(call_expr, type_arguments);
         self.check_generic_call_bounds(
@@ -760,6 +765,9 @@ impl<'a> BodyChecker<'a> {
             &method.bounds,
             env,
         );
+        if self.interrupted() {
+            return Some(Ty::unknown());
+        }
         let mut suppress_missing = arg_tys.iter().any(|(_, ty)| ty.is_unresolved());
         for (argument, _) in &arg_tys {
             let Ok(completes) = completion::expr_can_complete(
@@ -773,13 +781,15 @@ impl<'a> BodyChecker<'a> {
             };
             suppress_missing |= !completes;
         }
-        let type_arguments = self.finish_inferred_arguments(
+        let Some(type_arguments) = self.finish_inferred_arguments(
             &mut substitution,
             method_generics,
             &method.name,
             callee,
             suppress_missing,
-        );
+        ) else {
+            return Some(Ty::unknown());
+        };
         if proven {
             self.type_table
                 .insert_type_arguments(call_expr, type_arguments);

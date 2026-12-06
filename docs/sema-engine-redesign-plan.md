@@ -1113,6 +1113,31 @@ mixed source-free loading, and Core/Std image consistency passed. No tracked
 images were regenerated. Full-workspace tests and exhaustive matrices were not
 run locally.
 
+### SE04 follow-up: later operand context
+
+The trial retries before checking a generic update whose base can still inform
+its fields, or a callable/associated-type bounded call with missing type
+arguments after applying explicit and result context. Final inferred type
+arguments alone cannot repair a missed conversion inside an earlier operand.
+Missing closure input context and incomplete argument finalization now unwind
+without constructing discarded diagnostics or partial result facts.
+
+The [differential fixture](../crates/kagari-sema/tests/fixtures/typeck/direct-later-context.kgr)
+reproduced three false rejections before the fix. It now compares checked bodies
+and asserts declared `Concrete` to `Reader<i64>` conversions for updates and both
+bound kinds. The corresponding annotation, explicit-argument and result-context
+controls still take the direct route. This follow-up was not benchmarked.
+
+Local checks passed: 108 focused Sema cases, Compiler struct-update lowering,
+SDK callable diagnostic checking, structure, Rust/fixture formatting, workspace
+Clippy, `git diff --check`, feature boundaries, mixed source-free loading and
+Core/Std image consistency. The SDK command
+`cargo test -p kagari --lib --features stdlib -- callable_traits` also ran
+`forged_constraint_operations_are_rejected_before_execution`, whose changed
+witness is accepted in case 3. The same failure reproduces on unmodified
+`2faa82413`; the cause remains an executable admission follow-up, not a change
+to source inference. Full workspace tests and exhaustive matrices remain CI-only.
+
 ### 5.4 Deferred Measurement-Gated `SE05` — Full Local-Obligation `DeferredChecks` (Unscheduled)
 
 Do **not** implement full `DeferredChecks` / `BodyCheckpoint` removal unless

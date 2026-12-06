@@ -1,0 +1,57 @@
+use core::ops::Fn;
+
+trait Reader<T> {
+    fn read(self) -> T;
+}
+
+struct Concrete {}
+
+impl Reader<i64> for Concrete {
+    fn read(self) -> i64 {
+        1
+    }
+}
+
+struct Wrapped<T> {
+    val field: Reader<T>,
+}
+
+fn update_from_base(value: Concrete, base: Wrapped<i64>) {
+    val out = Wrapped { field: value, ..base };
+}
+
+fn update_with_context(value: Concrete, base: Wrapped<i64>) {
+    val out: Wrapped<i64> = Wrapped { field: value, ..base };
+}
+
+trait Source {
+    type Item;
+}
+
+struct Feed {}
+
+impl Source for Feed {
+    type Item = i64;
+}
+
+fn associated<S: Source<Item = T>, T>(f: fn(bool) -> Reader<T>, source: S, seed: T) {}
+
+fn associated_from_argument(value: Concrete, feed: Feed, seed: i64) {
+    associated(|flag: bool| value, feed, seed);
+}
+
+fn associated_with_explicit_context(value: Concrete, feed: Feed, seed: i64) {
+    associated::<Feed, i64>(|flag: bool| value, feed, seed);
+}
+
+fn callable<T, F: Fn () -> bool>(first: fn(bool) -> Reader<T>, seed: T, f: F) ->(T, F) {
+    (seed, f)
+}
+
+fn callable_from_argument(value: Concrete, seed: i64) {
+    callable(|flag: bool| value, seed, || true);
+}
+
+fn callable_with_result_context(value: Concrete, seed: i64) {
+    val out: (i64, fn() -> bool) = callable(|flag: bool| value, seed, || true);
+}

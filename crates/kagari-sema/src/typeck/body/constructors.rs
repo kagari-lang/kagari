@@ -261,13 +261,15 @@ impl<'a> BodyChecker<'a> {
         ) else {
             return Some(Ty::unknown());
         };
-        let arguments = self.finish_inferred_arguments(
+        let Some(arguments) = self.finish_inferred_arguments(
             &mut substitution,
             &generic_params,
             &name,
             callee,
             !completes,
-        );
+        ) else {
+            return Some(Ty::unknown());
+        };
         let result = Ty::enumeration(NominalTy {
             associated_types: Default::default(),
             declaration: enumeration,
@@ -426,8 +428,18 @@ impl<'a> BodyChecker<'a> {
                     .zip(nominal.arguments.iter().cloned()),
             );
         }
-        // Update operands share persistent slots before finalization, so a typed
-        // base can refine an earlier factory field on the next bounded body round.
+        // A typed base can refine the context of an earlier field on the next
+        // solver round. Direct cannot revisit fields once that context is known.
+        if base.is_some()
+            && self.is_direct()
+            && struct_def
+                .generic_params
+                .iter()
+                .any(|parameter| substitution.get(parameter).is_none_or(Ty::is_unresolved))
+        {
+            self.require_inference();
+            return Ty::unknown();
+        }
         if base.is_some() && self.mode.uses_inference() {
             for (index, parameter) in struct_def.generic_params.iter().enumerate() {
                 let variable = self.inference_variable(expr_id, index + 1024);
@@ -544,13 +556,15 @@ impl<'a> BodyChecker<'a> {
                 !matches!((self.inference.deep_resolve(ty)).kind(), TyKind::Infer(_))
             });
         }
-        let arguments = self.finish_inferred_arguments(
+        let Some(arguments) = self.finish_inferred_arguments(
             &mut substitution,
             &struct_def.generic_params,
             path,
             expr_id,
             !completes,
-        );
+        ) else {
+            return Ty::unknown();
+        };
         let result = Ty::structure(NominalTy {
             associated_types: Default::default(),
             declaration: struct_def.id.clone(),

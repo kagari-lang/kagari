@@ -82,7 +82,10 @@ impl BodyChecker<'_> {
                     return Ty::unknown();
                 }
                 ty.clone()
-            } else if self.is_direct() || self.mode.uses_inference() {
+            } else if self.is_direct() {
+                self.require_inference();
+                return Ty::unknown();
+            } else if self.mode.uses_inference() {
                 self.inference_variable(expr_id, 128 + index)
             } else {
                 self.diagnostics.push(

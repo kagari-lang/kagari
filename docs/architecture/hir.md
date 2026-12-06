@@ -1132,9 +1132,13 @@ in one [direct checking traversal](../../crates/kagari-sema/src/typeck/body/dire
 The trial shares checked signatures but owns scratch facts for one body and a
 private diagnostic buffer. An explicitly typed literal can record its scalar in
 that traversal; an untyped local whose initializer depends on a later use requests
-inference at the initializer. On retry the checker discards the scratch facts,
-diagnostics and mutable environment entries, then starts the solver from the
-original entry state. Cancellation takes precedence over retry. A successful trial
+inference at the initializer. A generic struct update or a call with callable or
+associated-type bounds also retries before checking its operands if type arguments
+are still missing. The base or a later argument can then supply the context for
+an earlier operand, such as the target of an interface conversion. On retry the
+checker discards scratch facts, diagnostics and mutable environment entries, then
+starts the solver from the original entry state. Cancellation takes precedence
+over retry. A successful trial
 only commits to the caller's checking state; the caller still checks return or
 initializer compatibility, anchors diagnostics, records validity and publishes
 its result. Neither trial state nor its trait memo is reused across a retry.
