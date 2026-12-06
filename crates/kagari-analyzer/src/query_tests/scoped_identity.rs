@@ -1,10 +1,10 @@
 use crate::AnalyzerQueries;
 use kagari_base::identity::ModuleIdentity;
-use kagari_hir::{
+use kagari_hir::hir::ids::BodyOwner;
+use kagari_sema::{
     analysis::{AnalysisDatabase, AnalysisSnapshot},
     compile_input::{body::BodyKey, program::CheckedSourceModule},
     declarations::DeclarationId,
-    hir::ids::BodyOwner,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::ptr;

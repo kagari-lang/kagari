@@ -25,7 +25,10 @@ use kagari_exec::{
 };
 use kagari_mir::{codec::encode_program, program::VerifiedMirProgram};
 use kagari_source::{identity::FileId, source_database::SourceDatabase};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{GenericParam, Ty},
+};
 use std::{
     collections::HashSet,
     fmt::Write,
@@ -233,7 +236,7 @@ fn has_late_body(program: &VerifiedMirProgram) -> bool {
                     .declaration
                     .name()
                     .is_some_and(|name| name == "late")
-                    && function.instance.arguments == [Ty::Builtin(BuiltinType::I32)]
+                    && function.instance.arguments == [Ty::builtin(BuiltinType::I32)]
             })
     })
 }
@@ -318,10 +321,10 @@ fn assert_shared_box_layout(program: &VerifiedMirProgram) {
         .expect("shared method must carry a binder-scoped Box layout");
     assert_eq!(
         template.arguments,
-        [Ty::Parameter {
+        [Ty::parameter(GenericParam {
             owner: (&template.declaration).into(),
             position: 0,
-        }],
+        })],
     );
     assert_eq!(template.fields.len(), 1);
     assert_eq!(template.fields[0].ty, template.arguments[0]);
@@ -388,8 +391,8 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
     assert!(candidate.modules().iter().any(|module| {
         module.identity.path_eq(&["provider"])
             && module.structures.iter().any(|layout| {
-                layout.arguments == [Ty::Builtin(BuiltinType::I32)]
-                    && layout.fields[0].ty == Ty::Builtin(BuiltinType::I32)
+                layout.arguments == [Ty::builtin(BuiltinType::I32)]
+                    && layout.fields[0].ty == Ty::builtin(BuiltinType::I32)
             })
     }));
     assert_eq!(body_count(&candidate), body_count(&without_history) + 1);

@@ -8,7 +8,7 @@ use kagari_base::identity::{
 use kagari_types::{
     scalar::BuiltinType,
     ty::{
-        NominalTy, Ty,
+        GenericParam, NominalTy, Ty, TyKind,
         substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
     },
 };
@@ -130,19 +130,19 @@ fn type_exports_round_trip_and_encode_canonically() {
         .unwrap();
     let host = module.child(DefinitionKind::HostType, "Handle", 0).unwrap();
     let function = module.child(DefinitionKind::Function, "f", 0).unwrap();
-    let int = Ty::Builtin(BuiltinType::I32);
+    let int = Ty::builtin(BuiltinType::I32);
     let mut exports = graph(
         &root,
-        TypeExport::Closed(Ty::Trait(NominalTy {
+        TypeExport::Closed(Ty::interface(NominalTy {
             declaration: interface.clone(),
-            arguments: vec![Ty::Struct(NominalTy {
+            arguments: vec![Ty::structure(NominalTy {
                 declaration: cell.clone(),
                 arguments: vec![int.clone()],
                 associated_types: BTreeMap::new(),
             })],
             associated_types: BTreeMap::from([
                 (first.clone(), int),
-                (second.clone(), Ty::NativeObject(nominal(native.clone()))),
+                (second.clone(), Ty::native_object(nominal(native.clone()))),
             ]),
         })),
     );
@@ -152,7 +152,7 @@ fn type_exports_round_trip_and_encode_canonically() {
         .insert("Cell".into(), TypeExport::Declaration(cell.clone()));
     namespace
         .types
-        .insert("Handle".into(), TypeExport::Closed(Ty::Host(host.clone())));
+        .insert("Handle".into(), TypeExport::Closed(Ty::host(host.clone())));
     namespace.types.insert(
         "Open".into(),
         TypeExport::OpenAlias {
@@ -233,28 +233,28 @@ fn type_leaf_validation_precedes_backend_authority() {
         TypeExport::OpenAlias {
             arity: MAX_NESTED_RECORDS as u32 + 1,
         },
-        TypeExport::Closed(Ty::Tuple(vec![Ty::Parameter {
+        TypeExport::Closed(Ty::tuple(vec![Ty::parameter(GenericParam {
             owner: (&cell).into(),
             position: 0,
-        }])),
-        TypeExport::Closed(Ty::SelfType(interface.clone())),
-        TypeExport::Closed(Ty::Projection {
-            receiver: Box::new(Ty::Struct(nominal(cell.clone()))),
+        })])),
+        TypeExport::Closed(Ty::self_type(interface.clone())),
+        TypeExport::Closed(Ty::new(TyKind::Projection {
+            receiver: Box::new(Ty::structure(nominal(cell.clone()))),
             interface: Box::new(nominal(interface.clone())),
             member: member.clone(),
             arguments: vec![],
-        }),
-        TypeExport::Closed(Ty::Enum(nominal(cell.clone()))),
-        TypeExport::Closed(Ty::Host(cell.clone())),
-        TypeExport::Closed(Ty::Trait(NominalTy {
+        })),
+        TypeExport::Closed(Ty::enumeration(nominal(cell.clone()))),
+        TypeExport::Closed(Ty::host(cell.clone())),
+        TypeExport::Closed(Ty::interface(NominalTy {
             declaration: interface,
             arguments: vec![],
-            associated_types: BTreeMap::from([(cell.clone(), Ty::Builtin(BuiltinType::I32))]),
+            associated_types: BTreeMap::from([(cell.clone(), Ty::builtin(BuiltinType::I32))]),
         })),
-        TypeExport::Closed(Ty::Struct(NominalTy {
+        TypeExport::Closed(Ty::structure(NominalTy {
             declaration: cell.clone(),
             arguments: vec![],
-            associated_types: BTreeMap::from([(member, Ty::Builtin(BuiltinType::I32))]),
+            associated_types: BTreeMap::from([(member, Ty::builtin(BuiltinType::I32))]),
         })),
     ];
     for export in invalid {
@@ -300,8 +300,8 @@ fn type_leaf_validation_precedes_backend_authority() {
         );
     }
     for export in [
-        TypeExport::Closed(Ty::Struct(nominal(cell))),
-        TypeExport::Closed(Ty::Builtin(BuiltinType::I32)),
+        TypeExport::Closed(Ty::structure(nominal(cell))),
+        TypeExport::Closed(Ty::builtin(BuiltinType::I32)),
         TypeExport::OpenAlias { arity: 1 },
     ] {
         let exports = graph(&root, export.clone());
@@ -348,13 +348,13 @@ fn type_export_wire_bounds_and_cancellation() {
         .unwrap();
     assert!(error.to_string().contains("nested declaration"), "{error}");
 
-    let mut too_deep = Ty::Builtin(BuiltinType::I32);
+    let mut too_deep = Ty::builtin(BuiltinType::I32);
     for _ in 0..MAX_TYPE_DEPTH {
-        too_deep = Ty::Array(Box::new(too_deep));
+        too_deep = Ty::array(Box::new(too_deep));
     }
     for ty in [
         too_deep,
-        Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); MAX_TYPE_NODES]),
+        Ty::tuple(vec![Ty::builtin(BuiltinType::I32); MAX_TYPE_NODES]),
     ] {
         let exports = graph(&root, TypeExport::Closed(ty));
         assert!(matches!(
@@ -396,7 +396,7 @@ fn type_export_wire_bounds_and_cancellation() {
         Err(DefinitionReferenceError::LimitExceeded)
     );
 
-    let exports = graph(&root, TypeExport::Closed(Ty::Builtin(BuiltinType::I32)));
+    let exports = graph(&root, TypeExport::Closed(Ty::builtin(BuiltinType::I32)));
     let record = ProgramExportsRecord::encode(&exports, &encoding, &Default::default()).unwrap();
     let cancel = CancellationToken::default();
     cancel.cancel();

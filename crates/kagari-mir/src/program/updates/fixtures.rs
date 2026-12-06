@@ -155,7 +155,7 @@ pub(crate) fn certify(mut program: MirProgram) -> MirProgram {
 }
 
 fn scalar(value: ValueType) -> Option<Ty> {
-    Some(Ty::Builtin(match value {
+    Some(Ty::builtin(match value {
         ValueType::Never => BuiltinType::Never,
         ValueType::Unit => BuiltinType::Unit,
         ValueType::Bool => BuiltinType::Bool,

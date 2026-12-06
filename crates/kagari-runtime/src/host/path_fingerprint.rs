@@ -192,7 +192,7 @@ impl HostRegistry {
             self.type_declarations
                 .iter()
                 .find_map(|(declaration, actual)| {
-                    (*actual == id).then(|| Ty::Host(declaration.clone()))
+                    (*actual == id).then(|| Ty::host(declaration.clone()))
                 })
                 .or_else(|| types.path_value_type(id))
                 .ok_or_else(|| {

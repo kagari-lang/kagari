@@ -95,7 +95,7 @@ fn register_host_root_type(runtime: &mut Runtime, name: &str, access: PathAccess
         access,
         ["hp", "secure_hp", "count"]
             .into_iter()
-            .map(|name| (name, Ty::Builtin(BuiltinType::I32)))
+            .map(|name| (name, Ty::builtin(BuiltinType::I32)))
             .collect(),
     )
     .install(runtime)

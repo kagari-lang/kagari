@@ -1,6 +1,10 @@
 //! Generic calls retain selections from the supplying generation.
 #[cfg(feature = "execution-diagnostics")]
 use crate::diagnostics::{self, Event};
+use kagari_types::{
+    language::operation::NativeCallableRequirement,
+    ty::{Ty, TyKind},
+};
 
 use crate::{
     Runtime,
@@ -27,7 +31,6 @@ use kagari_exec::{
     exec_types as abi,
     exec_types::{InterfaceTableApplication, PublicItem},
 };
-use kagari_types::{language::operation::NativeCallableRequirement, ty::Ty};
 
 pub(super) fn interface_binding(
     implementation: &ExecutableModule,
@@ -80,7 +83,8 @@ pub(super) fn resolve_requirement(
             .types
             .resolve(ty)
     };
-    let Ty::Trait(interface) = resolve(&Ty::Trait(required.interface.clone()))? else {
+    let TyKind::Trait(interface) = resolve(&Ty::interface(required.interface.clone()))?.into_kind()
+    else {
         return Err(RuntimeError::module_validation("constraint interface type"));
     };
     Ok(NativeCallableRequirement {
@@ -252,7 +256,7 @@ impl Runtime {
                         let Some(applied) = template.instantiate(&table.arguments, &[]) else {
                             continue;
                         };
-                        let Ty::Trait(interface) = applied.trait_type else {
+                        let TyKind::Trait(interface) = applied.trait_type.into_kind() else {
                             continue;
                         };
                         if applied.for_type == selected.requirement.receiver

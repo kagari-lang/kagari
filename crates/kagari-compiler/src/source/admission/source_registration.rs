@@ -21,13 +21,14 @@ use kagari_exec::{
     native_import::foundation::FoundationNative,
 };
 use kagari_hir::{
-    CheckedAnalysis,
     collections::{HashMap, HashSet},
-    compile_input::native::AuthoredNative,
     hir::item::{Item, adt::NativeTypeDeclaration, function::FunctionImplementation},
+};
+use kagari_sema::{
+    CheckedAnalysis,
+    compile_input::native::AuthoredNative,
     resolver::resolved::ResolvedName,
     typeck::{GenericBounds, native_contracts::NativeProofError},
-    types::semantic::{lower_nominal_type, lower_type},
 };
 use kagari_types::{
     language::{binding::future_declaration, constructors::NativeTypeConstructor},
@@ -236,10 +237,10 @@ fn storage_bounds(
         .iter()
         .filter(|(_, constraints)| !constraints.is_empty())
         .map(|(ty, constraints)| GenericBound {
-            ty: lower_type(&catalog.canonical_value_type(ty)),
+            ty: catalog.canonical_value_type(ty),
             constraints: constraints
                 .iter()
-                .map(|ty| lower_nominal_type(&catalog.canonical_interface_application(ty)))
+                .map(|ty| catalog.canonical_interface_application(ty))
                 .collect(),
         });
     GenericBound::normalize(bounds, cancel).map_err(|error| match error {
@@ -311,9 +312,9 @@ fn match_schemas(
                         || field.mutable != checked.writeability.is_var()
                         || checked.ty.is_unresolved()
                         || field.ty
-                            != lower_type(&module.aggregates.canonical_value_type(
+                            != module.aggregates.canonical_value_type(
                                 &module.aggregates.normalize_type(&checked.ty),
-                            ))
+                            )
                 })
         {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;
@@ -442,7 +443,7 @@ fn validate_callable_proofs(
         proofs
             .prove_operation(
                 &required.receiver,
-                &Ty::Trait(required.interface.clone()),
+                &Ty::interface(required.interface.clone()),
                 &required.member,
                 &required.arguments,
             )

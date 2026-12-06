@@ -26,7 +26,7 @@ fn import(parameter: Ty) -> NativeImport {
         binding: declaration,
         signature: Signature {
             params: vec![parameter],
-            result: Ty::Builtin(BuiltinType::Unit),
+            result: Ty::builtin(BuiltinType::Unit),
         },
         requirements: vec![],
         callables: vec![],
@@ -41,7 +41,7 @@ fn native_receiver_loan_requires_an_owned_native_operand() {
         arguments: vec![],
         associated_types: Default::default(),
     };
-    let mut call = import(Ty::NativeObject(nominal(DefinitionKind::NativeType)));
+    let mut call = import(Ty::native_object(nominal(DefinitionKind::NativeType)));
     call.receiver_access = Some(ReferenceAccess::Mutable);
     assert_eq!(
         verify_native_call(None, &call, &[ValueType::HeapObject]),
@@ -55,7 +55,7 @@ fn native_receiver_loan_requires_an_owned_native_operand() {
             found: ValueType::HostHandle,
         }),
     );
-    call.signature.params[0] = Ty::Struct(nominal(DefinitionKind::Struct));
+    call.signature.params[0] = Ty::structure(nominal(DefinitionKind::Struct));
     assert!(call.structurally_valid());
     assert_eq!(
         verify_native_call(None, &call, &[ValueType::HeapObject]),
@@ -69,7 +69,7 @@ fn native_receiver_loan_requires_an_owned_native_operand() {
 fn native_manual_host_argument_uses_its_declared_representation() {
     let root = DefinitionId::root(ModuleIdentity::single_file("manual_host.kgr")).unwrap();
     let host = root.child(DefinitionKind::HostType, "Host", 0).unwrap();
-    let call = import(Ty::Host(host));
+    let call = import(Ty::host(host));
     assert_eq!(
         verify_native_call(None, &call, &[ValueType::HostHandle]),
         Ok(())

@@ -30,7 +30,7 @@ use crate::{
 };
 use kagari_exec::declarations::native::NativeStorageLayout;
 use kagari_gc::root::Root;
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 
 impl<'call> ConversionContext<'call> {
     pub(in crate::native) fn for_cold_future(
@@ -115,7 +115,7 @@ impl<'call> ConversionContext<'call> {
         if recipe.owner().program_identity() != self.owner.program_identity() {
             return Err(RuntimeError::module_validation("cold producer owner"));
         }
-        let Ty::NativeObject(nominal) = applied.ty() else {
+        let TyKind::NativeObject(nominal) = applied.ty().kind() else {
             return Err(RuntimeError::module_validation("Future storage type"));
         };
         let storage = self

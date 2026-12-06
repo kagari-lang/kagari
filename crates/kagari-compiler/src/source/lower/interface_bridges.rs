@@ -17,7 +17,7 @@ use kagari_exec::{
     slots::SemanticSlots,
     updates::BodyClassification,
 };
-use kagari_hir::types::semantic::raise_type;
+
 use kagari_mir::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
     function::{BasicBlock, MirFunction, MirLocal, MirParameter, MirTemp},
@@ -300,7 +300,7 @@ impl InterfaceBridges {
                 ),
                 generic_params: parameters.clone(),
                 bounds: bridge_bounds(parameters, &planner.encode_nominal(interface)),
-                trait_type: Ty::Trait(planner.encode_nominal(interface)),
+                trait_type: Ty::interface(planner.encode_nominal(interface)),
                 for_type: planner.encode_type(receiver),
                 methods,
             })));
@@ -335,7 +335,7 @@ fn prepare_target(
             })
             .collect();
         let interface = planner.encode_nominal(interface);
-        let receiver = Ty::Tuple(parameters.iter().map(GenericParam::as_type).collect());
+        let receiver = Ty::tuple(parameters.iter().map(GenericParam::as_type).collect());
         let required = NativeCallableRequirement {
             receiver: receiver.clone(),
             interface: interface.clone(),
@@ -346,7 +346,7 @@ fn prepare_target(
             .ok_or(MirLoweringError::MissingBinding("tuple bridge signature"))?;
         let target = planner.enqueue_selected_protocol(
             protocol,
-            &raise_type(&receiver),
+            &receiver,
             &request.interface,
             request.span,
             true,

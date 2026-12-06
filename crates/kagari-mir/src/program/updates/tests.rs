@@ -45,7 +45,7 @@ fn fixture() -> MirProgram {
         declaration: declaration.clone(),
         arguments: vec![],
     };
-    let result = Ty::Builtin(BuiltinType::I32);
+    let result = Ty::builtin(BuiltinType::I32);
     let function = MirFunction {
         semantic: SemanticSlots {
             result: Some(result.clone()),
@@ -219,11 +219,11 @@ fn generated_parent_requires_exact_role_and_immediate_concrete_key() {
         owner: (&declaration).into(),
         position: 0,
     });
-    module.functions[0].instance.arguments = vec![Ty::Builtin(BuiltinType::I32)];
+    module.functions[0].instance.arguments = vec![Ty::builtin(BuiltinType::I32)];
     let parent = module.functions[0].instance.clone();
     let mut other = module.functions[0].clone();
     other.id = InstanceId::new(1);
-    other.instance.arguments = vec![Ty::Builtin(BuiltinType::I64)];
+    other.instance.arguments = vec![Ty::builtin(BuiltinType::I64)];
     let other_parent = other.instance.clone();
     let mut child = module.functions[0].clone();
     child.id = InstanceId::new(2);
@@ -324,7 +324,7 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
     let selected = implementation
         .child(DefinitionKind::Method, "answer", 0)
         .unwrap();
-    let interface_type = Ty::Trait(NominalTy {
+    let interface_type = Ty::interface(NominalTy {
         declaration: interface,
         arguments: vec![],
         associated_types: Default::default(),
@@ -348,7 +348,7 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
         contract: NamedContract::Implementation(ImplementationContract {
             generic_params: vec![],
             bounds: vec![],
-            receiver: Ty::Builtin(BuiltinType::I32),
+            receiver: Ty::builtin(BuiltinType::I32),
             trait_type: Some(interface_type.clone()),
         }),
     });
@@ -361,7 +361,7 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
         generic_params: vec![],
         bounds: vec![],
         trait_type: interface_type,
-        for_type: Ty::Builtin(BuiltinType::I32),
+        for_type: Ty::builtin(BuiltinType::I32),
         methods: vec![method.clone()],
     }))];
     module.functions[0].instance.declaration = selected.clone();
@@ -497,7 +497,7 @@ fn bridge_classification_requires_its_local_table_method_and_exact_body() {
     };
     let key = InterfaceTableKey::intrinsic(
         root.module().clone(),
-        Ty::Builtin(BuiltinType::I32),
+        Ty::builtin(BuiltinType::I32),
         interface.clone(),
     );
     let declaration = interface
@@ -523,8 +523,8 @@ fn bridge_classification_requires_its_local_table_method_and_exact_body() {
             associated_consts: vec![],
             generic_params: vec![],
             bounds: vec![],
-            trait_type: Ty::Trait(interface),
-            for_type: Ty::Builtin(BuiltinType::I32),
+            trait_type: Ty::interface(interface),
+            for_type: Ty::builtin(BuiltinType::I32),
             methods: vec![method],
         })));
     let extract = |module: &MirModule, classification| {
@@ -550,7 +550,7 @@ fn bridge_classification_requires_its_local_table_method_and_exact_body() {
     let mut forged_identity = instance.clone();
     forged_identity
         .arguments
-        .push(Ty::Builtin(BuiltinType::I32));
+        .push(Ty::builtin(BuiltinType::I32));
     assert_eq!(
         extract(
             module,
@@ -622,10 +622,10 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
             bounds: vec![],
             params: vec![Param {
                 name: "self".into(),
-                ty: Ty::SelfType(read.clone()),
+                ty: Ty::self_type(read.clone()),
                 mutable: false,
             }],
-            return_type: Ty::Builtin(BuiltinType::I32),
+            return_type: Ty::builtin(BuiltinType::I32),
         },
     });
     let applied = GenericParam {
@@ -644,8 +644,8 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
                 ty: applied.as_type(),
                 constraints: vec![nominal(read.clone())],
             }],
-            trait_type: Ty::Trait(nominal(view.clone())),
-            for_type: Ty::Tuple(vec![applied.as_type()]),
+            trait_type: Ty::interface(nominal(view.clone())),
+            for_type: Ty::tuple(vec![applied.as_type()]),
             methods: vec![],
             associated_consts: vec![],
             associated_type_families: vec![],
@@ -664,7 +664,7 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         }],
     };
     let requirement = ConstructionRequirement {
-        receiver: Ty::Tuple(vec![parameter.as_type()]),
+        receiver: Ty::tuple(vec![parameter.as_type()]),
         interface: nominal(view.clone()),
     };
     let application = InterfaceTableApplication {
@@ -679,7 +679,7 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
     function
         .semantic
         .registers
-        .insert(1, Ty::Trait(requirement.interface.clone()));
+        .insert(1, Ty::interface(requirement.interface.clone()));
     function.blocks[0].instructions = vec![Instruction::MakeInterface {
         value: MirValue {
             temp: TempId::new(0),
@@ -790,13 +790,13 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
                 wrong
                     .semantic
                     .registers
-                    .insert(0, Ty::Builtin(BuiltinType::I32));
+                    .insert(0, Ty::builtin(BuiltinType::I32));
             }
             1 => {
                 wrong
                     .semantic
                     .registers
-                    .insert(1, Ty::Trait(nominal(read.clone())));
+                    .insert(1, Ty::interface(nominal(read.clone())));
             }
             _ => {
                 let Instruction::MakeInterface {

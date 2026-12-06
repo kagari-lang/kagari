@@ -14,15 +14,15 @@ use kagari_exec::{
     },
     decode_limits::MAX_NESTED_RECORDS,
 };
-
 use kagari_types::{
     language::constructors::NativeTypeConstructor,
     scalar::BuiltinType,
     ty::{
-        GenericBound, NominalTy, Ty,
+        GenericBound, NominalTy, Ty, TyKind,
         matching::{ImplementationPattern, match_header, match_pattern},
     },
 };
+
 use std::{collections::BTreeSet, iter, sync::Arc};
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,27 +73,32 @@ impl References {
         }
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
-            match ty {
-                Ty::Host(id) => self.pending.push(Reference::External(id.clone())),
-                Ty::NativeObject(nominal)
-                | Ty::Trait(nominal)
-                | Ty::Struct(nominal)
-                | Ty::Enum(nominal) => {
-                    if matches!(ty, Ty::NativeObject(_) | Ty::Struct(_)) {
+            match ty.kind() {
+                TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                    return Err(RuntimeError::metadata_conflict(
+                        "unresolved native dependency type",
+                    ));
+                }
+                TyKind::Host(id) => self.pending.push(Reference::External(id.clone())),
+                TyKind::NativeObject(nominal)
+                | TyKind::Trait(nominal)
+                | TyKind::Struct(nominal)
+                | TyKind::Enum(nominal) => {
+                    if matches!((ty).kind(), TyKind::NativeObject(_) | TyKind::Struct(_)) {
                         self.pending
                             .push(Reference::Type(nominal.declaration.clone()));
                     }
-                    if matches!(ty, Ty::Enum(_)) {
+                    if matches!((ty).kind(), TyKind::Enum(_)) {
                         self.pending.push(Reference::Enum(nominal.clone()));
                     }
-                    if matches!(ty, Ty::Trait(_)) {
+                    if matches!((ty).kind(), TyKind::Trait(_)) {
                         self.pending
                             .push(Reference::Trait(nominal.declaration.clone()));
                     }
                     pending.extend(&nominal.arguments);
                     pending.extend(nominal.associated_types.values());
                 }
-                Ty::Projection {
+                TyKind::Projection {
                     receiver,
                     interface,
                     arguments,
@@ -106,22 +111,22 @@ impl References {
                     pending.extend(interface.associated_types.values());
                     pending.extend(arguments);
                 }
-                Ty::Array(item) => pending.push(item),
-                Ty::Range(item, kind) => {
+                TyKind::Array(item) => pending.push(item),
+                TyKind::Range(item, kind) => {
                     self.pending
                         .push(Reference::Constructor(NativeTypeConstructor::Range(*kind)));
                     pending.push(item);
                 }
 
-                Ty::Tuple(items) => pending.extend(items),
-                Ty::Function { params, result } => {
+                TyKind::Tuple(items) => pending.extend(items),
+                TyKind::Function { params, result } => {
                     pending.extend(params);
                     pending.push(result);
                 }
-                Ty::Builtin(BuiltinType::String) => self
+                TyKind::Builtin(BuiltinType::String) => self
                     .pending
                     .push(Reference::Constructor(NativeTypeConstructor::String)),
-                Ty::Builtin(_) | Ty::Parameter { .. } | Ty::SelfType(_) => {}
+                TyKind::Builtin(_) | TyKind::Parameter(_) | TyKind::SelfType(_) => {}
             }
         }
         Ok(())
@@ -164,7 +169,7 @@ impl References {
         self.function(&declaration.function)?;
         if let Some(receiver) = &declaration.concrete_result {
             self.ty(receiver)?;
-            if let Ty::Trait(interface) = &declaration.function.signature.return_type {
+            if let TyKind::Trait(interface) = declaration.function.signature.return_type.kind() {
                 self.pending
                     .push(Reference::Obligation(receiver.clone(), interface.clone()));
             }
@@ -443,7 +448,7 @@ impl DeclarationCatalog {
                         }
                     }
                     for (id, imp) in self.source_impls.iter() {
-                        let Ty::Trait(implemented) = &imp.trait_type else {
+                        let TyKind::Trait(implemented) = imp.trait_type.kind() else {
                             unreachable!("verified interface")
                         };
                         let pattern = ImplementationPattern {
@@ -631,8 +636,8 @@ mod tests {
         let root = DefinitionId::root(module.identity.clone()).unwrap();
         let entry = root.child(DefinitionKind::Function, "identity", 0).unwrap();
         for (name, ty, visibility) in [
-            ("parent", Ty::Host(player.clone()), Visibility::Private),
-            ("stats", Ty::Host(stats), Visibility::Public),
+            ("parent", Ty::host(player.clone()), Visibility::Private),
+            ("stats", Ty::host(stats), Visibility::Public),
         ] {
             module.types[0].fields.push(FieldDef {
                 name: name.into(),
@@ -658,10 +663,10 @@ mod tests {
                 bounds: vec![],
                 params: vec![Param {
                     name: "player".into(),
-                    ty: Ty::Host(player),
+                    ty: Ty::host(player),
                     mutable: false,
                 }],
-                return_type: Ty::Builtin(BuiltinType::Unit),
+                return_type: Ty::builtin(BuiltinType::Unit),
             },
         });
 
@@ -688,7 +693,7 @@ mod tests {
             .find(|(_, schema)| schema.name == "Dto")
             .unwrap();
         let mut forged = declaration.clone();
-        forged.function.signature.params[0].ty = Ty::Host(dto.clone());
+        forged.function.signature.params[0].ty = Ty::host(dto.clone());
         let empty = catalog.dependency_closure([], [], []).unwrap();
         assert!(
             catalog

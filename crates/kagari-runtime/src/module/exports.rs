@@ -226,7 +226,7 @@ mod tests {
         ExportNamespace, ProgramExports,
         path::{PublicPathKind, PublicPathTarget},
     };
-    use kagari_hir::analysis::AnalysisDatabase;
+    use kagari_sema::analysis::AnalysisDatabase;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
     use rstest::rstest;
     use std::sync::Arc;

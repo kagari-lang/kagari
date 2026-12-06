@@ -22,7 +22,7 @@ use kagari_exec::{
     },
     exec_types::{InterfaceTable, PublicItem, named::NamedContract},
 };
-use kagari_types::{declaration::ImplDecl, ty::Ty};
+use kagari_types::{declaration::ImplDecl, ty::TyKind};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -212,7 +212,7 @@ fn interface_impl(
     table: &InterfaceTable,
     cancel: &CancellationToken,
 ) -> NativeResult<ImplDecl> {
-    let Ty::Trait(interface) = &table.trait_type else {
+    let TyKind::Trait(interface) = table.trait_type.kind() else {
         return Err(conflict(
             "verified provider implementation is not a trait impl",
         ));

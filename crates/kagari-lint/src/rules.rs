@@ -6,7 +6,8 @@ use crate::{
     usage::{self, BindingKind},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_hir::{analysis::FileAnalysis, hir::item::Item};
+use kagari_hir::hir::item::Item;
+use kagari_sema::analysis::FileAnalysis;
 use kagari_source::identity::FileSpan;
 use kagari_syntax::ast::{borrow::Ast, misc::ParamList, visit::NodeRef};
 

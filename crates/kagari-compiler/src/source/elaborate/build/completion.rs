@@ -1,13 +1,11 @@
 //! Select only the evaluated operand prefix before requiring a parent's operation facts.
 
 use crate::source::elaborate::{ElaborationError, build::Builder};
-use kagari_hir::{
-    hir::{
-        expr::{ExprKind, ops::BinaryOp},
-        ids::ExprId,
-    },
-    typeck::table::CallTarget,
+use kagari_hir::hir::{
+    expr::{ExprKind, ops::BinaryOp},
+    ids::ExprId,
 };
+use kagari_sema::typeck::table::CallTarget;
 
 impl Builder<'_, '_> {
     pub(super) fn match_arm_can_continue(

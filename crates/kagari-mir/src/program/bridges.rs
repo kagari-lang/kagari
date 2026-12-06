@@ -11,7 +11,7 @@ use kagari_exec::{
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     ty::{
-        GenericParam, Ty,
+        GenericParam, TyKind,
         binder::{BinderOwner, TupleBinderRole},
         substitution::TypeTransformError,
     },
@@ -31,7 +31,7 @@ pub(crate) fn valid(
         if !table.key.is_bridge() {
             continue;
         }
-        let Ty::Trait(interface) = &table.trait_type else {
+        let TyKind::Trait(interface) = table.trait_type.kind() else {
             return Ok(false);
         };
         for method in &table.methods {
@@ -100,7 +100,7 @@ pub(crate) fn valid(
                     let Some(applied) = table.instantiate(&arguments, &body.parameters) else {
                         return Ok(false);
                     };
-                    let Ty::Trait(interface) = applied.trait_type else {
+                    let TyKind::Trait(interface) = applied.trait_type.into_kind() else {
                         return Ok(false);
                     };
                     let witness = SharedAdapterWitness {

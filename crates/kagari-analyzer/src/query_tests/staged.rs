@@ -1,10 +1,13 @@
 use crate::AnalyzerQueries;
 use kagari_base::identity::definition::DefinitionId;
-use kagari_hir::analysis::{AnalysisDatabase, body::FunctionAnalysis};
-use kagari_hir::{declarations::DeclarationId, types::TypeId};
+use kagari_sema::analysis::{AnalysisDatabase, body::FunctionAnalysis};
+use kagari_sema::declarations::DeclarationId;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_source::{diagnostic::DiagnosticKind, identity::FileId};
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::sync::Arc;
 
 #[test]
@@ -28,8 +31,10 @@ fn signature_navigation_uses_checked_type_targets_before_body_analysis() {
     );
     let good_annotation = text.find("Box<T>)").unwrap();
     assert!(matches!(
-        file.queries().type_at(good_annotation),
-        Some(TypeId::Struct(_))
+        (file.queries().type_at(good_annotation))
+            .as_ref()
+            .map(|ty| ty.kind()),
+        Some(TyKind::Struct(_))
     ));
     let bad_annotation = text.find("Box<Missing>").unwrap();
     let structure = file.queries().definition_at(bad_annotation).unwrap();
@@ -120,7 +125,7 @@ fn selected_queries_route_only_their_body_and_keep_incomplete_receivers() {
     let queries = good.queries();
     assert_eq!(
         queries.type_at(text.rfind("answer").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     assert!(queries.type_at(text.find("missing").unwrap()).is_none());
     assert!(queries.type_at(text.find("41").unwrap()).is_none());
@@ -132,7 +137,7 @@ fn selected_queries_route_only_their_body_and_keep_incomplete_receivers() {
         .queries()
         .member_receiver_type(text.rfind("value.").unwrap() + "value.".len())
         .unwrap();
-    assert!(matches!(receiver, TypeId::Struct(_)));
+    assert!(matches!((receiver).kind(), TyKind::Struct(_)));
     assert!(
         incomplete
             .queries()
@@ -159,7 +164,9 @@ fn assignment_member_receivers_survive_errors_and_snapshot_revisions() {
             .queries()
             .member_receiver_type(offset)
             .expect("assignment receiver");
-        assert!(matches!(&receiver, TypeId::Struct(ty) if ty.declaration.name() == Some("Inner")));
+        assert!(
+            matches!((receiver).kind(), TyKind::Struct(ty) if ty.declaration.name() == Some("Inner"))
+        );
         let valid = target == "p.inner.value";
         assert_eq!(original.diagnostics().is_empty(), valid);
         sources
@@ -214,7 +221,7 @@ fn associated_definition_changes_refresh_selected_body_types_and_keep_old_snapsh
     assert!(first.diagnostics().is_empty(), "{:?}", first.diagnostics());
     assert_eq!(
         first.queries().type_at(text.rfind("read(N").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     let edit = text
         .replace("type Item = i32", "type Item = bool")
@@ -226,7 +233,7 @@ fn associated_definition_changes_refresh_selected_body_types_and_keep_old_snapsh
     assert!(!second.diagnostics().is_empty());
     assert_eq!(
         second.queries().type_at(edit.rfind("read(N").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::Bool))
+        Some(Ty::builtin(BuiltinType::Bool))
     );
     assert!(first.diagnostics().is_empty());
     let fresh = query(&mut AnalysisDatabase::default(), &sources, &main);
@@ -255,7 +262,7 @@ fn selected_local_function_reconstructs_static_ancestry_without_checking_parent(
     );
     assert_eq!(
         result.queries().type_at(text.find("helper()").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     let visible = crate::scope::ScopeIndex::new(result.lowered(), result.names())
         .visible_bindings(text.find("helper()").unwrap());

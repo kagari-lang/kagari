@@ -3,7 +3,7 @@ use crate::{
     error::RuntimeError,
     native::{binding::NativeResult, catalog::DeclarationCatalog, types::Type},
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::{any::TypeId, collections::HashMap, sync::Arc};
 
 pub(crate) type RustTypes = Arc<HashMap<TypeId, Type>>;
@@ -57,8 +57,10 @@ impl DeclarationCatalog {
             other
                 .rust_types
                 .iter()
-                .filter(|(_, mapping)| match mapping.abi() {
-                    Ty::Struct(nominal) | Ty::Enum(nominal) | Ty::NativeObject(nominal) => {
+                .filter(|(_, mapping)| match mapping.abi().kind() {
+                    TyKind::Struct(nominal)
+                    | TyKind::Enum(nominal)
+                    | TyKind::NativeObject(nominal) => {
                         self.types.get(&nominal.declaration).is_some()
                     }
                     _ => false,

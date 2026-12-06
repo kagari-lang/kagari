@@ -37,7 +37,7 @@ use kagari_exec::{
 use kagari_types::{
     callable::Signature,
     language::{Protocol, binding::future_declaration},
-    ty::{GenericBound, GenericParam, Ty},
+    ty::{GenericBound, GenericParam, TyKind},
 };
 
 #[test]
@@ -211,7 +211,7 @@ fn installed_blanket_rejects_missing_implementation_evidence() {
             let source = parameters[0].clone();
             let dest = parameters[1].clone();
             let applied = forward.apply([source.clone()])?;
-            let Ty::Trait(required) = applied.abi() else {
+            let TyKind::Trait(required) = applied.abi().kind() else {
                 unreachable!()
             };
             Ok(TraitImplementation {

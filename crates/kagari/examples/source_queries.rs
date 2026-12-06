@@ -1,10 +1,11 @@
 //! Run with `cargo run -p kagari --example source_queries --features stdlib`.
 
 use kagari_analyzer::AnalyzerQueries;
-use kagari_hir::{
-    declarations::DeclarationId,
-    hir::ids::{BodyOwner, HirOwner},
-    types::TypeId,
+use kagari_hir::hir::ids::{BodyOwner, HirOwner};
+use kagari_sema::declarations::DeclarationId;
+use kagari_types::{
+    names::NameNamespace,
+    ty::{Ty, TyKind},
 };
 use {
     kagari_base::identity::ModuleIdentity,
@@ -12,10 +13,9 @@ use {
         diagnostic::DiagnosticKind, line_index::PositionEncoding, source_database::SourceLayer,
     },
 };
-use {kagari_hir::typeck::const_budget::ConstLimits, kagari_syntax::parser::ParseLimits};
+use {kagari_sema::typeck::const_budget::ConstLimits, kagari_syntax::parser::ParseLimits};
 
 use kagari::engine::KagariEngine;
-use kagari_types::names::NameNamespace;
 use std::sync::Arc;
 
 fn main() -> kagari::CompileResult<()> {
@@ -59,10 +59,7 @@ fn main() -> kagari::CompileResult<()> {
     );
     println!(
         "module name lookup: {:?}",
-        header
-            .names()
-            .items
-            .lookup(&header.names().catalog, "Point", NameNamespace::Type)
+        header.names().items.lookup("Point", NameNamespace::Type)
     );
     let signatures = engine.signatures(source.clone(), &cancel)?;
     let signature = signatures.file(file).expect("source signatures");
@@ -79,8 +76,7 @@ fn main() -> kagari::CompileResult<()> {
         inspect.bounds
     );
     assert_eq!(
-        inspect.bounds[&kagari_hir::types::TypeId::Generic(inspect.generic_params[0].clone())]
-            .len(),
+        inspect.bounds[&inspect.generic_params[0].as_type()].len(),
         1
     );
     let payload_point = text.find("Running(Point").expect("payload") + "Running(".len();
@@ -138,7 +134,7 @@ fn main() -> kagari::CompileResult<()> {
             .definition_at(good_name)
             .expect("declaration site")
             .id,
-        kagari_hir::declarations::DeclarationId::Definition(good.clone())
+        kagari_sema::declarations::DeclarationId::Definition(good.clone())
     );
     assert!(
         analysis
@@ -321,7 +317,7 @@ fn main() -> kagari::CompileResult<()> {
         .queries()
         .type_at(annotation)
         .expect("nominal type fact");
-    let TypeId::Struct(definition) = &nominal else {
+    let TyKind::Struct(definition) = nominal.kind() else {
         panic!("Point has a struct identity");
     };
     assert_eq!(
@@ -416,7 +412,7 @@ fn main() -> kagari::CompileResult<()> {
     let application = applied_text.find("T<>").expect("empty type application");
     assert_eq!(
         applied_file.queries().type_at(application),
-        Some(kagari_hir::types::TypeId::Error)
+        Some(Ty::error())
     );
     assert_eq!(
         applied_file
@@ -434,7 +430,7 @@ fn main() -> kagari::CompileResult<()> {
     );
     assert_eq!(
         applied_file.queries().type_at(application + 1),
-        Some(kagari_hir::types::TypeId::Error)
+        Some(Ty::error())
     );
     println!("invalid type application retains its binder target for navigation");
     let bounded = format!(

@@ -9,7 +9,6 @@ use kagari_base::{
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, add_foundation};
-use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_package::{
     filesystem::{FilesystemSources, read_declaration_project},
     graph::{GraphLimits, resolve_local_sources},
@@ -17,6 +16,7 @@ use kagari_package::{
     manifest::MANIFEST_NAME,
     workspace::WorkspaceInputs,
 };
+use kagari_sema::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_source::{
     declaration_tree::load,
     identity::FileId,

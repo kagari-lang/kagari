@@ -69,7 +69,7 @@ fn embedding_host_path_module(path_access: PathAccess) -> NativeModule {
     player
         .field(FieldDef {
             name: "hp".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
+            ty: Ty::builtin(BuiltinType::I32),
             visibility: Visibility::Public,
             mutable: true,
             host_policy: Some(HostFieldPolicy {
@@ -203,8 +203,8 @@ fn host_path_artifact(
         ..FunctionMetadata::default()
     };
     metadata.semantic.result = Some(match return_type {
-        ValueType::Unit => Ty::Builtin(BuiltinType::Unit),
-        ValueType::I32 => Ty::Builtin(BuiltinType::I32),
+        ValueType::Unit => Ty::builtin(BuiltinType::Unit),
+        ValueType::I32 => Ty::builtin(BuiltinType::I32),
         _ => panic!("host path fixture returns only unit or i32"),
     });
     for (index, ty) in metadata.slots.iter().enumerate() {
@@ -212,7 +212,7 @@ fn host_path_artifact(
             metadata
                 .semantic
                 .slots
-                .insert(index, Ty::Host(schema.declaration.clone()));
+                .insert(index, Ty::host(schema.declaration.clone()));
         }
     }
     KbcArtifact::from_program(

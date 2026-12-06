@@ -11,16 +11,16 @@ use crate::source::{
 use crate::tests::common::compilation;
 use crate::tests::standard::capture;
 use kagari_exec::abi::representation::{ValueType, semantic_representation};
-use kagari_hir::{
-    analysis::AnalysisDatabase,
-    compile_input::body::bindings::BindingId,
-    program::CheckedProgram,
-    typeck::scalar::ScalarValue,
-    types::{TypeId, semantic::lower_type},
-};
 use kagari_mir::instruction::{CallTarget as MirCallTarget, Constant, Instruction};
+use kagari_sema::{
+    analysis::AnalysisDatabase, compile_input::body::bindings::BindingId, program::CheckedProgram,
+    typeck::scalar::ScalarValue,
+};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::collections::HashSet;
 
 fn checked(text: &str) -> CheckedProgram {
@@ -289,10 +289,7 @@ fn main() -> i32 {
                 panic!("expected one emitted call for {spelling}: {emitted:?}");
             };
             assert_eq!(dst.unwrap().ty, ValueType::I32);
-            assert_eq!(
-                call.signature.return_type,
-                TypeId::Builtin(BuiltinType::I32)
-            );
+            assert_eq!(call.signature.return_type, Ty::builtin(BuiltinType::I32));
             assert_eq!(args.len(), call.signature.params.len());
             let operand_spellings = call
                 .operands
@@ -314,7 +311,8 @@ fn main() -> i32 {
                     assert_eq!(declaration.clone(), callee.instance.declaration.clone());
                     assert_eq!(arguments.len(), callee.instance.arguments.len());
                     for (argument, emitted) in arguments.iter().zip(&callee.instance.arguments) {
-                        let (TypeId::Struct(argument), Ty::Struct(emitted)) = (argument, emitted)
+                        let (TyKind::Struct(argument), TyKind::Struct(emitted)) =
+                            (argument.kind(), emitted.kind())
                         else {
                             panic!("expected the concrete Number application");
                         };
@@ -322,7 +320,7 @@ fn main() -> i32 {
                     }
 
                     for (ty, argument) in call.signature.params.iter().zip(args.iter()) {
-                        assert_eq!(semantic_representation(&lower_type(ty)), argument.ty);
+                        assert_eq!(semantic_representation(ty), argument.ty);
                     }
                     assert_eq!(
                         operand_spellings,
@@ -341,7 +339,7 @@ fn main() -> i32 {
                     );
                     assert!(!call.operands.contains(callee));
                     assert_eq!(operand_spellings, ["2"]);
-                    assert_eq!(call.signature.params, [TypeId::Builtin(BuiltinType::I32)]);
+                    assert_eq!(call.signature.params, [Ty::builtin(BuiltinType::I32)]);
                     let MirCallTarget::Closure {
                         params,
                         return_type,
@@ -369,7 +367,7 @@ fn main() -> i32 {
                     assert_eq!(selected.owner, interface.declaration);
                     assert_eq!(operand_spellings, ["value", "3"]);
                     assert!(arguments.is_empty());
-                    let TypeId::Generic(parameter) = receiver else {
+                    let TyKind::Parameter(parameter) = receiver.kind() else {
                         panic!("bound receiver lost binder");
                     };
                     assert_eq!(parameter.position, 0);
@@ -378,7 +376,7 @@ fn main() -> i32 {
                         Some(&caller.instance.declaration)
                     );
                     assert_eq!(&call.signature.params[0], receiver);
-                    assert_eq!(call.signature.params[1], TypeId::Builtin(BuiltinType::I32));
+                    assert_eq!(call.signature.params[1], Ty::builtin(BuiltinType::I32));
                     // Only the old instance planner substitutes Number and selects its implementation.
                     let MirCallTarget::Function(instance) = target else {
                         panic!("instantiated bound call: {target:?}");

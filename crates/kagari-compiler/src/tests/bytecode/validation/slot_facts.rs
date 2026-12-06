@@ -101,7 +101,7 @@ fn scalar_constant_forms_reject_missing_constants_ranges_width_erasure_and_unini
                 .metadata
                 .semantic
                 .slots
-                .insert(scratch.index(), Ty::Builtin(BuiltinType::I8));
+                .insert(scratch.index(), Ty::builtin(BuiltinType::I8));
             function.slot_count += 1;
         }
         let instruction = function

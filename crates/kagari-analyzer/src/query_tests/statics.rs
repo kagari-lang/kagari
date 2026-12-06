@@ -1,15 +1,13 @@
 use crate::AnalyzerQueries;
 use kagari_base::identity::ModuleIdentity;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::{
-    analysis::eligibility::BodyEligibility, hir::expr::ExprKind, resolver::resolved::ResolvedName,
-    types::TypeId,
-};
+use kagari_hir::hir::expr::ExprKind;
+use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::{analysis::eligibility::BodyEligibility, resolver::resolved::ResolvedName};
 use kagari_source::{
     identity::FileId,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
     let path = format!("mem://{name}");
@@ -52,7 +50,7 @@ fn static_imports_reexports_inline_modules_and_navigation_keep_original_identity
     );
     assert_eq!(
         file.queries().type_at(text.rfind("count }").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     for reference in [
         "exposed as",
@@ -70,7 +68,7 @@ fn static_imports_reexports_inline_modules_and_navigation_keep_original_identity
     }
     assert_eq!(
         file.queries().type_at(text.find("count; fn").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     let nested = file
         .queries()
@@ -133,7 +131,7 @@ static val EDITING: i32 = { val packet = Packet { value: SEED }; packet. };
     let visible = file.queries().visible_bindings(capture_offset);
     for name in ["value", "argument"] {
         let binding = visible.iter().find(|b| b.declaration.name == name).unwrap();
-        assert_eq!(binding.ty, TypeId::Builtin(BuiltinType::I32), "{name}");
+        assert_eq!(binding.ty, Ty::builtin(BuiltinType::I32), "{name}");
     }
     assert_eq!(
         file.queries()

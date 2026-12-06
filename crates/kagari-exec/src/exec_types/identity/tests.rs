@@ -11,8 +11,7 @@ use kagari_base::{
         references::DefinitionReferenceError,
     },
 };
-use kagari_types::declaration::FnSignatureCore;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty};
 use std::{collections::HashSet, slice};
 
 fn entry(name: &str, implementation: CallableImplementation) -> FnDecl {
@@ -25,7 +24,7 @@ fn entry(name: &str, implementation: CallableImplementation) -> FnDecl {
             generic_params: vec![],
             bounds: vec![],
             params: vec![],
-            return_type: Ty::Builtin(BuiltinType::Unit),
+            return_type: Ty::builtin(BuiltinType::Unit),
         },
     }
 }

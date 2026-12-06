@@ -1,15 +1,18 @@
 //! Call-site adaptation for ordinary shared script and native entries.
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
-use kagari_hir::{language::semantics::ProtocolSemantics, types::TypeId};
 use kagari_mir::{ids::InstanceId, instruction::CallTarget};
-use kagari_types::language::{Protocol, operation::NativeCallableRequirement};
+use kagari_sema::language::semantics::ProtocolSemantics;
+use kagari_types::{
+    language::{Protocol, operation::NativeCallableRequirement},
+    ty::Ty,
+};
 
 impl FunctionLowerer<'_, '_> {
     pub(super) fn shared_tuple_protocol(
         &mut self,
         function: InstanceId,
         protocol: Protocol,
-        receiver: &TypeId,
+        receiver: &Ty,
     ) -> Result<CallTarget, MirLoweringError> {
         let span = self.function.debug.source_span;
         let interface =

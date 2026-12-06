@@ -7,15 +7,19 @@ use crate::{
     query_tests::{fixture_module, set_fixture},
 };
 use kagari_base::span::Span;
-use kagari_hir::{
-    analysis::AnalysisDatabase, declarations::DeclarationId, hir::expr::ExprKind,
-    semantic::signatures::FunctionImplementation, types::TypeId,
+use kagari_hir::hir::expr::ExprKind;
+use kagari_sema::{
+    analysis::AnalysisDatabase, declarations::DeclarationId,
+    semantic::signatures::FunctionImplementation,
 };
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 #[test]
 fn host_methods_keep_checked_receiver_targets_and_offline_documentation() {
@@ -87,10 +91,10 @@ fn host_methods_keep_checked_receiver_targets_and_offline_documentation() {
         assert_eq!(signature.declaration, DeclarationId::Definition(identity));
         assert_eq!(
             signature.parameters,
-            [("amount".into(), TypeId::Builtin(BuiltinType::I32))]
+            [("amount".into(), Ty::builtin(BuiltinType::I32))]
         );
-        assert_eq!(signature.result, TypeId::Builtin(BuiltinType::I32));
-        assert_eq!(target.signature.params[0].ty, TypeId::Host(item_id("left")));
+        assert_eq!(signature.result, Ty::builtin(BuiltinType::I32));
+        assert_eq!(target.signature.params[0].ty, Ty::host(item_id("left")));
         assert_eq!(
             snapshot.check_program(root, &Default::default()).is_ok(),
             argument == "2"
@@ -176,11 +180,10 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
         let file = snapshot.file(root).unwrap();
         let signature = snapshot.signature_snapshot().file(root).unwrap();
         let item = item_id("left");
-        assert_eq!(
-            file.queries().type_at(offset),
-            Some(TypeId::Host(item.clone()))
-        );
-        let Some(TypeId::NativeObject(storage)) = file.queries().type_at(future) else {
+        assert_eq!(file.queries().type_at(offset), Some(Ty::host(item.clone())));
+        let Some(TyKind::NativeObject(storage)) =
+            (file.queries().type_at(future)).map(Ty::into_kind)
+        else {
             panic!("expected ordinary Native Future storage");
         };
         for (position, expected) in [
@@ -221,12 +224,12 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
     assert_eq!(actual.declaration.name, "Item");
     assert_eq!(
         file.queries().type_at(text.find("value))").unwrap()),
-        Some(TypeId::Host(id.clone()))
+        Some(Ty::host(id.clone()))
     );
-    assert_eq!(file.queries().type_at(make), Some(TypeId::Host(id)));
+    assert_eq!(file.queries().type_at(make), Some(Ty::host(id)));
     assert_eq!(
         current.queries().type_at(make),
-        Some(TypeId::Host(item_id("right")))
+        Some(Ty::host(item_id("right")))
     );
 }
 
@@ -276,21 +279,21 @@ fn erroneous_host_calls_retain_return_types_and_member_facts() {
                     .then(|| facts.typed.type_table().expr_type(id))
                     .flatten()
             });
-        assert_eq!(call_type, Some(TypeId::Host(item_id("left"))));
+        assert_eq!(call_type, Some(Ty::host(item_id("left"))));
         assert_field_at(
             file,
             text.find("score").unwrap(),
             "left",
             "score",
             false,
-            TypeId::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
         );
         assert_eq!(file.queries().field_at(text.find(call).unwrap()), None);
         assert_eq!(file.queries().field_at(text.find(".score").unwrap()), None);
 
         assert_eq!(
             file.queries().type_at(text.rfind('7').unwrap()),
-            Some(TypeId::Builtin(BuiltinType::I32))
+            Some(Ty::builtin(BuiltinType::I32))
         );
         assert!(snapshot.check_program(root, &Default::default()).is_err());
     }
@@ -330,7 +333,7 @@ fn host_type_rules_preserve_value_namespaces_and_neighbor_functions() {
         if let Some(offset) = text.find("value.") {
             assert_eq!(
                 file.queries().member_receiver_type(offset + "value.".len()),
-                Some(TypeId::Host(item_id("left")))
+                Some(Ty::host(item_id("left")))
             );
         }
         if let Some(offset) = text.find("Item<i32>") {
@@ -341,7 +344,7 @@ fn host_type_rules_preserve_value_namespaces_and_neighbor_functions() {
         }
         assert_eq!(
             file.queries().type_at(text.rfind('7').unwrap()),
-            Some(TypeId::Builtin(BuiltinType::I32))
+            Some(Ty::builtin(BuiltinType::I32))
         );
         assert_eq!(
             snapshot.check_program(root, &Default::default()).is_ok(),

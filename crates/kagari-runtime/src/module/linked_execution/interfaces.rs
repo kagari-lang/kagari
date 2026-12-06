@@ -6,7 +6,7 @@ use crate::{
     frame::types::{TypeEnvironment, arguments::TypeArgument},
     module::{ExecutableModule, execution::interfaces::PreparedUpcast},
 };
-use kagari_types::ty::{NominalTy, Ty};
+use kagari_types::ty::{NominalTy, TyKind};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Debug)]
@@ -17,14 +17,14 @@ pub(crate) struct ClosedUpcast {
 
 impl ClosedUpcast {
     pub(crate) fn source(&self) -> &NominalTy {
-        let Ty::Trait(nominal) = self.source.ty() else {
+        let TyKind::Trait(nominal) = self.source.ty().kind() else {
             unreachable!("checked upcast source")
         };
         nominal
     }
 
     pub(crate) fn target(&self) -> &NominalTy {
-        let Ty::Trait(nominal) = self.target.ty() else {
+        let TyKind::Trait(nominal) = self.target.ty().kind() else {
             unreachable!("checked upcast target")
         };
         nominal
@@ -135,7 +135,10 @@ fn prepare(
     )?;
     let target = types.pop().expect("two checked upcast types");
     let source = types.pop().expect("two checked upcast types");
-    if !matches!((source.ty(), target.ty()), (Ty::Trait(_), Ty::Trait(_))) {
+    if !matches!(
+        ((source.ty()).kind(), (target.ty()).kind()),
+        (TyKind::Trait(_), TyKind::Trait(_))
+    ) {
         return Err(RuntimeError::module_validation("invalid upcast type facts"));
     }
     Ok(ClosedUpcast { source, target })

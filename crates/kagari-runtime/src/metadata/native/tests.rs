@@ -13,9 +13,8 @@ use kagari_exec::declarations::{
     },
     module::{ImplDecl, ModuleDecl},
 };
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::Param,
+    declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
     visibility::Visibility,
@@ -51,21 +50,21 @@ fn declarations_in(package: &str) -> DeclarationCatalog {
     for (name, ty, visibility, mutable, access) in [
         (
             "parent",
-            Ty::Host(player),
+            Ty::host(player),
             Visibility::Private,
             false,
             PathAccess::ReadOnly,
         ),
         (
             "stats",
-            Ty::Host(stats),
+            Ty::host(stats),
             Visibility::Public,
             true,
             PathAccess::ReadWrite,
         ),
         (
             "reward",
-            Ty::Struct(NominalTy {
+            Ty::structure(NominalTy {
                 declaration: reward,
                 arguments: vec![],
                 associated_types: Default::default(),
@@ -89,7 +88,7 @@ fn declarations_in(package: &str) -> DeclarationCatalog {
     for (slot, name) in [(1, "hp"), (2, "amount")] {
         module.types[slot].fields.push(FieldDef {
             name: name.into(),
-            ty: Ty::Builtin(BuiltinType::I32),
+            ty: Ty::builtin(BuiltinType::I32),
             visibility: Visibility::Public,
             mutable: true,
             host_policy: (slot == 1).then_some(HostFieldPolicy {
@@ -218,18 +217,18 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
                 ty: receiver,
                 mutable: false,
             }],
-            return_type: Ty::Builtin(BuiltinType::I32),
+            return_type: Ty::builtin(BuiltinType::I32),
         },
     };
     module.traits[0].methods.push(method(
         "hp",
         CallableImplementation::Required,
-        Ty::SelfType(interface.clone()),
+        Ty::self_type(interface.clone()),
     ));
     module.implementations.push(ImplDecl {
         generic_params: vec![],
         bounds: vec![],
-        for_type: Ty::Host(player.clone()),
+        for_type: Ty::host(player.clone()),
         trait_type: None,
         methods: vec![],
     });
@@ -246,7 +245,7 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
     let mut heal_method = method(
         "heal",
         CallableImplementation::Native(heal),
-        Ty::Host(player.clone()),
+        Ty::host(player.clone()),
     );
     heal_method.host_policy = Some(policy(HostPassingStyle::UniqueBorrow));
     module.implementations[0].methods.push(heal_method);
@@ -260,7 +259,7 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
             ImplDecl {
                 generic_params: vec![],
                 bounds: vec![],
-                for_type: Ty::Host(player),
+                for_type: Ty::host(player),
                 trait_type: Some(NominalTy {
                     declaration: interface,
                     arguments: vec![],
@@ -306,7 +305,7 @@ fn external_members_require_explicit_impl_and_keep_installed_slots_stable() {
     extra.traits[0].methods.push(method(
         "bonus",
         CallableImplementation::Required,
-        Ty::SelfType(bonus_id.clone()),
+        Ty::self_type(bonus_id.clone()),
     ));
     let extra_root = DefinitionId::root(extra.identity.clone()).unwrap();
     let extra_impl = extra_root.child(DefinitionKind::Impl, "", 0).unwrap();

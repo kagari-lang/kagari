@@ -5,7 +5,7 @@ use kagari_exec::{
     exec_types::{InterfaceTable, proofs::ProofCatalog, type_contract},
 };
 use kagari_types::ty::{
-    GenericBound, GenericParam, NominalTy, Ty,
+    GenericBound, GenericParam, NominalTy, Ty, TyKind,
     substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
 };
 
@@ -50,8 +50,8 @@ fn projection_bounds_valid(
             return Err(TypeTransformError::LimitExceeded);
         }
         remaining -= 1;
-        match ty {
-            Ty::Projection {
+        match ty.kind() {
+            TyKind::Projection {
                 receiver,
                 interface,
                 member,
@@ -93,16 +93,16 @@ fn projection_bounds_valid(
                 pending.extend(interface.associated_types.values());
                 pending.extend(arguments);
             }
-            Ty::NativeObject(n) | Ty::Struct(n) | Ty::Enum(n) | Ty::Trait(n) => {
+            TyKind::NativeObject(n) | TyKind::Struct(n) | TyKind::Enum(n) | TyKind::Trait(n) => {
                 pending.extend(&n.arguments);
                 pending.extend(n.associated_types.values());
             }
-            Ty::Tuple(items) => pending.extend(items),
-            Ty::Function { params, result } => {
+            TyKind::Tuple(items) => pending.extend(items),
+            TyKind::Function { params, result } => {
                 pending.extend(params);
                 pending.push(result);
             }
-            Ty::Array(item) | Ty::Range(item, _) => pending.push(item),
+            TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
             _ => {}
         }
     }
@@ -158,9 +158,10 @@ pub(super) fn associated_bounds_match(
             .bounds
             .iter()
             .map(|required| {
-                let ty = substitution.apply(&Ty::Trait(required.clone()), cancel)?;
-                let Ty::Trait(required) =
+                let ty = substitution.apply(&Ty::interface(required.clone()), cancel)?;
+                let TyKind::Trait(required) =
                     resolve_associated_outputs(&ty, interface, &table.for_type, cancel)?
+                        .into_kind()
                 else {
                     return Err(TypeTransformError::InvalidContract);
                 };

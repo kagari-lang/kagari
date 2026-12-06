@@ -1,0 +1,7 @@
+trait Limits {
+    const VALUE: i32;
+}
+
+impl Limits for i32 {
+    const VALUE: Self = 1;
+}

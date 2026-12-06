@@ -27,7 +27,7 @@ impl KagariType for Missing {
     fn register_type(cx: &mut TypeRegistration<'_>) -> NativeResult<Type> {
         let root = DefinitionId::root(ModuleIdentity::single_file("absent").clone()).unwrap();
         let id = root.child(DefinitionKind::Struct, "Unknown", 0).unwrap();
-        let ty = Type::from_semantic(Ty::Struct(NominalTy {
+        let ty = Type::from_semantic(Ty::structure(NominalTy {
             declaration: id,
             arguments: vec![],
             associated_types: Default::default(),

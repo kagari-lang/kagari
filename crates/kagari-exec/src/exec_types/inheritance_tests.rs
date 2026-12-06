@@ -1,8 +1,7 @@
 use crate::declarations::TraitDef;
 use kagari_base::cancellation::CancellationToken;
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_types::ty::inheritance::*;
-use kagari_types::ty::{NominalTy, Ty, substitution::TypeTransformError};
+use kagari_types::ty::{NominalTy, Ty, TyKind, inheritance::*, substitution::TypeTransformError};
 use std::collections::BTreeMap;
 use {
     crate::exec_types::{PublicItem, TraitContract, trait_contract},
@@ -49,21 +48,21 @@ fn applied_ancestry_substitutes_outputs_parameters_and_receiver_before_deduplica
     let item = derived
         .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
-    let parameter = Ty::Parameter {
+    let parameter = Ty::parameter(GenericParam {
         owner: (&derived).into(),
         position: 0,
-    };
-    let mut root = applied(&derived, vec![Ty::Builtin(BuiltinType::I32)]);
+    });
+    let mut root = applied(&derived, vec![Ty::builtin(BuiltinType::I32)]);
     root.associated_types
-        .insert(item.clone(), Ty::Builtin(BuiltinType::Bool));
-    let projection = Ty::Projection {
-        receiver: Box::new(Ty::SelfType(derived.clone())),
+        .insert(item.clone(), Ty::builtin(BuiltinType::Bool));
+    let projection = Ty::new(TyKind::Projection {
+        receiver: Box::new(Ty::self_type(derived.clone())),
         interface: Box::new(applied(&derived, vec![parameter.clone()])),
         member: item,
         arguments: vec![],
-    };
-    let receiver = Ty::Builtin(BuiltinType::String);
-    let input = Ty::Tuple(vec![parameter, projection, Ty::SelfType(derived.clone())]);
+    });
+    let receiver = Ty::builtin(BuiltinType::String);
+    let input = Ty::tuple(vec![parameter, projection, Ty::self_type(derived.clone())]);
     let records: BTreeMap<_, _> = [
         (
             derived.clone(),
@@ -83,10 +82,10 @@ fn applied_ancestry_substitutes_outputs_parameters_and_receiver_before_deduplica
                 1,
                 vec![applied(
                     &base,
-                    vec![Ty::Parameter {
+                    vec![Ty::parameter(GenericParam {
                         owner: (&left).into(),
                         position: 0,
-                    }],
+                    })],
                 )],
             ),
         ),
@@ -97,10 +96,10 @@ fn applied_ancestry_substitutes_outputs_parameters_and_receiver_before_deduplica
                 1,
                 vec![applied(
                     &base,
-                    vec![Ty::Parameter {
+                    vec![Ty::parameter(GenericParam {
                         owner: (&right).into(),
                         position: 0,
-                    }],
+                    })],
                 )],
             ),
         ),
@@ -116,9 +115,9 @@ fn applied_ancestry_substitutes_outputs_parameters_and_receiver_before_deduplica
         closure[2],
         applied(
             &base,
-            vec![Ty::Tuple(vec![
-                Ty::Builtin(BuiltinType::I32),
-                Ty::Builtin(BuiltinType::Bool),
+            vec![Ty::tuple(vec![
+                Ty::builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::Bool),
                 receiver
             ])]
         )
@@ -128,19 +127,19 @@ fn applied_ancestry_substitutes_outputs_parameters_and_receiver_before_deduplica
 #[test]
 fn ancestry_rejects_expanding_cycles_missing_contracts_and_wrong_arity() {
     let recursive = id("Recursive");
-    let root = applied(&recursive, vec![Ty::Builtin(BuiltinType::I32)]);
+    let root = applied(&recursive, vec![Ty::builtin(BuiltinType::I32)]);
     let record = contract(
         &recursive,
         1,
         vec![applied(
             &recursive,
-            vec![Ty::Array(Box::new(Ty::Parameter {
+            vec![Ty::array(Box::new(Ty::parameter(GenericParam {
                 owner: (&recursive).into(),
                 position: 0,
-            }))],
+            })))],
         )],
     );
-    let receiver = Ty::SelfType(recursive.clone());
+    let receiver = Ty::self_type(recursive.clone());
     assert_eq!(
         trait_closure(&root, &receiver, &CancellationToken::default(), &|_| Some(
             record.ancestry()
@@ -170,7 +169,7 @@ fn standard_ids_require_carried_contracts_and_obey_cancellation() {
         assert_eq!(
             trait_closure(
                 &root,
-                &Ty::SelfType(owner.clone()),
+                &Ty::self_type(owner.clone()),
                 &CancellationToken::default(),
                 &|_| None
             ),
@@ -181,7 +180,7 @@ fn standard_ids_require_carried_contracts_and_obey_cancellation() {
         let cancel = CancellationToken::default();
         cancel.cancel();
         assert_eq!(
-            trait_closure(&root, &Ty::SelfType(owner), &cancel, &|_| None),
+            trait_closure(&root, &Ty::self_type(owner), &cancel, &|_| None),
             Err(TypeTransformError::Cancelled)
         );
     }

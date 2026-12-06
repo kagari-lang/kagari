@@ -39,7 +39,7 @@ pub(super) fn actor_path_module(field_name: &str, access: PathAccess) -> Bytecod
             }),
             visibility: Visibility::Public,
             name: field_name.into(),
-            ty: Ty::Builtin(BuiltinType::I32),
+            ty: Ty::builtin(BuiltinType::I32),
             mutable: access == PathAccess::ReadWrite,
         }],
         variants: vec![],

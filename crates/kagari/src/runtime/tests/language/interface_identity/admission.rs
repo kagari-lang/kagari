@@ -8,7 +8,7 @@ use kagari_bytecode::{
 };
 use kagari_exec::exec_types::{GeneratedEntry, PublicItem};
 use kagari_source::source::SourceFile;
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 
 #[test]
 fn portable_comparisons_cannot_bypass_static_object_or_protocol_rules() {
@@ -189,10 +189,10 @@ fn portable_unused_signatures_require_dynamic_compatibility() {
         })
         .unwrap();
     let signature = &mut contract.methods[0].signature;
-    let Ty::SelfType(owner) = &signature.params[0].ty else {
+    let TyKind::SelfType(owner) = signature.params[0].ty.kind() else {
         panic!("trait receiver")
     };
-    signature.return_type = Ty::SelfType(owner.clone());
+    signature.return_type = Ty::self_type(owner.clone());
     assert!(
         KbcArtifact::from_program(
             records.program.clone(),

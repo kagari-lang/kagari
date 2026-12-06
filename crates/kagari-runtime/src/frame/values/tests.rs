@@ -457,7 +457,7 @@ fn method_frame_keeps_its_complete_computation_after_host_sources_retire() {
                 runtime,
                 &[MetadataSource::AdmittedApplication(&computation)],
             )?;
-            assert_eq!(view.return_type(), &Ty::Builtin(BuiltinType::I32));
+            assert_eq!(view.return_type(), &Ty::builtin(BuiltinType::I32));
             stack.pop(runtime)?;
             assert_eq!(runtime.resources.uncommon_frames.live(), 0);
             Ok(computation)

@@ -9,7 +9,7 @@ use crate::{
     workspace::{WorkspaceInputs, WorkspaceLimits},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_hir::{analysis::AnalysisDatabase, program::ProgramCheckError};
+use kagari_sema::{analysis::AnalysisDatabase, program::ProgramCheckError};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use std::{collections::BTreeMap, sync::Arc};
 

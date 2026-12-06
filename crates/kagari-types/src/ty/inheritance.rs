@@ -3,7 +3,7 @@ use crate::{
     declaration::AssociatedTypeDef,
     language::Protocol,
     ty::{
-        GenericParam, NominalTy, Ty,
+        GenericParam, NominalTy, Ty, TyKind,
         substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
     },
 };
@@ -109,11 +109,11 @@ pub fn interface_views<'a>(
         for (parameter, argument) in contract.generic_params.iter().zip(&parent.arguments) {
             parameters.bind(&parameter.owner, parameter.position, argument);
         }
-        let bound = Ty::Trait(parameters.apply_nominal(bound, cancel)?);
+        let bound = Ty::interface(parameters.apply_nominal(bound, cancel)?);
         let bound = resolve_associated_outputs(
             &bound,
             parent,
-            &Ty::SelfType(parent.declaration.clone()),
+            &Ty::self_type(parent.declaration.clone()),
             cancel,
         )?;
         // The caller validates the binder scope. Shared bodies preserve their
@@ -168,16 +168,16 @@ pub fn trait_closure<'a>(
         receivers.bind_receiver(&applied.declaration, &receiver);
         path.push(applied.declaration.clone());
         for parent in contract.supertraits.iter().rev() {
-            let parent = Ty::Trait(empty.apply_nominal(parent, cancel)?);
+            let parent = Ty::interface(empty.apply_nominal(parent, cancel)?);
             let parent = resolve_associated_outputs(
                 &parent,
                 &applied,
-                &Ty::SelfType(applied.declaration.clone()),
+                &Ty::self_type(applied.declaration.clone()),
                 cancel,
             )?;
             let parent = receivers.apply(&parent, cancel)?;
             let parent = parameters.apply(&parent, cancel)?;
-            let Ty::Trait(parent) = parent else {
+            let TyKind::Trait(parent) = parent.into_kind() else {
                 return Err(TypeTransformError::InvalidContract);
             };
             pending.push((parent, path.clone()));

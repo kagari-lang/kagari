@@ -3,14 +3,13 @@ use crate::{
     query_tests::{fixture_module, native::insert_bindings, project_packages, set_fixture},
 };
 use kagari_base::span::Span;
-use kagari_hir::{analysis::*, types::*};
-use kagari_hir::{
-    hir::expr::ExprKind, resolver::resolved::ResolvedName, typeck::table::CallTarget,
-};
+use kagari_hir::hir::expr::ExprKind;
+use kagari_sema::analysis::*;
+use kagari_sema::{resolver::resolved::ResolvedName, typeck::table::CallTarget};
 use kagari_source::{
     diagnostic::DiagnosticKind, identity::FileId, source_database::SourceDatabase,
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 const FORMER_HELPERS: [&str; 4] = ["type_of", "get_field", "set_field", "set_index"];
 
@@ -69,7 +68,7 @@ fn undeclared_former_helpers_report_an_unknown_callee() {
         assert!(file.queries().definition_at(offset).is_none());
         assert_eq!(
             file.queries().type_at(text.rfind(" x }").unwrap() + 1),
-            Some(TypeId::Builtin(BuiltinType::I32))
+            Some(Ty::builtin(BuiltinType::I32))
         );
         assert!(file.result().clone().into_codegen().is_err());
     }
@@ -184,10 +183,7 @@ fn invalid_values_and_type_only_names_are_rejected_without_losing_neighbor_targe
             type_only,
             "{name}"
         );
-        assert_eq!(
-            facts.typed.type_table().expr_type(value),
-            Some(TypeId::Error)
-        );
+        assert_eq!(facts.typed.type_table().expr_type(value), Some(Ty::error()));
         assert!(
             file.result()
                 .diagnostics()

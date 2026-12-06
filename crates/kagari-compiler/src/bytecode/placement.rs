@@ -14,7 +14,10 @@ use kagari_mir::{
     ids::BlockId,
     instruction::{Instruction, MirValue},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 const MAX_WORK: usize = 4_000_000;
 
@@ -71,7 +74,7 @@ pub(super) fn project_scalar_facts(mir: &MirFunction, semantic: &mut BytecodeSem
 }
 
 fn checked_scalar_result(input: Option<&Ty>, output: Option<ValueType>) -> Option<Ty> {
-    let Ty::Builtin(input) = input? else {
+    let TyKind::Builtin(input) = input?.kind() else {
         return None;
     };
     if !matches!(
@@ -87,8 +90,8 @@ fn checked_scalar_result(input: Option<&Ty>, output: Option<ValueType>) -> Optio
         return None;
     }
     match output? {
-        ValueType::Bool => Some(Ty::Builtin(BuiltinType::Bool)),
-        _ => Some(Ty::Builtin(*input)),
+        ValueType::Bool => Some(Ty::builtin(BuiltinType::Bool)),
+        _ => Some(Ty::builtin(*input)),
     }
 }
 

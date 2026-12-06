@@ -9,16 +9,16 @@ use crate::{
     verify::{Context, MirVerificationError, MirVerificationErrorKind as Error, analysis::Budget},
 };
 use kagari_exec::{abi::representation::ValueType, contracts::ContractError};
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 use projections::{Projections, Shape};
 
 // A host-typed heap slot can be a captured cell. At publication and before
 // parking, execution must still check actual values, including tuple contents,
 // and active loans/guards: a parameter's Host annotation proves no lifetime.
 pub(super) fn invalid_retained_slot(physical: ValueType, semantic: Option<&Ty>) -> bool {
-    match (physical, semantic) {
-        (ValueType::HostHandle | ValueType::HeapObject, Some(Ty::Host(_))) => false,
-        (ValueType::HostHandle, _) | (_, Some(Ty::Host(_))) => true,
+    match (physical, (semantic).map(Ty::kind)) {
+        (ValueType::HostHandle | ValueType::HeapObject, Some(TyKind::Host(_))) => false,
+        (ValueType::HostHandle, _) | (_, Some(TyKind::Host(_))) => true,
         _ => false,
     }
 }

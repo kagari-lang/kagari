@@ -31,11 +31,6 @@ use kagari_exec::declarations::{
         path::PathDeclarationRecord,
     },
 };
-use kagari_hir::{
-    analysis::AnalysisDatabase,
-    compile_input::{program::SourceInputError, provider::project_provider_modules},
-    program::CheckedProgram,
-};
 use kagari_package::snapshot::ProgramInputs;
 use kagari_runtime::native::{
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
@@ -43,6 +38,11 @@ use kagari_runtime::native::{
         NativeInstallation,
         source::{HostRegistrations, NativeStorageRegistrations, SourceRegistrations},
     },
+};
+use kagari_sema::{
+    analysis::AnalysisDatabase,
+    compile_input::{program::SourceInputError, provider::project_provider_modules},
+    program::CheckedProgram,
 };
 use kagari_source::{
     package::PackageEnvironment,

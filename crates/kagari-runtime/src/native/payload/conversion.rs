@@ -13,7 +13,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 
 impl<T: NativePayload> KagariType for Opaque<T> {
     fn kagari_type(catalog: &DeclarationCatalog) -> NativeResult<Type> {
@@ -25,7 +25,7 @@ impl<T: NativePayload> KagariType for Opaque<T> {
     }
 
     fn check_type(cx: &ConversionContext<'_>, expected: &TypeArgument) -> NativeResult<()> {
-        if !matches!(expected.ty(), Ty::NativeObject(_)) {
+        if !matches!((expected.ty()).kind(), TyKind::NativeObject(_)) {
             return Err(RuntimeError::module_validation(
                 "native object requires an opaque storage type",
             ));

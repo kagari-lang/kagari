@@ -5,7 +5,7 @@ use kagari_exec::{
     declarations::NativeDeclaration,
     exec_types::proofs::{ProofCatalog, implementation::Implementation},
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::slice;
 
 impl DeclarationCatalog {
@@ -48,7 +48,8 @@ impl DeclarationCatalog {
         })?;
         for declaration in declarations {
             if let Some(receiver) = &declaration.concrete_result {
-                let Ty::Trait(interface) = &declaration.function.signature.return_type else {
+                let TyKind::Trait(interface) = declaration.function.signature.return_type.kind()
+                else {
                     return Err(RuntimeError::metadata_conflict(
                         "native concrete result requires an interface return",
                     ));

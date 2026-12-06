@@ -2,7 +2,7 @@
 use crate::declarations::TraitDef;
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::ty::{
-    GenericBound, Ty, inheritance,
+    GenericBound, Ty, TyKind, inheritance,
     substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
 };
 
@@ -65,17 +65,19 @@ pub(crate) fn expanded_bounds<'a>(
                             cancel,
                         )
                     };
-                    let receiver = apply(&Ty::Projection {
-                        receiver: Box::new(Ty::SelfType(interface.declaration.clone())),
+                    let receiver = apply(&Ty::new(TyKind::Projection {
+                        receiver: Box::new(Ty::self_type(interface.declaration.clone())),
                         interface: Box::new(interface.clone()),
                         member: member.declaration.clone(),
                         arguments: vec![],
-                    })?;
+                    }))?;
                     let constraints = member
                         .bounds
                         .iter()
                         .map(|required| {
-                            let Ty::Trait(required) = apply(&Ty::Trait(required.clone()))? else {
+                            let TyKind::Trait(required) =
+                                apply(&Ty::interface(required.clone()))?.into_kind()
+                            else {
                                 return Err(TypeTransformError::InvalidContract);
                             };
                             Ok(required)

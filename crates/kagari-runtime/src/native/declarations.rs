@@ -15,11 +15,10 @@ use kagari_exec::declarations::{
     host::HostCallPolicy,
     reference::ReferenceAccess,
 };
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::Param,
+    declaration::{FnSignatureCore, Param},
     language::operation::NativeCallableRequirement,
-    ty::{GenericBound, GenericParam, Ty},
+    ty::{GenericBound, GenericParam, Ty, TyKind},
 };
 use std::collections::BTreeMap;
 
@@ -352,7 +351,7 @@ impl FunctionBuilder<'_> {
 
     pub fn bound(&mut self, ty: Type, contract: AppliedTrait) -> NativeResult<()> {
         let ty = ty.abi().clone();
-        let Ty::Trait(contract) = contract.ty().abi().clone() else {
+        let TyKind::Trait(contract) = contract.ty().abi().clone().into_kind() else {
             unreachable!("trait input")
         };
         self.signature.signature.bounds.push(GenericBound {

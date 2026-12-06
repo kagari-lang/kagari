@@ -180,16 +180,16 @@ fn prepare(
 
 fn scalar(value: ValueType) -> Option<Ty> {
     Some(match value {
-        ValueType::Never => Ty::Builtin(BuiltinType::Never),
-        ValueType::Unit => Ty::Builtin(BuiltinType::Unit),
-        ValueType::Bool => Ty::Builtin(BuiltinType::Bool),
-        ValueType::I32 => Ty::Builtin(BuiltinType::I32),
-        ValueType::I64 => Ty::Builtin(BuiltinType::I64),
-        ValueType::U64 => Ty::Builtin(BuiltinType::U64),
-        ValueType::F32 => Ty::Builtin(BuiltinType::F32),
-        ValueType::F64 => Ty::Builtin(BuiltinType::F64),
-        ValueType::Str => Ty::Builtin(BuiltinType::String),
-        ValueType::Char => Ty::Builtin(BuiltinType::Char),
+        ValueType::Never => Ty::builtin(BuiltinType::Never),
+        ValueType::Unit => Ty::builtin(BuiltinType::Unit),
+        ValueType::Bool => Ty::builtin(BuiltinType::Bool),
+        ValueType::I32 => Ty::builtin(BuiltinType::I32),
+        ValueType::I64 => Ty::builtin(BuiltinType::I64),
+        ValueType::U64 => Ty::builtin(BuiltinType::U64),
+        ValueType::F32 => Ty::builtin(BuiltinType::F32),
+        ValueType::F64 => Ty::builtin(BuiltinType::F64),
+        ValueType::Str => Ty::builtin(BuiltinType::String),
+        ValueType::Char => Ty::builtin(BuiltinType::Char),
         _ => return None,
     })
 }

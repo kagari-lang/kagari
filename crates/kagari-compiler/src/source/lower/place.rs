@@ -4,16 +4,16 @@ use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
     abi::representation::ValueType, numeric_exec::NumericOperation, operations::BinaryOp,
 };
-use kagari_hir::{
-    compile_input::body::bindings::BindingId,
-    hir::{expr::ops::BinaryOp as HirBinaryOp, ids::PlaceId},
-    types::{NominalType, TypeId},
-};
+use kagari_hir::hir::{expr::ops::BinaryOp as HirBinaryOp, ids::PlaceId};
 use kagari_mir::{
     ids::{LocalId, ModuleSlotId},
     instruction::{AggregateFieldRef, Instruction, MirValue, PathRef},
 };
-use kagari_types::{language::Protocol, ty::Ty};
+use kagari_sema::compile_input::body::bindings::BindingId;
+use kagari_types::{
+    language::Protocol,
+    ty::{NominalTy, Ty, TyKind},
+};
 
 use std::slice;
 
@@ -42,9 +42,9 @@ enum ProjectionKind {
     Index(MirValue),
     AppliedIndex {
         index: MirValue,
-        receiver: TypeId,
-        read: NominalType,
-        write: (NominalType, DefinitionId),
+        receiver: Ty,
+        read: NominalTy,
+        write: (NominalTy, DefinitionId),
     },
 }
 
@@ -88,12 +88,12 @@ impl FunctionLowerer<'_, '_> {
                 // roots declared as generic parameters or associated projections.
                 let root = if projected
                     && matches!(
-                        self.semantic_type(&root_type)?,
-                        Ty::Trait(_)
-                            | Ty::NativeObject(_)
-                            | Ty::Struct(_)
-                            | Ty::Array(_)
-                            | Ty::Host(_)
+                        (self.semantic_type(&root_type)?).kind(),
+                        TyKind::Trait(_)
+                            | TyKind::NativeObject(_)
+                            | TyKind::Struct(_)
+                            | TyKind::Array(_)
+                            | TyKind::Host(_)
                     ) {
                     let dst = self.alloc_temp(ty);
                     if is_cell {
@@ -204,7 +204,7 @@ impl FunctionLowerer<'_, '_> {
                 place.projections.push(Projection {
                     kind: ProjectionKind::Index(index),
                     ty: self.place_type(id)?,
-                    tuple_base: matches!(receiver_type, TypeId::Tuple(_)),
+                    tuple_base: matches!((receiver_type).kind(), TyKind::Tuple(_)),
                 });
                 Ok(Some(place))
             }

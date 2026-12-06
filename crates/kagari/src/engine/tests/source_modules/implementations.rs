@@ -145,7 +145,7 @@ fn imported_applied_trait_impl_runs_through_source_artifact_and_jit() {
         PublicItem::Trait(interface) => interface.methods.first_mut(),
         _ => None,
     });
-    method.unwrap().signature.return_type = Ty::Builtin(BuiltinType::Bool);
+    method.unwrap().signature.return_type = Ty::builtin(BuiltinType::Bool);
     assert!(matches!(
         verify_program(&wrong_contract, &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)

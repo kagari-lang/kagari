@@ -7,7 +7,7 @@ use crate::{
     verifier::BytecodeVerificationError as Error,
 };
 use kagari_exec::abi::representation::ValueType;
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 use std::{collections::BTreeSet, mem};
 
 mod solver;
@@ -335,9 +335,9 @@ fn charge(function: &BytecodeFunction, budget: &mut FlowBudget, count: usize) ->
 // HostHandle proves durability: publication and parking must check actual values
 // (including tuple contents) and reject scoped borrows, views and active guards.
 pub(super) fn invalid_retained_slot(physical: ValueType, semantic: Option<&Ty>) -> bool {
-    match (physical, semantic) {
-        (ValueType::HostHandle | ValueType::HeapObject, Some(Ty::Host(_))) => false,
-        (ValueType::HostHandle, _) | (_, Some(Ty::Host(_))) => true,
+    match (physical, (semantic).map(Ty::kind)) {
+        (ValueType::HostHandle | ValueType::HeapObject, Some(TyKind::Host(_))) => false,
+        (ValueType::HostHandle, _) | (_, Some(TyKind::Host(_))) => true,
         _ => false,
     }
 }

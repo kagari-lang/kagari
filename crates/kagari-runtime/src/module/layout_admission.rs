@@ -386,7 +386,7 @@ mod tests {
         };
         let bindings =
             Arc::new(TypeBindings::new(&left, vec![parameter.clone()], vec![foreign]).unwrap());
-        let nested = Ty::Tuple(vec![Ty::Array(Box::new(parameter.as_type()))]);
+        let nested = Ty::tuple(vec![Ty::array(Box::new(parameter.as_type()))]);
         assert!(!TypeView::new(&nested, &left, Some(&bindings)).belongs_to_installation(&left));
         assert!(
             runtime
@@ -394,8 +394,8 @@ mod tests {
                 .is_err()
         );
 
-        let scalar = Ty::Builtin(BuiltinType::I32);
-        let enumeration = Ty::Enum(NominalTy {
+        let scalar = Ty::builtin(BuiltinType::I32);
+        let enumeration = Ty::enumeration(NominalTy {
             declaration: left.bytecode.enumerations[0].declaration.clone(),
             arguments: vec![scalar.clone()],
             associated_types: Default::default(),
@@ -443,7 +443,7 @@ mod tests {
                 .prepare_enum_layout(&left, &foreign_enum_argument)
                 .is_err()
         );
-        let nested_enum = Ty::Array(Box::new(enumeration.clone()));
+        let nested_enum = Ty::array(Box::new(enumeration.clone()));
         assert!(
             !TypeView::new(&nested_enum, &left, None).compatible(TypeView::new(
                 &nested_enum,
@@ -454,7 +454,7 @@ mod tests {
         assert!(
             TypeView::new(&scalar, &left, None).compatible(TypeView::new(&scalar, &right, None))
         );
-        let native = Ty::NativeObject(NominalTy {
+        let native = Ty::native_object(NominalTy {
             declaration: native_declaration.clone(),
             arguments: vec![scalar.clone()],
             associated_types: Default::default(),
@@ -471,7 +471,7 @@ mod tests {
                 .prepare_struct_application(&left, StructId::new(1), &[native_argument])
                 .is_ok()
         );
-        let native_nominal = Ty::NativeObject(NominalTy {
+        let native_nominal = Ty::native_object(NominalTy {
             declaration: native_declaration,
             arguments: vec![nominal.clone()],
             associated_types: Default::default(),
@@ -549,7 +549,7 @@ mod tests {
         assert!(detached.matches(&fresh_application));
         assert!(!detached_foreign.matches(&fresh_application));
         let current_enum = current
-            .applied_enum_variant(EnumId::new(0), &[Ty::Builtin(BuiltinType::I32)], 0)
+            .applied_enum_variant(EnumId::new(0), &[Ty::builtin(BuiltinType::I32)], 0)
             .unwrap();
         assert!(variant.matches_layout(&current_enum));
         assert!(variant.matches_layout(&current_enum));

@@ -25,7 +25,7 @@ use kagari_exec::declarations::{
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     ty::{
-        GenericBound, Ty,
+        GenericBound, Ty, TyKind,
         substitution::{TypeSubstitution, resolve_associated_outputs},
     },
 };
@@ -95,7 +95,7 @@ impl FunctionBuilder<'_> {
     /// binder scope and applicability are checked by the ordinary sealing proofs.
     pub fn bound_draft(&mut self, ty: Type, interface: Type) -> NativeResult<()> {
         let ty = ty.abi().clone();
-        let Ty::Trait(interface) = interface.abi().clone() else {
+        let TyKind::Trait(interface) = interface.abi().clone().into_kind() else {
             return Err(conflict("method bound requires a trait application"));
         };
         self.signature.signature.bounds.push(GenericBound {
@@ -312,7 +312,9 @@ pub(crate) fn lower_overrides(
             .requirements
             .into_iter()
             .map(|requirement| {
-                let Ty::Trait(interface) = resolve(&Ty::Trait(requirement.interface))? else {
+                let TyKind::Trait(interface) =
+                    resolve(&Ty::interface(requirement.interface))?.into_kind()
+                else {
                     unreachable!("trait substitution")
                 };
                 Ok(NativeCallableRequirement {

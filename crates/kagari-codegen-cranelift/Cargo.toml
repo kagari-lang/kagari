@@ -19,7 +19,7 @@ cranelift-object.workspace = true
 
 [dev-dependencies]
 rstest.workspace = true
-kagari-hir.workspace = true
+kagari-sema.workspace = true
 kagari-source.workspace = true
 kagari-bytecode.workspace = true
 kagari-compiler = { workspace = true, features = ["source"] }

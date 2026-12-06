@@ -18,7 +18,7 @@ use crate::{
 use kagari_types::{
     callable::Signature,
     language::operation::NativeCallableRequirement,
-    ty::{GenericBound, NominalTy, Ty},
+    ty::{GenericBound, NominalTy, Ty, TyKind},
 };
 
 pub(in crate::updates) trait LeafShape {
@@ -45,26 +45,31 @@ fn type_nodes(
     }
     *left = left.checked_sub(1).ok_or(UpdateError::LimitExceeded)?;
     budget.records(1)?;
-    match ty {
-        Ty::Host(_) | Ty::SelfType(_) | Ty::Parameter { .. } | Ty::Builtin(_) => {}
-        Ty::Range(target, _) | Ty::Array(target) => type_nodes(target, depth + 1, left, budget)?,
+    match ty.kind() {
+        TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+            return Err(UpdateError::InvalidEvidence);
+        }
+        TyKind::Host(_) | TyKind::SelfType(_) | TyKind::Parameter(_) | TyKind::Builtin(_) => {}
+        TyKind::Range(target, _) | TyKind::Array(target) => {
+            type_nodes(target, depth + 1, left, budget)?
+        }
 
-        Ty::Tuple(elements) => {
+        TyKind::Tuple(elements) => {
             for ty in elements {
                 type_nodes(ty, depth + 1, left, budget)?;
             }
         }
-        Ty::Function { params, result } => {
+        TyKind::Function { params, result } => {
             for ty in params {
                 type_nodes(ty, depth + 1, left, budget)?;
             }
             type_nodes(result, depth + 1, left, budget)?;
         }
-        Ty::Struct(nominal)
-        | Ty::NativeObject(nominal)
-        | Ty::Enum(nominal)
-        | Ty::Trait(nominal) => nominal_nodes(nominal, depth + 1, left, budget)?,
-        Ty::Projection {
+        TyKind::Struct(nominal)
+        | TyKind::NativeObject(nominal)
+        | TyKind::Enum(nominal)
+        | TyKind::Trait(nominal) => nominal_nodes(nominal, depth + 1, left, budget)?,
+        TyKind::Projection {
             receiver,
             interface,
             arguments,

@@ -352,7 +352,6 @@ fn scoped_task_dependency_failure_contract() {
         tasks.fixture.runtime
 
             .drive_task(&tasks.scope, target, slice())
-            ,
         Err(ref error) if error.kind() == RuntimeErrorKind::EngineFault
     ));
     assert!(tasks.fixture.runtime.is_quarantined());

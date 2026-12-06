@@ -152,7 +152,7 @@ fn immutable_descriptors_can_cross_threads_without_retaining_native_links_or_cac
     let entry_probe = Arc::downgrade(entry);
     drop(function);
     let id = generic_structure(&loaded);
-    let args = [Ty::Builtin(BuiltinType::I32)];
+    let args = [Ty::builtin(BuiltinType::I32)];
     let layout = runtime
         .modules
         .applied_struct_layout(&loaded, id, &args, None)
@@ -177,7 +177,7 @@ fn immutable_descriptors_can_cross_threads_without_retaining_native_links_or_cac
 #[test]
 fn installed_layout_applications_reuse_caches_but_old_type_facts_survive_collection() {
     let (mut runtime, loaded_program, loaded, code) = fixture();
-    let args = [Ty::Builtin(BuiltinType::I32)];
+    let args = [Ty::builtin(BuiltinType::I32)];
     let id = generic_structure(&loaded);
     let enum_id = generic_enum(&loaded);
     let first = runtime
@@ -265,9 +265,9 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
         owner: (&declaration).into(),
         position: 0,
     };
-    let ty = Ty::Struct(NominalTy {
+    let ty = Ty::structure(NominalTy {
         declaration: declaration.clone(),
-        arguments: vec![Ty::Builtin(BuiltinType::I32)],
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     });
     let arguments = runtime
@@ -310,9 +310,9 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
     drop((scope, other));
     // More distinct applications than retained slots cannot keep the first alive.
     for width in 1..=160 {
-        let ty = Ty::Tuple(vec![
+        let ty = Ty::tuple(vec![
             ty.clone(),
-            Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); width]),
+            Ty::tuple(vec![Ty::builtin(BuiltinType::I32); width]),
         ]);
         let arguments = runtime
             .resolve_type_arguments(&loaded, slice::from_ref(&ty))
@@ -390,11 +390,11 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
         ty
     );
     let (foreign_runtime, _foreign_owner_program, foreign_owner, _) = fixture();
-    let foreign_ty = Ty::Struct(NominalTy {
+    let foreign_ty = Ty::structure(NominalTy {
         declaration: foreign_owner.bytecode.structures[generic_structure(&foreign_owner).index()]
             .declaration
             .clone(),
-        arguments: vec![Ty::Builtin(BuiltinType::I32)],
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     });
     let foreign = foreign_runtime
@@ -416,7 +416,7 @@ fn layout_scopes_preserve_provenance_across_bounded_retention_and_retirement() {
 fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions() {
     let (mut runtime, previous_program, _previous, code) = fixture();
     let mut code = code;
-    let args = [Ty::Builtin(BuiltinType::I32)];
+    let args = [Ty::builtin(BuiltinType::I32)];
     let source = code.root.index();
     let target = (0..code.modules.len())
         .find(|index| *index != source)
@@ -459,7 +459,7 @@ fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions()
         .find(|layout| !layout.arguments.iter().all(Ty::is_concrete))
         .unwrap()
         .clone();
-    let linked_argument = Ty::Struct(NominalTy {
+    let linked_argument = Ty::structure(NominalTy {
         declaration: structure.declaration,
         arguments: args.to_vec(),
         associated_types: Default::default(),
@@ -479,7 +479,7 @@ fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions()
 
     let loaded = runtime.select_program(&previous_program).unwrap();
     let other = loaded.members().nth(target).unwrap();
-    let args = [Ty::Builtin(BuiltinType::I32)];
+    let args = [Ty::builtin(BuiltinType::I32)];
     let struct_id = generic_structure(&loaded);
     let enum_id = generic_enum(&loaded);
     let structure = runtime
@@ -512,7 +512,7 @@ fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions()
     assert_eq!(enumeration.canonical, enum_alias.canonical);
     assert!(enumeration.matches_layout(&enum_alias));
     assert!(!enumeration.matches_layout(&enum_alias.with_variant(1).unwrap()));
-    let linked_argument = Ty::Struct(NominalTy {
+    let linked_argument = Ty::structure(NominalTy {
         declaration: structure.layout().declaration.clone(),
         arguments: args.to_vec(),
         associated_types: Default::default(),
@@ -545,9 +545,9 @@ fn equivalent_member_layouts_share_prepared_identity_without_aliasing_versions()
     let linked_consumer = other.struct_layout(StructId::new(linked_slot)).unwrap();
     assert!(scoped_linked.same_instance(&linked_consumer));
     // This nested application is absent from the linked concrete layout tables.
-    let nominal = Ty::Struct(NominalTy {
+    let nominal = Ty::structure(NominalTy {
         declaration: structure.layout().declaration.clone(),
-        arguments: vec![Ty::Builtin(BuiltinType::I64)],
+        arguments: vec![Ty::builtin(BuiltinType::I64)],
         associated_types: Default::default(),
     });
     let scoped_args = runtime
@@ -692,7 +692,7 @@ fn layout_admission_is_bounded_and_does_not_retain_producer_programs() {
     runtime.publish_staged_reload(candidate).unwrap();
 
     let latest = runtime.select_program(&old_program).unwrap();
-    let arguments = [Ty::Builtin(BuiltinType::I32)];
+    let arguments = [Ty::builtin(BuiltinType::I32)];
     let producer = runtime
         .modules
         .applied_struct_layout(&old, id, &arguments, None)
@@ -712,7 +712,7 @@ fn layout_admission_is_bounded_and_does_not_retain_producer_programs() {
     assert_layout_check(|| consumer.matches(&producer), true, 0);
     drop((copied, copied_owner));
     for width in 1..=160 {
-        let arguments = [Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); width])];
+        let arguments = [Ty::tuple(vec![Ty::builtin(BuiltinType::I32); width])];
         let actual = runtime
             .modules
             .applied_struct_layout(&old, id, &arguments, None)
@@ -787,7 +787,7 @@ fn link_lookup_checks_runtime_version_bounds_and_store_borrows() {
             .applied_struct_layout(
                 &loaded,
                 generic_structure(&loaded),
-                &[Ty::Builtin(BuiltinType::I32)],
+                &[Ty::builtin(BuiltinType::I32)],
                 None
             )
             .is_some()
@@ -867,7 +867,7 @@ fn matching_keys_and_copied_bindings_do_not_authorize_an_uninstalled_descriptor(
             .is_none()
     );
     let id = generic_structure(&loaded);
-    let args = [Ty::Builtin(BuiltinType::I32)];
+    let args = [Ty::builtin(BuiltinType::I32)];
     let cached = runtime
         .modules
         .applied_struct_layout(&loaded, id, &args, None)

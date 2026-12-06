@@ -1,13 +1,18 @@
 use crate::query_tests::{with_foundation, with_standard_sources};
 use crate::{AnalyzerQueries, query_tests::common::assert_source_spelling};
 use kagari_base::identity::ModuleIdentity;
-use kagari_hir::{analysis::*, types::*};
-use kagari_hir::{declarations::DeclarationId, hir::expr::ExprKind};
+use kagari_hir::hir::expr::ExprKind;
+use kagari_sema::analysis::*;
+use kagari_sema::declarations::DeclarationId;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::{language::binding, scalar::BuiltinType};
+use kagari_types::{
+    language::binding,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty, TyKind},
+};
 
 fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
     db.snapshot(with_foundation(sources.snapshot()), &Default::default())
@@ -60,10 +65,10 @@ fn core_and_local_variants_share_checked_constructor_and_pattern_facts() {
         assert_eq!(owner.id == binding::option_declaration(), name == "Some");
         let actual = facts.typed.type_table().expr_type(id).unwrap();
         assert_eq!(
-            matches!(&actual, TypeId::Enum(nominal) if nominal.declaration == binding::option_declaration()),
+            matches!((actual).kind(), TyKind::Enum(nominal) if nominal.declaration == binding::option_declaration()),
             name == "Some"
         );
-        assert!(matches!(actual, TypeId::Enum(_)));
+        assert!(matches!((actual).kind(), TyKind::Enum(_)));
         checked += 1;
     }
     assert_eq!(checked, 2);
@@ -218,7 +223,8 @@ fn explicit_enum_navigation_separates_owner_arguments_and_variant_after_errors()
                 analysis.queries().definition_at(variant).cloned(),
                 Some(enumeration.variants[1].declaration.clone())
             );
-            let Some(TypeId::Enum(ty)) = analysis.queries().type_at(variant) else {
+            let Some(TyKind::Enum(ty)) = (analysis.queries().type_at(variant)).map(Ty::into_kind)
+            else {
                 panic!("variant type fact");
             };
             assert_eq!(ty.declaration, enumeration.id);
@@ -232,11 +238,11 @@ fn explicit_enum_navigation_separates_owner_arguments_and_variant_after_errors()
         );
         assert_eq!(
             analysis.queries().type_at(text.find("bool>").unwrap()),
-            Some(TypeId::Builtin(BuiltinType::Bool))
+            Some(Ty::builtin(BuiltinType::Bool))
         );
         assert_eq!(
             analysis.queries().type_at(text.find("i32>").unwrap()),
-            Some(TypeId::Builtin(BuiltinType::I32))
+            Some(Ty::builtin(BuiltinType::I32))
         );
         assert!(!analysis.result().diagnostics().is_empty());
     }
@@ -282,7 +288,7 @@ fn constructors_retain_nominal_targets_through_argument_errors() {
     let wrong = text.rfind("Event::Data").unwrap();
     assert_eq!(
         analysis.queries().type_at(good),
-        Some(TypeId::Enum(kagari_hir::types::NominalType {
+        Some(Ty::enumeration(NominalTy {
             associated_types: Default::default(),
             declaration: enumeration.id.clone(),
             arguments: Vec::new()
@@ -556,6 +562,6 @@ fn selected_body_queries_keep_constructor_targets_and_detect_payload_changes() {
     assert!(body.diagnostics().is_empty());
     assert_eq!(
         body.queries().type_at(text.find("(7)").unwrap() + 1),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
 }

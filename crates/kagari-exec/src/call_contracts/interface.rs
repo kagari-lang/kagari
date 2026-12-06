@@ -19,7 +19,7 @@ use kagari_base::{
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     ty::{
-        GenericBound, GenericParam, NominalTy, Ty,
+        GenericBound, GenericParam, NominalTy, Ty, TyKind,
         inheritance::{interface_views, trait_closure},
         substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
         validation::types_in_scope,
@@ -114,9 +114,9 @@ impl InterfaceCallContract {
         }
         for (index, fact) in self.normalizations.iter().enumerate() {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-            if fact.source == fact.result
-                || !fact.source.within_wire_limits()
+            if !fact.source.within_wire_limits()
                 || !fact.result.within_wire_limits()
+                || fact.source == fact.result
                 || self.normalizations[..index]
                     .iter()
                     .any(|previous| previous.source == fact.source)
@@ -178,7 +178,7 @@ impl InterfaceCallContract {
             .get(self.method_slot as usize)
             .ok_or(invalid)?;
         let has_receiver = method.signature.params.first().is_some_and(|parameter| {
-            parameter.name == "self" && parameter.ty == Ty::SelfType(interface.declaration.clone())
+            parameter.name == "self" && parameter.ty == Ty::self_type(interface.declaration.clone())
         });
         if method.signature.generic_params.len() != self.arguments.len()
             || (self.receiver.is_none() && !has_receiver)
@@ -200,7 +200,7 @@ impl InterfaceCallContract {
         let projection_receiver = self
             .receiver
             .clone()
-            .unwrap_or(Ty::SelfType(interface.declaration.clone()));
+            .unwrap_or(Ty::self_type(interface.declaration.clone()));
         let apply = |ty: &Ty| {
             resolve_associated_outputs(
                 &substitution.apply(ty, cancel)?,
@@ -213,7 +213,7 @@ impl InterfaceCallContract {
             vec![
                 self.receiver
                     .clone()
-                    .unwrap_or_else(|| Ty::Trait(interface.clone())),
+                    .unwrap_or_else(|| Ty::interface(interface.clone())),
             ]
         } else {
             vec![]
@@ -289,8 +289,9 @@ impl InterfaceCallContract {
         for bound in &mut signature.bounds {
             bound.ty = catalog.normalize(&bound.ty, cancel)?;
             for interface in &mut bound.constraints {
-                let Ty::Trait(resolved) =
-                    catalog.normalize(&Ty::Trait(interface.clone()), cancel)?
+                let TyKind::Trait(resolved) = catalog
+                    .normalize(&Ty::interface(interface.clone()), cancel)?
+                    .into_kind()
                 else {
                     unreachable!()
                 };
@@ -380,14 +381,14 @@ pub fn dynamic_interface_valid<'a>(
     lookup: &impl Fn(&DefinitionId) -> Option<&'a TraitDef>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
-    if !types_in_scope([&Ty::Trait(interface.clone())], parameters, cancel) {
+    if !types_in_scope([&Ty::interface(interface.clone())], parameters, cancel) {
         return Ok(false);
     }
     let ancestry = |id: &DefinitionId| lookup(id).map(TraitDef::ancestry);
-    let erased_receiver = Ty::Trait(interface.clone());
+    let erased_receiver = Ty::interface(interface.clone());
     let preserved = trait_closure(
         interface,
-        &Ty::SelfType(interface.declaration.clone()),
+        &Ty::self_type(interface.declaration.clone()),
         cancel,
         &ancestry,
     )?;
@@ -421,7 +422,7 @@ pub fn dynamic_interface_valid<'a>(
         let bounds = resolve_interface_bounds(
             substitution.apply_bounds(&declared_bounds, cancel)?,
             &view,
-            &Ty::SelfType(view.declaration.clone()),
+            &Ty::self_type(view.declaration.clone()),
             true,
             cancel,
         )?;
@@ -432,7 +433,7 @@ pub fn dynamic_interface_valid<'a>(
             // Static methods remain valid bounds, but have no interface receiver.
             // Capability enumeration must skip them rather than reject the caller.
             if !method.signature.params.first().is_some_and(|parameter| {
-                parameter.name == "self" && parameter.ty == Ty::SelfType(view.declaration.clone())
+                parameter.name == "self" && parameter.ty == Ty::self_type(view.declaration.clone())
             }) {
                 return Ok(false);
             }
@@ -476,13 +477,13 @@ fn resolve_interface_bounds(
     for bound in &mut bounds {
         bound.ty = resolve_associated_outputs(&bound.ty, interface, receiver, cancel)?;
         for required in &mut bound.constraints {
-            let Ty::Trait(resolved) = resolve_associated_outputs(
-                &Ty::Trait(required.clone()),
+            let TyKind::Trait(resolved) = resolve_associated_outputs(
+                &Ty::interface(required.clone()),
                 interface,
                 receiver,
                 cancel,
             )?
-            else {
+            .into_kind() else {
                 return Err(TypeTransformError::InvalidContract);
             };
             *required = resolved;
@@ -509,9 +510,8 @@ fn bounds_in_scope(
 ) -> bool {
     bounds.iter().all(|bound| {
         types_in_scope([&bound.ty], parameters, cancel)
-            && bound
-                .constraints
-                .iter()
-                .all(|required| types_in_scope([&Ty::Trait(required.clone())], parameters, cancel))
+            && bound.constraints.iter().all(|required| {
+                types_in_scope([&Ty::interface(required.clone())], parameters, cancel)
+            })
     })
 }

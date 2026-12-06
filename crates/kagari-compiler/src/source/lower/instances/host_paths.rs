@@ -7,13 +7,13 @@ use kagari_exec::declarations::{
     host::PathAccess,
     path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
-use kagari_hir::types::{TypeId, semantic::raise_type};
+use kagari_types::ty::Ty;
 
 impl InstancePlanner<'_> {
     pub(in crate::source::lower) fn bind_host_fields(
         &self,
         owner: DefinitionId,
-        fields: &[(DefinitionId, TypeId)],
+        fields: &[(DefinitionId, Ty)],
         write: bool,
     ) -> Result<(HostPathDeclaration, u64), MirLoweringError> {
         let missing = || MirLoweringError::MissingBinding("registered Host root");
@@ -41,7 +41,7 @@ impl InstancePlanner<'_> {
             .segments
             .iter()
             .zip(fields)
-            .any(|(segment, (_, ty))| raise_type(&segment.result) != *ty)
+            .any(|(segment, (_, ty))| segment.result.clone() != *ty)
         {
             return Err(MirLoweringError::MissingBinding(
                 "registered Host field type differs from checked selection",

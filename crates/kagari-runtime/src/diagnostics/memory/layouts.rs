@@ -65,16 +65,16 @@ fn layout_lifecycle(
             .unwrap()
             .declaration
             .clone();
-        let nominal = Ty::Struct(NominalTy {
+        let nominal = Ty::structure(NominalTy {
             declaration: marker,
             arguments: vec![],
             associated_types: Default::default(),
         });
         let inputs = (1..=count)
             .map(|width| {
-                let ty = Ty::Tuple(vec![
+                let ty = Ty::tuple(vec![
                     nominal.clone(),
-                    Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); width]),
+                    Ty::tuple(vec![Ty::builtin(BuiltinType::I32); width]),
                 ]);
                 let arguments = runtime
                     .resolve_type_arguments(&loaded, slice::from_ref(&ty))
@@ -158,7 +158,7 @@ fn admission_lifecycle(code: &BytecodeProgram, count: usize, prepare: bool) -> (
         // Both sides prepare the complete producer/consumer layouts as setup inputs.
         let inputs = (1..=count)
             .map(|width| {
-                let arguments = [Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); width])];
+                let arguments = [Ty::tuple(vec![Ty::builtin(BuiltinType::I32); width])];
                 (
                     runtime
                         .modules

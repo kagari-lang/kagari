@@ -10,7 +10,7 @@ use kagari_compiler::{
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
 use kagari_exec::native_import::binding_id;
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::language::binding::result_declaration;
 

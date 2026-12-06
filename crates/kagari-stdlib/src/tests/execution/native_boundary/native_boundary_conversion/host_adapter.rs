@@ -264,7 +264,7 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
             segments: vec![HostPathSegmentDeclaration::Virtual(
                 HostVirtualSegmentDeclaration {
                     name: "identity".into(),
-                    result: Ty::Host(player.id()),
+                    result: Ty::host(player.id()),
                     access: PathAccess::ReadWrite,
                 },
             )],
@@ -278,7 +278,7 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
             segments: vec![HostPathSegmentDeclaration::Virtual(
                 HostVirtualSegmentDeclaration {
                     name: "preview".into(),
-                    result: Ty::Host(player.id()),
+                    result: Ty::host(player.id()),
                     access: PathAccess::ReadOnly,
                 },
             )],

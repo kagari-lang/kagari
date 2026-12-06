@@ -111,7 +111,7 @@ fn compare_rust_native_and_script_stable_sorting() {
                 let array = vm
                     .alloc_array(
                         &loaded,
-                        Ty::Builtin(BuiltinType::I32),
+                        Ty::builtin(BuiltinType::I32),
                         &input
                             .iter()
                             .copied()
@@ -122,7 +122,7 @@ fn compare_rust_native_and_script_stable_sorting() {
                 let counter = vm
                     .alloc_array(
                         &loaded,
-                        Ty::Builtin(BuiltinType::U64),
+                        Ty::builtin(BuiltinType::U64),
                         &[RootedValue::from(0u64)],
                     )
                     .unwrap();

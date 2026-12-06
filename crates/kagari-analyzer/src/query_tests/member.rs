@@ -1,12 +1,13 @@
 use crate::AnalyzerQueries;
 use kagari_base::{identity::DefinitionKind, span::Span};
-use kagari_hir::declarations::DeclarationId;
-use kagari_hir::{analysis::*, types::*};
+use kagari_sema::analysis::*;
+use kagari_sema::declarations::DeclarationId;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     line_index::PositionEncoding,
     source_database::{SourceDatabase, SourceLayer},
 };
+use kagari_types::ty::{Ty, TyKind};
 
 fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
     db.snapshot(sources.snapshot(), &Default::default())
@@ -268,7 +269,13 @@ fn members_keep_module_ownership_and_exact_declaration_locations() {
 
     let field = facts.lowered.module.headers.structs[0].fields[0].id;
     assert!(b.declarations.field(field).is_none());
-    assert!(b.typed.type_table().field_type(field).is_none());
+    assert!(
+        b.typed
+            .type_table()
+            .signature_facts()
+            .field_type(field)
+            .is_none()
+    );
     assert!(std::panic::catch_unwind(|| b.lowered.module.field(field)).is_err());
     assert!(
         std::panic::catch_unwind(|| b.lowered.module.field_site(field).name_or_full()).is_err()
@@ -402,7 +409,7 @@ fn typed_field_navigation_retains_owners_through_errors_and_source_edits() {
     );
     assert_eq!(
         file.queries().type_at(uses[0]),
-        Some(TypeId::Builtin(kagari_types::scalar::BuiltinType::I32))
+        Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
     );
     let diagnostics = file.result().diagnostics();
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -489,15 +496,15 @@ fn partial_receiver_arguments_do_not_hide_independent_missing_fields() {
             let unknown = text.rfind("value.unknown").unwrap() + "value.".len();
             assert_eq!(
                 file.queries().type_at(known),
-                Some(TypeId::Builtin(kagari_types::scalar::BuiltinType::I32))
+                Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
             );
-            assert_eq!(file.queries().type_at(unknown), Some(TypeId::Error));
+            assert_eq!(file.queries().type_at(unknown), Some(Ty::error()));
             assert!(file.queries().definition_at(known).is_some());
             assert!(file.queries().definition_at(unknown).is_some());
         }
         assert_eq!(
             file.queries().type_at(text.rfind("42").unwrap()),
-            Some(TypeId::Builtin(kagari_types::scalar::BuiltinType::I32))
+            Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
         );
         assert!(snapshot.check_program(id, &Default::default()).is_err());
     }
@@ -533,14 +540,14 @@ fn unresolved_assignment_receivers_preserve_independent_index_facts() {
             let member = offset + 1;
             assert_eq!(
                 file.queries().type_at(member),
-                Some(TypeId::Builtin(kagari_types::scalar::BuiltinType::I32)),
+                Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32)),
                 "{target}"
             );
             assert_eq!(file.queries().definition_at(member).unwrap().name, "value");
         }
         assert_eq!(
             file.queries().type_at(text.rfind("42").unwrap()),
-            Some(TypeId::Builtin(kagari_types::scalar::BuiltinType::I32))
+            Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
         );
     }
 }
@@ -593,17 +600,17 @@ fn readonly_assignments_retain_target_and_contextual_initializer_types() {
             file.result().diagnostics()
         );
         assert!(
-            matches!(file.queries().type_at(offset - 2), Some(TypeId::Struct(nominal)) if nominal.arguments == vec![TypeId::Builtin(kagari_types::scalar::BuiltinType::I32)]),
+            matches!((file.queries().type_at(offset - 2)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(nominal)) if nominal.arguments == vec![Ty::builtin(kagari_types::scalar::BuiltinType::I32)]),
             "target query: {target}"
         );
         assert!(
-            matches!(file.queries().type_at(offset + 2), Some(TypeId::Struct(nominal)) if nominal.arguments == vec![TypeId::Builtin(kagari_types::scalar::BuiltinType::I32)]),
+            matches!((file.queries().type_at(offset + 2)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(nominal)) if nominal.arguments == vec![Ty::builtin(kagari_types::scalar::BuiltinType::I32)]),
             "{target}: {:?}",
             file.result().diagnostics()
         );
         assert_eq!(
             file.queries().type_at(text.rfind("42").unwrap()),
-            Some(TypeId::Builtin(kagari_types::scalar::BuiltinType::I32))
+            Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
         );
     }
 }
@@ -625,7 +632,7 @@ fn erroneous_array_indexes_retain_element_members_without_accepting_codegen() {
         let member = text.find(".value").unwrap() + 1;
         assert_eq!(
             file.queries().type_at(member),
-            Some(TypeId::Builtin(kagari_types::scalar::BuiltinType::I32)),
+            Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32)),
             "{index}"
         );
         let field = file
@@ -637,11 +644,11 @@ fn erroneous_array_indexes_retain_element_members_without_accepting_codegen() {
             text.find("value").unwrap()
         );
         assert!(
-            matches!(file.queries().member_receiver_type(member), Some(TypeId::Struct(ty)) if ty.declaration.name() == Some("Item"))
+            matches!((file.queries().member_receiver_type(member)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(ty)) if ty.declaration.name() == Some("Item"))
         );
         assert_eq!(
             file.queries().type_at(text.rfind("42").unwrap()),
-            Some(TypeId::Builtin(kagari_types::scalar::BuiltinType::I32))
+            Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
         );
         if index == "true" {
             assert_eq!(file.result().diagnostics().len(), 1);
@@ -676,7 +683,7 @@ fn invalid_write_indexes_preserve_target_context_and_projected_members() {
             assert!(snapshot.check_program(id, &Default::default()).is_err());
             let initializer = text.find("Cell { value").unwrap();
             assert!(
-                matches!(file.queries().type_at(initializer), Some(TypeId::Struct(ty)) if ty.arguments == vec![TypeId::Builtin(kagari_types::scalar::BuiltinType::I32)]),
+                matches!((file.queries().type_at(initializer)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(ty)) if ty.arguments == vec![Ty::builtin(kagari_types::scalar::BuiltinType::I32)]),
                 "{target}: {:?}",
                 file.result().diagnostics()
             );
@@ -693,7 +700,7 @@ fn invalid_write_indexes_preserve_target_context_and_projected_members() {
             }
             assert_eq!(
                 file.queries().type_at(text.rfind("42").unwrap()),
-                Some(TypeId::Builtin(kagari_types::scalar::BuiltinType::I32))
+                Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
             );
         }
     }

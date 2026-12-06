@@ -11,7 +11,7 @@ use kagari_types::{
     declaration::DeclarationError,
     language::operation::NativeCallableRequirement,
     ty::{
-        GenericBound, GenericParam, NominalTy, Ty,
+        GenericBound, GenericParam, NominalTy, Ty, TyKind,
         substitution::{
             MAX_TYPE_DEPTH, MAX_TYPE_NODES, TypeSubstitution, TypeTransformError,
             normalize_projections,
@@ -85,7 +85,7 @@ pub(crate) fn default_template_name(owner: &str, method: &str) -> String {
 /// equality is introduced. The caller passes these assumptions to `lower_default`,
 /// which validates their scope, size and cancellation before returning a template.
 pub fn trait_default_assumptions(owner: DefinitionId, declaration: &TraitDef) -> Vec<GenericBound> {
-    let receiver = Ty::SelfType(owner.clone());
+    let receiver = Ty::self_type(owner.clone());
     let interface = NominalTy {
         declaration: owner,
         arguments: declaration
@@ -99,12 +99,12 @@ pub fn trait_default_assumptions(owner: DefinitionId, declaration: &TraitDef) ->
     for output in &declaration.associated_types {
         if !output.bounds.is_empty() {
             assumptions.push(GenericBound {
-                ty: Ty::Projection {
+                ty: Ty::new(TyKind::Projection {
                     receiver: Box::new(receiver.clone()),
                     interface: Box::new(interface.clone()),
                     member: output.declaration.clone(),
                     arguments: vec![],
-                },
+                }),
                 constraints: output.bounds.clone(),
             });
         }
@@ -155,20 +155,20 @@ pub fn lower_default(
         cancel
             .check()
             .map_err(|_| transform_error(TypeTransformError::Cancelled))?;
-        match argument {
-            Ty::SelfType(owner) => {
+        match argument.kind() {
+            TyKind::SelfType(owner) => {
                 if !receivers.insert(owner.clone()) {
                     return Err(invalid("duplicate receiver lift"));
                 }
                 substitution.bind_receiver(owner, ty);
             }
-            Ty::Parameter { owner, position } => {
+            TyKind::Parameter(GenericParam { owner, position }) => {
                 if substitution.parameter(owner, *position).is_some() {
                     return Err(invalid("duplicate parameter lift"));
                 }
                 substitution.bind(owner, *position, ty);
             }
-            Ty::Projection { .. } => {}
+            TyKind::Projection { .. } => {}
             _ => {
                 return Err(invalid(
                     "default arguments must lift receivers, parameters or projections",
@@ -320,7 +320,8 @@ impl Lowering<'_> {
     }
 
     fn nominal(&self, interface: &NominalTy) -> Result<NominalTy, TypeTransformError> {
-        let Ty::Trait(interface) = self.ty(&Ty::Trait(interface.clone()))? else {
+        let TyKind::Trait(interface) = self.ty(&Ty::interface(interface.clone()))?.into_kind()
+        else {
             return Err(TypeTransformError::InvalidContract);
         };
         Ok(interface)
@@ -385,12 +386,12 @@ impl ProjectionMap {
         let mut mappings = Self::default();
         for (argument, ty) in arguments.iter().zip(types) {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-            if let Ty::Projection {
+            if let TyKind::Projection {
                 receiver,
                 interface,
                 member,
                 arguments,
-            } = substitution.apply(argument, cancel)?
+            } = substitution.apply(argument, cancel)?.into_kind()
             {
                 mappings.insert(
                     ProjectionKey::new(&interface, &receiver, member, &arguments),

@@ -15,7 +15,7 @@ use kagari_types::{
     language::conversion::{is_library_forwarding_trait, library_forwarding_header_valid},
     ownership::trait_impl_orphan_error,
     ty::{
-        GenericBound, GenericParam, Ty,
+        GenericBound, GenericParam, Ty, TyKind,
         substitution::{TypeSubstitution, resolve_associated_outputs},
     },
 };
@@ -186,9 +186,9 @@ impl ModuleDecl {
                 }
                 let cancel = CancellationToken::default();
                 let parent = resolve_associated_outputs(
-                    &Ty::Trait(parent.clone()),
+                    &Ty::interface(parent.clone()),
                     trait_type,
-                    &Ty::SelfType(trait_type.declaration.clone()),
+                    &Ty::self_type(trait_type.declaration.clone()),
                     &cancel,
                 )
                 .map_err(|_| invalid())?;
@@ -204,11 +204,11 @@ impl ModuleDecl {
                         continue;
                     };
                     let available = self.normalized(
-                        &Ty::Trait(candidate_trait.clone()),
+                        &Ty::interface(candidate_trait.clone()),
                         &candidate.generic_params,
                     )?;
-                    let parent_matches = matches!((&available, &required),
-                        (Ty::Trait(available), Ty::Trait(required))
+                    let parent_matches = matches!(((available).kind(), (required).kind()),
+                        (TyKind::Trait(available), TyKind::Trait(required))
                         if available.declaration == required.declaration
                             && available.arguments == required.arguments
                             && required.associated_types.iter().all(|(member, output)|
@@ -257,9 +257,11 @@ impl ModuleDecl {
         let arguments = parameters
             .iter()
             .enumerate()
-            .map(|(position, _)| Ty::Parameter {
-                owner: (&owner).into(),
-                position,
+            .map(|(position, _)| {
+                Ty::parameter(GenericParam {
+                    owner: (&owner).into(),
+                    position,
+                })
             })
             .collect::<Vec<_>>();
         let mut substitution = TypeSubstitution::default();
@@ -389,7 +391,8 @@ fn implementation_methods(
                         .constraints
                         .iter()
                         .map(|constraint| {
-                            let Ty::Trait(interface) = resolve(&Ty::Trait(constraint.clone()))?
+                            let TyKind::Trait(interface) =
+                                resolve(&Ty::interface(constraint.clone()))?.into_kind()
                             else {
                                 unreachable!("trait substitution");
                             };

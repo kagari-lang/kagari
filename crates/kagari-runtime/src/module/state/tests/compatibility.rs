@@ -13,16 +13,15 @@ use kagari_exec::{
     exec_types::TraitContract,
     layout::{StructFieldLayout, StructLayout},
 };
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::Param,
+    declaration::{FnSignatureCore, Param},
     ty::{GenericParam, NominalTy},
 };
 
 fn boxed(module: &BytecodeModule, item: Ty) -> StructLayout {
     let root = DefinitionId::root((module.identity).clone()).unwrap();
     let declaration = (root).child(DefinitionKind::Struct, "Box", 0).unwrap();
-    let nominal = Ty::Struct(NominalTy {
+    let nominal = Ty::structure(NominalTy {
         declaration: declaration.clone(),
         arguments: vec![item.clone()],
         associated_types: Default::default(),
@@ -45,7 +44,7 @@ fn boxed(module: &BytecodeModule, item: Ty) -> StructLayout {
                     .child(DefinitionKind::Field, "next", 0)
                     .unwrap(),
                 name: "next".into(),
-                ty: Ty::Array(Box::new(nominal)),
+                ty: Ty::array(Box::new(nominal)),
                 mutable: true,
                 visibility: Visibility::Private,
             },
@@ -56,7 +55,7 @@ fn boxed(module: &BytecodeModule, item: Ty) -> StructLayout {
 fn fixture() -> BytecodeProgram {
     let mut module = BytecodeModule::default();
     let layout = boxed(&module, scalar());
-    let ty = Ty::Struct(NominalTy {
+    let ty = Ty::structure(NominalTy {
         declaration: layout.declaration.clone(),
         arguments: layout.arguments.clone(),
         associated_types: Default::default(),
@@ -107,8 +106,8 @@ fn adding_an_unrelated_specialization_and_reordering_layouts_preserves_cells() {
     let mut code = fixture();
     let old_program = load_bytecode(&mut runtime, "boxes", metadata(code.clone())).unwrap();
     let old = runtime.select_program(&old_program).unwrap();
-    let boolean = boxed(&code.modules[0], Ty::Builtin(BuiltinType::Bool));
-    let ty = Ty::Struct(NominalTy {
+    let boolean = boxed(&code.modules[0], Ty::builtin(BuiltinType::Bool));
+    let ty = Ty::structure(NominalTy {
         declaration: boolean.declaration.clone(),
         arguments: boolean.arguments.clone(),
         associated_types: Default::default(),
@@ -179,7 +178,7 @@ fn private_interface_signatures_follow_applied_payloads_not_layout_inventory() {
                     bounds: vec![],
                     params: vec![Param {
                         name: "self".into(),
-                        ty: Ty::SelfType(declaration.clone()),
+                        ty: Ty::self_type(declaration.clone()),
                         mutable: false,
                     }],
                     return_type: output,
@@ -187,7 +186,7 @@ fn private_interface_signatures_follow_applied_payloads_not_layout_inventory() {
             }],
         },
     });
-    let ty = Ty::Trait(NominalTy {
+    let ty = Ty::interface(NominalTy {
         declaration,
         arguments: vec![],
         associated_types: Default::default(),
@@ -195,7 +194,7 @@ fn private_interface_signatures_follow_applied_payloads_not_layout_inventory() {
     module.module_slots[0].contract.ty = ty.clone();
     module.functions[0].metadata.semantic.result = Some(ty);
     let old_program = load_bytecode(&mut runtime, "factory", metadata(code.clone())).unwrap();
-    let boolean = boxed(&code.modules[0], Ty::Builtin(BuiltinType::Bool));
+    let boolean = boxed(&code.modules[0], Ty::builtin(BuiltinType::Bool));
     code.modules[0].structures.insert(0, boolean);
     let candidate = runtime
         .stage_reload_program(&old_program, None, metadata(code.clone()))
@@ -207,7 +206,7 @@ fn private_interface_signatures_follow_applied_payloads_not_layout_inventory() {
         if contract {
             changed.modules[0].trait_contracts[0].abi.methods[0]
                 .signature
-                .return_type = Ty::Builtin(BuiltinType::Bool);
+                .return_type = Ty::builtin(BuiltinType::Bool);
         } else {
             let module = &mut changed.modules[0];
             module.private_types[0].definition.fields[0].mutable = false;
@@ -235,17 +234,17 @@ fn selected_specialization_and_recursive_payload_changes_are_rejected() {
     let old = runtime.select_program(&old_program).unwrap();
     for recursive in [false, true] {
         let mut changed = code.clone();
-        let boolean = boxed(&changed.modules[0], Ty::Builtin(BuiltinType::Bool));
+        let boolean = boxed(&changed.modules[0], Ty::builtin(BuiltinType::Bool));
         changed.modules[0].structures.push(boolean.clone());
         let layout = &mut changed.modules[0].structures[0];
         if recursive {
-            layout.fields[1].ty = Ty::Array(Box::new(Ty::Struct(NominalTy {
+            layout.fields[1].ty = Ty::array(Box::new(Ty::structure(NominalTy {
                 declaration: boolean.declaration.clone(),
                 arguments: boolean.arguments,
                 associated_types: Default::default(),
             })));
         } else {
-            layout.fields[0].ty = Ty::Builtin(BuiltinType::Bool);
+            layout.fields[0].ty = Ty::builtin(BuiltinType::Bool);
         }
         // A specialization row is not a new declaration. Verification must
         // reject contradicting rows before static-schema admission sees them.

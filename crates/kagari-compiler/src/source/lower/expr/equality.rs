@@ -10,11 +10,15 @@ use kagari_exec::{
     abi::representation::ValueType, builtin_bridges::RuntimePrimitive,
     declarations::wire::leaf::NominalTyRecord, operations::BinaryOp,
 };
-use kagari_hir::types::TypeId;
+use kagari_types::{
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+
 use kagari_mir::instruction::{
     CallTarget, Constant, Instruction, MirValue, Terminator, ValueBuffer,
 };
-use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 use std::{collections::HashSet, fmt::Write};
 
 impl FunctionLowerer<'_, '_> {
@@ -36,7 +40,7 @@ impl FunctionLowerer<'_, '_> {
     pub(crate) fn lower_protocol(
         &mut self,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         args: &[MirValue],
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
@@ -55,7 +59,7 @@ impl FunctionLowerer<'_, '_> {
             } else {
                 ValueType::I64
             });
-            let callee = if matches!(ty, TypeId::Tuple(_)) && !ty.is_concrete() {
+            let callee = if matches!((ty).kind(), TyKind::Tuple(_)) && !ty.is_concrete() {
                 self.shared_tuple_protocol(function, protocol, ty)?
             } else {
                 CallTarget::Function(function)
@@ -74,7 +78,7 @@ impl FunctionLowerer<'_, '_> {
     pub(crate) fn lower_protocol_body(
         &mut self,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         args: &[MirValue],
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
@@ -87,7 +91,7 @@ impl FunctionLowerer<'_, '_> {
     fn emit_protocol_plan(
         &mut self,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         args: &[MirValue],
         depth: usize,
         plan: ProtocolPlan,
@@ -167,7 +171,7 @@ impl FunctionLowerer<'_, '_> {
     fn combine_protocol(
         &mut self,
         protocol: Protocol,
-        inputs: &[(TypeId, Vec<MirValue>)],
+        inputs: &[(Ty, Vec<MirValue>)],
         tag: Option<Constant>,
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
@@ -184,12 +188,12 @@ impl FunctionLowerer<'_, '_> {
             for (ty, args) in inputs {
                 hashes.push(self.lower_protocol(protocol, ty, args, depth + 1)?);
             }
-            let tuple_type = Ty::Tuple(
+            let tuple_type = Ty::tuple(
                 hashes
                     .iter()
                     .map(|value| match value.ty {
-                        ValueType::Str => Ty::Builtin(BuiltinType::String),
-                        _ => Ty::Builtin(BuiltinType::I64),
+                        ValueType::Str => Ty::builtin(BuiltinType::String),
+                        _ => Ty::builtin(BuiltinType::I64),
                     })
                     .collect(),
             );
@@ -237,9 +241,9 @@ impl FunctionLowerer<'_, '_> {
     fn enum_protocol(
         &mut self,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         args: &[MirValue],
-        variants: &[(usize, Vec<TypeId>)],
+        variants: &[(usize, Vec<Ty>)],
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
         let dst = self.alloc_temp(if protocol == Protocol::PartialEq {
@@ -278,7 +282,7 @@ impl FunctionLowerer<'_, '_> {
                 inputs.push((member.clone(), values));
             }
             // Declaration identity, not the current slot, survives variant reordering.
-            let tag = if let TypeId::Enum(nominal) = ty {
+            let tag = if let TyKind::Enum(nominal) = ty.kind() {
                 let declaration = &self
                     .planner
                     .catalog
@@ -346,7 +350,7 @@ impl FunctionLowerer<'_, '_> {
 
     fn enum_test(
         &mut self,
-        ty: &TypeId,
+        ty: &Ty,
         value: MirValue,
         variant: usize,
     ) -> Result<MirValue, MirLoweringError> {
@@ -355,11 +359,11 @@ impl FunctionLowerer<'_, '_> {
 
     fn enum_member(
         &mut self,
-        ty: &TypeId,
+        ty: &Ty,
         value: MirValue,
         variant: usize,
         index: usize,
-        member: &TypeId,
+        member: &Ty,
     ) -> Result<MirValue, MirLoweringError> {
         let _ = member; // The declaration owns the payload type.
         self.read_enum_field(ty, value, variant, index)

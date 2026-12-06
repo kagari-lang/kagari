@@ -8,12 +8,15 @@ use kagari_compiler::{
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
 use kagari_exec::exec_types::PublicItem;
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 fn main() {
     let source = SourceFile::new(
@@ -43,8 +46,8 @@ fn main() {
             _ => None,
         })
         .expect("implementation ABI");
-    assert!(matches!(&table.trait_type, Ty::Trait(ty)
-        if ty.arguments == [Ty::Builtin(BuiltinType::I32)]));
+    assert!(matches!((table.trait_type).kind(), TyKind::Trait(ty)
+        if ty.arguments == [Ty::builtin(BuiltinType::I32)]));
     let executable = bytecode
         .interface_tables
         .iter()

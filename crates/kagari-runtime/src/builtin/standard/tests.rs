@@ -92,7 +92,7 @@ fn join_validates_native_arguments_and_leaves_the_array_unchanged() {
     let handle = array(
         &mut runtime,
         &owner,
-        Ty::Builtin(BuiltinType::String),
+        Ty::builtin(BuiltinType::String),
         &[first, second],
     );
     let before = strings(&mut runtime, &handle);
@@ -116,7 +116,7 @@ fn join_validates_native_arguments_and_leaves_the_array_unchanged() {
     let invalid = array(
         &mut runtime,
         &owner,
-        Ty::Builtin(BuiltinType::I32),
+        Ty::builtin(BuiltinType::I32),
         &[RootedValue::from(1_i32)],
     );
     let error = join(&mut runtime, &owner, &invalid, &empty).unwrap_err();

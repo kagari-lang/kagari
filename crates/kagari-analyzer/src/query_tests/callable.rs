@@ -5,16 +5,14 @@ use crate::query_tests::{
     project_packages, set_fixture,
 };
 use kagari_base::identity::DefinitionKind;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::{
-    declarations::DeclarationId,
-    hir::{expr::ExprKind, stmt::StmtKind},
-    semantic::signatures::FunctionImplementation,
+use kagari_hir::hir::{expr::ExprKind, stmt::StmtKind};
+use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::{
+    declarations::DeclarationId, semantic::signatures::FunctionImplementation,
     typeck::table::CallTarget,
-    types::TypeId,
 };
 use kagari_source::source_database::SourceDatabase;
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn native_generic_scalar_calls_keep_their_exact_declared_types() {
@@ -42,7 +40,7 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
     let facts = analysis.result().facts();
     let mut seen = 0;
     for function in &facts.lowered.module.headers.functions {
-        let expected = TypeId::Builtin(if function.name == "narrow" {
+        let expected = Ty::builtin(if function.name == "narrow" {
             BuiltinType::I8
         } else {
             BuiltinType::U64
@@ -159,8 +157,8 @@ fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
             .signature
             .as_ref()
             .expect("retained callable application");
-        assert_eq!(applied.return_type, TypeId::Builtin(BuiltinType::I32));
-        let scalar = TypeId::Builtin(BuiltinType::I32);
+        assert_eq!(applied.return_type, Ty::builtin(BuiltinType::I32));
+        let scalar = Ty::builtin(BuiltinType::I32);
         let expected_params = match name {
             "bound" => vec![scalar.clone(); 3],
             "identity" => vec![scalar.clone()],
@@ -172,7 +170,7 @@ fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
             .queries()
             .call_signature_at(facts.lowered.module.expr_span(*callee).start)
             .unwrap();
-        assert_eq!(queried.result, TypeId::Builtin(BuiltinType::I32));
+        assert_eq!(queried.result, Ty::builtin(BuiltinType::I32));
         assert_eq!(
             queried.parameters.len(),
             if name == "bound" { 3 } else { 1 }
@@ -181,16 +179,16 @@ fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
             queried
                 .parameters
                 .iter()
-                .all(|(_, ty)| *ty == TypeId::Builtin(BuiltinType::I32))
+                .all(|(_, ty)| *ty == Ty::builtin(BuiltinType::I32))
         );
         assert_eq!(
             call.type_arguments,
-            [TypeId::Builtin(BuiltinType::I32)],
+            [Ty::builtin(BuiltinType::I32)],
             "{name}"
         );
         assert_eq!(
             facts.typed.type_table().expr_type(id),
-            Some(TypeId::Builtin(BuiltinType::I32))
+            Some(Ty::builtin(BuiltinType::I32))
         );
         seen.push(name);
     }
@@ -231,11 +229,11 @@ fn call_signature_queries_keep_declared_types_for_invalid_source_trait_and_host_
     assert_eq!(
         script.parameters,
         [
-            ("value".into(), TypeId::Builtin(BuiltinType::Bool)),
-            ("count".into(), TypeId::Builtin(BuiltinType::I32))
+            ("value".into(), Ty::builtin(BuiltinType::Bool)),
+            ("count".into(), Ty::builtin(BuiltinType::I32))
         ]
     );
-    assert_eq!(script.result, TypeId::Builtin(BuiltinType::Bool));
+    assert_eq!(script.result, Ty::builtin(BuiltinType::Bool));
     let signature = file
         .queries()
         .call_signature_at(text.find("demo::echo").unwrap())
@@ -243,18 +241,18 @@ fn call_signature_queries_keep_declared_types_for_invalid_source_trait_and_host_
     assert_eq!(signature.declaration, DeclarationId::Definition(expected));
     assert_eq!(
         signature.parameters,
-        [("input".into(), TypeId::Builtin(BuiltinType::I32))]
+        [("input".into(), Ty::builtin(BuiltinType::I32))]
     );
-    assert_eq!(signature.result, TypeId::Builtin(BuiltinType::I32));
+    assert_eq!(signature.result, Ty::builtin(BuiltinType::I32));
     let method = file
         .queries()
         .call_signature_at(text.find("verify(1)").unwrap())
         .unwrap();
     assert_eq!(
         method.parameters,
-        [("flag".into(), TypeId::Builtin(BuiltinType::Bool))]
+        [("flag".into(), Ty::builtin(BuiltinType::Bool))]
     );
-    assert_eq!(method.result, TypeId::Builtin(BuiltinType::I32));
+    assert_eq!(method.result, Ty::builtin(BuiltinType::I32));
     let facts = file.result().facts();
     let mut checked = 0;
     for (site, expression) in facts.lowered.module.nodes.expressions() {

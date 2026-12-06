@@ -143,7 +143,7 @@ mod tests {
                         .into(),
                         types: [(
                             "Count".into(),
-                            TypeExport::Closed(Ty::Builtin(BuiltinType::I32)),
+                            TypeExport::Closed(Ty::builtin(BuiltinType::I32)),
                         )]
                         .into(),
                         ..Default::default()
@@ -254,7 +254,7 @@ mod tests {
         }
         assert_eq!(
             graph.resolve_public_path(&root, "Count", PublicPathKind::Type),
-            Ok(PublicPathTarget::Type(&TypeExport::Closed(Ty::Builtin(
+            Ok(PublicPathTarget::Type(&TypeExport::Closed(Ty::builtin(
                 BuiltinType::I32
             ))))
         );

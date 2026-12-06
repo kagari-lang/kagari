@@ -11,7 +11,7 @@ use kagari_base::{
 use kagari_types::{
     language::{Protocol, adapter::adapter_contract, operation::NativeCallableRequirement},
     ty::{
-        Ty,
+        TyKind,
         binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
         validation::types_in_scope,
     },
@@ -43,7 +43,9 @@ pub(super) fn valid(table: &InterfaceTable, cancel: &CancellationToken) -> bool 
 }
 
 fn template(table: &InterfaceTable, cancel: &CancellationToken) -> Option<TupleTemplate> {
-    let (Ty::Trait(interface), Ty::Tuple(items)) = (&table.trait_type, &table.for_type) else {
+    let (TyKind::Trait(interface), TyKind::Tuple(items)) =
+        (table.trait_type.kind(), table.for_type.kind())
+    else {
         return None;
     };
     let InterfaceTableKey::SharedTuple {

@@ -20,7 +20,7 @@ use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
     instruction::Instruction, program::VerifiedMirProgram, verify::VerifiedMirModule,
 };
-use kagari_types::ty::{GenericParam, Ty};
+use kagari_types::ty::{GenericParam, Ty, TyKind};
 use std::slice;
 
 pub(super) fn interface_instances(
@@ -118,7 +118,7 @@ pub(super) fn collect_interface_tables(
                     _ => None,
                 })
                 .expect("verified interface template");
-            let Ty::Trait(interface) = &abi.trait_type else {
+            let TyKind::Trait(interface) = abi.trait_type.kind() else {
                 unreachable!("verified interface type");
             };
             let mut methods = vec![];

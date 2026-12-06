@@ -11,7 +11,7 @@ use kagari_runtime::{
     },
     value::view::ValueView,
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 
 pub trait AuthoredNominal {
     const MODULE: &'static str;
@@ -37,9 +37,9 @@ impl<T: AuthoredNominal> KagariType for Authored<T> {
     fn check_type(_: &ConversionContext<'_>, expected: &TypeArgument) -> NativeResult<()> {
         // The installed conversion catalog is not a registry of Script DTOs.
         // Compare the exact nominal in the verified call signature instead.
-        let nominal = match (T::KIND, expected.ty()) {
-            (DefinitionKind::Struct, Ty::Struct(nominal))
-            | (DefinitionKind::Enum, Ty::Enum(nominal)) => Some(nominal),
+        let nominal = match (T::KIND, expected.ty().kind()) {
+            (DefinitionKind::Struct, TyKind::Struct(nominal))
+            | (DefinitionKind::Enum, TyKind::Enum(nominal)) => Some(nominal),
             _ => None,
         };
         if nominal.is_some_and(|nominal| {

@@ -25,7 +25,7 @@ pub fn future_declaration() -> DefinitionId {
 }
 
 fn applied(declaration: DefinitionId, arguments: Vec<Ty>) -> Ty {
-    Ty::Enum(NominalTy {
+    Ty::enumeration(NominalTy {
         declaration,
         arguments,
         associated_types: Default::default(),

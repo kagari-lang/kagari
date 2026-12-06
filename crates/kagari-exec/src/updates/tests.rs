@@ -1,5 +1,10 @@
 use kagari_base::identity::wire::PortableDefinitionTable;
-use kagari_types::declaration::FnSignatureCore;
+use kagari_types::{
+    callable::Signature,
+    declaration::FnSignatureCore,
+    scalar::BuiltinType,
+    ty::{GenericParam, NominalTy, Ty},
+};
 mod correspondence;
 mod initializers;
 mod native;
@@ -39,11 +44,6 @@ use kagari_base::{
         DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferences,
     },
 };
-use kagari_types::{
-    callable::Signature,
-    scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty},
-};
 use std::{collections::HashSet, sync::Arc};
 
 struct Fixture {
@@ -79,7 +79,7 @@ impl Fixture {
             },
             signature: Signature {
                 params: vec![],
-                result: Ty::Builtin(BuiltinType::I32),
+                result: Ty::builtin(BuiltinType::I32),
             },
             captures: vec![],
             format: 1,
@@ -312,7 +312,7 @@ fn unknown_calls_do_not_freeze_unrelated_code_inventory_or_placement() {
     candidate.bodies.push(f.body("added", vec![]));
     candidate
         .selections
-        .push(CallRequirement::Layout(Ty::Builtin(BuiltinType::I32)));
+        .push(CallRequirement::Layout(Ty::builtin(BuiltinType::I32)));
     compare_initializers(&old, &candidate, &mut f.budget()).unwrap();
 }
 
@@ -390,7 +390,7 @@ fn substitution_closes_old_shared_body_calls_without_compiling() {
         .push(CallRequirement::Direct(called.clone()));
     let shared_origin = shared.requirement.origin.clone();
     candidate.bodies.push(shared);
-    let ty = Ty::Builtin(BuiltinType::I32);
+    let ty = Ty::builtin(BuiltinType::I32);
     called.arguments = vec![ty.clone()];
     let mut specialization = f.body("specialization", vec![]);
     specialization.requirement.origin = called.clone();
@@ -479,7 +479,7 @@ fn dynamic_coverage_includes_each_candidate_receiver_and_never_uses_old_bodies()
     let methods = [
         ConstructionMethod {
             interface: interface.clone(),
-            receiver: Ty::Builtin(BuiltinType::I32),
+            receiver: Ty::builtin(BuiltinType::I32),
             slot: 0,
             body: candidate.bodies[1].requirement.origin.clone(),
             parameters: vec![],
@@ -487,7 +487,7 @@ fn dynamic_coverage_includes_each_candidate_receiver_and_never_uses_old_bodies()
         },
         ConstructionMethod {
             interface,
-            receiver: Ty::Builtin(BuiltinType::Bool),
+            receiver: Ty::builtin(BuiltinType::Bool),
             slot: 0,
             body: candidate.bodies[2].requirement.origin.clone(),
             parameters: vec![],
@@ -521,7 +521,7 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
         binding: f.identity("binding").declaration,
         signature: Signature {
             params: vec![],
-            result: Ty::Builtin(BuiltinType::I32),
+            result: Ty::builtin(BuiltinType::I32),
         },
         requirements: vec![],
         callables: vec![],

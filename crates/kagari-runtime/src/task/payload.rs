@@ -27,7 +27,7 @@ use kagari_gc::{
     object::{Gc, GcObject, ObjectCharge},
     scan::{EdgeVisitor, ScanBudget, ScanKind, ScanStatus},
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::{fmt::Debug, sync::Arc};
 
 #[derive(Debug)]
@@ -295,7 +295,7 @@ impl Runtime {
         ty: TypeArgument,
         initialize: impl for<'gc> FnOnce(&mut Scope<'gc>) -> Result<Gc<'gc, S>, GcError>,
     ) -> NativeResult<RootedValue> {
-        let Ty::NativeObject(nominal) = ty.ty() else {
+        let TyKind::NativeObject(nominal) = ty.ty().kind() else {
             return Err(RuntimeError::module_validation("task storage type"));
         };
         let storage = self

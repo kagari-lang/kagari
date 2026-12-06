@@ -12,7 +12,7 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, ModuleIdentityError},
 };
-use kagari_hir::analysis::AnalysisSnapshot;
+use kagari_sema::analysis::AnalysisSnapshot;
 use kagari_source::{
     identity::{FileId, FileSpan},
     presentation::DiagnosticRecord,

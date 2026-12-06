@@ -9,7 +9,7 @@ use crate::{
 use kagari_exec::declarations::{FieldDef, TypeDef, TypeDefKind};
 use kagari_types::{
     declaration::VariantDef,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
 use std::{
@@ -266,8 +266,8 @@ impl TypeRegistration<'_> {
             associated_types: BTreeMap::new(),
         };
         let expression = match kind {
-            TypeDefKind::Struct => Ty::Struct(nominal),
-            TypeDefKind::Enum => Ty::Enum(nominal),
+            TypeDefKind::Struct => Ty::structure(nominal),
+            TypeDefKind::Enum => Ty::enumeration(nominal),
             _ => return Err(conflict("unsupported value schema kind")),
         };
         let ty = Type::from_semantic(expression);
@@ -286,8 +286,8 @@ impl TypeRegistration<'_> {
     }
 
     fn publish(&mut self, slot: usize, ty: &Type) -> NativeResult<()> {
-        let id = match ty.abi() {
-            Ty::Struct(nominal) | Ty::Enum(nominal) => nominal.declaration.clone(),
+        let id = match ty.abi().kind() {
+            TyKind::Struct(nominal) | TyKind::Enum(nominal) => nominal.declaration.clone(),
             _ => return Err(conflict("invalid schema header")),
         };
         self.module

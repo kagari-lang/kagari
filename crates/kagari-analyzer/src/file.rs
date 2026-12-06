@@ -3,21 +3,23 @@
 use crate::{declarations::DeclarationQueries, scope::ScopeIndex, sites::SourceSites};
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_hir::{
+    hir::{expr::ExprKind, place::PlaceKind},
+    lower::LoweredModule,
+};
+use kagari_sema::{
     analysis::FileAnalysis,
     declarations::{Declaration, DeclarationId, Declarations},
-    hir::{expr::ExprKind, place::PlaceKind},
-    imports::functions::ImportedFunction,
-    lower::LoweredModule,
-    resolver::resolved::ResolvedName,
-    typeck::table::{CallTarget, ResolvedTypeTarget, TypeTable},
-    types::TypeId,
+    resolver::resolved::{ResolvedName, project_name},
+    typeck::table::{CallTarget, ResolvedTypeTarget, TypeReferenceFacts, TypeTable},
+    typed_imports::functions::ImportedFunction,
 };
+use kagari_types::ty::Ty;
 
 /// A visible lexical declaration paired with its checked type in this snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisibleBinding {
     /// Type checked in the originating file analysis.
-    pub ty: TypeId,
+    pub ty: Ty,
     /// Binding declaration valid only in the originating file analysis.
     pub declaration: Declaration,
 }
@@ -139,7 +141,8 @@ impl<'a> FileQueries<'a> {
                     let span = import.span?.range;
                     (span.start <= offset && offset < span.end)
                         .then(|| {
-                            let target = facts.names.catalog.resolved_name(
+                            let target = project_name(
+                                &facts.names.catalog,
                                 import.resolution.target()?,
                                 facts.names.items.source_unit(),
                             )?;
@@ -151,14 +154,14 @@ impl<'a> FileQueries<'a> {
     }
 
     /// Returns the most specific available checked type at a source byte offset.
-    pub fn type_at(&self, offset: usize) -> Option<TypeId> {
+    pub fn type_at(&self, offset: usize) -> Option<Ty> {
         let facts = self.analysis.result().facts();
         let ty = type_at_in(&facts.lowered, facts.typed.type_table(), offset)?;
         Some(ty)
     }
 
     /// Returns the checked receiver type for member access at this byte offset.
-    pub fn member_receiver_type(&self, offset: usize) -> Option<TypeId> {
+    pub fn member_receiver_type(&self, offset: usize) -> Option<Ty> {
         let facts = self.analysis.result().facts();
         let ty = member_receiver_type_in(&facts.lowered, facts.typed.type_table(), offset)?;
         Some(ty)
@@ -404,7 +407,7 @@ impl<'a> FileQueries<'a> {
                         .map(|param| param.ty.clone()),
                     _ => None,
                 }
-                .unwrap_or(TypeId::Unknown);
+                .unwrap_or(Ty::unknown());
                 Some(VisibleBinding { declaration, ty })
             })
             .collect()
@@ -417,13 +420,12 @@ impl<'a> FileQueries<'a> {
 pub(crate) fn type_reference_at<'a>(
     lowered: &LoweredModule,
     sites: &SourceSites<'_>,
-    table: &TypeTable,
+    table: &impl TypeReferenceFacts,
     declarations: &'a Declarations,
     offset: usize,
 ) -> Option<Option<&'a Declaration>> {
     type_reference_target_at(lowered, sites, table, offset).map(|target| {
         target.and_then(|target| match target {
-            ResolvedTypeTarget::NativeType(id) => declarations.target(ResolvedName::NativeType(id)),
             ResolvedTypeTarget::Source(id) => declarations
                 .get(&DeclarationId::Definition(id.clone()))
                 .or_else(|| {
@@ -432,10 +434,9 @@ pub(crate) fn type_reference_at<'a>(
                         .by_declaration(&id)
                         .map(|ty| &ty.declaration)
                 }),
-            ResolvedTypeTarget::Struct(id) => declarations.target(ResolvedName::Struct(id)),
-            ResolvedTypeTarget::Enum(id) => declarations.target(ResolvedName::Enum(id)),
-            ResolvedTypeTarget::Trait(id) => declarations.target(ResolvedName::Trait(id)),
-            ResolvedTypeTarget::Generic(id) => declarations.generic_parameter(id),
+            ResolvedTypeTarget::Generic { owner, position } => {
+                declarations.get(&DeclarationId::GenericParameter { owner, position })
+            }
             ResolvedTypeTarget::AssociatedType(id) => {
                 declarations.get(&DeclarationId::Definition(id))
             }
@@ -446,7 +447,7 @@ pub(crate) fn type_reference_at<'a>(
 pub(crate) fn type_reference_target_at(
     lowered: &LoweredModule,
     sites: &SourceSites<'_>,
-    table: &TypeTable,
+    table: &impl TypeReferenceFacts,
     offset: usize,
 ) -> Option<Option<ResolvedTypeTarget>> {
     let (type_id, _) = lowered
@@ -464,29 +465,13 @@ pub(crate) fn type_reference_target_at(
     Some(target)
 }
 
-pub(crate) fn type_at_in(
-    lowered: &LoweredModule,
-    table: &TypeTable,
-    offset: usize,
-) -> Option<TypeId> {
+pub(crate) fn type_at_in(lowered: &LoweredModule, table: &TypeTable, offset: usize) -> Option<Ty> {
     let expressions = lowered.module.nodes.expressions().filter_map(|(id, _)| {
         let span = lowered.module.expr_span(id);
         (span.start <= offset && offset < span.end)
             .then(|| table.expr_type(id).map(|ty| (span.end - span.start, ty)))
             .flatten()
     });
-    let types = lowered
-        .module
-        .nodes
-        .type_ref_sites()
-        .filter_map(|(id, span)| {
-            if !(span.start <= offset && offset < span.end) {
-                return None;
-            }
-            table
-                .type_ref(id)
-                .map(|resolved| (span.end - span.start, resolved.ty.clone()))
-        });
     let places = lowered.module.nodes.places().filter_map(|(id, _)| {
         let span = lowered.module.place_span(id);
         (span.start <= offset && offset < span.end)
@@ -494,17 +479,36 @@ pub(crate) fn type_at_in(
             .flatten()
     });
     expressions
-        .chain(types)
+        .chain(type_annotations_at(lowered, table, offset))
         .chain(places)
         .min_by_key(|(len, _)| *len)
         .map(|(_, ty)| ty)
+}
+
+pub(crate) fn type_annotations_at(
+    lowered: &LoweredModule,
+    table: &impl TypeReferenceFacts,
+    offset: usize,
+) -> impl Iterator<Item = (usize, Ty)> {
+    lowered
+        .module
+        .nodes
+        .type_ref_sites()
+        .filter_map(move |(id, span)| {
+            if !(span.start <= offset && offset < span.end) {
+                return None;
+            }
+            table
+                .type_ref(id)
+                .map(|resolved| (span.end - span.start, resolved.ty.clone()))
+        })
 }
 
 pub(crate) fn member_receiver_type_in(
     lowered: &LoweredModule,
     table: &TypeTable,
     offset: usize,
-) -> Option<TypeId> {
+) -> Option<Ty> {
     let expressions = lowered.module.nodes.expressions().filter_map(|(id, expr)| {
         let ExprKind::Field { receiver, .. } = &expr.kind else {
             return None;

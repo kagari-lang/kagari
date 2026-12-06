@@ -298,7 +298,7 @@ fn roots_do_not_keep_heap_payloads_alive_after_teardown() {
         .runtime_mut()
         .alloc_array(
             &loaded,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(7i32)],
         )
         .unwrap();

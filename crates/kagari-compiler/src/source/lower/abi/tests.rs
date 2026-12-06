@@ -14,16 +14,16 @@ use kagari_exec::{
         PublicItem, inherent::native_signatures_match, named::verify as named_verify, verify,
     },
 };
-use kagari_hir::{
+use kagari_mir::instruction::Constant;
+use kagari_sema::{
     aggregates::traits::MethodDefault, analysis::AnalysisDatabase, typeck::scalar::ScalarValue,
 };
-use kagari_mir::instruction::Constant;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     language::{Protocol, binding, constructors::NativeTypeConstructor, schema::CoreEnum},
     range::RangeKind,
     scalar::IntegerType,
-    ty::{NominalTy, Ty, inheritance::trait_closure},
+    ty::{NominalTy, Ty, TyKind, inheritance::trait_closure},
 };
 use std::{collections::BTreeMap, slice};
 
@@ -315,7 +315,7 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
                     .unwrap(),
                 error.declaration
             );
-            let Ty::Enum(result) = &record.methods[0].signature.return_type else {
+            let TyKind::Enum(result) = record.methods[0].signature.return_type.kind() else {
                 panic!("try_into returns the source-owned Result");
             };
             assert_eq!(CoreEnum::Result.declaration(), result.declaration);
@@ -323,16 +323,16 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
                 result.arguments,
                 [
                     parameter.as_type(),
-                    Ty::Projection {
+                    Ty::new(TyKind::Projection {
                         arguments: vec![],
-                        receiver: Box::new(Ty::SelfType(owner.clone())),
+                        receiver: Box::new(Ty::self_type(owner.clone())),
                         interface: Box::new(NominalTy {
                             declaration: owner.clone(),
                             arguments: vec![parameter.as_type()],
                             associated_types: BTreeMap::new(),
                         }),
                         member: error.declaration.clone(),
-                    }
+                    })
                 ]
             );
         }
@@ -376,7 +376,7 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
         assert!(
             trait_closure(
                 &interface,
-                &Ty::SelfType(id.clone()),
+                &Ty::self_type(id.clone()),
                 &Default::default(),
                 &|id| contracts.get(id).map(TraitDef::ancestry)
             )
@@ -387,17 +387,17 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
     }
     let add = Protocol::Add.definition();
     let method = &contracts[&add].methods[0];
-    assert_eq!(method.signature.params[0].ty, Ty::SelfType(add.clone()));
-    let Ty::Projection {
+    assert_eq!(method.signature.params[0].ty, Ty::self_type(add.clone()));
+    let TyKind::Projection {
         receiver,
         interface,
         member,
         arguments,
-    } = &method.signature.return_type
+    } = method.signature.return_type.kind()
     else {
         panic!("source-owned operator output projection");
     };
-    assert_eq!(**receiver, Ty::SelfType(add.clone()));
+    assert_eq!(**receiver, Ty::self_type(add.clone()));
     assert_eq!(interface.declaration, add);
     assert_eq!(
         *member,

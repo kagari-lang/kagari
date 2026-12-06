@@ -26,7 +26,7 @@ serde.workspace = true
 kagari-derive.workspace = true
 kagari-mir.workspace = true
 rstest.workspace = true
-kagari-hir.workspace = true
+kagari-sema.workspace = true
 kagari-source.workspace = true
 
 kagari-compiler = { workspace = true, features = ["source"] }

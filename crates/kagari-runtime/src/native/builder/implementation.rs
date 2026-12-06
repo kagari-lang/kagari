@@ -21,7 +21,7 @@ use kagari_exec::declarations::{
     module::{ImplDecl, ModuleDecl},
     reference::ReferenceAccess,
 };
-use kagari_types::ty::{GenericParam, Ty, substitution::TypeSubstitution};
+use kagari_types::ty::{GenericParam, TyKind, substitution::TypeSubstitution};
 use std::{collections::BTreeMap, fmt};
 
 pub struct ImplementationBuilder<'module> {
@@ -158,7 +158,7 @@ impl<'module> ImplementationBuilder<'module> {
         configure: impl FnOnce(&mut MethodsBuilder<'_>) -> NativeResult<T>,
     ) -> NativeResult<T> {
         let contract = applied.contract.clone();
-        let Ty::Trait(ty) = applied.ty().abi().clone() else {
+        let TyKind::Trait(ty) = applied.ty().abi().clone().into_kind() else {
             unreachable!("trait input")
         };
         let applied = AppliedTrait { contract, ty };
@@ -212,7 +212,7 @@ impl<'module> ImplementationBuilder<'module> {
         let result = configure(&mut methods)?;
         // The authoring closure uses its group binder. Each emitted impl owns a
         // fresh binder, including associated outputs configured in the closure.
-        let Ty::Trait(applied_type) = methods.applied.ty().abi().clone() else {
+        let TyKind::Trait(applied_type) = methods.applied.ty().abi().clone().into_kind() else {
             unreachable!("trait input")
         };
         let applied_type = substitution

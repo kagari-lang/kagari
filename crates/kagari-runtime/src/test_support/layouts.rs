@@ -48,7 +48,7 @@ pub fn host_values(runtime: &mut Runtime, object_id: u64) -> (RootedValue, Roote
     player
         .field(FieldDef {
             name: "hp".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
+            ty: Ty::builtin(BuiltinType::I32),
             visibility: Visibility::Public,
             mutable: true,
             host_policy: Some(HostFieldPolicy {
@@ -88,7 +88,7 @@ pub fn host_values(runtime: &mut Runtime, object_id: u64) -> (RootedValue, Roote
 pub fn interface_value(runtime: &mut Runtime) -> RootedValue {
     interface_value_with(
         runtime,
-        Ty::Builtin(BuiltinType::I32),
+        Ty::builtin(BuiltinType::I32),
         &RootedValue::from(7i32),
     )
 }
@@ -131,7 +131,7 @@ pub fn interface_value_with(
                         name: String::new(),
                         generic_params: vec![],
                         bounds: vec![],
-                        trait_type: Ty::Trait(NominalTy {
+                        trait_type: Ty::interface(NominalTy {
                             associated_types: Default::default(),
                             declaration: trait_id,
                             arguments: vec![],

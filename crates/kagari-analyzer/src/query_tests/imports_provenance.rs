@@ -1,14 +1,14 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
 use crate::query_tests::with_standard_sources;
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::{
+    imports::scope::NameResolution,
     imports::{
         BindingOrigin, DirectiveResolution, ImportKind, NamespaceId, ResolvedTarget,
         bindings::LookupOutcome,
     },
-    resolver::table::NameResolution,
 };
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use kagari_types::names::NameNamespace;
 
@@ -245,12 +245,7 @@ fn repeated_super_prefixes_keep_physical_sites_when_root_underflows() {
         matches!(call.via.first(), Some(BindingOrigin::NamedImport(id)) if id == &facts.directives[0].id)
     );
     for namespace in NameNamespace::ALL {
-        assert!(
-            facts
-                .scope
-                .lookup(&snapshot.module_graph().catalog, "missing", namespace)
-                .is_none()
-        );
+        assert!(facts.scope.lookup("missing", namespace).is_none());
     }
 }
 
@@ -342,19 +337,11 @@ fn equal_glob_targets_keep_origins_and_absent_categories_release_fallback() {
         .names
         .imports;
     assert!(matches!(
-        imports.scope.lookup(
-            &snapshot.module_graph().catalog,
-            "value",
-            NameNamespace::Value
-        ),
+        imports.scope.lookup("value", NameNamespace::Value),
         Some(NameResolution::Unique(_))
     ));
     assert!(matches!(
-        imports.scope.lookup(
-            &snapshot.module_graph().catalog,
-            "Option",
-            NameNamespace::Type
-        ),
+        imports.scope.lookup("Option", NameNamespace::Type),
         Some(NameResolution::Unique(_))
     ));
     assert!(matches!(&imports.directives[0].resolution,

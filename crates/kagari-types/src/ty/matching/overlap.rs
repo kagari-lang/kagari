@@ -1,6 +1,6 @@
 //! Bounded, two-sided structural unification for coherence, not proof selection.
 use crate::ty::{
-    Ty,
+    GenericParam, Ty, TyKind,
     binder::BinderOwner,
     substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
 };
@@ -23,8 +23,10 @@ struct Term<'a> {
 
 impl<'a> Term<'a> {
     fn binder(self) -> Option<Binder<'a>> {
-        match self.ty {
-            Ty::Parameter { owner, position } => Some((self.side, owner, *position)),
+        match self.ty.kind() {
+            TyKind::Parameter(GenericParam { owner, position }) => {
+                Some((self.side, owner, *position))
+            }
             _ => None,
         }
     }
@@ -72,7 +74,9 @@ impl<'a> Comparison<'a> {
         self.remaining = self.remaining.checked_sub(1)?;
         let left = self.resolve(left)?;
         let right = self.resolve(right)?;
-        if matches!(left.ty, Ty::Projection { .. }) || matches!(right.ty, Ty::Projection { .. }) {
+        if matches!((left.ty).kind(), TyKind::Projection { .. })
+            || matches!((right.ty).kind(), TyKind::Projection { .. })
+        {
             return Some(true);
         }
         // Link only unresolved roots. A recursive structural equation need not
@@ -90,18 +94,20 @@ impl<'a> Comparison<'a> {
 
         let mut child =
             |a, b| self.compare(Term { ty: a, ..left }, Term { ty: b, ..right }, depth + 1);
-        let (a, b) = match (left.ty, right.ty) {
-            (Ty::Builtin(a), Ty::Builtin(b)) => return Some(a == b),
-            (Ty::Host(a), Ty::Host(b)) | (Ty::SelfType(a), Ty::SelfType(b)) => return Some(a == b),
-            (Ty::Array(a), Ty::Array(b)) => return child(a, b),
-            (Ty::Range(a, ak), Ty::Range(b, bk)) if ak == bk => return child(a, b),
-            (Ty::Tuple(a), Ty::Tuple(b)) => (a, b),
+        let (a, b) = match (left.ty.kind(), right.ty.kind()) {
+            (TyKind::Builtin(a), TyKind::Builtin(b)) => return Some(a == b),
+            (TyKind::Host(a), TyKind::Host(b)) | (TyKind::SelfType(a), TyKind::SelfType(b)) => {
+                return Some(a == b);
+            }
+            (TyKind::Array(a), TyKind::Array(b)) => return child(a, b),
+            (TyKind::Range(a, ak), TyKind::Range(b, bk)) if ak == bk => return child(a, b),
+            (TyKind::Tuple(a), TyKind::Tuple(b)) => (a, b),
             (
-                Ty::Function {
+                TyKind::Function {
                     params: a,
                     result: ar,
                 },
-                Ty::Function {
+                TyKind::Function {
                     params: b,
                     result: br,
                 },
@@ -111,10 +117,10 @@ impl<'a> Comparison<'a> {
                 }
                 (a, b)
             }
-            (Ty::Struct(a), Ty::Struct(b))
-            | (Ty::Enum(a), Ty::Enum(b))
-            | (Ty::Trait(a), Ty::Trait(b))
-            | (Ty::NativeObject(a), Ty::NativeObject(b)) => {
+            (TyKind::Struct(a), TyKind::Struct(b))
+            | (TyKind::Enum(a), TyKind::Enum(b))
+            | (TyKind::Trait(a), TyKind::Trait(b))
+            | (TyKind::NativeObject(a), TyKind::NativeObject(b)) => {
                 if a.declaration != b.declaration
                     || a.associated_types.len() != b.associated_types.len()
                 {

@@ -28,7 +28,10 @@ use kagari_exec::{
     },
 };
 use kagari_types::{
-    declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty, visibility::Visibility,
+    declaration::FnSignatureCore,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+    visibility::Visibility,
 };
 
 fn fixture() -> BytecodeProgram {
@@ -40,7 +43,7 @@ fn fixture() -> BytecodeProgram {
         declaration: declaration.clone(),
         arguments: vec![],
     };
-    let result = Ty::Builtin(BuiltinType::I32);
+    let result = Ty::builtin(BuiltinType::I32);
     let function = BytecodeFunction {
         id: FunctionRef::new(0),
         identity: Some(instance.clone()),
@@ -227,7 +230,7 @@ fn static_fixture() -> BytecodeProgram {
             declaration,
             supplier: module.identity.clone(),
             name: "STATE".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
+            ty: Ty::builtin(BuiltinType::I32),
             mutable: true,
             visibility: Visibility::Private,
         },
@@ -248,7 +251,7 @@ fn static_initializer_keys_are_required_for_linked_products() {
 
     let mut applied = module.clone();
     let identity = applied.functions[index].identity.as_mut().unwrap();
-    identity.arguments.push(Ty::Builtin(BuiltinType::I32));
+    identity.arguments.push(Ty::builtin(BuiltinType::I32));
     applied.function_table[index].identity = Some(identity.clone());
     assert!(matches!(
         verify_module(&applied, &cancel),
@@ -361,7 +364,7 @@ fn preserved_body_and_static_recipe_references_need_the_consumer_closure() {
     program.modules[consumer.index()].dependencies = vec![facade];
     let constant = ConstDef {
         name: "VALUE".into(),
-        ty: Ty::Builtin(BuiltinType::I32),
+        ty: Ty::builtin(BuiltinType::I32),
         value: "const-v1:i32:7".into(),
     };
     program.modules.extend([
@@ -634,10 +637,10 @@ fn update_evidence_capture_free_closure_remains_body_owned_and_cannot_drop_its_e
     record.name = body.name.clone();
     program.modules[0].functions.push(body);
     program.modules[0].function_table.push(record);
-    let ty = Ty::Function {
+    let ty = Ty::new(TyKind::Function {
         params: vec![],
-        result: Box::new(Ty::Builtin(BuiltinType::I32)),
-    };
+        result: Box::new(Ty::builtin(BuiltinType::I32)),
+    });
     let owner = &mut program.modules[0];
     let function = &mut owner.functions[0];
     function.instructions[0] = BytecodeInstruction::MakeClosure {

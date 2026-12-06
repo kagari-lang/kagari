@@ -16,7 +16,7 @@ use kagari_types::{
     ownership::trait_impl_orphan_error,
     scalar::BuiltinType,
     ty::{
-        Ty,
+        Ty, TyKind,
         validation::{
             self, Parameters, bounds_valid, bounds_valid_in, constraints_valid,
             native_bounds_valid, parameters,
@@ -89,8 +89,8 @@ pub(super) fn trait_valid(id: &DefinitionId, tr: &TraitDef, cancel: &Cancellatio
             members.insert(&member.declaration)
                 && is_member(&member.declaration, id, DefinitionKind::Const)
                 && matches!(
-                    member.ty,
-                    Ty::Builtin(
+                    (member.ty).kind(),
+                    TyKind::Builtin(
                         BuiltinType::Unit
                             | BuiltinType::Bool
                             | BuiltinType::I32
@@ -102,7 +102,12 @@ pub(super) fn trait_valid(id: &DefinitionId, tr: &TraitDef, cancel: &Cancellatio
         && parameters(&tr.generic_params, id, &Parameters::new()).is_some_and(|params| {
             bounds_valid(&tr.bounds, &params, cancel)
                 && tr.supertraits.iter().all(|parent| {
-                    validation::type_valid(&Ty::Trait(parent.clone()), &params, Some(id), cancel)
+                    validation::type_valid(
+                        &Ty::interface(parent.clone()),
+                        &params,
+                        Some(id),
+                        cancel,
+                    )
                 })
                 && tr.associated_types.iter().all(|member| {
                     members.insert(&member.declaration)
@@ -147,14 +152,18 @@ pub(super) fn implementation_valid(
                     cancel,
                 ) && validation::type_valid(&implementation.for_type, &params, None, cancel)
                     && implementation.trait_type.as_ref().is_none_or(|interface| {
-                        validation::type_valid(&Ty::Trait(interface.clone()), &params, None, cancel)
-                            && trait_impl_orphan_error(
-                                root.module(),
-                                &interface.declaration,
-                                &implementation.for_type,
-                                &interface.arguments,
-                            )
-                            .is_none()
+                        validation::type_valid(
+                            &Ty::interface(interface.clone()),
+                            &params,
+                            None,
+                            cancel,
+                        ) && trait_impl_orphan_error(
+                            root.module(),
+                            &interface.declaration,
+                            &implementation.for_type,
+                            &interface.arguments,
+                        )
+                        .is_none()
                     })
                     && unique_names(
                         implementation

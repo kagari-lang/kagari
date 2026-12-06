@@ -25,7 +25,7 @@ use kagari_types::{
     declaration::VariantDef,
     language::binding,
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy},
+    ty::{GenericParam, NominalTy, Ty},
 };
 
 #[derive(Debug)]
@@ -50,9 +50,9 @@ fn fixture(runtime: &mut Runtime) -> (ExecutableModule, Vec<TypeArgument>, Varia
     let foreign = root.child(DefinitionKind::Enum, "Other", 0).unwrap();
     let error = declared.child(DefinitionKind::Variant, "Err", 0).unwrap();
     let other = foreign.child(DefinitionKind::Variant, "Err", 0).unwrap();
-    let scalar = Ty::Builtin(BuiltinType::I32);
-    let boolean = Ty::Builtin(BuiltinType::Bool);
-    let pair = Ty::Tuple(vec![scalar.clone(), scalar.clone()]);
+    let scalar = Ty::builtin(BuiltinType::I32);
+    let boolean = Ty::builtin(BuiltinType::Bool);
+    let pair = Ty::tuple(vec![scalar.clone(), scalar.clone()]);
     let types = [
         (declared.clone(), scalar.clone(), scalar.clone()),
         (declared.clone(), pair.clone(), scalar.clone()),
@@ -162,7 +162,7 @@ fn fixture(runtime: &mut Runtime) -> (ExecutableModule, Vec<TypeArgument>, Varia
     let types = types
         .into_iter()
         .map(|(declaration, success, payload)| {
-            Ty::Enum(NominalTy {
+            Ty::enumeration(NominalTy {
                 declaration,
                 arguments: vec![success, payload],
                 associated_types: Default::default(),

@@ -408,7 +408,7 @@ fn typed_handles_and_bindings_move_with_exclusive_runtime_ownership() {
             .runtime_mut()
             .alloc_array(
                 &owner,
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 &[RootedValue::from(1i32), RootedValue::from(2i32)],
             )
             .unwrap();

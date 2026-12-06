@@ -3,7 +3,7 @@ use super::{Protocol, binding, requirements::required_method};
 use crate::{
     callable::CallableKind,
     declaration::{Param, TraitDef},
-    ty::{GenericBound, GenericParam, NominalTy, Ty},
+    ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind},
 };
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 
@@ -15,7 +15,7 @@ pub(super) fn valid(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
     {
         return None;
     }
-    let this = Ty::SelfType(owner.clone());
+    let this = Ty::self_type(owner.clone());
     let method = actual.methods.first()?;
     let iterable = Protocol::Iterable.definition();
     let iterator = Protocol::Iterator.definition();
@@ -87,15 +87,17 @@ pub(super) fn valid(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
     {
         return None;
     }
-    let projection = |member| Ty::Projection {
-        receiver: Box::new(this.clone()),
-        interface: Box::new(NominalTy {
-            declaration: owner.clone(),
+    let projection = |member| {
+        Ty::new(TyKind::Projection {
+            receiver: Box::new(this.clone()),
+            interface: Box::new(NominalTy {
+                declaration: owner.clone(),
+                arguments: vec![],
+                associated_types: Default::default(),
+            }),
+            member,
             arguments: vec![],
-            associated_types: Default::default(),
-        }),
-        member,
-        arguments: vec![],
+        })
     };
     let (name, result) = if owner == &iterator {
         if actual.associated_types.len() != 1

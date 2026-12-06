@@ -12,11 +12,11 @@ use kagari_base::{
     span::Span,
 };
 use kagari_hir::{
-    CheckedAnalysis,
     collections::HashMap,
     hir::ids::{BodyOwner, HirOwner},
-    resolver::resolved::ResolvedName,
-    semantic::signatures::FunctionImplementation,
+};
+use kagari_sema::{
+    CheckedAnalysis, resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation,
 };
 use kagari_syntax::{lexer::lex_with_cancellation, token::TokenKind};
 use kagari_types::ty::Ty;

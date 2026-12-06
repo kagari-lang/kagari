@@ -9,7 +9,7 @@ use kagari_base::{cancellation::CancellationToken, identity::definition::Definit
 use kagari_types::{
     language::Protocol,
     ty::{
-        GenericBound, NominalTy, Ty, inheritance,
+        GenericBound, NominalTy, Ty, TyKind, inheritance,
         matching::applied_output,
         substitution::{TypeTransformError, normalize_projections},
     },
@@ -59,12 +59,12 @@ impl ProofCatalog<'_> {
                             return Ok(Some(receiver.clone()));
                         }
                         if *member == self.associated(interface.declaration.clone(), "Item")? {
-                            return Ok(Some(Ty::Projection {
+                            return Ok(Some(Ty::new(TyKind::Projection {
                                 receiver: Box::new(receiver.clone()),
                                 member: self.associated(required.declaration.clone(), "Item")?,
                                 interface: Box::new(required),
                                 arguments: vec![],
-                            }));
+                            })));
                         }
                     }
                     if let Some(output) = self.assumed_output(
@@ -77,7 +77,7 @@ impl ProofCatalog<'_> {
                     )? {
                         return Ok(Some(output));
                     }
-                    if let Ty::Trait(view) = receiver {
+                    if let TyKind::Trait(view) = receiver.kind() {
                         return Ok(inheritance::interface_views(
                             view,
                             receiver,
@@ -142,12 +142,12 @@ impl ProofCatalog<'_> {
             }
         }
         Ok(selected.filter(|value| {
-            let Ty::Projection {
+            let TyKind::Projection {
                 receiver: owner,
                 interface: view,
                 member: output,
                 arguments,
-            } = value
+            } = value.kind()
             else {
                 return true;
             };

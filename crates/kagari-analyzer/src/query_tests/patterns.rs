@@ -1,11 +1,12 @@
 use crate::AnalyzerQueries;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::{analysis::FileAnalysis, hir::stmt::StmtKind, types::TypeId};
+use kagari_hir::hir::stmt::StmtKind;
+use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::analysis::FileAnalysis;
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::*;
 
 const POINT: &str = "struct Point { val x: i32, val y: i32 }";
@@ -160,7 +161,7 @@ fn declaration_pattern_canonical_leaf_order_uses_the_first_alternative() {
             assert_eq!(&source[span.start..span.end], name);
             assert_eq!(
                 file.queries().type_at(source.rfind(name).unwrap()),
-                Some(TypeId::Builtin(BuiltinType::I32))
+                Some(Ty::builtin(BuiltinType::I32))
             );
             Ok::<_, ()>(())
         })

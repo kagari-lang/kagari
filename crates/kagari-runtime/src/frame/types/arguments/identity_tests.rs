@@ -68,7 +68,7 @@ fn binder_fixture(runtime: &mut Runtime) -> (ExecutableModule, [GenericParam; 2]
 
 fn argument(runtime: &Runtime, owner: &ExecutableModule, kind: BuiltinType) -> TypeArgument {
     runtime
-        .resolve_type_arguments(owner, &[Ty::Builtin(kind)])
+        .resolve_type_arguments(owner, &[Ty::builtin(kind)])
         .unwrap()
         .remove(0)
 }
@@ -100,10 +100,10 @@ fn scoped_frame_binders_preserve_parent_scope_after_runtime_drop() {
     let mut reversed = body.clone();
     reversed.parameters.reverse();
     assert!(!child.matches(&reversed));
-    let expression = Ty::Tuple(body.parameters.iter().map(GenericParam::as_type).collect());
-    let expected = Ty::Tuple(vec![
-        Ty::Builtin(BuiltinType::String),
-        Ty::Builtin(BuiltinType::I32),
+    let expression = Ty::tuple(body.parameters.iter().map(GenericParam::as_type).collect());
+    let expected = Ty::tuple(vec![
+        Ty::builtin(BuiltinType::String),
+        Ty::builtin(BuiltinType::I32),
     ]);
     assert_eq!(child.resolve(&expression).unwrap(), expected);
     let retained = child.clone();
@@ -165,7 +165,7 @@ fn environments_reject_duplicate_binders_and_foreign_publication_parents() {
 fn nominal_type_origins_keep_bindings_without_retaining_execution_parents() {
     let mut runtime = Runtime::default();
     let layout = layout_fixtures::layout(&mut runtime, "Record", &[]);
-    let nominal = Ty::Struct(NominalTy {
+    let nominal = Ty::structure(NominalTy {
         declaration: layout.layout().declaration.clone(),
         arguments: vec![],
         associated_types: Default::default(),
@@ -203,7 +203,7 @@ fn nominal_type_origins_keep_bindings_without_retaining_execution_parents() {
         )
         .unwrap();
     let child_source = child.source();
-    let expression = Ty::Tuple(vec![parameter.as_type()]);
+    let expression = Ty::tuple(vec![parameter.as_type()]);
     let retained = runtime
         .type_arguments(
             layout.module(),
@@ -243,7 +243,7 @@ fn nominal_type_origins_keep_bindings_without_retaining_execution_parents() {
             ScopedValue::managed(tuple).retain(cx)
         })
         .unwrap();
-    assert_eq!(retained.ty(), &Ty::Tuple(vec![nominal.clone()]));
+    assert_eq!(retained.ty(), &Ty::tuple(vec![nominal.clone()]));
     assert!(value_check::matches_rooted(&mut runtime, layout.module(), &retained, &tuple).unwrap());
     let element = retained.parameter(&runtime, layout.module(), 0).unwrap();
     assert_eq!(element.ty(), &nominal);

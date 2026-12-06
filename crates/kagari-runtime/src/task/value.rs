@@ -12,7 +12,7 @@ use crate::{
     value::{carriers::RootedValue, view::ValueView},
 };
 use kagari_exec::declarations::native::NativeStorageLayout;
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 
 /// A cloneable script capability. Retaining it does not keep a scope open after
 /// its TaskScopeOwner closes or drops, and does not grant scheduling authority.
@@ -34,7 +34,7 @@ impl KagariType for TaskScope {
 
     fn check_type(cx: &ConversionContext<'_>, expected: &TypeArgument) -> NativeResult<()> {
         let declaration = cx.runtime().task_role(NativeStorageLayout::TaskScope)?;
-        if matches!(expected.ty(), Ty::NativeObject(nominal) if nominal.declaration == declaration && nominal.arguments.is_empty() && nominal.associated_types.is_empty())
+        if matches!((expected.ty()).kind(), TyKind::NativeObject(nominal) if nominal.declaration == declaration && nominal.arguments.is_empty() && nominal.associated_types.is_empty())
         {
             Ok(())
         } else {

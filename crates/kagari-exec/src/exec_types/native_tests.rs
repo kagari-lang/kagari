@@ -8,12 +8,10 @@ use kagari_base::identity::definition::DefinitionId;
 use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_types::{
     declaration::VariantDef,
-    scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty},
-};
-use kagari_types::{
     language::{binding, constructors::NativeTypeConstructor},
     range::RangeKind,
+    scalar::BuiltinType,
+    ty::{GenericParam, NominalTy, Ty},
     visibility::Visibility,
 };
 
@@ -81,7 +79,7 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
             host_policy: None,
             visibility: Visibility::Public,
             name: "injected".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
+            ty: Ty::builtin(BuiltinType::I32),
             mutable: false,
         });
         assert!(
@@ -120,7 +118,7 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
         }
         for index in 0..ty.variants.len() {
             let mut wrong = ty.clone();
-            wrong.variants[index].payload = vec![Ty::Builtin(BuiltinType::Bool)];
+            wrong.variants[index].payload = vec![Ty::builtin(BuiltinType::Bool)];
             assert!(!valid(wrong), "{kind:?}: payload slot {index}");
         }
     }
@@ -141,13 +139,13 @@ fn result_layouts_validate_payloads_and_reporting_facts() {
         .unwrap();
     let wrong_kind = root.child(DefinitionKind::HostType, "Payload", 0).unwrap();
     let native_payload = |declaration| {
-        Ty::NativeObject(NominalTy {
+        Ty::native_object(NominalTy {
             declaration,
             arguments: vec![],
             associated_types: Default::default(),
         })
     };
-    let arguments = [native_payload(payload), Ty::Builtin(BuiltinType::String)];
+    let arguments = [native_payload(payload), Ty::builtin(BuiltinType::String)];
     let declaration = TypeDef {
         name: "Result".into(),
         kind: TypeDefKind::Enum,

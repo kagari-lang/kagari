@@ -21,9 +21,12 @@ use kagari_exec::{
     native_import::NativeImport,
     updates::{BodyClassification, SourceRecord, SourceToken, StaticInitializer, UpdateEvidence},
 };
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    callable::Signature, declaration::Param, scalar::BuiltinType, ty::Ty, visibility::Visibility,
+    callable::Signature,
+    declaration::{FnSignatureCore, Param},
+    scalar::BuiltinType,
+    ty::Ty,
+    visibility::Visibility,
 };
 use std::collections::HashMap;
 
@@ -269,7 +272,7 @@ fn prepare(
 }
 
 fn scalar(value: ValueType) -> Option<Ty> {
-    Some(Ty::Builtin(match value {
+    Some(Ty::builtin(match value {
         ValueType::Never => BuiltinType::Never,
         ValueType::Unit => BuiltinType::Unit,
         ValueType::Bool => BuiltinType::Bool,

@@ -8,7 +8,7 @@ use kagari_base::{
     },
 };
 use kagari_types::ty::{
-    NominalTy, Ty,
+    GenericParam, NominalTy, Ty, TyKind,
     binder::{BinderOwner, TupleBinder},
     substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
 };
@@ -44,22 +44,23 @@ impl TypeShape {
                 return None;
             }
             let mut nominal = None;
-            match ty {
-                Ty::Tuple(items) => {
+            match ty.kind() {
+                TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => return None,
+                TyKind::Tuple(items) => {
                     overhead += (items.capacity() - items.len()) * mem::size_of::<Ty>();
                     pending.extend(items.iter().map(|ty| (ty, depth + 1)));
                 }
-                Ty::Function { params, result } => {
+                TyKind::Function { params, result } => {
                     overhead += (params.capacity() - params.len()) * mem::size_of::<Ty>();
                     pending.extend(params.iter().map(|ty| (ty, depth + 1)));
                     pending.push((result, depth + 1));
                 }
-                Ty::Range(item, _) | Ty::Array(item) => pending.push((item, depth + 1)),
-                Ty::Struct(value)
-                | Ty::NativeObject(value)
-                | Ty::Enum(value)
-                | Ty::Trait(value) => nominal = Some(value),
-                Ty::Projection {
+                TyKind::Range(item, _) | TyKind::Array(item) => pending.push((item, depth + 1)),
+                TyKind::Struct(value)
+                | TyKind::NativeObject(value)
+                | TyKind::Enum(value)
+                | TyKind::Trait(value) => nominal = Some(value),
+                TyKind::Projection {
                     arguments,
                     receiver,
                     interface,
@@ -71,11 +72,14 @@ impl TypeShape {
                     nominal = Some(interface.as_ref());
                     overhead += mem::size_of::<NominalTy>();
                 }
-                Ty::Parameter {
+                TyKind::Parameter(GenericParam {
                     owner: BinderOwner::Tuple(_),
                     ..
-                } => overhead += mem::size_of::<TupleBinder>(),
-                Ty::Host(_) | Ty::SelfType(_) | Ty::Parameter { .. } | Ty::Builtin(_) => {}
+                }) => overhead += mem::size_of::<TupleBinder>(),
+                TyKind::Host(_)
+                | TyKind::SelfType(_)
+                | TyKind::Parameter(_)
+                | TyKind::Builtin(_) => {}
             }
             if let Some(nominal) = nominal {
                 overhead +=
@@ -92,7 +96,7 @@ impl TypeShape {
         }
         Some(Self {
             nodes,
-            bytes: overhead.saturating_add(nodes.saturating_mul(mem::size_of::<Ty>())),
+            bytes: overhead.saturating_add(nodes.saturating_mul(Ty::SHALLOW_STORAGE_BYTES)),
         })
     }
 }

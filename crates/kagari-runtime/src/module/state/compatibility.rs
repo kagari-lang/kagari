@@ -7,7 +7,7 @@ use kagari_exec::{
     exec_types::{trait_contract, type_contract},
 };
 use kagari_types::ty::{
-    GenericBound, NominalTy, Ty,
+    GenericBound, NominalTy, Ty, TyKind,
     substitution::{MAX_TYPE_NODES, TypeSubstitution, resolve_associated_outputs},
 };
 use std::collections::HashSet;
@@ -60,7 +60,7 @@ fn schema(program: &ExecutableModule, id: &DefinitionId) -> Option<Schema> {
 fn bound_types(bounds: &[GenericBound], types: &mut Vec<Ty>) {
     for bound in bounds {
         types.push(bound.ty.clone());
-        types.extend(bound.constraints.iter().cloned().map(Ty::Trait));
+        types.extend(bound.constraints.iter().cloned().map(Ty::interface));
     }
 }
 
@@ -97,7 +97,7 @@ impl Schema {
             bound_types(&definition.bounds, &mut types);
         }
         if let Some(interface) = &self.interface {
-            types.extend(interface.supertraits.iter().cloned().map(Ty::Trait));
+            types.extend(interface.supertraits.iter().cloned().map(Ty::interface));
             bound_types(&interface.bounds, &mut types);
             for method in &interface.methods {
                 function_types(method, &mut types);
@@ -110,10 +110,10 @@ impl Schema {
             );
             for item in &interface.associated_types {
                 bound_types(&item.parameter_bounds, &mut types);
-                types.extend(item.bounds.iter().cloned().map(Ty::Trait));
+                types.extend(item.bounds.iter().cloned().map(Ty::interface));
             }
         }
-        let receiver = Ty::Trait(nominal.clone());
+        let receiver = Ty::interface(nominal.clone());
         let mut substitution =
             TypeSubstitution::for_owner(&nominal.declaration, &nominal.arguments);
         if self.interface.is_some() {
@@ -140,8 +140,8 @@ fn applied_aggregate(
     schema: &Schema,
     pending: &mut Vec<Ty>,
 ) -> Option<()> {
-    match ty {
-        Ty::Struct(_) => {
+    match ty.kind() {
+        TyKind::Struct(_) => {
             // Use the same template-preferred lookup as runtime value admission.
             // Comparing a subset of old rows would miss a new selected template.
             match (
@@ -161,7 +161,7 @@ fn applied_aggregate(
                 _ => return None,
             }
         }
-        Ty::Enum(_) => {
+        TyKind::Enum(_) => {
             match (
                 old.find_enum_definition(nominal),
                 new.find_enum_definition(nominal),
@@ -184,8 +184,8 @@ fn applied_aggregate(
                 _ => return None,
             }
         }
-        Ty::NativeObject(_) if !schema.has_type() => return None,
-        Ty::Trait(_) if schema.interface.is_none() => return None,
+        TyKind::NativeObject(_) if !schema.has_type() => return None,
+        TyKind::Trait(_) if schema.interface.is_none() => return None,
         _ => {}
     }
     Some(())
@@ -209,11 +209,12 @@ fn applied_closure(ty: &Ty, old: &ExecutableModule, new: &ExecutableModule) -> O
         if seen.len() > MAX_TYPE_NODES || !ty.within_wire_limits() {
             return None;
         }
-        match &ty {
-            Ty::Struct(nominal)
-            | Ty::Enum(nominal)
-            | Ty::NativeObject(nominal)
-            | Ty::Trait(nominal) => {
+        match ty.kind() {
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => return None,
+            TyKind::Struct(nominal)
+            | TyKind::Enum(nominal)
+            | TyKind::NativeObject(nominal)
+            | TyKind::Trait(nominal) => {
                 let left = schema(old, &nominal.declaration)?;
                 let right = schema(new, &nominal.declaration)?;
                 if left != right {
@@ -224,7 +225,7 @@ fn applied_closure(ty: &Ty, old: &ExecutableModule, new: &ExecutableModule) -> O
                 pending.extend(nominal.arguments.iter().cloned());
                 pending.extend(nominal.associated_types.values().cloned());
             }
-            Ty::Host(id) => {
+            TyKind::Host(id) => {
                 let left = schema(old, id)?;
                 if left != schema(new, id)? || !left.has_type() {
                     return None;
@@ -238,24 +239,24 @@ fn applied_closure(ty: &Ty, old: &ExecutableModule, new: &ExecutableModule) -> O
                     &mut pending,
                 )?;
             }
-            Ty::Tuple(items) => pending.extend(items.iter().cloned()),
-            Ty::Array(item) | Ty::Range(item, _) => pending.push(item.as_ref().clone()),
+            TyKind::Tuple(items) => pending.extend(items.iter().cloned()),
+            TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item.as_ref().clone()),
 
-            Ty::Function { params, result } => {
+            TyKind::Function { params, result } => {
                 pending.extend(params.iter().cloned());
                 pending.push(result.as_ref().clone());
             }
-            Ty::Projection {
+            TyKind::Projection {
                 receiver,
                 interface,
                 arguments,
                 ..
             } => {
                 pending.push(receiver.as_ref().clone());
-                pending.push(Ty::Trait(interface.as_ref().clone()));
+                pending.push(Ty::interface(interface.as_ref().clone()));
                 pending.extend(arguments.iter().cloned());
             }
-            Ty::Builtin(_) | Ty::Parameter { .. } | Ty::SelfType(_) => {}
+            TyKind::Builtin(_) | TyKind::Parameter(_) | TyKind::SelfType(_) => {}
         }
     }
     Some(())

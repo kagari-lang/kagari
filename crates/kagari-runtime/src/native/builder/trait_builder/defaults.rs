@@ -16,7 +16,7 @@ use kagari_types::ty::{GenericParam, Ty};
 impl TraitBuilder<'_> {
     pub(super) fn lower_defaults(&mut self) -> NativeResult<()> {
         let cancel = CancellationToken::default();
-        let receiver = Ty::SelfType(self.id.clone());
+        let receiver = Ty::self_type(self.id.clone());
         let assumptions = trait_default_assumptions(self.id.clone(), &self.declaration);
         let mut lowered = vec![];
         for (index, method) in self.declaration.methods.iter().enumerate() {

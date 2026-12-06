@@ -11,7 +11,7 @@ use crate::{
     value::view::ValueView,
 };
 use kagari_base::identity::definition::DefinitionId;
-use kagari_types::{language::binding, ty::Ty};
+use kagari_types::{language::binding, ty::TyKind};
 
 // Rust ownership indirection is transparent to the script type and layout.
 impl<T: KagariType> KagariType for Box<T> {
@@ -144,7 +144,7 @@ fn check_enum_type(
     cx.owner()
         .conversion_catalog()
         .type_reference(declaration)?;
-    if let Ty::Enum(nominal) = expected.ty()
+    if let TyKind::Enum(nominal) = expected.ty().kind()
         && nominal.arguments.len() == arity
         && binding::matches(&nominal.declaration, declaration)
     {

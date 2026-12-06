@@ -2,7 +2,7 @@
 use crate::{
     declaration::TraitDef,
     language::Protocol,
-    ty::{GenericBound, GenericParam, NominalTy, Ty},
+    ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -58,12 +58,12 @@ impl ConversionAdapter {
             return false;
         }
         let input = parameter.as_type();
-        let this = Ty::SelfType(owner.clone());
-        let output = Ty::Enum(NominalTy {
+        let this = Ty::self_type(owner.clone());
+        let output = Ty::enumeration(NominalTy {
             declaration: self.result.clone(),
             arguments: vec![
                 this.clone(),
-                Ty::Projection {
+                Ty::new(TyKind::Projection {
                     receiver: Box::new(this),
                     interface: Box::new(NominalTy {
                         declaration: owner.clone(),
@@ -72,7 +72,7 @@ impl ConversionAdapter {
                     }),
                     member: self.error.clone(),
                     arguments: vec![],
-                },
+                }),
             ],
             associated_types: Default::default(),
         });
@@ -147,10 +147,10 @@ pub fn library_forwarding_header_valid(
     };
     interface.associated_types.len() == 1
         && interface.associated_types.get(&output)
-            == Some(&Ty::Projection {
+            == Some(&Ty::new(TyKind::Projection {
                 receiver: Box::new(destination.as_type()),
                 interface: Box::new(required.clone()),
                 member,
                 arguments: vec![],
-            })
+            }))
 }

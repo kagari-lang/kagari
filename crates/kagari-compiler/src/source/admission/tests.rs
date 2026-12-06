@@ -20,7 +20,7 @@ use kagari_exec::declarations::{
     path::{HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration},
     verify::validate_native_declarations,
 };
-use kagari_hir::{analysis::AnalysisDatabase, resolver::resolved::ResolvedName};
+use kagari_sema::{analysis::AnalysisDatabase, resolver::resolved::ResolvedName};
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
@@ -28,7 +28,7 @@ use kagari_source::{
 use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
-    ty::{GenericParam, Ty},
+    ty::{GenericParam, Ty, TyKind},
     visibility::Visibility,
 };
 use std::sync::Arc;
@@ -193,7 +193,7 @@ fn host_evidence_matches_the_checked_schema_and_path_scope() {
     let mut with_field = provider.clone();
     with_field.host_schemas[0].definition.fields.push(FieldDef {
         name: "hp".into(),
-        ty: Ty::Builtin(BuiltinType::I32),
+        ty: Ty::builtin(BuiltinType::I32),
         mutable: false,
         visibility: Visibility::Public,
         host_policy: Some(HostFieldPolicy {
@@ -211,9 +211,9 @@ fn host_evidence_matches_the_checked_schema_and_path_scope() {
         segments: vec![HostPathSegmentDeclaration::Index(
             HostIndexSegmentDeclaration {
                 slot: 0,
-                collection: Ty::Host(player.clone()),
-                index: Ty::Builtin(BuiltinType::I32),
-                result: Ty::Builtin(BuiltinType::I32),
+                collection: Ty::host(player.clone()),
+                index: Ty::builtin(BuiltinType::I32),
+                result: Ty::builtin(BuiltinType::I32),
                 access: PathAccess::ReadOnly,
             },
         )],
@@ -254,7 +254,7 @@ fn host_evidence_matches_the_checked_schema_and_path_scope() {
     else {
         panic!("the provider path has one index step");
     };
-    index.result = Ty::Host(foreign.clone());
+    index.result = Ty::host(foreign.clone());
 
     for (record, reason) in [
         (wrong_owner, "provider module identity mismatch"),
@@ -334,7 +334,10 @@ fn source_native_revalidates_the_normalized_result_type() {
         let checked = snapshot.check_program(file, &cancel).unwrap();
         let authored = checked.root().authored_native(&id, &cancel).unwrap();
         let signature = authored.declared_signature(&cancel).unwrap().signature;
-        assert!(matches!(signature.return_type, Ty::Projection { .. }));
+        assert!(matches!(
+            (signature.return_type).kind(),
+            TyKind::Projection { .. }
+        ));
         let (mut provider, player) = host_provider(&owner);
         provider.native_declarations.push(NativeDeclaration {
             declaration: id.clone(),
@@ -363,7 +366,7 @@ fn source_native_revalidates_the_normalized_result_type() {
                 .unwrap();
             assert_eq!(
                 native.function.signature.return_type,
-                Ty::Builtin(BuiltinType::I32)
+                Ty::builtin(BuiltinType::I32)
             );
         } else {
             assert_eq!(
@@ -372,7 +375,7 @@ fn source_native_revalidates_the_normalized_result_type() {
                     .unwrap()
                     .signature
                     .return_type,
-                Ty::Host(player),
+                Ty::host(player),
             );
             assert_eq!(
                 result.err(),

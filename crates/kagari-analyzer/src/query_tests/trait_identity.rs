@@ -1,16 +1,17 @@
 use crate::AnalyzerQueries;
 use kagari_base::{cancellation::*, identity::definition::DefinitionId};
-use kagari_hir::*;
-use kagari_hir::{
+use kagari_sema::{
+    AnalyzedModule,
     aggregates::implementations::{
         ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
     },
+    analysis::{AnalysisDatabase, AnalysisSnapshot},
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
     typeck::table::CallTarget,
 };
-use kagari_hir::{analysis::*, types::*};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_types::ty::{NominalTy, Ty};
 
 const SOURCE: &str = "trait Get { fn get(self) -> i32; } struct Point { val n: i32 } impl Get for Point { fn get(self) -> i32 { self.n } } fn read<T: Get>(p: T) -> i32 { p.get() } fn main() -> i32 { read(Point { n: 7 }) }";
 
@@ -19,7 +20,7 @@ fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnaps
         .unwrap()
 }
 
-fn targets(facts: &AnalyzedModule) -> (DefinitionId, DefinitionId, TypeId) {
+fn targets(facts: &AnalyzedModule) -> (DefinitionId, DefinitionId, Ty) {
     let definition = facts
         .declarations
         .definition(ResolvedName::Trait(
@@ -34,7 +35,7 @@ fn targets(facts: &AnalyzedModule) -> (DefinitionId, DefinitionId, TypeId) {
         ))
         .unwrap()
         .clone();
-    let point = TypeId::Struct(kagari_hir::types::NominalType {
+    let point = Ty::structure(NominalTy {
         associated_types: Default::default(),
         declaration: facts
             .aggregates
@@ -48,8 +49,8 @@ fn targets(facts: &AnalyzedModule) -> (DefinitionId, DefinitionId, TypeId) {
     (definition, method, point)
 }
 
-fn interface(id: &DefinitionId) -> kagari_hir::types::NominalType {
-    kagari_hir::types::NominalType {
+fn interface(id: &DefinitionId) -> NominalTy {
+    NominalTy {
         associated_types: Default::default(),
         declaration: id.clone(),
         arguments: Vec::new(),
@@ -117,6 +118,7 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
         );
         assert!(
             table
+                .signature_facts()
                 .implementation_method(
                     &facts.aggregates,
                     own_method,
@@ -129,6 +131,7 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
         );
         assert!(
             table
+                .signature_facts()
                 .implementation_method(
                     &facts.aggregates,
                     foreign_method,
@@ -142,7 +145,7 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
         let cancelled = CancellationToken::default();
         cancelled.cancel();
         assert_eq!(
-            table.implementation_method(
+            table.signature_facts().implementation_method(
                 &facts.aggregates,
                 foreign_method,
                 &interface(foreign_trait),
@@ -155,7 +158,7 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
             Err(ImplementationSearchError::Cancelled)
         );
         assert_eq!(
-            table.implementation_method(
+            table.signature_facts().implementation_method(
                 &facts.aggregates,
                 own_method,
                 &interface(own_trait),
@@ -236,6 +239,7 @@ fn declaration_reordering_preserves_trait_and_method_identities() {
     let previous_impl = before
         .typed
         .type_table()
+        .signature_facts()
         .implementation_method(
             &before.aggregates,
             &method_id,
@@ -266,6 +270,7 @@ fn declaration_reordering_preserves_trait_and_method_identities() {
         Ok(1)
     );
     let next_impl = table
+        .signature_facts()
         .implementation_method(
             &facts.aggregates,
             &method_id,
@@ -314,13 +319,17 @@ fn declaration_reordering_preserves_trait_and_method_identities() {
         DeclarationId::Definition(method_id)
     );
     assert_eq!(
-        before.typed.type_table().implementation_method(
-            &before.aggregates,
-            &targets(before).1,
-            &interface(&trait_id),
-            &point,
-            search,
-        ),
+        before
+            .typed
+            .type_table()
+            .signature_facts()
+            .implementation_method(
+                &before.aggregates,
+                &targets(before).1,
+                &interface(&trait_id),
+                &point,
+                search,
+            ),
         Ok(Some(previous_impl))
     );
 }

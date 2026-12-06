@@ -50,8 +50,8 @@ impl NativePrimitive {
         let params = &signature.params;
         match self {
             Self::StringByteLength => {
-                params == &[Ty::Builtin(BuiltinType::String)]
-                    && signature.result == Ty::Builtin(BuiltinType::U64)
+                params == &[Ty::builtin(BuiltinType::String)]
+                    && signature.result == Ty::builtin(BuiltinType::U64)
             }
         }
     }

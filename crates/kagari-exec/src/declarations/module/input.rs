@@ -347,7 +347,7 @@ mod tests {
                 .insert(id.clone(), format!("documentation for {name}"));
             module
                 .concrete_results
-                .insert(id.clone(), Ty::Builtin(BuiltinType::I32));
+                .insert(id.clone(), Ty::builtin(BuiltinType::I32));
             module
                 .exports
                 .insert(ExportName::new(NameNamespace::Value, name), id.clone());
@@ -361,7 +361,7 @@ mod tests {
                     generic_params: vec![],
                     bounds: vec![],
                     params: vec![],
-                    return_type: Ty::Builtin(BuiltinType::I32),
+                    return_type: Ty::builtin(BuiltinType::I32),
                 },
             });
         }
@@ -377,10 +377,10 @@ mod tests {
             script,
             ScriptExpr::Call {
                 callee: Box::new(ScriptExpr::TraitMethod {
-                    receiver: Ty::Builtin(BuiltinType::I32),
+                    receiver: Ty::builtin(BuiltinType::I32),
                     interface: NominalTy {
                         declaration: interface,
-                        arguments: vec![Ty::Builtin(BuiltinType::I64)],
+                        arguments: vec![Ty::builtin(BuiltinType::I64)],
                         associated_types: Default::default(),
                     },
                     member,
@@ -405,7 +405,7 @@ mod tests {
         // Concrete selected results are compiler authority absent from a plain
         // source-signature hash. Visibility/export changes must also invalidate.
         let mut changed = first.clone();
-        *changed.concrete_results.values_mut().next().unwrap() = Ty::Builtin(BuiltinType::I64);
+        *changed.concrete_results.values_mut().next().unwrap() = Ty::builtin(BuiltinType::I64);
         assert_ne!(bytes, encode(&changed));
         changed = first.clone();
         *changed.script_bodies.values_mut().next().unwrap() =

@@ -13,18 +13,18 @@ fn numeric_contracts_preserve_width_sign_and_compound_results() {
         let offset =
             IntegerMethodContract::new(IntegerMethod::WrappingAddSigned, receiver).unwrap();
         assert_eq!(offset.parameters(), [receiver, signed]);
-        assert_eq!(offset.result(), Some(Ty::Builtin(receiver)));
+        assert_eq!(offset.result(), Some(Ty::builtin(receiver)));
         assert!(IntegerMethodContract::new(IntegerMethod::WrappingAddSigned, signed).is_none());
         for ty in [receiver, signed] {
             let rotate = IntegerMethodContract::new(IntegerMethod::RotateLeft, ty).unwrap();
             assert_eq!(rotate.parameters(), [ty, BuiltinType::U32]);
-            assert_eq!(rotate.result(), Some(Ty::Builtin(ty)));
+            assert_eq!(rotate.result(), Some(Ty::builtin(ty)));
             let checked = IntegerMethodContract::new(IntegerMethod::CheckedAdd, ty).unwrap();
             assert_eq!(
                 checked.result(),
-                Some(Ty::Enum(NominalTy {
+                Some(Ty::enumeration(NominalTy {
                     declaration: declaration.clone(),
-                    arguments: vec![Ty::Builtin(ty)],
+                    arguments: vec![Ty::builtin(ty)],
                     associated_types: Default::default(),
                 }))
             );
@@ -32,9 +32,9 @@ fn numeric_contracts_preserve_width_sign_and_compound_results() {
                 IntegerMethodContract::new(IntegerMethod::OverflowingMul, ty).unwrap();
             assert_eq!(
                 overflowing.result(),
-                Some(Ty::Tuple(vec![
-                    Ty::Builtin(ty),
-                    Ty::Builtin(BuiltinType::Bool)
+                Some(Ty::tuple(vec![
+                    Ty::builtin(ty),
+                    Ty::builtin(BuiltinType::Bool)
                 ]))
             );
         }

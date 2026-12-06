@@ -13,7 +13,10 @@ use kagari_exec::{
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::{source::SourceFile, source_database::SourceLayer};
 use kagari_stdlib::identity as library;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{GenericParam, Ty, TyKind},
+};
 
 mod bound_construction;
 mod constraint_members;
@@ -234,7 +237,7 @@ fn main() -> i32 { val source: Capture = Number {}; val get = source.capture(42)
             if mutation == 0 {
                 contract.arguments.clear();
             } else {
-                contract.arguments[0] = Ty::Builtin(BuiltinType::String);
+                contract.arguments[0] = Ty::builtin(BuiltinType::String);
             }
         } else {
             let function = module
@@ -326,7 +329,7 @@ fn main() -> i32 { val source: Wrap = Source {}; source.wrap(42)[0] }
                     table.parents[0].implementation.arguments[0] = Ty::Builtin(BuiltinType::String)
                 }
                 4 => {
-                    let Ty::Parameter { position, .. } = &mut table.arguments[0] else {
+                    let Ty::Parameter(GenericParam { position, .. }) = &mut table.arguments[0] else {
                         panic!("shared table binder")
                     };
                     *position += 1;
@@ -386,19 +389,21 @@ fn main() -> i32 { val source: Run = Source {}; source.run(|| 42) }
             .unwrap();
         match mutation {
             0 => call.arguments.clear(),
-            1 => call.signature.params[0] = Ty::Builtin(BuiltinType::I32),
+            1 => call.signature.params[0] = Ty::builtin(BuiltinType::I32),
             2 => call.operations.clear(),
             3 => call.operations.push(call.operations[0].clone()),
             4 => call.instance.declaration = renamed(&call.instance.declaration, "forged"),
             5 => {
-                let Ty::Parameter { position, .. } = &mut call.arguments[0] else {
+                let mut kind = call.arguments[0].kind().clone();
+                let TyKind::Parameter(GenericParam { position, .. }) = &mut kind else {
                     panic!("caller binder")
                 };
                 *position += 1;
+                call.arguments[0] = Ty::new(kind);
             }
             6 => call.constructions.clear(),
             7 => call.constructions.push(call.constructions[0].clone()),
-            8 => call.constructions[0].requirement.receiver = Ty::Builtin(BuiltinType::Bool),
+            8 => call.constructions[0].requirement.receiver = Ty::builtin(BuiltinType::Bool),
             9 => call.constructions[0].selection = ConstructionSelection::Interface,
             _ => unreachable!(),
         }
@@ -527,7 +532,7 @@ fn main() -> i32 { val source: Wrap = Source {}; source.wrap(42)[0] }
             .unwrap();
         match mutation {
             0 => {
-                let Ty::Parameter { position, .. } = &mut target.arguments[0] else {
+                let Ty::Parameter(GenericParam { position, .. }) = &mut target.arguments[0] else {
                     panic!("shared binder")
                 };
                 *position += 1;
@@ -631,10 +636,12 @@ fn main() -> i32 { val source: Wrap = Source {}; source.read(source.wrap(42)) }
             } else {
                 &mut layout.fields[0].ty
             };
-            let Ty::Parameter { position, .. } = ty else {
+            let mut kind = ty.kind().clone();
+            let TyKind::Parameter(GenericParam { position, .. }) = &mut kind else {
                 panic!("layout binder")
             };
             *position += 1;
+            *ty = Ty::new(kind);
         } else if mutation == 5 {
             let layout = program
                 .modules
@@ -644,7 +651,7 @@ fn main() -> i32 { val source: Wrap = Source {}; source.read(source.wrap(42)) }
                     !layout.arguments.is_empty() && layout.arguments.iter().all(Ty::is_concrete)
                 })
                 .unwrap();
-            layout.fields[0].ty = Ty::Builtin(BuiltinType::String);
+            layout.fields[0].ty = Ty::builtin(BuiltinType::String);
         } else {
             let arguments = program
                 .modules
@@ -668,12 +675,14 @@ fn main() -> i32 { val source: Wrap = Source {}; source.read(source.wrap(42)) }
             if mutation == 2 {
                 arguments.clear();
             } else if mutation == 3 {
-                let Ty::Parameter { position, .. } = &mut arguments[0] else {
+                let mut kind = arguments[0].kind().clone();
+                let TyKind::Parameter(GenericParam { position, .. }) = &mut kind else {
                     panic!("caller binder")
                 };
                 *position += 1;
+                arguments[0] = Ty::new(kind);
             } else {
-                arguments[0] = Ty::Builtin(BuiltinType::String);
+                arguments[0] = Ty::builtin(BuiltinType::String);
             }
         }
         assert!(

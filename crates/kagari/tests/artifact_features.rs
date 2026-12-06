@@ -30,7 +30,7 @@ use kagari_runtime::{
     reload::ReloadValidationError,
 };
 use kagari_stdlib::portable;
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -380,18 +380,22 @@ fn source_free_native_imports_reject_forged_signatures() {
                 0 => !import.signature.params.is_empty(),
                 1 => import.binding.name() == Some("apply"),
                 _ => {
-                    matches!(import.signature.params.first(), Some(Ty::Array(_)))
-                        && matches!(import.signature.result, Ty::NativeObject(_))
+                    matches!(
+                        (import.signature.params.first())
+                            .as_ref()
+                            .map(|ty| ty.kind()),
+                        Some(TyKind::Array(_))
+                    ) && matches!((import.signature.result).kind(), TyKind::NativeObject(_))
                 }
             })
             .unwrap();
         match corrupt {
             0 => import.signature.params.clear(),
             1 => {
-                let Ty::NativeObject(nominal) = &import.signature.params[0] else {
+                let TyKind::NativeObject(nominal) = import.signature.params[0].kind() else {
                     panic!("application payload receiver")
                 };
-                import.signature.params[0] = Ty::Array(Box::new(nominal.arguments[0].clone()));
+                import.signature.params[0] = Ty::array(Box::new(nominal.arguments[0].clone()));
             }
             _ => import.signature.params[0] = import.signature.result.clone(),
         }

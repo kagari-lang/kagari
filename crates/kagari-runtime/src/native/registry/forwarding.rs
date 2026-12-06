@@ -12,14 +12,14 @@ use kagari_types::{
         Protocol,
         conversion::{is_library_forwarding_trait, library_forwarding_header_valid},
     },
-    ty::Ty,
+    ty::{Ty, TyKind},
 };
 use std::collections::HashSet;
 
 /// Bytecode verification ties the member signature to the trait and the table to
 /// its named header. Additionally require the library domain and a direct script body.
 pub(super) fn source_member(table: &InterfaceTable) -> Option<DefinitionId> {
-    let Ty::Trait(interface) = &table.trait_type else {
+    let TyKind::Trait(interface) = table.trait_type.kind() else {
         return None;
     };
     let [method] = table.methods.as_slice() else {
@@ -68,7 +68,7 @@ impl NativeRegistry {
             let PublicItem::InterfaceTable(table) = item else {
                 continue;
             };
-            let Ty::Trait(interface) = &table.trait_type else {
+            let TyKind::Trait(interface) = table.trait_type.kind() else {
                 continue;
             };
             if !is_library_forwarding_trait(&interface.declaration) {
@@ -111,7 +111,7 @@ impl NativeRegistry {
         // already requires a corresponding exact named header for every non-bridge table.
         for record in &module.named_declarations {
             if let NamedContract::Implementation(header) = &record.contract
-                && let Some(Ty::Trait(interface)) = &header.trait_type
+                && let Some(TyKind::Trait(interface)) = (header.trait_type).as_ref().map(Ty::kind)
                 && is_library_forwarding_trait(&interface.declaration)
                 && !tables.contains(&record.declaration)
             {

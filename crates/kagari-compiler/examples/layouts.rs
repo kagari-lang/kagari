@@ -11,10 +11,6 @@ use kagari_compiler::{
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
 use kagari_exec::exec_types::PublicItem;
-use kagari_hir::{
-    analysis::AnalysisDatabase,
-    compile_input::provider::{ProviderModule, project_provider_modules},
-};
 use kagari_mir::verify::{MirVerificationErrorKind, VerifiedMirModule, verify_mir};
 use kagari_runtime::native::{
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
@@ -23,6 +19,10 @@ use kagari_runtime::native::{
         source::{NativeStorageRegistrations, SourceRegistrations},
     },
     storage::NativeStorage,
+};
+use kagari_sema::{
+    analysis::AnalysisDatabase,
+    compile_input::provider::{ProviderModule, project_provider_modules},
 };
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
@@ -33,7 +33,9 @@ use kagari_types::{
     ty::{NominalTy, Ty},
 };
 
-const I32: Ty = Ty::Builtin(BuiltinType::I32);
+fn i32_ty() -> Ty {
+    Ty::builtin(BuiltinType::I32)
+}
 
 fn main() {
     let cancel = CancellationToken::default();
@@ -117,9 +119,9 @@ fn main() {
         &[],
         &[(
             "storage",
-            Ty::NativeObject(NominalTy {
+            Ty::native_object(NominalTy {
                 declaration: samples,
-                arguments: vec![I32],
+                arguments: vec![i32_ty()],
                 associated_types: Default::default(),
             }),
             false,
@@ -130,12 +132,12 @@ fn main() {
         "Pair",
         &[],
         &[
-            ("number", I32, true),
-            ("enabled", Ty::Builtin(BuiltinType::Bool), false),
-            ("samples", Ty::Array(Box::new(I32)), false),
+            ("number", i32_ty(), true),
+            ("enabled", Ty::builtin(BuiltinType::Bool), false),
+            ("samples", Ty::array(Box::new(i32_ty())), false),
         ],
     );
-    inspect_layout(ir, "Deferred", &[I32], &[("payload", I32, false)]);
+    inspect_layout(ir, "Deferred", &[i32_ty()], &[("payload", i32_ty(), false)]);
     let cancelled = CancellationToken::default();
     cancelled.cancel();
     assert_eq!(
@@ -192,7 +194,7 @@ fn main() {
     let generic_table = bytecode
         .interface_tables
         .iter()
-        .find(|table| table.key != interface.key && table.arguments == [I32])
+        .find(|table| table.key != interface.key && table.arguments == [i32_ty()])
         .expect("specialized generic interface table");
     assert_eq!(generic_table.methods.len(), 1);
     let CallableTarget::Script(function) = generic_table.methods[0].target else {
@@ -204,7 +206,7 @@ fn main() {
             .as_ref()
             .unwrap()
             .arguments,
-        [I32]
+        [i32_ty()]
     );
     println!(
         "interface {} has a stable declaration identity and executable method slot",

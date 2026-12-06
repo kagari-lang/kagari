@@ -3,9 +3,9 @@ use crate::query_tests::{
     fixture_module, native::insert_bindings, project_packages, set_fixture, with_foundation,
     with_standard_sources,
 };
+use kagari_types::{language::Protocol, ty::Ty};
 // Source query regressions, including native implementations and protocol views.
-use kagari_hir::{analysis::AnalysisDatabase, declarations::DeclarationId, types::TypeId};
-use kagari_types::language::Protocol;
+use kagari_sema::{analysis::AnalysisDatabase, declarations::DeclarationId};
 
 #[cfg(test)]
 mod tests {
@@ -93,7 +93,7 @@ mod trait_tests {
             assert!(signature.parameters.is_empty());
             assert_eq!(
                 signature.result,
-                TypeId::Builtin(kagari_types::scalar::BuiltinType::I32)
+                Ty::builtin(kagari_types::scalar::BuiltinType::I32)
             );
         }
     }
@@ -194,7 +194,7 @@ mod interpolation_queries {
         assert_eq!(original.name, "value");
         assert_eq!(
             old.file(file).unwrap().queries().type_at(offset),
-            Some(TypeId::Builtin(kagari_types::scalar::BuiltinType::I32))
+            Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
         );
         let prefix = "// shifted 😀\r\n";
         sources

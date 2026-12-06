@@ -107,7 +107,7 @@ fn nominal(declaration: DefinitionId) -> NominalTy {
 }
 
 fn integer() -> Ty {
-    Ty::Builtin(BuiltinType::I32)
+    Ty::builtin(BuiltinType::I32)
 }
 
 fn render(program: &BytecodeProgram, selected: &[(usize, usize)]) -> String {
@@ -171,7 +171,7 @@ fn layouts_and_module_slots_have_access_types_and_nested_dependencies() {
         fields: vec![StructFieldLayout {
             declaration: field,
             name: "state\n".into(),
-            ty: Ty::Enum(nominal(enumeration.clone())),
+            ty: Ty::enumeration(nominal(enumeration.clone())),
             visibility: Visibility::PublicSuper,
             mutable: true,
         }],
@@ -184,7 +184,7 @@ fn layouts_and_module_slots_have_access_types_and_nested_dependencies() {
             declaration: variant,
             reports_failure: false,
             shape: Default::default(),
-            payload: vec![Ty::Struct(nominal(structure))],
+            payload: vec![Ty::structure(nominal(structure))],
         }],
     });
     owner.module_slots.push(StaticDescriptor {
@@ -192,7 +192,7 @@ fn layouts_and_module_slots_have_access_types_and_nested_dependencies() {
             declaration: child(&root, DefinitionKind::Static, "counter\n"),
             supplier: owner.identity.clone(),
             name: "counter\n".into(),
-            ty: Ty::Builtin(BuiltinType::I64),
+            ty: Ty::builtin(BuiltinType::I64),
             mutable: false,
             visibility: Visibility::Private,
         },
@@ -241,7 +241,7 @@ fn static_descriptors_resolve_supplier_initializers_and_unused_declarations() {
             declaration: child(&root, DefinitionKind::Static, "STATE"),
             supplier: supplier.identity.clone(),
             name: "STATE".into(),
-            ty: Ty::Struct(nominal(structure)),
+            ty: Ty::structure(nominal(structure)),
             mutable: true,
             visibility: Visibility::Public,
         },
@@ -374,7 +374,7 @@ fn interface_declaration(declaration: DefinitionId, interface: DefinitionId) -> 
         name: "table".into(),
         generic_params: vec![],
         bounds: vec![],
-        trait_type: Ty::Trait(nominal(interface)),
+        trait_type: Ty::interface(nominal(interface)),
         for_type: integer(),
         methods: vec![],
     }))
@@ -537,7 +537,7 @@ fn paths_show_retained_facts_without_rebuilding_declarations() {
     let root = DefinitionId::root(owner.identity.clone()).unwrap();
     let player = child(&root, DefinitionKind::HostType, "Player");
     let field = child(&player, DefinitionKind::Field, "values");
-    let array = Ty::Array(Box::new(integer()));
+    let array = Ty::array(Box::new(integer()));
     owner.external_types.push(TypeDeclaration {
         declaration: player.clone(),
         definition: TypeDef {
@@ -797,10 +797,10 @@ fn symbolic_result_adapters_select_the_canonical_generic_table() {
         owner: (&table_id).into(),
         position: 0,
     };
-    let symbolic = Ty::Parameter {
+    let symbolic = Ty::parameter(GenericParam {
         owner: (&declaration).into(),
         position: 0,
-    };
+    });
     let mut import = native_import(declaration.clone(), declaration.clone());
     import.result_adapter = Some(NativeResultAdapter {
         receiver: symbolic.clone(),
@@ -823,7 +823,7 @@ fn symbolic_result_adapters_select_the_canonical_generic_table() {
             name: "table".into(),
             generic_params: vec![parameter.clone()],
             bounds: vec![],
-            trait_type: Ty::Trait(nominal(trait_id)),
+            trait_type: Ty::interface(nominal(trait_id)),
             for_type: parameter.as_type(),
             methods: vec![],
         })));

@@ -15,7 +15,7 @@ use kagari_types::{
     range::RangeKind,
     scalar::BuiltinType,
     ty::{
-        NominalTy, Ty,
+        GenericParam, NominalTy, Ty, TyKind,
         shape::ShapeBudget,
         substitution::{
             MAX_TYPE_DEPTH as MAX_DEPTH, MAX_TYPE_NODES as MAX_NODES, TypeTransformError,
@@ -82,6 +82,11 @@ impl WireType {
         })
     }
 
+    /// Number of flat records; for a valid encoding, one per semantic type occurrence.
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
     /// Resolve bounded nodes into context-free types, without verification.
     /// Returns identity, bounded shape, canonical binding or cancellation errors.
     pub fn decode(
@@ -126,36 +131,39 @@ fn wire_nodes(
     while let Some((ty, depth)) = pending.pop() {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
         budget.enter(ty, depth)?;
-        let node = match ty {
-            Ty::Host(id) => Node::Host(convert(id)?),
-            Ty::SelfType(id) => Node::SelfType(convert(id)?),
-            Ty::Parameter { owner, position } => Node::Parameter {
+        let node = match ty.kind() {
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                return Err(TypeTransformError::InvalidContract.into());
+            }
+            TyKind::Host(id) => Node::Host(convert(id)?),
+            TyKind::SelfType(id) => Node::SelfType(convert(id)?),
+            TyKind::Parameter(GenericParam { owner, position }) => Node::Parameter {
                 owner: BinderOwnerRecord::encode(owner, encoding, cancel)?,
                 position: *position,
             },
-            Ty::Builtin(ty) => Node::Builtin(*ty),
-            Ty::Tuple(elements) => {
+            TyKind::Builtin(ty) => Node::Builtin(*ty),
+            TyKind::Tuple(elements) => {
                 pending.extend(elements.iter().rev().map(|ty| (ty, depth + 1)));
                 Node::Tuple(elements.len() as u32)
             }
-            Ty::Function { params, result } => {
+            TyKind::Function { params, result } => {
                 pending.push((result, depth + 1));
                 pending.extend(params.iter().rev().map(|ty| (ty, depth + 1)));
                 Node::Function(params.len() as u32)
             }
-            Ty::Range(element, kind) => {
+            TyKind::Range(element, kind) => {
                 pending.push((element, depth + 1));
                 Node::Range(*kind)
             }
 
-            Ty::Array(element) => {
+            TyKind::Array(element) => {
                 pending.push((element, depth + 1));
                 Node::Array
             }
 
-            Ty::Struct(nominal) | Ty::NativeObject(nominal) => {
+            TyKind::Struct(nominal) | TyKind::NativeObject(nominal) => {
                 pending.extend(nominal.arguments.iter().rev().map(|ty| (ty, depth + 1)));
-                if matches!(ty, Ty::NativeObject(_)) {
+                if matches!((ty).kind(), TyKind::NativeObject(_)) {
                     Node::NativeObject(
                         convert(&nominal.declaration)?,
                         nominal.arguments.len() as u32,
@@ -167,11 +175,11 @@ fn wire_nodes(
                     )
                 }
             }
-            Ty::Enum(ty) => {
+            TyKind::Enum(ty) => {
                 pending.extend(ty.arguments.iter().rev().map(|ty| (ty, depth + 1)));
                 Node::Enum(convert(&ty.declaration)?, ty.arguments.len() as u32)
             }
-            Ty::Trait(ty) => {
+            TyKind::Trait(ty) => {
                 let bindings = ordered_bindings(&ty.associated_types, &mut convert)?;
                 pending.extend(bindings.iter().rev().map(|(_, ty)| (*ty, depth + 1)));
                 pending.extend(ty.arguments.iter().rev().map(|ty| (ty, depth + 1)));
@@ -181,7 +189,7 @@ fn wire_nodes(
                     bindings.into_iter().map(|(id, _)| id).collect(),
                 )
             }
-            Ty::Projection {
+            TyKind::Projection {
                 receiver,
                 interface,
                 member,
@@ -222,34 +230,34 @@ fn build(
     }
     let next = nodes.next().ok_or(TypeTransformError::InvalidContract)?;
     Ok(match next {
-        Node::Host(id) => Ty::Host(convert(id)?),
-        Node::SelfType(id) => Ty::SelfType(convert(id)?),
+        Node::Host(id) => Ty::host(convert(id)?),
+        Node::SelfType(id) => Ty::self_type(convert(id)?),
         Node::Parameter { owner, position } => {
             let owner = owner.decode(decoding, cancel)?;
             owner.validate_position(position)?;
-            Ty::Parameter { owner, position }
+            Ty::parameter(GenericParam { owner, position })
         }
-        Node::Builtin(ty) => Ty::Builtin(ty),
-        Node::Tuple(count) => Ty::Tuple(children(nodes, count, depth, decoding, cancel)?),
-        Node::Function(count) => Ty::Function {
+        Node::Builtin(ty) => Ty::builtin(ty),
+        Node::Tuple(count) => Ty::tuple(children(nodes, count, depth, decoding, cancel)?),
+        Node::Function(count) => Ty::new(TyKind::Function {
             params: children(nodes, count, depth, decoding, cancel)?,
             result: Box::new(build(nodes, depth + 1, decoding, cancel)?),
-        },
-        Node::Range(kind) => Ty::Range(Box::new(build(nodes, depth + 1, decoding, cancel)?), kind),
+        }),
+        Node::Range(kind) => Ty::range(Box::new(build(nodes, depth + 1, decoding, cancel)?), kind),
 
-        Node::Array => Ty::Array(Box::new(build(nodes, depth + 1, decoding, cancel)?)),
+        Node::Array => Ty::array(Box::new(build(nodes, depth + 1, decoding, cancel)?)),
 
-        Node::Struct(id, count) => Ty::Struct(NominalTy {
+        Node::Struct(id, count) => Ty::structure(NominalTy {
             associated_types: Default::default(),
             declaration: convert(id)?,
             arguments: children(nodes, count, depth, decoding, cancel)?,
         }),
-        Node::NativeObject(id, count) => Ty::NativeObject(NominalTy {
+        Node::NativeObject(id, count) => Ty::native_object(NominalTy {
             associated_types: Default::default(),
             declaration: convert(id)?,
             arguments: children(nodes, count, depth, decoding, cancel)?,
         }),
-        Node::Enum(id, count) => Ty::Enum(NominalTy {
+        Node::Enum(id, count) => Ty::enumeration(NominalTy {
             associated_types: Default::default(),
             declaration: convert(id)?,
             arguments: children(nodes, count, depth, decoding, cancel)?,
@@ -271,7 +279,7 @@ fn build(
                     return Err(TypeTransformError::InvalidContract.into());
                 }
             }
-            Ty::Trait(NominalTy {
+            Ty::interface(NominalTy {
                 declaration: convert(id)?,
                 arguments,
                 associated_types,
@@ -301,7 +309,7 @@ fn build(
                     return Err(TypeTransformError::InvalidContract.into());
                 }
             }
-            Ty::Projection {
+            Ty::new(TyKind::Projection {
                 arguments: children(nodes, member_arguments, depth, decoding, cancel)?,
                 receiver,
                 interface: Box::new(NominalTy {
@@ -310,7 +318,7 @@ fn build(
                     associated_types,
                 }),
                 member: convert(member)?,
-            }
+            })
         }
     })
 }
@@ -348,12 +356,12 @@ mod tests {
         let encoding = PortableDefinitionTable::encode([]).unwrap();
         let decoding = encoding.table.decode().unwrap();
         let cancel = CancellationToken::default();
-        let character = Ty::Builtin(BuiltinType::Char);
+        let character = Ty::builtin(BuiltinType::Char);
         let wire = WireType::encode(&character, &encoding, &cancel).unwrap();
         let bytes = codec().serialize(&wire).unwrap();
         let decoded: WireType = codec().deserialize(&bytes).unwrap();
         assert_eq!(decoded.decode(&decoding, &cancel).unwrap(), character);
-        let integer = WireType::encode(&Ty::Builtin(BuiltinType::U32), &encoding, &cancel).unwrap();
+        let integer = WireType::encode(&Ty::builtin(BuiltinType::U32), &encoding, &cancel).unwrap();
         assert_ne!(bytes, codec().serialize(&integer).unwrap());
     }
 
@@ -399,10 +407,10 @@ mod tests {
                 .contains("nested declaration count limit exceeded")
         );
 
-        let invalid = Ty::Struct(NominalTy {
+        let invalid = Ty::structure(NominalTy {
             declaration: trait_name,
             arguments: Vec::new(),
-            associated_types: [(item_name, Ty::Builtin(BuiltinType::I32))].into(),
+            associated_types: [(item_name, Ty::builtin(BuiltinType::I32))].into(),
         });
         assert!(!invalid.within_wire_limits());
         assert!(WireType::encode(&invalid, &encoding, &Default::default()).is_err());
@@ -448,20 +456,20 @@ mod tests {
                 .to_string()
                 .contains("nested declaration count limit exceeded")
         );
-        let at_limit = Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); MAX_NODES - 1]);
+        let at_limit = Ty::tuple(vec![Ty::builtin(BuiltinType::I32); MAX_NODES - 1]);
         assert!(at_limit.within_wire_limits());
         assert!(PortableTypes::encode(&[at_limit], &Default::default()).is_ok());
-        let too_wide: Ty = Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); MAX_NODES]);
+        let too_wide: Ty = Ty::tuple(vec![Ty::builtin(BuiltinType::I32); MAX_NODES]);
         assert!(!too_wide.within_wire_limits());
         assert!(PortableTypes::encode(&[too_wide], &Default::default()).is_err());
 
-        let mut deep = Ty::Builtin(BuiltinType::I32);
+        let mut deep = Ty::builtin(BuiltinType::I32);
         for _ in 1..MAX_DEPTH {
-            deep = Ty::Array(Box::new(deep));
+            deep = Ty::array(Box::new(deep));
         }
         assert!(deep.within_wire_limits());
         assert!(PortableTypes::encode(&[deep.clone()], &Default::default()).is_ok());
-        deep = Ty::Array(Box::new(deep));
+        deep = Ty::array(Box::new(deep));
         assert!(!deep.within_wire_limits());
         assert!(PortableTypes::encode(&[deep], &Default::default()).is_err());
         let mut nodes = (0..MAX_DEPTH).map(|_| Node::Array).collect::<Vec<_>>();

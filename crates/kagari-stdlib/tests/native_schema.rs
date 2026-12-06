@@ -2,6 +2,7 @@
 // Shared preparation keeps verifier and linker failures observable.
 mod standard_library;
 use crate::standard_library::catalog;
+use kagari_types::ty::TyKind;
 #[path = "../../kagari-runtime/tests/support/authored.rs"]
 mod authored;
 #[path = "../../kagari-runtime/tests/support/bytecode.rs"]
@@ -30,7 +31,6 @@ use kagari_runtime::{
     },
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_types::ty::Ty;
 #[path = "../../kagari-runtime/tests/support/schema_leaf.rs"]
 mod leaf;
 use leaf::Leaf;
@@ -78,17 +78,20 @@ fn offline_schemas_reserve_recursive_headers_and_keep_ordinary_writable_fields()
         .unwrap();
     assert!(leaf.mutable);
     assert!(
-        matches!(&leaf.ty, Ty::Struct(reference) if reference.declaration.name() == Some("Leaf"))
+        matches!((leaf.ty).kind(), TyKind::Struct(reference) if reference.declaration.name() == Some("Leaf"))
     );
     let children = tree
         .fields
         .iter()
         .find(|field| field.name == "children")
         .unwrap();
-    let Ty::Enum(option) = &children.ty else {
+    let TyKind::Enum(option) = children.ty.kind() else {
         panic!("recursive Option")
     };
-    let [Ty::Struct(recursive)] = option.arguments.as_slice() else {
+    let [recursive] = option.arguments.as_slice() else {
+        panic!("Option argument")
+    };
+    let TyKind::Struct(recursive) = recursive.kind() else {
         panic!("recursive Tree")
     };
     assert_eq!(recursive.declaration.name(), Some("Tree"));
@@ -107,7 +110,7 @@ fn catalog_local_rust_identity_rejects_duplicate_module_install_atomically() {
     let first_type = Tree::kagari_type(&first.catalog()).unwrap();
     let second_type = Tree::kagari_type(&second.catalog()).unwrap();
     let owner = |ty: &Type| {
-        let Ty::Struct(nominal) = ty.abi() else {
+        let TyKind::Struct(nominal) = ty.abi().kind() else {
             panic!("struct schema")
         };
         nominal.declaration.module().clone()

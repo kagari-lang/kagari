@@ -10,9 +10,9 @@ use crate::{
     error::EmbeddingError,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_hir::{
+use kagari_hir::imports::ModuleOrderError;
+use kagari_sema::{
     analysis::{AnalysisSnapshot, FileAnalysis},
-    imports::ModuleOrderError,
     program::ProgramCheckError,
 };
 use kagari_source::{diagnostic::Diagnostic, identity::FileId, presentation::DiagnosticRecord};
@@ -91,6 +91,9 @@ impl SourceAnalysis {
                 },
                 ProgramCheckError::InvalidSourceUnit(file) => EmbeddingError::Source {
                     message: format!("invalid source unit for file {file:?}"),
+                },
+                ProgramCheckError::UnresolvedTypes(file) => EmbeddingError::Source {
+                    message: format!("unresolved signature types for file {file:?}"),
                 },
                 ProgramCheckError::Diagnostics(records) => EmbeddingError::Diagnostics {
                     diagnostics: records

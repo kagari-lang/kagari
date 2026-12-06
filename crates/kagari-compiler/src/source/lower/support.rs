@@ -5,23 +5,19 @@ use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
     operations::{BinaryOp, UnaryOp},
 };
-use kagari_hir::{
-    compile_input::body::bindings::BindingId,
-    hir::{
-        expr::ops::{BinaryOp as HirBinaryOp, PrefixOp},
-        ids::{ExprId, PlaceId},
-    },
-    typeck::scalar::ScalarValue,
-    types::TypeId,
+use kagari_hir::hir::{
+    expr::ops::{BinaryOp as HirBinaryOp, PrefixOp},
+    ids::{ExprId, PlaceId},
 };
 use kagari_mir::{
     ids::{LocalId, ModuleSlotId},
     instruction::{AggregateFieldRef, Constant, Instruction, MirValue},
 };
+use kagari_sema::{compile_input::body::bindings::BindingId, typeck::scalar::ScalarValue};
 use kagari_types::{
     language::Protocol,
     scalar::IntegerType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 use std::slice;
 
@@ -94,7 +90,7 @@ impl FunctionLowerer<'_, '_> {
     }
 
     /// Authored value type before any explicit conversion operation.
-    pub(crate) fn expression_type(&self, id: ExprId) -> Option<TypeId> {
+    pub(crate) fn expression_type(&self, id: ExprId) -> Option<Ty> {
         self.source_body().value(id).map(|value| value.ty.clone())
     }
 
@@ -109,12 +105,12 @@ impl FunctionLowerer<'_, '_> {
         let ty = self
             .expression_type(expr_id)
             .ok_or(MirLoweringError::MissingExprType(expr_id))?;
-        let TypeId::Array(item) = ty else {
+        let TyKind::Array(item) = ty.kind() else {
             return Err(MirLoweringError::MissingBinding(
                 "checked array literal element type",
             ));
         };
-        self.semantic_type(&item)
+        self.semantic_type(item)
     }
 
     pub(crate) fn expr_type(&self, expr_id: ExprId) -> Result<ValueType, MirLoweringError> {
@@ -137,7 +133,7 @@ impl FunctionLowerer<'_, '_> {
     pub(crate) fn aggregate_field_ref(
         &self,
         field: &DefinitionId,
-        receiver: &TypeId,
+        receiver: &Ty,
     ) -> Result<AggregateFieldRef, MirLoweringError> {
         let field = self
             .environment
@@ -165,7 +161,7 @@ impl FunctionLowerer<'_, '_> {
         })
     }
 
-    pub(crate) fn nominal_instance(&self, ty: &TypeId) -> Result<NominalTy, MirLoweringError> {
+    pub(crate) fn nominal_instance(&self, ty: &Ty) -> Result<NominalTy, MirLoweringError> {
         let types = self.planner.arguments(
             slice::from_ref(ty),
             &self.instance.substitution,
@@ -184,8 +180,8 @@ impl FunctionLowerer<'_, '_> {
                 "concrete nominal instance",
             ));
         }
-        let (TypeId::NativeObject(ty) | TypeId::Struct(ty) | TypeId::Enum(ty) | TypeId::Trait(ty)) =
-            ty
+        let (TyKind::NativeObject(ty) | TyKind::Struct(ty) | TyKind::Enum(ty) | TyKind::Trait(ty)) =
+            ty.kind()
         else {
             return Err(MirLoweringError::MissingBinding("nominal instance"));
         };

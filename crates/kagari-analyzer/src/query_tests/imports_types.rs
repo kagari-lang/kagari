@@ -1,18 +1,18 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::{
-    imports::{
-        NamespaceId, ResolvedTarget,
-        catalog::{LookupContext, NamespaceResult},
-    },
-    types::TypeId,
+use kagari_hir::imports::{
+    NamespaceId, ResolvedTarget,
+    catalog::{LookupContext, NamespaceResult},
 };
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 #[test]
 fn imported_annotations_preserve_nominal_identity_and_definition_locations() {
@@ -48,7 +48,7 @@ fn imported_annotations_preserve_nominal_identity_and_definition_locations() {
         .unwrap();
     assert_eq!(signature.params[0].ty, signature.return_type);
     assert!(
-        matches!(&signature.return_type, TypeId::Struct(id) if id.declaration.module().path_eq(&["types"]))
+        matches!((signature.return_type).kind(), TyKind::Struct(id) if id.declaration.module().path_eq(&["types"]))
     );
     for needle in [
         "[D]",
@@ -287,7 +287,7 @@ fn transitive_type_visibility_changes_remove_current_targets_but_keep_old_ones()
     );
     assert_eq!(
         file.queries().type_at(text.find("42").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
 }
 
@@ -307,7 +307,7 @@ fn generic_parameters_shadow_type_imports_and_missing_annotations_keep_other_fac
     );
     assert_eq!(
         file.queries().type_at(text.find("keep(42)").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     let broken = file
         .signatures()
@@ -316,7 +316,7 @@ fn generic_parameters_shadow_type_imports_and_missing_annotations_keep_other_fac
         .iter()
         .find(|f| f.name == "broken")
         .unwrap();
-    assert_eq!(broken.params[0].ty, TypeId::Error);
-    assert!(matches!(broken.params[1].ty, TypeId::Struct(_)));
+    assert_eq!(broken.params[0].ty, Ty::error());
+    assert!(matches!((broken.params[1].ty).kind(), TyKind::Struct(_)));
     assert_eq!(broken.params[1].ty, broken.return_type);
 }

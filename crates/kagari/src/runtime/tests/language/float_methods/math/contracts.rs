@@ -1,6 +1,6 @@
 use crate::runtime::tests::language::float_methods::{FLOATS, Float, engine};
 use kagari_core_source::add_foundation;
-use kagari_hir::{analysis::AnalysisDatabase, program::ProgramCheckError};
+use kagari_sema::{analysis::AnalysisDatabase, program::ProgramCheckError};
 use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
 };

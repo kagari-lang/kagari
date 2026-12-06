@@ -11,7 +11,6 @@ use kagari_exec::{
     },
     native::ExecutableSafepointKind,
 };
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_mir::{program::VerifiedMirProgram, verify::VerifiedMirModule};
 use kagari_runtime::{
     Runtime, RuntimeConfig,
@@ -20,6 +19,7 @@ use kagari_runtime::{
     module::{VerifiedProgram, retention::RetentionOrigin},
     value::carriers::RootedValue,
 };
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use rstest::rstest;
 use std::{sync::Arc, thread};

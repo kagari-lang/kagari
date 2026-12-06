@@ -2,13 +2,15 @@
 
 use kagari_base::span::Span;
 use kagari_hir::{
-    analysis::declarations::{DeclarationSnapshot, FileDeclarations},
-    declarations::{Declaration, Declarations},
     hir::{
         attribute::AssociatedOwner, expr::ExprKind, ids::GenericParamId, item::Item,
         pattern::PatternKind,
     },
     lower::LoweredModule,
+};
+use kagari_sema::{
+    analysis::declarations::{DeclarationSnapshot, FileDeclarations},
+    declarations::{Declaration, Declarations},
     resolver::resolved::ResolvedName,
 };
 

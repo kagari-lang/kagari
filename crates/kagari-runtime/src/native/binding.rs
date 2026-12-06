@@ -29,7 +29,10 @@ use kagari_exec::{
         reference::ReferenceAccess,
     },
 };
-use kagari_types::{callable::Signature, ty::Ty};
+use kagari_types::{
+    callable::Signature,
+    ty::{Ty, TyKind},
+};
 use std::{
     fmt, slice,
     sync::{Arc, OnceLock},
@@ -72,9 +75,9 @@ impl Codec {
             Self::Exact(expected) => expected.abi() == ty,
             Self::Value => true,
             Self::Object { declaration } => {
-                matches!(ty, Ty::NativeObject(nominal) if declaration == &nominal.declaration)
+                matches!((ty).kind(), TyKind::NativeObject(nominal) if declaration == &nominal.declaration)
             }
-            Self::Callable => matches!(ty, Ty::Function { .. }),
+            Self::Callable => matches!((ty).kind(), TyKind::Function { .. }),
         }
     }
 }

@@ -5,8 +5,8 @@ use crate::source::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication};
-use kagari_hir::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
 use kagari_mir::program::{ProgramError, ProgramErrorKind};
+use kagari_sema::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
 use kagari_types::ty::GenericParam;
 
 pub(super) struct ForeignInterfaces<'a> {

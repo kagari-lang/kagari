@@ -30,7 +30,10 @@ use kagari_runtime::{
     native::{conversion::context::ConversionContext, host},
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::{
     slice,
     sync::{Arc, Mutex},
@@ -172,18 +175,19 @@ fn invalid_host_associated_schemas_and_dispatch_targets_are_rejected() {
                 }
             })
             .unwrap();
-        let Ty::Trait(applied) = &mut interface.trait_type else {
+        let mut kind = interface.trait_type.kind().clone();
+        let TyKind::Trait(applied) = &mut kind else {
             unreachable!()
         };
         match mutation {
             0 => applied.associated_types.clear(),
             1 => {
                 *applied.associated_types.values_mut().next().unwrap() =
-                    Ty::Builtin(BuiltinType::F32)
+                    Ty::builtin(BuiltinType::F32)
             }
             2 => {
                 *applied.associated_types.values_mut().next().unwrap() =
-                    Ty::Builtin(BuiltinType::I64)
+                    Ty::builtin(BuiltinType::I64)
             }
             3 => {
                 interface.key = InterfaceTableKey::intrinsic(
@@ -200,6 +204,7 @@ fn invalid_host_associated_schemas_and_dispatch_targets_are_rejected() {
             }
             _ => unreachable!(),
         }
+        interface.trait_type = Ty::new(kind);
         assert!(
             verify_program(&program, &Default::default()).is_err(),
             "accepted mutation {mutation}"
@@ -393,7 +398,7 @@ fn host_associated_outputs_are_checked_against_trait_bounds_without_calls() {
         .iter()
         .find_map(|item| {
             if let PublicItem::InterfaceTable(table) = item {
-                let Ty::Trait(trait_type) = &table.trait_type else {
+                let TyKind::Trait(trait_type) = table.trait_type.kind() else {
                     unreachable!()
                 };
                 (trait_type.declaration.name() == Some("Describe")).then(|| table.key.clone())

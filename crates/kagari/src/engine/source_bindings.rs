@@ -20,20 +20,20 @@ use kagari_exec::declarations::{
     path::NativePathOperation,
     reference::ReferenceAccess,
 };
-use kagari_hir::{
-    analysis::{
-        AnalysisDatabase,
-        error::AnalysisError,
-        signatures::{FileSignatures, SignatureSnapshot},
-    },
-    compile_input::program::SourceInputError,
-};
 use kagari_runtime::{
     error::RuntimeError,
     native::{
         adapter::NativeAdapter, assembly::authoring::PendingBinding, binding::NativeResult,
         catalog::DeclarationCatalog, storage::NativeStorage,
     },
+};
+use kagari_sema::{
+    analysis::{
+        AnalysisDatabase,
+        error::AnalysisError,
+        signatures::{FileSignatures, SignatureSnapshot},
+    },
+    compile_input::program::SourceInputError,
 };
 use kagari_source::{
     diagnostic::{Diagnostic, Severity},

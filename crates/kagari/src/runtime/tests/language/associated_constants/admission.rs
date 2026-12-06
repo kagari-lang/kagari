@@ -3,7 +3,10 @@ use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_base::identity::DefinitionKind;
 use kagari_exec::{declarations::AssociatedConstDef, exec_types::PublicItem};
 use kagari_source::source::SourceFile;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 #[test]
 fn malformed_constant_records_and_dynamic_interface_forgery_are_rejected() {
@@ -76,7 +79,7 @@ fn malformed_constant_records_and_dynamic_interface_forgery_are_rejected() {
             let PublicItem::InterfaceTable(table) = item else {
                 return None;
             };
-            let Ty::Trait(interface) = &table.trait_type else {
+            let TyKind::Trait(interface) = table.trait_type.kind() else {
                 return None;
             };
             Some(interface.declaration.clone())
@@ -95,7 +98,7 @@ fn malformed_constant_records_and_dynamic_interface_forgery_are_rejected() {
         .unwrap();
     record.associated_consts.push(AssociatedConstDef {
         declaration: identity.child(DefinitionKind::Const, "VALUE", 0).unwrap(),
-        ty: Ty::Builtin(BuiltinType::I32),
+        ty: Ty::builtin(BuiltinType::I32),
         default_value: Some("const-v1:i32:42".into()),
     });
     assert!(

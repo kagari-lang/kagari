@@ -3,15 +3,20 @@ use crate::{
     range::RangeKind,
     scalar::BuiltinType,
     ty::{
-        NominalTy, Ty,
+        GenericParam, NominalTy, Ty, TyKind,
         substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
     },
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use std::slice::from_ref;
 
-const INT: Ty = Ty::Builtin(BuiltinType::I32);
-const BOOL: Ty = Ty::Builtin(BuiltinType::Bool);
+fn int() -> Ty {
+    Ty::builtin(BuiltinType::I32)
+}
+
+fn boolean() -> Ty {
+    Ty::builtin(BuiltinType::Bool)
+}
 
 fn definitions() -> (DefinitionId, DefinitionId) {
     let root = DefinitionId::root(ModuleIdentity::single_file("overlap.kgr")).unwrap();
@@ -23,10 +28,10 @@ fn definitions() -> (DefinitionId, DefinitionId) {
 }
 
 fn parameter(owner: &DefinitionId, position: usize) -> Ty {
-    Ty::Parameter {
+    Ty::parameter(GenericParam {
         owner: owner.into(),
         position,
-    }
+    })
 }
 
 fn check(left: (&Ty, &[Ty]), right: (&Ty, &[Ty]), expected: bool) {
@@ -40,21 +45,21 @@ fn impl_headers_overlap_scopes_and_shares_nested_bindings() {
     let (owner, other) = definitions();
     let t = parameter(&owner, 0);
     // The same ID on opposite sides can denote different concrete types.
-    check((&t, &[BOOL]), (&INT, from_ref(&t)), true);
-    check((&t, from_ref(&t)), (&INT, &[BOOL]), false);
+    check((&t, &[boolean()]), (&int(), from_ref(&t)), true);
+    check((&t, from_ref(&t)), (&int(), &[boolean()]), false);
     check(
         (&t, &[parameter(&owner, 1), parameter(&other, 0)]),
-        (&INT, &[BOOL, BOOL]),
+        (&int(), &[boolean(), boolean()]),
         true,
     );
 
     // Left T = Array<right T>; both later arguments constrain the element.
-    let array = Ty::Array(Box::new(t.clone()));
-    let ints = Ty::Array(Box::new(INT));
-    let repeated = [t.clone(), INT];
+    let array = Ty::array(Box::new(t.clone()));
+    let ints = Ty::array(Box::new(int()));
+    let repeated = [t.clone(), int()];
     check((&t, &repeated), (&array, &[ints.clone(), t.clone()]), true);
     check(
-        (&t, &[t.clone(), BOOL]),
+        (&t, &[t.clone(), boolean()]),
         (&array, &[ints, t.clone()]),
         false,
     );
@@ -69,21 +74,21 @@ fn impl_headers_overlap_distinguishes_rigid_structure() {
         arguments: vec![t.clone()],
         associated_types: Default::default(),
     };
-    check((&INT, &[]), (&INT, from_ref(&t)), false);
+    check((&int(), &[]), (&int(), from_ref(&t)), false);
     check(
-        (&Ty::Host(item.clone()), &[]),
-        (&Ty::SelfType(item.clone()), &[]),
+        (&Ty::host(item.clone()), &[]),
+        (&Ty::self_type(item.clone()), &[]),
         false,
     );
     check(
-        (&Ty::Struct(nominal.clone()), &[]),
-        (&Ty::NativeObject(nominal.clone()), &[]),
+        (&Ty::structure(nominal.clone()), &[]),
+        (&Ty::native_object(nominal.clone()), &[]),
         false,
     );
     check(
-        (&Ty::Enum(nominal.clone()), &[]),
+        (&Ty::enumeration(nominal.clone()), &[]),
         (
-            &Ty::Enum(NominalTy {
+            &Ty::enumeration(NominalTy {
                 declaration: item.clone(),
                 ..nominal.clone()
             }),
@@ -92,43 +97,45 @@ fn impl_headers_overlap_distinguishes_rigid_structure() {
         false,
     );
     let trait_ty = |output| {
-        Ty::Trait(NominalTy {
+        Ty::interface(NominalTy {
             associated_types: [(item.clone(), output)].into(),
             ..nominal.clone()
         })
     };
     check(
-        (&trait_ty(t.clone()), &[BOOL]),
-        (&trait_ty(INT), from_ref(&t)),
+        (&trait_ty(t.clone()), &[boolean()]),
+        (&trait_ty(int()), from_ref(&t)),
         false,
     );
     check(
-        (&trait_ty(INT), &[]),
-        (&Ty::Trait(nominal.clone()), &[]),
+        (&trait_ty(int()), &[]),
+        (&Ty::interface(nominal.clone()), &[]),
         false,
     );
-    let function = |param, result| Ty::Function {
-        params: vec![param],
-        result: Box::new(result),
+    let function = |param, result| {
+        Ty::new(TyKind::Function {
+            params: vec![param],
+            result: Box::new(result),
+        })
     };
     check(
         (&function(t.clone(), t.clone()), &[]),
-        (&function(INT, BOOL), &[]),
+        (&function(int(), boolean()), &[]),
         false,
     );
     check(
-        (&Ty::Range(Box::new(t.clone()), RangeKind::From), &[]),
-        (&Ty::Range(Box::new(INT), RangeKind::To), &[]),
+        (&Ty::range(Box::new(t.clone()), RangeKind::From), &[]),
+        (&Ty::range(Box::new(int()), RangeKind::To), &[]),
         false,
     );
-    check((&Ty::Tuple(vec![t]), &[]), (&Ty::Tuple(vec![]), &[]), false);
+    check((&Ty::tuple(vec![t]), &[]), (&Ty::tuple(vec![]), &[]), false);
 }
 
 #[test]
 fn impl_headers_overlap_keeps_projection_uncertainty_local() {
     let (declaration, member) = definitions();
     let t = parameter(&declaration, 0);
-    let projection = Ty::Projection {
+    let projection = Ty::new(TyKind::Projection {
         arguments: vec![],
         receiver: Box::new(t.clone()),
         interface: Box::new(NominalTy {
@@ -137,11 +144,11 @@ fn impl_headers_overlap_keeps_projection_uncertainty_local() {
             associated_types: Default::default(),
         }),
         member,
-    };
-    check((&projection, &[]), (&INT, &[]), true);
+    });
+    check((&projection, &[]), (&int(), &[]), true);
     check(
         (&t, &[t.clone(), t.clone()]),
-        (&projection, &[INT, BOOL]),
+        (&projection, &[int(), boolean()]),
         false,
     );
 }
@@ -150,15 +157,15 @@ fn impl_headers_overlap_keeps_projection_uncertainty_local() {
 fn impl_headers_overlap_bounds_recursive_equations_and_input_size() {
     let (owner, _) = definitions();
     let t = parameter(&owner, 0);
-    let array = Ty::Array(Box::new(t.clone()));
+    let array = Ty::array(Box::new(t.clone()));
     // X = Array<Y>, Y = Array<X>. Rechecking X must terminate conservatively.
     check(
         (&t, &[array.clone(), t.clone()]),
         (&array, &[t.clone(), array.clone()]),
         true,
     );
-    let deep = (0..MAX_TYPE_DEPTH).fold(INT, |item, _| Ty::Array(Box::new(item)));
-    check((&deep, &[]), (&BOOL, &[]), true);
-    let many = vec![INT; MAX_TYPE_NODES];
-    check((&INT, &many), (&BOOL, &many), true);
+    let deep = (0..MAX_TYPE_DEPTH).fold(int(), |item, _| Ty::array(Box::new(item)));
+    check((&deep, &[]), (&boolean(), &[]), true);
+    let many = vec![int(); MAX_TYPE_NODES];
+    check((&int(), &many), (&boolean(), &many), true);
 }

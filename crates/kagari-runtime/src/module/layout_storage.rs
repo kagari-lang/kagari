@@ -7,7 +7,10 @@ use crate::{
     value::scalar::fields::ScalarEncoding,
 };
 use kagari_bytecode::instruction::StructId;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::{
     collections::HashMap,
     sync::{Arc, Weak},
@@ -79,8 +82,8 @@ impl StructStorageLayout {
             if !field.ty.is_concrete() {
                 return None;
             }
-            let (encoding, width) = match &field.ty {
-                Ty::Builtin(ty) if *ty != BuiltinType::String => {
+            let (encoding, width) = match field.ty.kind() {
+                TyKind::Builtin(ty) if *ty != BuiltinType::String => {
                     let encoding = ScalarEncoding::new(*ty)?;
                     (
                         StoredField::Scalar {

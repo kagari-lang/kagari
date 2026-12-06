@@ -146,5 +146,5 @@ fn is_index_bound(layout: &EnumVariantRef) -> bool {
     layout
         .argument_type(0)
         .and_then(|element| element.closed())
-        .is_some_and(|element| element.as_ref() == &Ty::Builtin(BuiltinType::U64))
+        .is_some_and(|element| element.as_ref() == &Ty::builtin(BuiltinType::U64))
 }

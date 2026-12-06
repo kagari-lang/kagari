@@ -34,7 +34,7 @@ impl sealed::Arguments for () {}
 macro_rules! arguments {
     ($($ty:ident:$local:ident),+) => {
         impl<$($ty: NativeScalar),+> CallArguments for ($($ty,)+) {
-            fn matches<'ty>(params: impl ExactSizeIterator<Item = &'ty Ty>) -> bool { params.eq([$(Ty::Builtin($ty::abi_type())),+].iter()) }
+            fn matches<'ty>(params: impl ExactSizeIterator<Item = &'ty Ty>) -> bool { params.eq([$(Ty::builtin($ty::abi_type())),+].iter()) }
 
             fn with_values<R>(self, call: impl FnOnce(&[ValueView<'static>]) -> NativeResult<R>) -> NativeResult<R> {
                 let ($($local,)+) = self;

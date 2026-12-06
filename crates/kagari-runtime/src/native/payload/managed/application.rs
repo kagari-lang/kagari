@@ -17,7 +17,7 @@ use crate::{
         storage_type::StorageType,
     },
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::{marker::PhantomData, ptr, slice, sync::Arc};
 
 impl AppliedSchema {
@@ -27,7 +27,7 @@ impl AppliedSchema {
         argument: &TypeArgument,
         declaration: Arc<ManagedSchema>,
     ) -> NativeResult<Self> {
-        let Ty::NativeObject(nominal) = argument.ty() else {
+        let TyKind::NativeObject(nominal) = argument.ty().kind() else {
             return Err(invalid());
         };
         let declared = runtime

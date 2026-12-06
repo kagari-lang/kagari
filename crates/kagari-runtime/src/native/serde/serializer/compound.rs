@@ -13,8 +13,8 @@ use crate::{
     },
     value::view::ValueView,
 };
+use kagari_types::{language::binding, ty::TyKind};
 
-use kagari_types::{language::binding, ty::Ty};
 use serde::{
     Serialize,
     ser::{SerializeStruct, SerializeTuple, SerializeTupleVariant},
@@ -33,7 +33,7 @@ pub(crate) fn check_standard_enum(
     cx.owner()
         .conversion_catalog()
         .type_reference(&declaration)?;
-    if matches!(expected.ty(), Ty::Enum(nominal) if binding::matches(&nominal.declaration, &declaration) && nominal.arguments.len() == if result { 2 } else { 1 })
+    if matches!((expected.ty()).kind(), TyKind::Enum(nominal) if binding::matches(&nominal.declaration, &declaration) && nominal.arguments.len() == if result { 2 } else { 1 })
     {
         Ok(())
     } else {
@@ -79,7 +79,7 @@ impl<'scope, 'runtime> Pack<'scope, 'runtime> {
         expected: &TypeArgument,
         length: usize,
     ) -> NativeResult<Self> {
-        if !matches!(expected.ty(), Ty::Tuple(fields) if fields.len() == length) {
+        if !matches!((expected.ty()).kind(), TyKind::Tuple(fields) if fields.len() == length) {
             return Err(unsupported("tuple schema mismatch"));
         }
         cx.check_elements(length)?;

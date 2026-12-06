@@ -15,8 +15,8 @@ use crate::{
 };
 use kagari_analyzer::{AnalyzerQueries, workspace::EditorWorkspace};
 use kagari_base::identity::ModuleIdentity;
-use kagari_hir::{analysis::AnalysisSnapshot, declarations::DeclarationId};
 use kagari_runtime::{module::entry::ProgramEntry, native::typed::NativeContext};
+use kagari_sema::{analysis::AnalysisSnapshot, declarations::DeclarationId};
 use kagari_source::{
     declaration_tree::DEFAULT_DIRECTORY,
     identity::FileId,

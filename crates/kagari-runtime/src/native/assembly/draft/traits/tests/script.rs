@@ -15,7 +15,7 @@ use kagari_exec::declarations::{
 };
 use kagari_types::{
     declaration::AssociatedTypeDef,
-    ty::{GenericBound, GenericParam, NominalTy, Ty},
+    ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind},
 };
 
 fn contract(
@@ -92,9 +92,11 @@ fn script_override_forwards_with_distinct_impl_and_method_binders() {
     let implementation = &module.implementations[0];
     let impl_id = module.implementation_id(0).unwrap();
     let method_id = ModuleDecl::method_id(&impl_id, "convert").unwrap();
-    let parameter = |owner: DefinitionId, position| Ty::Parameter {
-        owner: owner.into(),
-        position,
+    let parameter = |owner: DefinitionId, position| {
+        Ty::parameter(GenericParam {
+            owner: owner.into(),
+            position,
+        })
     };
     let source = parameter(impl_id.clone(), 0);
     let destination = parameter(impl_id, 1);
@@ -105,7 +107,7 @@ fn script_override_forwards_with_distinct_impl_and_method_binders() {
         arguments: vec![source.clone()],
         associated_types: Default::default(),
     };
-    let expected_output = Ty::Projection {
+    let expected_output = Ty::new(TyKind::Projection {
         receiver: Box::new(destination.clone()),
         interface: Box::new(interface.clone()),
         member: forward
@@ -113,7 +115,7 @@ fn script_override_forwards_with_distinct_impl_and_method_binders() {
             .ok()
             .unwrap(),
         arguments: vec![],
-    };
+    });
     assert_eq!(implementation.for_type, source);
     assert_eq!(
         implementation.bounds,

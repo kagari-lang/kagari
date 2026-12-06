@@ -9,15 +9,19 @@ use kagari_bytecode::{
     program::verify_program,
 };
 use kagari_exec::ids::FunctionRef;
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
     instruction::{CallTarget, Instruction},
     program as mir_program,
     verify::{MirVerificationError, MirVerificationErrorKind},
 };
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::{GenericParam, Ty, TyKind},
+};
 
 fn script_target(target: CallableTarget) -> FunctionRef {
     let CallableTarget::Script(function) = target else {
@@ -109,10 +113,12 @@ fn applied_trait_bound_rejects_a_foreign_binder_before_loading() {
         })
         .unwrap();
     let ty = &mut bag.bounds[0].constraints[0];
-    let Ty::Parameter { owner, .. } = &mut ty.arguments[0] else {
+    let mut kind = ty.arguments[0].kind().clone();
+    let TyKind::Parameter(GenericParam { owner, .. }) = &mut kind else {
         panic!("template argument");
     };
     *owner = (&ty.declaration).into();
+    ty.arguments[0] = Ty::new(kind);
     assert!(matches!(
         verify_program(&module, &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)
@@ -173,8 +179,7 @@ fn applied_trait_template_keeps_impl_and_trait_arguments() {
     assert!(module.modules[module.root.index()].public_items.iter().any(|item| matches!(item,
         PublicItem::InterfaceTable(table)
             if table.generic_params.len() == 1
-                && matches!(&table.trait_type, Ty::Trait(instance) if instance.arguments.len() == 1)
-    )));
+                && matches!((table.trait_type).kind(), TyKind::Trait(instance) if instance.arguments.len() == 1))));
 }
 
 #[test]
@@ -213,8 +218,8 @@ fn generic_interface_implementation_specializes_reachable_method() {
                 .clone()
         })
         .collect::<Vec<_>>();
-    assert!(arguments.contains(&vec![Ty::Builtin(kagari_types::scalar::BuiltinType::I32)]));
-    assert!(arguments.contains(&vec![Ty::Builtin(
+    assert!(arguments.contains(&vec![Ty::builtin(kagari_types::scalar::BuiltinType::I32)]));
+    assert!(arguments.contains(&vec![Ty::builtin(
         kagari_types::scalar::BuiltinType::String
     )]));
     let mut wrong_arity = module.clone();
@@ -272,7 +277,7 @@ fn generic_interface_slot_requires_instantiated_method_layout() {
         .identity
         .as_mut()
         .unwrap()
-        .arguments[0] = kagari_types::ty::Ty::Builtin(kagari_types::scalar::BuiltinType::Bool);
+        .arguments[0] = Ty::builtin(kagari_types::scalar::BuiltinType::Bool);
     wrong_instance.modules[wrong_instance.root.index()].function_table[method].identity =
         wrong_instance.modules[wrong_instance.root.index()].functions[method]
             .identity
@@ -578,7 +583,7 @@ fn private_interface_tables_must_match_their_trait_contract() {
                 else {
                     unreachable!()
                 };
-                table.methods[0].signature.return_type = Ty::Builtin(BuiltinType::Bool);
+                table.methods[0].signature.return_type = Ty::builtin(BuiltinType::Bool);
             }
             "roster" => {
                 let PublicItem::InterfaceTable(table) =

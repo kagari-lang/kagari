@@ -10,11 +10,8 @@ use crate::source::{
     },
 };
 use kagari_exec::{exec_types::named::FunctionOrigin, updates::DemandRequests};
-use kagari_hir::{
-    hir::item::{Item, function::FunctionKind},
-    resolver::resolved::ResolvedName,
-    semantic::signatures::FunctionImplementation,
-};
+use kagari_hir::hir::item::{Item, function::FunctionKind};
+use kagari_sema::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use std::{collections::HashSet, mem, ptr};
 

@@ -185,7 +185,7 @@ mod tests {
             owner: path("run").into(),
             position: 0,
         };
-        let arguments = [Ty::Builtin(BuiltinType::I64)];
+        let arguments = [Ty::builtin(BuiltinType::I64)];
         let substitution = TypeSubstitution::for_owner(&owner, &arguments);
         let other = GenericParam {
             owner: path("other").into(),
@@ -195,11 +195,11 @@ mod tests {
         assert_eq!(
             substitution
                 .apply(
-                    &Ty::Tuple(vec![binder.as_type(), other.clone()]),
+                    &Ty::tuple(vec![binder.as_type(), other.clone()]),
                     &Default::default()
                 )
                 .unwrap(),
-            Ty::Tuple(vec![arguments[0].clone(), other]),
+            Ty::tuple(vec![arguments[0].clone(), other]),
         );
     }
 }

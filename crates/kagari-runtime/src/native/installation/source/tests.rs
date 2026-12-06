@@ -42,7 +42,7 @@ use kagari_exec::declarations::{
         NativePathOperationKind,
     },
 };
-use kagari_hir::{
+use kagari_sema::{
     analysis::{AnalysisDatabase, signatures::FileSignatures},
     compile_input::native::checked_native_signature,
 };
@@ -55,13 +55,15 @@ use kagari_types::{
     },
     language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
 use std::{cell::Cell, rc::Rc};
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/native/checked-source-provider.kgr");
-const I32: Ty = Ty::Builtin(BuiltinType::I32);
+fn i32_ty() -> Ty {
+    Ty::builtin(BuiltinType::I32)
+}
 
 #[test]
 fn checked_source_rejects_builtin_owners_even_with_verified_origins() {
@@ -173,7 +175,7 @@ impl<'a> Provider<'a> {
             variants: vec![],
             fields: vec![FieldDef {
                 name: "hp".into(),
-                ty: I32,
+                ty: i32_ty(),
                 visibility: Visibility::Public,
                 mutable: false,
                 host_policy: Some(HostFieldPolicy {
@@ -214,13 +216,13 @@ impl<'a> Provider<'a> {
                 }],
                 generic_params: vec![],
                 bounds: vec![],
-                return_type: I32,
+                return_type: i32_ty(),
             },
         };
         let trait_def = TraitDef {
             name: "Read".into(),
             methods: vec![
-                baseline(Ty::SelfType(self.read.clone()), CallableKind::Required),
+                baseline(Ty::self_type(self.read.clone()), CallableKind::Required),
                 self.signature(self.default.clone()),
             ],
             associated_consts: vec![],
@@ -230,7 +232,7 @@ impl<'a> Provider<'a> {
             generic_params: vec![],
             conversion_adapter: None,
         };
-        let override_type = Ty::Struct(nominal(self.override_type.clone()));
+        let override_type = Ty::structure(nominal(self.override_type.clone()));
         let impl_decl = |for_type, trait_type, methods| ImplDecl {
             for_type,
             trait_type,
@@ -242,9 +244,9 @@ impl<'a> Provider<'a> {
             (
                 self.impls[0].clone(),
                 impl_decl(
-                    I32,
+                    i32_ty(),
                     Some(nominal(self.read.clone())),
-                    vec![baseline(I32, CallableKind::Script)],
+                    vec![baseline(i32_ty(), CallableKind::Script)],
                 ),
             ),
             (
@@ -327,7 +329,7 @@ impl<'a> Provider<'a> {
             callable_requirements: vec![],
         };
         let mut default = declaration(self.default.clone());
-        default.callable_requirements = vec![self.requirement(I32, self.baseline.clone())];
+        default.callable_requirements = vec![self.requirement(i32_ty(), self.baseline.clone())];
         let default_count = count.clone();
         let default_binding = PendingBinding::implementation_with(move |prep| {
             default_count.set(default_count.get() + 1);
@@ -420,7 +422,10 @@ impl NativeAdapter<Explicit, ()> for AuthoredDefault {
     fn prepare(self, signature: &FnDecl, _: &DeclarationCatalog) -> NativeResult<NativeBinding> {
         assert_eq!(signature.signature.name, "sample");
         assert_eq!(signature.signature.params[0].name, "self");
-        assert!(matches!(signature.signature.params[0].ty, Ty::SelfType(_)));
+        assert!(matches!(
+            (signature.signature.params[0].ty).kind(),
+            TyKind::SelfType(_)
+        ));
         Ok(self.0)
     }
 }
@@ -450,7 +455,7 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
         .unwrap();
     assert_eq!(
         player.apply([]).unwrap().abi(),
-        &Ty::Host(provider.player.clone())
+        &Ty::host(provider.player.clone())
     );
     assert!(catalog.type_reference(&provider.player).is_err());
     let prepares = Rc::new(Cell::new(0));
@@ -511,7 +516,7 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
     let mut bindings = provider.bindings(&prepares);
     let (declaration, pending) = bindings.swap_remove(3);
     let mut declaration = declaration;
-    declaration.concrete_result = Some(Ty::Builtin(BuiltinType::Bool));
+    declaration.concrete_result = Some(Ty::builtin(BuiltinType::Bool));
     bindings.push((declaration, pending));
     rejected(
         bindings,

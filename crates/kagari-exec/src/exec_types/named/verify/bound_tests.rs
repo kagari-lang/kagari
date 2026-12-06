@@ -13,9 +13,8 @@ use crate::{
     slots::SemanticSlots,
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::Param,
+    declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty,
@@ -54,10 +53,10 @@ fn function(
                 name: name.into(),
                 params: vec![Param {
                     name: "inputs".into(),
-                    ty: Ty::Tuple(parameters.iter().map(GenericParam::as_type).collect()),
+                    ty: Ty::tuple(parameters.iter().map(GenericParam::as_type).collect()),
                     mutable: false,
                 }],
-                return_type: Ty::Builtin(BuiltinType::I32),
+                return_type: Ty::builtin(BuiltinType::I32),
                 generic_params: parameters,
                 bounds,
             },
@@ -135,7 +134,7 @@ fn fixture(nested: bool) -> Fixture {
             ambiguous_local_body: None,
             contract: NamedContract::Implementation(ImplementationContract {
                 generic_params: vec![receiver_parameter.clone()],
-                receiver: Ty::Tuple(vec![receiver_parameter.as_type()]),
+                receiver: Ty::tuple(vec![receiver_parameter.as_type()]),
                 trait_type: None,
                 bounds: vec![bound(receiver_parameter.as_type(), read.clone())],
             }),
@@ -150,12 +149,12 @@ fn fixture(nested: bool) -> Fixture {
     let mut identity = ConcreteFunctionIdentity {
         generated: None,
         declaration: method,
-        arguments: vec![Ty::Builtin(BuiltinType::I64)],
+        arguments: vec![Ty::builtin(BuiltinType::I64)],
     };
-    let mut arguments = vec![Ty::Builtin(BuiltinType::I64), method_parameter.as_type()];
+    let mut arguments = vec![Ty::builtin(BuiltinType::I64), method_parameter.as_type()];
     let mut parameters = vec![method_parameter.clone()];
     let mut bounds = vec![
-        bound(Ty::Builtin(BuiltinType::I64), read.clone()),
+        bound(Ty::builtin(BuiltinType::I64), read.clone()),
         bound(method_parameter.as_type(), write.clone()),
     ];
     if nested {
@@ -173,27 +172,27 @@ fn fixture(nested: bool) -> Fixture {
             generated: None,
             declaration: local,
             arguments: vec![
-                Ty::Builtin(BuiltinType::I64),
-                Ty::Builtin(BuiltinType::Bool),
+                Ty::builtin(BuiltinType::I64),
+                Ty::builtin(BuiltinType::Bool),
             ],
         };
         arguments = vec![
-            Ty::Builtin(BuiltinType::I64),
-            Ty::Builtin(BuiltinType::Bool),
+            Ty::builtin(BuiltinType::I64),
+            Ty::builtin(BuiltinType::Bool),
             local_parameter.as_type(),
         ];
         parameters = vec![local_parameter.clone()];
         bounds = vec![
-            bound(Ty::Builtin(BuiltinType::I64), read.clone()),
-            bound(Ty::Builtin(BuiltinType::Bool), write),
+            bound(Ty::builtin(BuiltinType::I64), read.clone()),
+            bound(Ty::builtin(BuiltinType::Bool), write),
             bound(local_parameter.as_type(), read),
         ];
     }
     let bounds = GenericBound::normalize(bounds, &Default::default()).unwrap();
     let semantic = SemanticSlots {
         generic: Some(GenericBody { parameters, bounds }),
-        params: [(0, Ty::Tuple(arguments))].into(),
-        result: Some(Ty::Builtin(BuiltinType::I32)),
+        params: [(0, Ty::tuple(arguments))].into(),
+        result: Some(Ty::builtin(BuiltinType::I32)),
         ..Default::default()
     };
     assert!(semantic.types_valid(Some(&identity), &Default::default()));
@@ -233,9 +232,9 @@ fn executable_bounds_use_exact_ancestor_contracts_and_specialized_binders() {
             .unwrap()
             .bounds
             .iter_mut()
-            .find(|bound| bound.ty == Ty::Builtin(BuiltinType::I64))
+            .find(|bound| bound.ty == Ty::builtin(BuiltinType::I64))
             .unwrap()
-            .ty = Ty::Builtin(BuiltinType::U32);
+            .ty = Ty::builtin(BuiltinType::U32);
         assert!(!matches(&fixture.records, &forged));
         let mut forged = fixture.semantic.clone();
         forged
@@ -248,10 +247,10 @@ fn executable_bounds_use_exact_ancestor_contracts_and_specialized_binders() {
                 bound.ty == fixture.semantic.generic.as_ref().unwrap().parameters[0].as_type()
             })
             .unwrap()
-            .ty = Ty::Parameter {
+            .ty = Ty::parameter(GenericParam {
             owner: (&fixture.identity.declaration).into(),
             position: 1,
-        };
+        });
         assert!(!matches(&fixture.records, &forged));
         let mut unrelated = fixture.records.clone();
         unrelated[0].declaration = unrelated_impl.clone();
@@ -259,8 +258,8 @@ fn executable_bounds_use_exact_ancestor_contracts_and_specialized_binders() {
             unreachable!()
         };
         header.generic_params[0].owner = unrelated_impl.into();
-        header.receiver = Ty::Tuple(vec![header.generic_params[0].as_type()]);
-        header.bounds[0].ty = Ty::Builtin(BuiltinType::I64);
+        header.receiver = Ty::tuple(vec![header.generic_params[0].as_type()]);
+        header.bounds[0].ty = Ty::builtin(BuiltinType::I64);
         assert!(!matches(&unrelated, &fixture.semantic));
         if nested {
             let mut missing_outer = fixture.records.clone();
@@ -288,7 +287,7 @@ fn imported_local_signature_resolves_authored_ancestors_not_placement_scope() {
     let mut semantic = fixture.semantic;
     let body = semantic.generic.as_mut().unwrap();
     let parameter = body.parameters[0].as_type();
-    let concrete = Ty::Builtin(BuiltinType::I64);
+    let concrete = Ty::builtin(BuiltinType::I64);
     // Keep an independent concrete ancestor bound, but import no ancestor arguments.
     let NamedContract::Implementation(implementation) = &mut fixture.records[0].contract else {
         unreachable!()
@@ -298,7 +297,7 @@ fn imported_local_signature_resolves_authored_ancestors_not_placement_scope() {
         unreachable!()
     };
     local.signature.generic_params = body.parameters.clone();
-    local.signature.params[0].ty = Ty::Tuple(vec![parameter.clone()]);
+    local.signature.params[0].ty = Ty::tuple(vec![parameter.clone()]);
     semantic
         .params
         .insert(0, local.signature.params[0].ty.clone());

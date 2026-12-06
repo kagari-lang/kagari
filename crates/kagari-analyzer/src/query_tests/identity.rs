@@ -1,12 +1,14 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::with_standard_sources;
 use kagari_base::{identity::DefinitionKind, span::Span};
-use kagari_hir::{analysis::*, types::*};
-use kagari_hir::{declarations::DeclarationId, hir::item::Item, resolver::resolved::ResolvedName};
+use kagari_hir::hir::item::Item;
+use kagari_sema::analysis::*;
+use kagari_sema::{declarations::DeclarationId, resolver::resolved::ResolvedName};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
     db.snapshot(sources.snapshot(), &Default::default())
@@ -303,8 +305,10 @@ fn r04_recovery_keeps_semantic_targets_but_rejects_codegen() {
     let good_receiver = text.rfind("p.x").unwrap();
     let good_member = good_receiver + 2;
     assert!(matches!(
-        file.queries().member_receiver_type(incomplete),
-        Some(TypeId::Struct(_))
+        (file.queries().member_receiver_type(incomplete))
+            .as_ref()
+            .map(|ty| ty.kind()),
+        Some(TyKind::Struct(_))
     ));
     let broken_binding = file.queries().definition_at(incomplete - 2).unwrap();
     let good_binding = file.queries().definition_at(good_receiver).unwrap();
@@ -465,10 +469,10 @@ fn erroneous_field_type_keeps_its_identity_without_unknown_member_cascades() {
         analysis.queries().definition_at(offset).unwrap().name,
         "broken"
     );
-    assert_eq!(analysis.queries().type_at(offset), Some(TypeId::Error));
+    assert_eq!(analysis.queries().type_at(offset), Some(Ty::error()));
     assert_eq!(
         analysis.queries().type_at(text.find("p.good").unwrap() + 2),
-        Some(TypeId::Builtin(kagari_types::scalar::BuiltinType::I32))
+        Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
     );
 }
 
@@ -525,7 +529,7 @@ fn type_navigation_retains_later_tuple_members_and_local_annotations() {
     let analysis = snapshot.file(file).unwrap();
     assert!(!analysis.result().diagnostics().is_empty());
     let missing = text.find("Missing").unwrap();
-    assert_eq!(analysis.queries().type_at(missing), Some(TypeId::Error));
+    assert_eq!(analysis.queries().type_at(missing), Some(Ty::error()));
     assert!(analysis.queries().definition_at(missing).is_none());
     let later = text.find(", P)").unwrap() + 2;
     let declaration = analysis.queries().definition_at(later).unwrap();
@@ -535,7 +539,7 @@ fn type_navigation_retains_later_tuple_members_and_local_annotations() {
     };
     assert_eq!(
         analysis.queries().type_at(later),
-        Some(TypeId::Struct(kagari_hir::types::NominalType {
+        Some(Ty::structure(NominalTy {
             associated_types: Default::default(),
             declaration: id.clone(),
             arguments: Vec::new()
@@ -548,7 +552,7 @@ fn type_navigation_retains_later_tuple_members_and_local_annotations() {
     );
     assert_eq!(
         analysis.queries().type_at(annotation),
-        Some(TypeId::Struct(kagari_hir::types::NominalType {
+        Some(Ty::structure(NominalTy {
             associated_types: Default::default(),
             declaration: id.clone(),
             arguments: Vec::new()
@@ -634,7 +638,7 @@ fn bound_navigation_retains_valid_references_beside_unknown_constraints() {
     );
     assert_eq!(
         analysis.queries().type_at(text.find("Missing").unwrap()),
-        Some(TypeId::Error)
+        Some(Ty::error())
     );
     let inline = analysis
         .queries()
@@ -664,7 +668,7 @@ fn bound_navigation_retains_valid_references_beside_unknown_constraints() {
     );
     assert_eq!(
         analysis.queries().type_at(text.find("7 }").unwrap()),
-        Some(TypeId::Builtin(kagari_types::scalar::BuiltinType::I32))
+        Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
     );
 }
 
@@ -697,8 +701,8 @@ fn same_spelled_nominal_types_in_different_modules_are_distinct() {
         let b = right.queries().type_at(offset).unwrap();
         assert_eq!(a.display_name(), b.display_name());
         assert_ne!(a, b);
-        let definition = match &a {
-            TypeId::Struct(id) | TypeId::Enum(id) | TypeId::Trait(id) => &id.declaration,
+        let definition = match a.kind() {
+            TyKind::Struct(id) | TyKind::Enum(id) | TyKind::Trait(id) => &id.declaration,
             _ => panic!("nominal type"),
         };
         assert_eq!(
@@ -711,7 +715,7 @@ fn same_spelled_nominal_types_in_different_modules_are_distinct() {
 #[test]
 fn generic_type_equality_and_hash_use_owner_and_position() {
     use std::hash::{Hash, Hasher};
-    let hash = |ty: &TypeId| {
+    let hash = |ty: &Ty| {
         let mut state = std::collections::hash_map::DefaultHasher::new();
         ty.hash(&mut state);
         state.finish()
@@ -746,8 +750,20 @@ fn generic_type_equality_and_hash_use_owner_and_position() {
         .unwrap();
     assert_eq!(first, updated);
     assert_eq!(hash(&first), hash(&updated));
-    assert_eq!(first.display_name(), "T");
-    assert_eq!(updated.display_name(), "U");
+    assert_eq!(
+        analysis.result().facts().declarations.display_type(&first),
+        "T"
+    );
+    assert_eq!(
+        edited
+            .file(file)
+            .unwrap()
+            .result()
+            .facts()
+            .declarations
+            .display_type(&updated),
+        "U"
+    );
 }
 
 #[test]
@@ -790,19 +806,19 @@ fn implicit_self_types_belong_to_their_trait() {
         .queries()
         .type_at(text.find("value: T").unwrap() + 7)
         .unwrap();
-    assert!(matches!(first, TypeId::SelfType(_)));
-    assert!(matches!(second, TypeId::SelfType(_)));
-    assert!(matches!(generic, TypeId::Generic(_)));
+    assert!(matches!((first).kind(), TyKind::SelfType(_)));
+    assert!(matches!((second).kind(), TyKind::SelfType(_)));
+    assert!(matches!((generic).kind(), TyKind::Parameter(_)));
     assert_ne!(first, second);
     assert_ne!(first, generic);
-    let TypeId::SelfType(owner) = &first else {
+    let TyKind::SelfType(owner) = first.kind() else {
         unreachable!();
     };
-    let concrete = TypeId::Builtin(kagari_types::scalar::BuiltinType::I32);
-    let nested = TypeId::Tuple(vec![first.clone(), second.clone(), generic.clone()]);
+    let concrete = Ty::builtin(kagari_types::scalar::BuiltinType::I32);
+    let nested = Ty::tuple(vec![first.clone(), second.clone(), generic.clone()]);
     assert_eq!(
         nested.with_self(owner, &concrete),
-        TypeId::Tuple(vec![concrete, second, generic])
+        Ty::tuple(vec![concrete, second, generic])
     );
 }
 

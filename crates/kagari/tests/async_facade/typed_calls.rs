@@ -38,7 +38,6 @@ use kagari_exec::{
     source::ExecutableOrigin,
     updates::{BodyClassification, SourceRecord},
 };
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     Runtime,
     error::{RuntimeError, RuntimeErrorKind},
@@ -49,13 +48,14 @@ use kagari_runtime::{
     session::{ExecutionEvent, ExecutionObserver},
     source::{SourceQuery, SourceUnavailableReason},
 };
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
     callable::Signature,
+    declaration::FnSignatureCore,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
     visibility::Visibility,
@@ -258,7 +258,7 @@ fn shared_entry_program(answer: i32) -> (Program, DefinitionId, Ty) {
     let declaration = child(&provider, DefinitionKind::Function, "read");
     let witness = child(&client, DefinitionKind::Function, "witness");
     let payload = child(&client, DefinitionKind::Struct, "Payload");
-    let ty = Ty::Struct(NominalTy {
+    let ty = Ty::structure(NominalTy {
         declaration: payload,
         arguments: vec![],
         associated_types: Default::default(),
@@ -267,7 +267,7 @@ fn shared_entry_program(answer: i32) -> (Program, DefinitionId, Ty) {
         owner: (&declaration).into(),
         position: 0,
     };
-    let scalar = Ty::Builtin(BuiltinType::I32);
+    let scalar = Ty::builtin(BuiltinType::I32);
     let (read, mut provider) = shared_entry_member(
         declaration.clone(),
         vec![parameter],
@@ -358,7 +358,7 @@ fn shared_entry_member(
     visibility: Visibility,
     instruction: BytecodeInstruction,
 ) -> (ConcreteFunctionIdentity, BytecodeModule) {
-    let result = Ty::Builtin(BuiltinType::I32);
+    let result = Ty::builtin(BuiltinType::I32);
     let id = FunctionRef::new(0);
     let name = declaration.name().unwrap().to_owned();
     let instance = ConcreteFunctionIdentity {

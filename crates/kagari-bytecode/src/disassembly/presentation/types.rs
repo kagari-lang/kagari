@@ -3,7 +3,7 @@
 use crate::disassembly::presentation::DisplayContext;
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 use std::fmt::Write;
 
@@ -19,8 +19,11 @@ impl DisplayContext {
     }
 
     fn push_ty(&self, output: &mut String, ty: &Ty) {
-        match ty {
-            Ty::Projection {
+        match ty.kind() {
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                output.push_str(&ty.display_name())
+            }
+            TyKind::Projection {
                 arguments,
                 receiver,
                 interface,
@@ -34,14 +37,14 @@ impl DisplayContext {
                 output.push_str(&self.definition(member));
                 self.push_arguments(output, arguments);
             }
-            Ty::Host(id) => {
+            TyKind::Host(id) => {
                 output.push_str("host ");
                 output.push_str(&self.definition(id));
             }
-            Ty::SelfType(owner) => {
+            TyKind::SelfType(owner) => {
                 write!(output, "Self<{}>", self.definition(owner)).expect("writing to a String");
             }
-            Ty::Parameter { owner, position } => {
+            TyKind::Parameter(GenericParam { owner, position }) => {
                 write!(
                     output,
                     "parameter<{}, {position}>",
@@ -49,8 +52,8 @@ impl DisplayContext {
                 )
                 .expect("writing to a String");
             }
-            Ty::Builtin(kind) => output.push_str(builtin(*kind)),
-            Ty::Tuple(items) => {
+            TyKind::Builtin(kind) => output.push_str(builtin(*kind)),
+            TyKind::Tuple(items) => {
                 output.push('(');
                 self.push_sequence(output, items);
                 if items.len() == 1 {
@@ -58,33 +61,33 @@ impl DisplayContext {
                 }
                 output.push(')');
             }
-            Ty::Function { params, result } => {
+            TyKind::Function { params, result } => {
                 output.push_str("fn(");
                 self.push_sequence(output, params);
                 output.push_str(") -> ");
                 self.push_ty(output, result);
             }
 
-            Ty::Range(item, kind) => self.push_unary(output, kind.name(), item),
-            Ty::Array(item) => {
+            TyKind::Range(item, kind) => self.push_unary(output, kind.name(), item),
+            TyKind::Array(item) => {
                 output.push('[');
                 self.push_ty(output, item);
                 output.push(']');
             }
 
-            Ty::Struct(nominal) => {
+            TyKind::Struct(nominal) => {
                 output.push_str("struct ");
                 self.push_nominal(output, nominal);
             }
-            Ty::NativeObject(nominal) => {
+            TyKind::NativeObject(nominal) => {
                 output.push_str("native_object ");
                 self.push_nominal(output, nominal);
             }
-            Ty::Enum(nominal) => {
+            TyKind::Enum(nominal) => {
                 output.push_str("enum ");
                 self.push_nominal(output, nominal);
             }
-            Ty::Trait(nominal) => {
+            TyKind::Trait(nominal) => {
                 output.push_str("trait ");
                 self.push_nominal(output, nominal);
             }

@@ -17,7 +17,6 @@ use kagari_exec::{
     },
     exec_types::{PublicItem, named::NamedContract},
 };
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
 use kagari_runtime::{
     host::HostError,
     native::{
@@ -30,14 +29,17 @@ use kagari_runtime::{
     },
     value::view::ValueView,
 };
+use kagari_sema::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 
-const I32: Ty = Ty::Builtin(BuiltinType::I32);
+fn i32_ty() -> Ty {
+    Ty::builtin(BuiltinType::I32)
+}
 
 pub(super) fn root_owner() -> ModuleIdentity {
     ModuleIdentity::new("pkg", ["root"]).unwrap()
@@ -110,7 +112,7 @@ pub(super) fn readable_sources_with(
     let host_method = |method, occurrence| {
         let implementation = child(&module, DefinitionKind::Impl, "", occurrence);
         let mut declaration = native(child(&implementation, DefinitionKind::Method, method, 0));
-        let returns_host = declaration.function.signature.return_type == Ty::Host(counter.clone());
+        let returns_host = declaration.function.signature.return_type == Ty::host(counter.clone());
         let policy = HostCallPolicy {
             passing: vec![if returns_host {
                 HostPassingStyle::Owned
@@ -145,7 +147,7 @@ pub(super) fn readable_sources_with(
         let member = child(&interface, DefinitionKind::Method, "check", 0);
         let mut check = native(check);
         check.callable_requirements.push(NativeCallableRequirement {
-            receiver: I32,
+            receiver: i32_ty(),
             interface: NominalTy {
                 declaration: interface,
                 arguments: vec![],
@@ -225,10 +227,12 @@ pub(super) fn replace_readable_result(program: &mut BytecodeProgram, result: Ty)
             _ => None,
         })
         .unwrap();
-    let Ty::Trait(trait_type) = &mut table.trait_type else {
+    let mut kind = table.trait_type.kind().clone();
+    let TyKind::Trait(trait_type) = &mut kind else {
         panic!("trait instance")
     };
     trait_type.arguments = vec![result.clone()];
+    table.trait_type = Ty::new(kind);
     table.methods[0].signature.return_type = result.clone();
     for record in &mut provider.named_declarations {
         if Some(&record.declaration) == table.key.authored() {

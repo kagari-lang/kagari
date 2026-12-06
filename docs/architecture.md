@@ -77,7 +77,8 @@ configuration and output behavior. Ownership follows the existing source pipelin
 | `kagari-package` | Workspace selection, recoverable module discovery and complete closure capture |
 | `kagari-source` | Retained text/revisions and presentation-only diagnostic records |
 | `kagari-syntax` / `kagari-format` | Lossless grammar; syntax-to-layout rules, comment attachment and width printing |
-| `kagari-hir` | Shared semantic analysis, positive eligibility and identity-based usage facts |
+| `kagari-hir` | Structural lowering, source maps and module namespaces |
+| `kagari-sema` | Recoverable semantic analysis, lexical bindings and positive body eligibility |
 | `kagari-lint` | Six static rules, documented exemptions, levels and suppression validation |
 | SDK source API | `SourceAnalysis` handoff under sealed native declarations; strict checked-program gate |
 | `kagari-cli` | Arguments/config, input/output, terminal/JSON rendering and guarded file replacement |
@@ -96,7 +97,7 @@ step reparses or type-checks a second time. Changing lint levels does not change
 analysis inputs. The SDK retains a checked program; source compilation admits its
 complete dependency closure as `CheckedCompilation`, expands short-lived checked
 bodies, plans instances and builds MIR. See the [HIR handoff](architecture/hir.md#checked-handoff-and-registered-inputs).
-The SDK, HIR and runtime have no production dependency on the lint/format crates.
+The SDK, HIR, Sema and runtime have no production dependency on the lint/format crates.
 
 `ModuleDiscovery` and `ProjectDiscovery` retain acquisition diagnostics and
 independent root outcomes. Their strict conversions refuse incomplete inputs;
@@ -182,7 +183,7 @@ include checked-input and emitted-content identity and do not bypass source
 checking. See [CLI loading](spec/module-loading.md#cli-loading) for selectors and the
 command-line filesystem policy.
 
-The HIR environment fingerprint covers analysis settings, including parser,
+The Sema environment fingerprint covers analysis settings, including parser,
 constant and diagnostic limits. All request documents, including bundled core and
 alloc, and their effective `PackageEnvironment` belong to the source snapshot.
 The SDK inputs also identify the exact package source, selection
@@ -208,7 +209,7 @@ no cross-Program atomic publication is implied, and admitted computations retain
 exact bodies while ordinary inner calls select current implementations.
 
 Immutable `ProgramInputs` retains one exact dependency closure and hands external/root files
-to `kagari-source`; HIR derives inline modules from those same captured bytes.
+to `kagari-source`; Sema discovers inline modules from those same captured bytes.
 Inline units share immutable source content, line indexing and one physical
 parse per analysis request while retaining independent module identities and HIR
 arenas. See the [HIR query contract](architecture/hir.md#query-work-reuse-and-publication)
@@ -272,7 +273,8 @@ harness sharing production execution mechanics; they do not grant host entry acc
 | kagari-source | Source documents/revisions, immutable package scopes, diagnostics, literal grammar, line indices and navigation provenance |
 | kagari-syntax | Lexer, parser, CST and AST views |
 | kagari-package | Compilation-only manifests/workspaces, source-derived package identities, exact dependency graph/lock, virtual/filesystem source capture and atomic handoff to source analysis/SDK/CLI |
-| kagari-hir | Owned ID-linked HIR, recoverable resolution/typing and checked compiler admission |
+| kagari-hir | Owned ID-linked HIR, exact source declarations and module import graph |
+| kagari-sema | Recoverable lexical resolution, signatures, type checking, semantic snapshots and checked source inputs |
 | kagari-lint | Optional rules and private binding-usage/attribute-policy projections |
 | kagari-exec | Executable declarations and envelopes, checked call/layout/operation contracts, linked verification and the physical `abi` module |
 | kagari-mir | Typed CFGs, verification, bounded analyses/passes and portable encoding |
@@ -285,8 +287,8 @@ harness sharing production execution mechanics; they do not grant host entry acc
 | kagari-cli | Arguments, filesystem IO and presentation |
 | kagari-analyzer | Protocol-neutral editor query library and demand-built indexes; stdio LSP lifecycle, URI adaptation and document synchronization |
 
-Runtime and bytecode have no production dependency on MIR, source/syntax/HIR or
-codegen. Among shared workspace crates, `kagari-types` depends only on
+Runtime and bytecode have no production dependency on MIR, source/syntax/HIR/Sema
+or codegen. Among shared workspace crates, `kagari-types` depends only on
 `kagari-base`, and `kagari-exec` depends on both. The `abi` module is inside
 `kagari-exec`; its native call and entry descriptors are physical data, not
 semantic declarations or a runtime implementation. Compiler core works without
@@ -326,11 +328,11 @@ merge and sort by exact definition identity, independently of ID allocation orde
 Source lowering, linked proofs and Native builders consume that same result.
 
 The source layer assembles the complete `SourceSnapshot` and one
-`PackageEnvironment` before calling HIR. [Packaged core and alloc](../library/core/src/lib.rs)
+`PackageEnvironment` before calling Sema. [Packaged core and alloc](../library/core/src/lib.rs)
 arrive as ordinary authored documents alongside user and selected provider source.
-HIR does not acquire library source or project import scopes. It still validates
-language roles by canonical identity and signature. Retained snapshots keep the
-original documents, effective scopes and checked facts.
+Neither HIR nor Sema acquires library source or project import scopes. HIR solves
+module namespaces; Sema checks language roles by canonical identity and signature.
+Retained snapshots keep the original documents, effective scopes and checked facts.
 
 ## Reusable preparation and independent sessions
 
@@ -377,7 +379,7 @@ identity nor enable cross-request reuse on their own. See
 
 ## Source namespaces and import ownership
 
-HIR source analysis publishes one immutable `NamespaceCatalog` owned by
+HIR import solving publishes one immutable `NamespaceCatalog` owned by
 `ModuleGraph`. Each module's `ModuleImportFacts.scope` shares the catalog's exact
 `Arc<NameTable>`; declaration and body resolution use that table. The catalog
 owns unfiltered namespace candidates and never points back to the graph, import
@@ -420,15 +422,18 @@ Older snapshots retain their immutable catalogs and continue answering old queri
 without participating in new analysis.
 
 Checked imported constants are source-owned prerequisites, not alias-owned
-initializer syntax. During body-environment preparation, the ordinary constant
-checker/evaluator runs for each declaring module before statics and function
-bodies. [`CheckedConstants`](../crates/kagari-hir/src/typeck/constant_facts.rs)
-retains types, scalar values, the type table and diagnostics for that exact
-lowering. Body checking shares those facts within the request instead of
-evaluating the initializers again. There is no interpolation-specific evaluator
-or separate cross-module constant-initializer dependency model.
+initializer syntax. During body-environment preparation, Sema checks constants
+once per required owner module. A full snapshot prepares all supplied modules; a
+selected-file environment prepares its own constants and owners of reachable
+constant declarations and visible inherent constants. This is owner selection,
+not a filter on which constants were used inside the chosen function: the owner
+pass still checks unused constants and local dependencies and detects cycles.
+[`CheckedConstants`](../crates/kagari-sema/src/typeck/constant_facts.rs) retains
+types, scalar values, a view of per-body facts and diagnostics for that exact
+lowering. No second evaluation runs for aliases or consumers, and there is no
+cross-module constant scheduler or cross-request cache.
 
-[`ImportedConstants`](../crates/kagari-hir/src/imports/constants.rs) projects only
+[`ImportedConstants`](../crates/kagari-sema/src/typed_imports/constants.rs) projects only
 reachable declarations whose complete SourceUnit matches the prepared owner.
 The owner's constant prerequisites must have no error diagnostics, and the checked
 value type must match its declared/inferred type; recovery facts cannot become
@@ -452,8 +457,8 @@ and publication boundaries. No universal resolution speedup is claimed.
 
 ```text
 authored documents + one PackageEnvironment
-  -> parse and lower -> recoverable HIR analysis
-  -> checked program
+  -> parse -> HIR lowering and namespaces -> recoverable Sema analysis
+  -> CheckedProgram -> CheckedSourceModule views -> compiler executable admission
   -> compiler source lowering and bounded reachable monomorphization
   -> verified concrete MIR with sealed analyses
        -> compiler core bytecode emission -> verified bytecode
@@ -467,17 +472,23 @@ authored documents + one PackageEnvironment
   -> interpreter, or explicit native preparation/install/execute
 ```
 
-HIR owns source meaning and recoverable semantic facts. Analyzer borrows those facts for
-position-based editor queries; lint derives optional usage/policy projections. Compilation
-prepares neither editor scope histories nor path-hit indexes; the
-[HIR guide](architecture/hir.md#editor-query-views-and-indexes) owns their data structures.
+HIR owns authored structure and exact source addresses. Sema owns recoverable
+semantic facts: [signature and per-body records](architecture/hir.md#one-function-through-the-tables)
+project qualified handles and diagnostics against the matching snapshot. Analyzer
+borrows those facts for position-based editor queries; lint derives optional usage
+and policy projections. Compilation prepares neither editor scope histories nor
+path-hit indexes; see [editor query views](architecture/hir.md#editor-query-views-and-indexes).
+A recoverable result is not compiler input. Sema checks the reachable closure and
+validates source views (roots, completion, ownership and scoped references); the
+compiler matches independent executable provider and reload provenance evidence
+before elaborating those views without rechecking source types.
 MIR owns concrete typed operations, explicit CFG/effects/origins and checked execution facts.
 Compiler owns
 lowering, not script execution. Backends consume the verified handoff without
 recovering semantics from bytecode or re-resolving syntax. Runtime owns shared
 execution services; the VM supplies the interpreter frame driver.
 
-HIR scalar facts represent every integer, including i32, as an i128 payload with
+Sema scalar facts represent every integer, including i32, as an i128 payload with
 an integer-only `kagari-types::scalar::IntegerType` tag. Checked construction
 enforces the selected type's range; constant evaluation uses the shared integer
 operations. Compiler lowering selects physical constants from that checked tag.
@@ -631,7 +642,7 @@ records the rationale and validation status for this boundary.
 
 The [source bundle](../library/core/) defines the language traits and their supporting
 types. For example, `core::cmp::PartialEq` can be imported, implemented and used in a
-generic comparison without stdlib. HIR checks the canonical declaration and the
+generic comparison without stdlib. Sema checks the canonical declaration and the
 compiler selects its `eq` method for `==`. The resulting Script call needs no Rust
 binding. A call to an installed native implementation still requires a matching provider. See [builtins](spec/builtins.md) for the reduced current bundle
 and [collection access](spec/collection-access.md) for the deferred library surface.
@@ -667,7 +678,7 @@ core or alloc. Replay freezes these documents with the rest of the source snapsh
 a new snapshot does not change an admitted program.
 
 `kagari-core-image` verifies the shared [`core.kbc`](../crates/kagari-core-image/core.kbc)
-and exposes callback-free evidence for compiler admission; HIR still sees only
+and exposes callback-free evidence for compiler admission; Sema still sees only
 source. Image generation emits that bytecode and Runtime's exact
 [`core.map`](../crates/kagari-core-image/core.map) selector map together from
 checked `library/core` source. Runtime uses the same verified image, checks the
@@ -686,7 +697,7 @@ paths and a complete fluent example.
 ### Character pipeline ownership
 
 `kagari-source::literal` owns character decoding; syntax and HIR consume its
-validated scalar rather than defining competing escape policies. HIR owns checked
+validated scalar rather than defining competing escape policies. Sema owns checked
 constant, pattern and operation facts. `kagari-types` retains semantic Char, and
 `kagari-exec::abi::representation` maps it to the explicit `ValueType::Char`.
 MIR/bytecode carry those facts through their existing codecs and verifiers;
@@ -728,7 +739,7 @@ any native cursor remains responsible for its own payload and consistency checks
 
 The three shared crates separate infrastructure, static language semantics and
 executable contracts. Source frontends use the package assembler to supply library
-and user documents to HIR; stdlib owns the optional native library.
+and user documents to Sema; stdlib owns the optional native library.
 The [implementation roadmap](implementation-roadmap.md) records follow-up work.
 
 | Crate | Current responsibility |
@@ -738,10 +749,11 @@ The [implementation roadmap](implementation-roadmap.md) records follow-up work.
 | `kagari-source` | Source documents/revisions, line indices, diagnostics, literal grammar and navigation provenance |
 | `kagari-package` | Package acquisition, graph resolution and capture of the selected project sources |
 | `kagari-syntax` | Lexer, parser, CST and AST |
-| `kagari-hir` | Owned HIR, recoverable resolution/inference/trait selection, semantic facts and checked admission |
+| `kagari-hir` | Owned HIR, AST lowering, exact declaration addresses and module namespaces |
+| `kagari-sema` | Recoverable lexical resolution, inference/trait selection, semantic snapshots and checked source views |
 | `kagari-analyzer` | Borrowing editor queries and demand-built position/navigation indexes; separate LSP lifecycle |
 | `kagari-lint` | Optional rules, binding usage and attribute-policy projections |
-| `kagari-compiler` | Checked HIR to MIR lowering, bounded specialization, semantic-to-execution conversion, bytecode emission and backend link preparation |
+| `kagari-compiler` | Executable admission for checked source inputs, MIR lowering, bounded specialization, bytecode emission and backend link preparation |
 | `kagari-mir` | Lowered typed CFGs/instructions, analyses, passes, verification and portable MIR encoding |
 | `kagari-exec` | Executable declarations, logical slots/layouts, checked operations and calls, linked verification, and `abi` for lowering, physical values/calls, helper signatures, backend descriptors and code ownership interfaces |
 | `kagari-bytecode` | Interpreter instructions/programs, bounded artifact encoding and independent verification |
@@ -757,7 +769,7 @@ The [implementation roadmap](implementation-roadmap.md) records follow-up work.
 
 The production dependency sketch below emphasizes the shared-crate boundaries;
 it does not list every edge. MIR connects semantic records and execution
-representations. HIR does not need execution models to understand a declaration.
+representations. Neither HIR nor Sema needs executable contracts to analyze source.
 
 ```text
 types     -> base
@@ -765,19 +777,21 @@ source    -> base
 syntax    -> source, base
 package library assembly -> core-source, source
 HIR       -> source, syntax, types, base
+Sema      -> HIR, source, syntax, types, base
 exec      -> types, base
 MIR       -> exec, types, base
 bytecode  -> exec, types, base
 core-image -> bytecode, exec, types, base
-compiler admission -> core-image
+compiler source -> Sema, HIR, core-image
 runtime   -> exec, types, bytecode, base, core-image
 stdlib    -> types, runtime registration/checked execution API
 ```
 
 `kagari-base` has no reverse semantic dependency. `kagari-types` depends on
-neither `kagari-exec`, frontend nor runtime; HIR has neither direct nor transitive
-execution-layer dependencies. Compiler's source feature consumes HIR; compiler
-core, `kagari-exec`, backends and runtime keep their source-free boundaries.
+neither `kagari-exec`, frontend nor runtime. HIR does not depend on Sema;
+neither depends on `kagari-exec` or `bincode`. The compiler's `source` feature
+consumes Sema and HIR; compiler core, `kagari-exec`, backends and runtime keep
+their source-free boundaries.
 Codegen/backends consume MIR and executable contracts, not runtime or stdlib.
 Hosts compose stdlib only when needed; standalone analysis receives authored
 declarations without installing a runtime.
@@ -785,16 +799,23 @@ declarations without installing a runtime.
 [`kagari-types::declaration`](../crates/kagari-types/src/declaration.rs) owns
 semantic headers such as `FnDecl`, `TypeDef`, `TraitDef` and `ImplDecl`.
 It owns `FnSignatureCore`, shared by the semantic and executable callable records.
-`Ty`, substitution, trait ancestry, generic bounds, language roles and checked
-numeric rules also belong to `kagari-types`. HIR's inference/unknown/error types
-remain local. Neither semantic headers nor HIR carry installed bindings.
+[`Ty` and `TyKind`](../crates/kagari-types/src/ty.rs), substitution, trait ancestry,
+generic bounds, language roles and checked numeric rules also belong to
+`kagari-types`. `Ty` is a pointer-width handle to an immutable, `Arc`-backed type
+expression, shared by Sema and source-independent consumers. Equality and order
+are structural; the cached process-local hash and shared leaf allocations are not
+identity. `TypeFlags` summarize the whole tree, so detecting nested `Infer`,
+`Unknown` or `Error` in one `Ty` is constant time. Those recovery types do not
+cross checked boundaries; valid generic templates remain distinct from concrete
+layouts. Type flags do not replace scoped membership, wire shape or cancellation
+checks. Neither semantic headers nor HIR carry installed bindings.
 
 [`kagari-exec::declarations`](../crates/kagari-exec/src/declarations.rs) owns native
 registration and portable executable declaration records: `ModuleDecl`,
 `ExecutableModule`, Native/Host storage and access policies, paths, retained Script
 expressions and bounded declaration wire records. The executable `FnDecl` uses
 the same `FnSignatureCore` but adds implementation and access policy. For example,
-HIR can check the signature of a Native `read` method without knowing the selected
+Sema can check the signature of a Native `read` method without knowing the selected
 binding or receiver access policy. Compiler admission and installation check that
 additional executable evidence; `FnDecl::semantic()` projects the signature and
 callable kind without carrying that policy back into analysis. Actual Rust callbacks,
@@ -811,8 +832,12 @@ receiver policy on declarations, not evidence for executable calls. The
 `kagari-exec::source` module carries authored text and executable associations
 for artifacts; it does not acquire packages, parse or type-check source.
 
-`Ty` has no physical representation method. Compiler and executable verification
-use `abi::representation` for explicit semantic-to-slot lowering. That module owns
+`Ty` is not a runtime type identity. For example, a semantic `Point` type names its
+nominal declaration and arguments, not an admitted instance. Runtime-local
+[`TypeId`](../crates/kagari-runtime/src/metadata.rs) indexes metadata in its
+owning registry; a matching `Ty` confers no installation or generation authority.
+`Ty` also has no physical representation method. Compiler and executable
+verification use `abi::representation` for explicit semantic-to-slot lowering. That module owns
 `ValueType` and the lowering functions; the physical enum itself carries no
 nominal types, binders or proof information. Bounded codecs stay with their
 records; the shared decoding mechanism belongs to `kagari-base`.
@@ -820,7 +845,7 @@ records; the shared decoding mechanism belongs to `kagari-base`.
 ```text
 user, packaged core/alloc and provider .kgr + package scopes
   -> library assembly -> complete SourceSnapshot with one PackageEnvironment
-  -> parse/lower -> HIR checking -> checked program -> compiler admission
+  -> parse/HIR lowering -> Sema checking -> checked source views -> compiler admission
     -> compiler lowering/specialization -> verified MIR
       -> bytecode emission -> verified bytecode
       -> codegen/backend -> owned machine code
@@ -889,7 +914,7 @@ resolves imports from those effective scopes. The solver publishes
 namespace catalog. A package's selected prelude contributes public names as
 private implicit bindings below local declarations, explicit imports and globs.
 Coherence uses the impl package's ownership of the trait or an ordered input type.
-[AnalysisInputs](../crates/kagari-hir/src/analysis/inputs.rs) retains the source root
+[AnalysisInputs](../crates/kagari-sema/src/analysis/inputs.rs) retains the source root
 and query limits; replay uses the complete frozen snapshot, not a fresh assembly. The
 [HIR input contract](architecture/hir.md#native-declaration-inputs-and-origins)
 describes syntax, origins and compiler evidence.
@@ -1074,7 +1099,8 @@ source declarations. Neither route publishes files.
 | `kagari-stdlib` | Optional std Rust adapters and verified portable provider installation |
 | `kagari-runtime` | Core/alloc bootstrap and bindings; generic native module builders, registration checks, linking, heap/host services and execution state |
 | `kagari` | Acquire exact provider inputs, associate checked declarations with Rust implementations, and expose the sealed installation; separately publish authored editor documents |
-| `kagari-hir` | Parse and lower authored documents, solve imports, check types and roles, and publish semantic facts |
+| `kagari-hir` | Lower authored syntax and solve module imports |
+| `kagari-sema` | Prepare source snapshots, check types and roles, and publish semantic facts and checked source views |
 
 `TraitDef` is a shared types model; a particular Add or List declaration is an
 instance owned by its library. Neither `kagari-types` nor `kagari-exec` constructs
@@ -1100,7 +1126,7 @@ these contracts without redeclaring them.
 
 Lowering collects role facts from the owning source declaration and its attributes.
 Checking requires canonical identities, visibility, uniqueness, completeness, binder, parent and member-shape
-checks against [independent language requirements](../crates/kagari-hir/src/language/items/shapes.rs).
+checks against [independent language requirements](../crates/kagari-sema/src/language/items/shapes.rs).
 No foundation-admission flag or producer-supplied duplicate trait catalog grants
 eligibility. Forward conversion metadata must match the exposed result type,
 method and associated error contract; unsupported extra supertraits/bounds reject.
@@ -1340,7 +1366,7 @@ A requirement names the source receiver and complete applied interface, separate
 from method requirements. A caller supplies an exact implementation application
 and its dependencies, an existing interface view, or a forwarded capability from
 its own declared bounds. Empty traits require evidence even though they have no
-method slots. HIR selects the proving bound; compiler lowering either specializes
+method slots. Sema selects the proving bound; compiler lowering either specializes
 it through the existing table path or emits a symbolic MakeInterface target.
 MIR and bytecode validate the body scope, receiver/target facts, complete caller
 capabilities and reachable implementation applications without source analysis.
@@ -1433,7 +1459,8 @@ type environment; ordinary inner calls still select current implementations.
 
 ### Membership and authority
 
-- **Source:** HIR resolves against the current namespace and declaration records.
+- **Source:** HIR solves module imports; Sema checks uses against the current
+  namespace and declaration records.
   `CheckedProgram` retains the root's checked module closure; compilation admission
   checks referenced declarations in their owners and matches provider evidence to
   the applicable dependencies. Equal names do not make a source address or body
@@ -2388,8 +2415,8 @@ Ordinary reflection stays within declared metadata and member adapters.
 The library's `AnalyzerQueries::queries()` borrows declaration, signature, selected-body,
 file and snapshot results; scope, declaration-site, reference-token and navigation indexes
 are demand-built over the matching semantic owner. Calls, documentation and completion
-presentation live here, while HIR shares semantic member eligibility. No HIR/compiler/SDK
-production dependency points back to analyzer. See the
+presentation live here, while Sema shares semantic member eligibility. No
+HIR/Sema/compiler/SDK production dependency points back to analyzer. See the
 [query contract](architecture/hir.md#editor-query-views-and-indexes).
 
 The binary is launched over stdio with
@@ -2401,7 +2428,7 @@ editor-grammar concern. The [editor guide](../editors/README.md) owns installati
 and validation scope; the [roadmap](implementation-roadmap.md#toolchain-distribution-and-modes)
 owns deferred IDE features and pending CI.
 
-The library depends on HIR/syntax/source semantics, not SDK/runtime execution;
+The library depends on Sema, HIR, syntax and source, not SDK/runtime execution;
 the binary owns protocol/transport and source document services. `server` drives transport;
 `session` owns lifecycle and capabilities; `protocol` validates URIs; `documents` tracks original URI, language
 ID and client version by source-owned FileId. Text, source revisions, overlays and
@@ -2520,7 +2547,7 @@ into `kagari-exec` without merging physical descriptors with semantic declaratio
 | Syntax-required trait declarations and role selection | Authored core declarations, types role identities and compiler semantics using ordinary parser/HIR |
 | Optional collection interfaces, extension methods and Rust bodies | Explicit native library registration; generated `.kgr` views support navigation |
 | Substitution and implementation proofs | `kagari-types` performs semantic substitution/checks; `kagari-exec` validates linked executable proofs with bounds |
-| Source, navigation and diagnostics | Source owns documents/provenance; HIR owns semantic diagnostics; analyzer owns editor navigation over retained syntax and facts; SDK export copies authored text |
+| Source, navigation and diagnostics | Source owns documents/provenance; Sema owns semantic diagnostics; analyzer owns editor navigation over retained syntax and facts; SDK export copies authored text |
 
 ### Naming policy for the split
 
@@ -2578,7 +2605,7 @@ re-exports. The table records the completed migration; no compatibility aliases 
 ### Language items and ordinary trait records
 
 A syntax-required declaration may use `#[lang = "add"]`. Parsing recognizes the
-attribute; HIR collects a role-to-declaration ID and uses normal checked trait
+attribute; Sema collects a role-to-declaration ID and uses normal checked trait
 selection. Executable consumers use selected callable identities/signatures/witnesses.
 Ordinary library traits require no global protocol enum.
 
@@ -2627,7 +2654,7 @@ The other 15 foundation traits do not carry a language role:
 Only the six collection interfaces in this table require stdlib. The other nine
 are ordinary core traits available without installation. `core::convert` owns
 the [conditional `Into` and `TryInto` impls](spec/builtins.md#conversion-protocols).
-HIR selects the blanket method; lowering emits that Script body and its ordinary
+Sema selects the blanket method; lowering emits that Script body and its ordinary
 forward call, not a reverse-call rewrite or VM instruction. Portable proof needs
 the blanket impl as well as its forward bound. `TryFrom` metadata describes only
 the forward contract; numeric implementations declare their own error outputs.
@@ -2635,8 +2662,8 @@ the forward contract; numeric implementations declare their own error outputs.
 checks the executable proofs and any demanded Native bindings; a core Script
 blanket impl does not require a Native installation.
 
-The audit evidence is the operator/format/propagation selection in HIR and the
-implicit implementation rules in `kagari-hir/src/language/semantics.rs`. In that
+The audit evidence is the operator/format/propagation selection in Sema and the
+implicit implementation rules in [`kagari-sema`](../crates/kagari-sema/src/language/semantics.rs). In that
 implementation RangeBounds uses authored Script implementations, while Eq,
 Hash and Ord participate in implicit eligibility. Use this behavior, rather than
 module placement, to classify ownership.
@@ -2652,7 +2679,7 @@ remain ordinary library implementations. IndexMut is not introduced.
 Nominal enums use ordinary library declarations and pinned layouts;
 [trait semantics](spec/traits.md) defines protocol-based propagation. `?` checks
 Try::Output/Residual and the enclosing FromResidual
-obligation in HIR; lowering consumes its checked calls and ControlFlow members.
+obligation in Sema; lowering consumes its checked calls and ControlFlow members.
 Standard Option/Result/ControlFlow propagation belongs to the authored core
 implementations. Result conversion selects `From` on the error path. Custom
 source/native carriers use the same checked propagation protocol.
@@ -2716,12 +2743,12 @@ identifiers, without routine unpublished-version bumps.
 
 ### Library identities and representation boundaries
 
-Generic HIR, contract and execution consumers read nominal implementation headers,
+Sema, contract and execution consumers read nominal implementation headers,
 declared parents and checked members. Trait declarations carry no storage-access
 marker; legacy Map/Set access descriptors belong to concrete host/storage admission. The language
 Protocol inventory contains only 26 core roles. Storage joins/inference, readonly
 matching, identity/equality and interface dispatch do not recognize collection
-names. The [language/type owner](../crates/kagari-hir/src/language/types.rs)
+names. The [language/type owner](../crates/kagari-sema/src/language/types.rs)
 interprets canonical String/Range constructors with common shape/arity checks;
 ordinary Native declarations retain their own identities, fields and generic
 contracts. Host schemas, paths and receiver loans are registration evidence for
@@ -2731,7 +2758,7 @@ Opaque loans are independent of constructor interpretation. Ordinary new contain
 use nominal NativeStorage registration without
 a new generic type or execution-dispatch variant.
 
-HIR checks [supplied interface conversion targets](spec/traits.md#accepted-interface-conversion-context).
+Sema checks [supplied interface conversion targets](spec/traits.md#accepted-interface-conversion-context).
 Context-free branches neither infer a common interface nor use sibling interfaces
 as coercion targets. Lowering consumes checked conversions. Type syntax does not
 promise allocation-free conversion or change runtime root/version ownership.
@@ -2739,15 +2766,15 @@ promise allocation-free conversion or change runtime root/version ownership.
 The [dynamic compatibility contract](spec/traits.md#interface-compatibility-rules)
 checks the complete applied signatures, bounds, outputs and parents. One
 incompatible member rejects the entire interface application without preventing
-static trait use. HIR's applied catalog and source-independent contract validation
+static trait use. Sema's applied catalog and source-independent contract validation
 share this structural policy. Generic methods remain supported; no role blacklist,
 member omission or name exemption supplies eligibility.
 
-Generic and associated bounds directly contain nominal trait applications:
-`NominalType` in HIR and `NominalTy` in portable declarations. There is no separate
+Generic and associated bounds directly contain shared `NominalTy` trait
+applications in Sema and portable declarations. There is no separate
 builtin-constraint representation or wire tag. Shared canonical normalization
 preserves declaration identities, arguments and associated bindings; it does not grant
-trait proof authority. HIR resolves and selects operations, while source-free
+trait proof authority. Sema resolves and selects operations, while source-free
 contract checking independently validates their applications and witnesses.
 
 Implementation-header bounds are proved after the complete aggregate catalog is
@@ -2757,7 +2784,7 @@ types in declarations, layouts and body slots, even when no construction or call
 uses them. MIR and bytecode share that value-type validation.
 
 Library-owned key constraints are ordinary declaration/implementation bounds.
-HIR and source-free verification check those proofs through the complete catalog;
+Sema and source-free verification check those proofs through the complete catalog;
 there is no additional collection-family eligibility predicate. Scope-bound Host
 values retain their independent placement validation.
 
@@ -2780,7 +2807,7 @@ admission query as explicit conversions.
 
 The [value contract](spec/value-semantics.md#accepted-comparison-design) requires
 statically proven PartialEq and known concrete object types for identity operators.
-HIR selects implementations; contract owns independent eligibility proofs. MIR and
+Sema selects implementations; contract owns independent eligibility proofs. MIR and
 bytecode reject primitive equality/hash instructions that lack exact semantic
 type evidence or bypass explicit implementations, and reject interface identity
 operands. Backends consume those checked facts. Runtime primitive comparison has
@@ -2814,7 +2841,7 @@ witness or authorizes unchecked arithmetic.
 
 Builtin Array typing and MakeArray/RepeatArray lowering own fixed-length syntax
 and element context. Array indexing and indexed assignment carry intrinsic checked
-facts; assignment does not require MutableList. `TypeId::array_element` extracts the
+facts; assignment does not require MutableList. `Ty::array_element` extracts the
 intrinsic element type for contextual inference; it does not consult library interfaces.
 Nominal Vec and List indexing use checked Index/MutableList contracts. Place lowering
 preserves once-only root/index/RHS evaluation and completed effects.

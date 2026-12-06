@@ -80,8 +80,8 @@ fn declarations() -> ModuleDecl {
             bounds: vec![],
             variants: vec![],
             fields: vec![
-                field("team", Ty::Host(team), false),
-                field("score", Ty::Builtin(BuiltinType::I32), true),
+                field("team", Ty::host(team), false),
+                field("score", Ty::builtin(BuiltinType::I32), true),
             ],
         },
         TypeDef {
@@ -92,7 +92,7 @@ fn declarations() -> ModuleDecl {
             variants: vec![],
             fields: vec![field(
                 "members",
-                Ty::Array(Box::new(Ty::Host(player.clone()))),
+                Ty::array(Box::new(Ty::host(player.clone()))),
                 false,
             )],
         },
@@ -103,7 +103,7 @@ fn declarations() -> ModuleDecl {
         generic_params: vec![],
         bounds: vec![],
         trait_type: None,
-        for_type: Ty::Host(player.clone()),
+        for_type: Ty::host(player.clone()),
         methods: vec![FnDecl {
             implementation: CallableImplementation::Native(method.clone()),
             method_policy: MethodPolicy::default(),
@@ -115,20 +115,20 @@ fn declarations() -> ModuleDecl {
                 params: vec![
                     Param {
                         name: "self".into(),
-                        ty: Ty::Host(player),
+                        ty: Ty::host(player),
                         mutable: false,
                     },
                     Param {
                         name: "amount".into(),
-                        ty: Ty::Builtin(BuiltinType::I32),
+                        ty: Ty::builtin(BuiltinType::I32),
                         mutable: false,
                     },
                 ],
-                return_type: Ty::Enum(NominalTy {
+                return_type: Ty::enumeration(NominalTy {
                     declaration: binding::result_declaration(),
                     arguments: vec![
-                        Ty::Builtin(BuiltinType::I32),
-                        Ty::Builtin(BuiltinType::String),
+                        Ty::builtin(BuiltinType::I32),
+                        Ty::builtin(BuiltinType::String),
                     ],
                     associated_types: BTreeMap::new(),
                 }),
@@ -307,7 +307,7 @@ fn offline_members_generate_runtime_metadata_and_resolve_mutual_references() {
             &player_id,
             &declaration.types[0],
             1,
-            &Ty::Builtin(BuiltinType::I32),
+            &Ty::builtin(BuiltinType::I32),
             &cancel
         )
         .unwrap()
@@ -362,7 +362,7 @@ fn type_contract_changes_reject_artifacts_before_publication_but_documentation_d
     for change in 0..4 {
         let mut changed = original.clone();
         match change {
-            0 => changed.types[0].fields[1].ty = Ty::Builtin(BuiltinType::I64),
+            0 => changed.types[0].fields[1].ty = Ty::builtin(BuiltinType::I64),
             1 => {
                 changed.types[0].fields[1].mutable = false;
                 changed.types[0].fields[1]

@@ -6,9 +6,13 @@ use kagari_base::{
 use kagari_core_image as core_image;
 use kagari_core_source::include_foundation;
 use kagari_exec::{declarations::callable::CallableImplementation, exec_types::PublicItem};
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_runtime::native::catalog::DeclarationCatalog;
-use kagari_types::{callable::CallableKind, language::binding::option_declaration, ty::Ty};
+use kagari_sema::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
+use kagari_types::{
+    callable::CallableKind,
+    language::binding::option_declaration,
+    ty::{Ty, TyKind},
+};
 use std::collections::BTreeSet;
 
 fn default_declaration() -> DefinitionId {
@@ -51,7 +55,7 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
             assert!(interface.associated_types.is_empty());
             assert!(implementation.bounds.is_empty());
             assert!(implementation.generic_params.is_empty());
-            let Ty::Builtin(kind) = implementation.for_type else {
+            let TyKind::Builtin(kind) = implementation.for_type.kind() else {
                 panic!("scalar default")
             };
             let name = format!("{kind:?}");
@@ -68,7 +72,7 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
             assert!(method.signature.params.is_empty());
             assert!(method.signature.bounds.is_empty());
             assert!(method.signature.generic_params.is_empty());
-            assert_eq!(method.signature.return_type, Ty::Builtin(kind));
+            assert_eq!(method.signature.return_type, Ty::builtin(*kind));
             assert_eq!(method.kind, CallableKind::Native);
             let id = owner.child(DefinitionKind::Method, "default", 0).unwrap();
             let declared = provider
@@ -100,14 +104,14 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
         .find(|m| &m.identity == option_id.module())
         .unwrap();
     let table = option.public_items.iter().find_map(|item| match item {
-        PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(tr) if tr.declaration == path) => Some(table),
+        PublicItem::InterfaceTable(table) if matches!((table.trait_type).kind(), TyKind::Trait(tr) if tr.declaration == path) => Some(table),
         _ => None,
     }).unwrap();
     let [element] = table.generic_params.as_slice() else {
         panic!("one element parameter")
     };
     assert!(table.bounds.is_empty());
-    let Ty::Enum(receiver) = &table.for_type else {
+    let TyKind::Enum(receiver) = table.for_type.kind() else {
         panic!("enum default")
     };
     assert_eq!(receiver.declaration, option_id);
@@ -147,7 +151,7 @@ fn core_default_is_one_required_static_method() {
     assert!(method.signature.params.is_empty());
     assert!(method.signature.generic_params.is_empty());
     assert!(method.signature.bounds.is_empty());
-    assert_eq!(method.signature.return_type, Ty::SelfType(path.clone()));
+    assert_eq!(method.signature.return_type, Ty::self_type(path.clone()));
     let trusted = DeclarationCatalog::default()
         .with_builtin_core(&CancellationToken::default())
         .unwrap()

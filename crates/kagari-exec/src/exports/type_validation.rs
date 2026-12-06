@@ -14,7 +14,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::ty::{
-    GenericBound, GenericParam, NominalTy, Ty, inheritance,
+    GenericBound, GenericParam, NominalTy, Ty, TyKind, inheritance,
     substitution::{TypeSubstitution, TypeTransformError},
     validation::{bounds_valid, concrete_type_valid, parameters},
 };
@@ -171,7 +171,7 @@ impl<'a> TypeExportValidator<'a> {
                     self.layout_candidates(id.clone(), declaration)?;
                     if record.kind == TypeDefKind::Struct && record.generic_params.is_empty() {
                         self.concrete(
-                            &Ty::Struct(NominalTy {
+                            &Ty::structure(NominalTy {
                                 declaration: id.clone(),
                                 arguments: vec![],
                                 associated_types: Default::default(),
@@ -257,8 +257,8 @@ impl<'a> TypeExportValidator<'a> {
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
             self.spend(1)?;
-            match ty {
-                Ty::Struct(applied) | Ty::Enum(applied) | Ty::NativeObject(applied) => {
+            match ty.kind() {
+                TyKind::Struct(applied) | TyKind::Enum(applied) | TyKind::NativeObject(applied) => {
                     if public {
                         require(self.public_nominals.contains_key(&applied.declaration))?;
                     }
@@ -272,7 +272,7 @@ impl<'a> TypeExportValidator<'a> {
                         &record.bounds,
                     )?;
                     self.obligations(ty, applied, &record.bounds)?;
-                    if public && matches!(ty, Ty::Struct(_)) {
+                    if public && matches!((ty).kind(), TyKind::Struct(_)) {
                         self.layout_candidates(
                             applied.declaration.clone(),
                             self.public_nominals[&applied.declaration],
@@ -283,13 +283,13 @@ impl<'a> TypeExportValidator<'a> {
                         )))?;
                     }
                 }
-                Ty::Trait(applied) => {
+                TyKind::Trait(applied) => {
                     if public {
                         require(self.public_traits.contains_key(&applied.declaration))?;
                     }
                     self.trait_obligations(ty, applied)?;
                 }
-                Ty::Host(id) => {
+                TyKind::Host(id) => {
                     if public {
                         require(self.public_nominals.contains_key(id))?;
                     }
@@ -302,7 +302,7 @@ impl<'a> TypeExportValidator<'a> {
                             && record.generic_params.is_empty(),
                     )?;
                 }
-                Ty::Parameter { .. } | Ty::SelfType(_) | Ty::Projection { .. } => {
+                TyKind::Parameter(_) | TyKind::SelfType(_) | TyKind::Projection { .. } => {
                     return Err(TypeTransformError::InvalidContract);
                 }
                 _ => {}
@@ -340,7 +340,7 @@ impl<'a> TypeExportValidator<'a> {
                     constraints: member.bounds.clone(),
                 });
             }
-            self.obligations(&Ty::Trait(view.clone()), &view, &bounds)?;
+            self.obligations(&Ty::interface(view.clone()), &view, &bounds)?;
         }
         Ok(())
     }
@@ -425,7 +425,7 @@ impl<'a> TypeExportValidator<'a> {
                 // Walk every nested nominal obligation without demanding layouts
                 // recursively. Module verification already admits executable fields;
                 // a dependency proof must not export a private declaration.
-                self.concrete(&Ty::Struct(applied), false)?;
+                self.concrete(&Ty::structure(applied), false)?;
             }
         }
         self.layouts_checked.borrow_mut().insert(id);
@@ -434,23 +434,23 @@ impl<'a> TypeExportValidator<'a> {
 }
 
 fn children<'a>(ty: &'a Ty, pending: &mut Vec<&'a Ty>) {
-    match ty {
-        Ty::Struct(applied)
-        | Ty::Enum(applied)
-        | Ty::NativeObject(applied)
-        | Ty::Trait(applied) => {
+    match ty.kind() {
+        TyKind::Struct(applied)
+        | TyKind::Enum(applied)
+        | TyKind::NativeObject(applied)
+        | TyKind::Trait(applied) => {
             pending.extend(&applied.arguments);
             pending.extend(applied.associated_types.values());
         }
 
-        Ty::Tuple(items) => pending.extend(items),
-        Ty::Function { params, result } => {
+        TyKind::Tuple(items) => pending.extend(items),
+        TyKind::Function { params, result } => {
             pending.extend(params);
             pending.push(result);
         }
-        Ty::Array(item) | Ty::Range(item, _) => pending.push(item),
+        TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
 
-        Ty::Projection {
+        TyKind::Projection {
             receiver,
             interface,
             arguments,
@@ -461,7 +461,8 @@ fn children<'a>(ty: &'a Ty, pending: &mut Vec<&'a Ty>) {
             pending.extend(interface.associated_types.values());
             pending.extend(arguments);
         }
-        Ty::Builtin(_) | Ty::Host(_) | Ty::SelfType(_) | Ty::Parameter { .. } => {}
+        TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {}
+        TyKind::Builtin(_) | TyKind::Host(_) | TyKind::SelfType(_) | TyKind::Parameter(_) => {}
     }
 }
 

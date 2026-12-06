@@ -34,7 +34,7 @@ fn malformed_nominal_enum_operations_are_rejected_before_execution() {
             0 => *variant = 9,
             1 => arguments.clear(),
             2 => fields.clear(),
-            3 => arguments[0] = Ty::Builtin(BuiltinType::Bool),
+            3 => arguments[0] = Ty::builtin(BuiltinType::Bool),
             _ => *variant = 1,
         }
         assert!(

@@ -53,8 +53,8 @@ pub(crate) fn write_instruction(
                 "convert s{}, src=s{}, source={}, target={}",
                 dst.index(),
                 src.index(),
-                context.ty(&Ty::Builtin(*source)),
-                context.ty(&Ty::Builtin(*target))
+                context.ty(&Ty::builtin(*source)),
+                context.ty(&Ty::builtin(*target))
             )
         }
         BytecodeInstruction::Numeric {
@@ -234,8 +234,8 @@ pub(crate) fn write_instruction(
             "upcast_interface s{}, value=s{}, source={}, target={}",
             dst.index(),
             value.index(),
-            context.ty(&Ty::Trait(source.clone())),
-            context.ty(&Ty::Trait(target.clone()))
+            context.ty(&Ty::interface(source.clone())),
+            context.ty(&Ty::interface(target.clone()))
         ),
         BytecodeInstruction::MakeInterface {
             dst,
@@ -247,7 +247,7 @@ pub(crate) fn write_instruction(
             dst.index(),
             value.index(),
             context.ty(&required.receiver),
-            context.ty(&Ty::Trait(required.interface.clone()))
+            context.ty(&Ty::interface(required.interface.clone()))
         ),
         BytecodeInstruction::MakeInterface {
             dst,

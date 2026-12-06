@@ -24,7 +24,7 @@ use kagari_exec::{
 };
 use kagari_types::{
     callable::Signature,
-    ty::{Ty, validation::types_in_scope},
+    ty::{Ty, TyKind, validation::types_in_scope},
 };
 use std::collections::HashSet;
 
@@ -90,7 +90,7 @@ pub(super) fn verify(
         } => {
             let invalid = || context.error(Error::InvalidCall(*target));
             let callee = module.functions.get(target.index()).ok_or_else(invalid)?;
-            let Ty::NativeObject(nominal) = future else {
+            let TyKind::NativeObject(nominal) = future.kind() else {
                 return Err(invalid());
             };
             if nominal.arguments.len() != 1
@@ -135,7 +135,7 @@ pub(super) fn verify(
                     reason: "invalid Future or Task await contract",
                 })
             };
-            let Ty::NativeObject(nominal) = future else {
+            let TyKind::NativeObject(nominal) = future.kind() else {
                 return Err(invalid());
             };
             if nominal.arguments.len() != 1
@@ -541,7 +541,10 @@ pub(super) fn verify(
             context.expect(dst.ty, ValueType::HeapObject, "interface destination")?;
             context.expect(value.ty, ValueType::HeapObject, "interface receiver")?;
             if !types_in_scope(
-                [&Ty::Trait(source.clone()), &Ty::Trait(target.clone())],
+                [
+                    &Ty::interface(source.clone()),
+                    &Ty::interface(target.clone()),
+                ],
                 function
                     .semantic
                     .generic
@@ -563,7 +566,7 @@ pub(super) fn verify(
             if !required.structurally_valid(&body.parameters, context.cancel)
                 || function.semantic.registers.get(&value.temp.index()) != Some(&required.receiver)
                 || function.semantic.registers.get(&dst.temp.index())
-                    != Some(&Ty::Trait(required.interface.clone()))
+                    != Some(&Ty::interface(required.interface.clone()))
             {
                 return Err(context.error(Error::InvalidInterfaceTable));
             }

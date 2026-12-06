@@ -23,13 +23,12 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::{AssociatedTypeDef, Param},
+    declaration::{AssociatedTypeDef, FnSignatureCore, Param},
     language::Protocol,
     scalar::BuiltinType,
     ty::{
-        GenericBound, GenericParam, NominalTy, Ty,
+        GenericBound, GenericParam, NominalTy, Ty, TyKind,
         substitution::{TypeSubstitution, TypeTransformError},
     },
 };
@@ -140,8 +139,8 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
         name: "MarkerForI32".into(),
         generic_params: vec![],
         bounds: vec![],
-        trait_type: Ty::Trait(fixture.interface()),
-        for_type: Ty::Builtin(BuiltinType::I32),
+        trait_type: Ty::interface(fixture.interface()),
+        for_type: Ty::builtin(BuiltinType::I32),
         methods: vec![],
         associated_consts: vec![],
         associated_type_families: vec![],
@@ -177,14 +176,14 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
         ..fixture.contract.clone()
     };
     for (builtin, expected) in [(BuiltinType::I32, true), (BuiltinType::F64, false)] {
-        let receiver = Ty::Builtin(builtin);
+        let receiver = Ty::builtin(builtin);
         let key =
             InterfaceTableKey::intrinsic(root.module().clone(), receiver.clone(), hash.clone());
         assert!(key.valid());
         let bridge = InterfaceTable {
             key: key.clone(),
             for_type: receiver.clone(),
-            trait_type: Ty::Trait(hash.clone()),
+            trait_type: Ty::interface(hash.clone()),
             ..table.clone()
         };
         let bridge_catalog = ProofCatalog::new(
@@ -220,7 +219,7 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
             expected
         );
     }
-    selected.requirement.receiver = Ty::Builtin(BuiltinType::Bool);
+    selected.requirement.receiver = Ty::builtin(BuiltinType::Bool);
     assert!(!selected.valid(&catalog, &[], &[], &cancel).unwrap());
     selected.requirement.receiver = table.for_type.clone();
     if let ConstructionSelection::Declared { implementation, .. } = &mut selected.selection {
@@ -256,17 +255,17 @@ fn construction_capabilities_preserve_outputs_and_skip_static_only_traits() {
     assert_eq!(requirements.len(), 1);
     assert_eq!(
         requirements[0].interface.associated_types[&output],
-        Ty::Projection {
+        Ty::new(TyKind::Projection {
             receiver: Box::new(fixture.parameter.as_type()),
             interface: Box::new(fixture.interface()),
             member: output.clone(),
             arguments: vec![],
-        }
+        })
     );
     let mut bound = fixture.bound();
     bound.constraints[0]
         .associated_types
-        .insert(output.clone(), Ty::Builtin(BuiltinType::I32));
+        .insert(output.clone(), Ty::builtin(BuiltinType::I32));
     let requirements = required_constructions(
         slice::from_ref(&bound),
         slice::from_ref(&fixture.parameter),
@@ -276,7 +275,7 @@ fn construction_capabilities_preserve_outputs_and_skip_static_only_traits() {
     .unwrap();
     assert_eq!(
         requirements[0].interface.associated_types[&output],
-        Ty::Builtin(BuiltinType::I32)
+        Ty::builtin(BuiltinType::I32)
     );
     fixture
         .marker
@@ -292,10 +291,10 @@ fn construction_capabilities_preserve_outputs_and_skip_static_only_traits() {
             bounds: vec![],
             params: vec![Param {
                 name: "self".into(),
-                ty: Ty::SelfType(fixture.marker.clone()),
+                ty: Ty::self_type(fixture.marker.clone()),
                 mutable: false,
             }],
-            return_type: Ty::SelfType(fixture.marker.clone()),
+            return_type: Ty::self_type(fixture.marker.clone()),
         },
     });
     assert!(
@@ -375,23 +374,23 @@ fn construction_capabilities_include_parents_and_immediate_associated_bounds() {
     .unwrap();
     assert_eq!(requirements.len(), 3);
     assert!(requirements.contains(&ConstructionRequirement {
-        receiver: Ty::Projection {
+        receiver: Ty::new(TyKind::Projection {
             receiver: Box::new(fixture.parameter.as_type()),
             interface: Box::new(application),
             member: member.clone(),
             arguments: vec![]
-        },
+        }),
         interface: fixture.interface()
     }));
     let mut identity = bounds[0].constraints[0].clone();
     identity.associated_types.insert(
         member.clone(),
-        Ty::Projection {
+        Ty::new(TyKind::Projection {
             receiver: Box::new(fixture.parameter.as_type()),
             interface: Box::new(bounds[0].constraints[0].clone()),
             member,
             arguments: vec![],
-        },
+        }),
     );
     bounds[0].constraints[0] = identity;
     assert_eq!(
@@ -431,7 +430,7 @@ fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
         declaration: fixture.parameter.owner.authored().unwrap().clone(),
         arguments: vec![],
     };
-    let scalar = Ty::Builtin(BuiltinType::I32);
+    let scalar = Ty::builtin(BuiltinType::I32);
     let bodies = [
         ConstructionBody {
             identity: ConcreteFunctionIdentity {

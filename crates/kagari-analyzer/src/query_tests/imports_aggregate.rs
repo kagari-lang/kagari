@@ -1,12 +1,15 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::types::TypeId;
+use kagari_sema::{analysis::AnalysisDatabase, resolver::resolved::project_name};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::scalar::BuiltinType;
 
 #[test]
 fn imported_struct_initializers_and_nested_mutations_use_nominal_fields() {
@@ -105,11 +108,11 @@ fn incomplete_foreign_member_access_retains_the_nominal_receiver() {
     let file = snapshot.file(root).unwrap();
     assert!(!file.result().diagnostics().is_empty());
     assert!(
-        matches!(file.queries().member_receiver_type(text.find("x.").unwrap() + 2), Some(TypeId::Struct(id)) if id.declaration.module().path_eq(&["models"]))
+        matches!((file.queries().member_receiver_type(text.find("x.").unwrap() + 2)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(id)) if id.declaration.module().path_eq(&["models"]))
     );
     assert_eq!(
         file.queries().type_at(text.find("42").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
 }
 
@@ -155,7 +158,7 @@ fn imported_readonly_fields_and_initializer_errors_keep_receiver_facts() {
     );
     assert_eq!(
         file.queries().type_at(text.rfind("x.count").unwrap() + 2),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
 }
 
@@ -197,7 +200,7 @@ fn inferred_foreign_fields_invalidate_through_unchanged_function_facades() {
             .unwrap();
         facts
             .imported_functions
-            .get(&facts.names.catalog.resolved_name(target, None).unwrap())
+            .get(&project_name(&facts.names.catalog, target, None).unwrap())
             .unwrap()
             .clone()
     });
@@ -222,7 +225,7 @@ fn inferred_foreign_fields_invalidate_through_unchanged_function_facades() {
             .unwrap()
             .queries()
             .type_at(text.find("make().count").unwrap() + "make().".len()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     assert_eq!(
         second
@@ -230,6 +233,6 @@ fn inferred_foreign_fields_invalidate_through_unchanged_function_facades() {
             .unwrap()
             .queries()
             .type_at(text.find("make().count").unwrap() + "make().".len()),
-        Some(TypeId::Builtin(BuiltinType::Bool))
+        Some(Ty::builtin(BuiltinType::Bool))
     );
 }

@@ -430,15 +430,15 @@ fn main() -> i32 {
                             .unwrap();
                         assert_eq!(
                             required.interface.associated_types[&output],
-                            Ty::Builtin(BuiltinType::I32)
+                            Ty::builtin(BuiltinType::I32)
                         );
                         required
                             .interface
                             .associated_types
-                            .insert(output, Ty::Builtin(BuiltinType::Bool));
+                            .insert(output, Ty::builtin(BuiltinType::Bool));
                     }
                     OperatorForgery::Operand => {
-                        required.interface.arguments[0] = Ty::Builtin(BuiltinType::Bool);
+                        required.interface.arguments[0] = Ty::builtin(BuiltinType::Bool);
                     }
                     OperatorForgery::Member => {
                         required.member = subtraction.requirement.member.clone();

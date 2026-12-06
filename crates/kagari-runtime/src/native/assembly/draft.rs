@@ -36,7 +36,7 @@ use kagari_exec::declarations::{
 };
 use kagari_types::{
     language::constructors::NativeTypeConstructor,
-    ty::{GenericBound, GenericParam, Ty},
+    ty::{GenericBound, GenericParam, Ty, TyKind},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -320,7 +320,7 @@ impl<'a> ModuleDraft<'a> {
         declaration: MethodDecl,
     ) -> NativeResult<FnDecl> {
         self.check_local(&owner)?;
-        let receiver = Type::from_semantic(Ty::SelfType(owner));
+        let receiver = Type::from_semantic(Ty::self_type(owner));
         declaration.lower(receiver)
     }
 
@@ -472,7 +472,7 @@ impl<'a> ModuleDraft<'a> {
             bounds,
             bindings,
         } = implementation;
-        let Ty::Trait(interface) = interface.abi().clone() else {
+        let TyKind::Trait(interface) = interface.abi().clone().into_kind() else {
             return Err(conflict("implementation requires a trait application"));
         };
         let receiver = receiver.abi().clone();

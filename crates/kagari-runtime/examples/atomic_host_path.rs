@@ -22,7 +22,7 @@ fn main() {
     let mut module = ModuleBuilder::new("game::state", &Default::default()).unwrap();
     let field = FieldDef {
         name: "hp".into(),
-        ty: Ty::Builtin(BuiltinType::I32),
+        ty: Ty::builtin(BuiltinType::I32),
         visibility: Visibility::Public,
         mutable: true,
         host_policy: Some(HostFieldPolicy {
@@ -55,7 +55,7 @@ fn main() {
             segments: vec![HostPathSegmentDeclaration::Virtual(
                 HostVirtualSegmentDeclaration {
                     name: "hp_preview".into(),
-                    result: Ty::Builtin(BuiltinType::I32),
+                    result: Ty::builtin(BuiltinType::I32),
                     access: PathAccess::ReadOnly,
                 },
             )],

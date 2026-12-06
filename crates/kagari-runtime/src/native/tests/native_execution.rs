@@ -683,7 +683,7 @@ fn exact_names_do_not_transfer_type_arguments_between_installations() {
     let id = &a.bytecode.structures[0].declaration;
     assert_eq!(&b.bytecode.structures[0].declaration, id);
     assert!(a.verified_program().same_version(b.verified_program()));
-    let ty = Ty::Struct(NominalTy {
+    let ty = Ty::structure(NominalTy {
         declaration: id.clone(),
         arguments: vec![],
         associated_types: Default::default(),

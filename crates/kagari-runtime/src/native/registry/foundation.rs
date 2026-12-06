@@ -57,7 +57,7 @@ fn forward_err_origin<'call>(call: &mut NativeCall<'call>) -> NativeResult<Value
             || nominal.declaration != result
             || !layout.variant().reports_failure
             || count != 1
-            || *expected != Ty::Enum(nominal)
+            || *expected != Ty::enumeration(nominal)
         {
             return Err(invalid());
         }

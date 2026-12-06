@@ -13,7 +13,7 @@ use kagari_exec::{
         named::{NamedContract, NamedDeclaration, correspondence::DeclarationCorrespondence},
     },
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn validate(
@@ -87,11 +87,11 @@ pub(super) fn validate(
                 && header.trait_type.is_some()
                 && !old_impls.contains(&record.declaration)
             {
-                let nominal = match &header.receiver {
-                    Ty::Struct(nominal) | Ty::Enum(nominal) | Ty::NativeObject(nominal) => {
-                        Some(nominal.declaration.clone())
-                    }
-                    Ty::Host(id) => Some(id.clone()),
+                let nominal = match header.receiver.kind() {
+                    TyKind::Struct(nominal)
+                    | TyKind::Enum(nominal)
+                    | TyKind::NativeObject(nominal) => Some(nominal.declaration.clone()),
+                    TyKind::Host(id) => Some(id.clone()),
                     _ => None,
                 };
                 if nominal.is_none_or(|id| old_types.contains(&id) || !new_types.contains(&id)) {

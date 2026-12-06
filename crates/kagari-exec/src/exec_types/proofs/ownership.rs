@@ -10,7 +10,7 @@ use kagari_types::{
         conversion::{is_library_forwarding_trait, library_forwarding_header_valid},
     },
     ownership::trait_impl_orphan_error,
-    ty::{Ty, substitution::TypeTransformError},
+    ty::{Ty, TyKind, substitution::TypeTransformError},
 };
 
 impl ProofCatalog<'_> {
@@ -94,10 +94,12 @@ impl ProofCatalog<'_> {
         if kind == Some(Protocol::From)
             && interface.arguments.first().is_some_and(|input| {
                 input == table.receiver()
-                    || match (input, table.receiver()) {
-                        (Ty::Parameter { .. }, target) => !occurs_in_constructor(input, target),
-                        (source, Ty::Parameter { .. }) => {
-                            !occurs_in_constructor(table.receiver(), source)
+                    || match (input.kind(), table.receiver().kind()) {
+                        (TyKind::Parameter(_), _) => {
+                            !occurs_in_constructor(input, table.receiver())
+                        }
+                        (_, TyKind::Parameter(_)) => {
+                            !occurs_in_constructor(table.receiver(), input)
                         }
                         _ => overlapping(input, table.receiver()),
                     }
@@ -112,10 +114,10 @@ impl ProofCatalog<'_> {
         if kind.iteration() && self.iteration_conflict(kind, table.receiver(), budget)? {
             return Ok(false);
         }
-        if !kind.host_implementable() && matches!(table.receiver(), Ty::Host(_))
-            || kind != Protocol::From && matches!(table.receiver(), Ty::Parameter { .. })
+        if !kind.host_implementable() && matches!((table.receiver()).kind(), TyKind::Host(_))
+            || kind != Protocol::From && matches!((table.receiver()).kind(), TyKind::Parameter(_))
             || matches!(kind, Protocol::Debug | Protocol::Display)
-                && matches!(table.receiver(), Ty::Builtin(_))
+                && matches!((table.receiver()).kind(), TyKind::Builtin(_))
         {
             return Ok(false);
         }
@@ -150,17 +152,17 @@ fn overlapping(left: &Ty, right: &Ty) -> bool {
     if left.is_concrete() && right.is_concrete() {
         return false;
     }
-    match (left, right) {
-        (Ty::Struct(left), Ty::Struct(right))
-        | (Ty::NativeObject(left), Ty::NativeObject(right))
-        | (Ty::Enum(left), Ty::Enum(right)) => left.declaration == right.declaration,
+    match (left.kind(), right.kind()) {
+        (TyKind::Struct(left), TyKind::Struct(right))
+        | (TyKind::NativeObject(left), TyKind::NativeObject(right))
+        | (TyKind::Enum(left), TyKind::Enum(right)) => left.declaration == right.declaration,
 
-        (Ty::Tuple(left), Ty::Tuple(right)) => left.len() == right.len(),
-        (Ty::Function { params: left, .. }, Ty::Function { params: right, .. }) => {
+        (TyKind::Tuple(left), TyKind::Tuple(right)) => left.len() == right.len(),
+        (TyKind::Function { params: left, .. }, TyKind::Function { params: right, .. }) => {
             left.len() == right.len()
         }
-        (Ty::Range(_, left), Ty::Range(_, right)) => left == right,
-        (Ty::Array(_), Ty::Array(_)) => true,
+        (TyKind::Range(_, left), TyKind::Range(_, right)) => left == right,
+        (TyKind::Array(_), TyKind::Array(_)) => true,
         _ => false,
     }
 }
@@ -171,12 +173,14 @@ fn occurs_in_constructor(parameter: &Ty, ty: &Ty) -> bool {
         if ty == parameter {
             return true;
         }
-        match ty {
-            Ty::Struct(n) | Ty::NativeObject(n) | Ty::Enum(n) => pending.extend(&n.arguments),
-            Ty::Tuple(items) => pending.extend(items),
-            Ty::Array(item) | Ty::Range(item, _) => pending.push(item),
+        match ty.kind() {
+            TyKind::Struct(n) | TyKind::NativeObject(n) | TyKind::Enum(n) => {
+                pending.extend(&n.arguments)
+            }
+            TyKind::Tuple(items) => pending.extend(items),
+            TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
 
-            Ty::Function { params, result } => {
+            TyKind::Function { params, result } => {
                 pending.extend(params);
                 pending.push(result);
             }

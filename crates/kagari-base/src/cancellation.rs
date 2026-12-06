@@ -53,7 +53,7 @@ impl CancellationToken {
 
     #[inline]
     pub fn check(&self) -> Result<(), Cancelled> {
-        if self.0.cancelled.load(Ordering::Acquire) {
+        if self.0.cancelled.load(Ordering::Relaxed) {
             Err(Cancelled)
         } else {
             Ok(())

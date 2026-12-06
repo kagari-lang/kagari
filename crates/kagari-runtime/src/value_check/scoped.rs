@@ -29,7 +29,7 @@ use kagari_gc::{
     error::GcError,
     object::{Gc, GcObject},
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::collections::TryReserveError;
 
 #[derive(Debug)]
@@ -170,12 +170,12 @@ fn single<'gc, 'ty>(
     let Some(expected) = expected.normalized() else {
         return Ok(Match::Leaf(false));
     };
-    let result = match expected.ty {
-        Ty::Builtin(kind) => value.scalar_payload().map_or_else(
+    let result = match expected.ty.kind() {
+        TyKind::Builtin(kind) => value.scalar_payload().map_or_else(
             || value.has_representation(semantic_representation(expected.ty)),
             |payload| scalar::matches_builtin_payload(*kind, payload),
         ),
-        Ty::Tuple(types) if value.kind() == Some(ObjectKind::Tuple) => {
+        TyKind::Tuple(types) if value.kind() == Some(ObjectKind::Tuple) => {
             let object = object::<TupleObject>(cx, value)?;
             if cx.read(object, TupleObject::len) != types.len() {
                 false
@@ -190,19 +190,19 @@ fn single<'gc, 'ty>(
                 }));
             }
         }
-        Ty::Range(_, _) if value.kind() == Some(ObjectKind::Range) => {
+        TyKind::Range(_, _) if value.kind() == Some(ObjectKind::Range) => {
             let object = object::<RangeValue>(cx, value)?;
             expected
                 .closed()
                 .is_some_and(|ty| cx.read(object, |object| object.matches(&ty)))
         }
-        Ty::Array(_) if value.kind() == Some(ObjectKind::Array) => {
+        TyKind::Array(_) if value.kind() == Some(ObjectKind::Array) => {
             let object = object::<ArrayObject>(cx, value)?;
             expected.parameter(0).is_some_and(|element| {
                 cx.read(object, |object| object.contract().matches_view(element))
             })
         }
-        Ty::Struct(nominal) if value.kind() == Some(ObjectKind::Struct) => {
+        TyKind::Struct(nominal) if value.kind() == Some(ObjectKind::Struct) => {
             let object = object::<StructObject>(cx, value)?;
             cx.read(object, |object| {
                 if expected.environment.is_none() {
@@ -215,29 +215,29 @@ fn single<'gc, 'ty>(
                 }
             })
         }
-        Ty::Enum(_) if value.kind() == Some(ObjectKind::Enum) => {
+        TyKind::Enum(_) if value.kind() == Some(ObjectKind::Enum) => {
             let object = object::<EnumObject>(cx, value)?;
             cx.read(object, |object| object.layout().matches_view(expected))
         }
-        Ty::NativeObject(_) if value.kind() == Some(ObjectKind::Native) => {
+        TyKind::NativeObject(_) if value.kind() == Some(ObjectKind::Native) => {
             let object = object::<NativeObject>(cx, value)?;
             cx.read(object, |object| object.matches(expected))
         }
-        Ty::Trait(_) if value.kind() == Some(ObjectKind::Interface) => {
+        TyKind::Trait(_) if value.kind() == Some(ObjectKind::Interface) => {
             let object = object::<InterfaceObject>(cx, value)?;
             cx.read(object, |object| {
                 object.description().interface_view().compatible(expected)
             })
         }
-        Ty::Function { .. } if value.kind() == Some(ObjectKind::Closure) => {
+        TyKind::Function { .. } if value.kind() == Some(ObjectKind::Closure) => {
             let object = object::<ClosureObject>(cx, value)?;
             cx.read(object, |object| object.record().matches_view(expected))
         }
-        Ty::Host(id) => match LexicalDefinitions::new(expected.owner).host_type(id) {
+        TyKind::Host(id) => match LexicalDefinitions::new(expected.owner).host_type(id) {
             Some(ty) => host_matches(cx, value, ty, host, resources)?,
             None => false,
         },
-        Ty::Projection { .. } | Ty::SelfType(_) => match expected.closed() {
+        TyKind::Projection { .. } | TyKind::SelfType(_) => match expected.closed() {
             Some(closed) if closed.is_concrete() => {
                 matches(cx, value, expected.resolved(&closed), host, resources)?
             }

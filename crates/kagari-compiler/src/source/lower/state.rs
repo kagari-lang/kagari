@@ -9,18 +9,17 @@ use crate::source::{
 };
 use kagari_base::span::Span;
 use kagari_exec::{abi::representation::ValueType, effects::EffectSet};
-use kagari_hir::{
-    compile_input::{body::bindings::BindingId, environment::CheckedEnvironment},
-    hir::ids::{LocalId as HirLocalId, ParamId},
-    semantic::signatures::{TypedFunction, TypedParameter},
-    typeck::GenericBounds,
-    types::TypeId,
-};
+use kagari_hir::hir::ids::{LocalId as HirLocalId, ParamId};
 use kagari_mir::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
     function::{BasicBlock, MirFunction, MirLocal, MirParameter, MirTemp, ParameterBuffer},
     ids::{BlockId, LocalId, TempId},
     instruction::{Instruction, MirValue, Terminator},
+};
+use kagari_sema::{
+    compile_input::{body::bindings::BindingId, environment::CheckedEnvironment},
+    semantic::signatures::{TypedFunction, TypedParameter},
+    typeck::GenericBounds,
 };
 use kagari_source::source::SourceFile;
 use kagari_types::ty::Ty;
@@ -33,7 +32,7 @@ use std::{
 pub(super) struct LoweringSignature {
     pub name: String,
     pub params: Vec<TypedParameter>,
-    pub return_type: TypeId,
+    pub return_type: Ty,
     pub bounds: GenericBounds,
 }
 
@@ -162,7 +161,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             params.insert(param.id, local);
         }
 
-        let concrete = |ty: &TypeId| {
+        let concrete = |ty: &Ty| {
             let ty = planner
                 .arguments(slice::from_ref(ty), &instance.substitution, span)?
                 .remove(0);
@@ -219,7 +218,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             .expect("authored operation lowering requires a source body")
     }
 
-    pub(crate) fn semantic_type(&self, ty: &TypeId) -> Result<Ty, MirLoweringError> {
+    pub(crate) fn semantic_type(&self, ty: &Ty) -> Result<Ty, MirLoweringError> {
         let concrete = self
             .planner
             .arguments(
@@ -361,7 +360,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         result
     }
 
-    pub(crate) fn value_type(&self, ty: &TypeId) -> Result<ValueType, MirLoweringError> {
+    pub(crate) fn value_type(&self, ty: &Ty) -> Result<ValueType, MirLoweringError> {
         self.planner.value_type(
             ty,
             &self.instance.substitution,

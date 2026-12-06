@@ -20,7 +20,10 @@ use kagari_exec::{
         limits::{Budget, UpdateError},
     },
 };
-use kagari_types::{callable::Signature, ty::Ty};
+use kagari_types::{
+    callable::Signature,
+    ty::{Ty, TyKind},
+};
 use serde::Serialize;
 use std::collections::HashSet;
 
@@ -236,8 +239,8 @@ pub(super) fn extract(
                             .registers
                             .get(&value.temp.index())
                             .ok_or(UpdateError::InvalidEvidence)?;
-                        let Some(Ty::Trait(interface)) =
-                            function.semantic.registers.get(&dst.temp.index())
+                        let Some(TyKind::Trait(interface)) =
+                            (function.semantic.registers.get(&dst.temp.index())).map(Ty::kind)
                         else {
                             return Err(UpdateError::InvalidEvidence);
                         };
@@ -265,15 +268,15 @@ pub(super) fn extract(
                 )?;
             }
             let layout = match instruction {
-                Instruction::MakeStruct { structure, .. } => Some(Ty::Struct(structure.clone())),
+                Instruction::MakeStruct { structure, .. } => Some(Ty::structure(structure.clone())),
                 Instruction::MakeEnum { enumeration, .. }
                 | Instruction::TestEnumVariant { enumeration, .. }
                 | Instruction::ReadEnumPayload { enumeration, .. } => {
-                    Some(Ty::Enum(enumeration.clone()))
+                    Some(Ty::enumeration(enumeration.clone()))
                 }
                 Instruction::ReadAggregateField { field, .. }
                 | Instruction::WriteAggregateField { field, .. } => {
-                    Some(Ty::Struct(field.owner.clone()))
+                    Some(Ty::structure(field.owner.clone()))
                 }
                 _ => None,
             };

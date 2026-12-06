@@ -24,7 +24,7 @@ use kagari_exec::{
     layout,
     updates::{UpdateEvidence, limits::UpdateError},
 };
-use kagari_types::{language::Protocol, ty::Ty};
+use kagari_types::{language::Protocol, ty::TyKind};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -260,7 +260,7 @@ fn verify_graph_inner(
             let PublicItem::InterfaceTable(table) = item else {
                 continue;
             };
-            let Ty::Trait(instance) = &table.trait_type else {
+            let TyKind::Trait(instance) = table.trait_type.kind() else {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             };
             let trait_id = &instance.declaration;
@@ -268,7 +268,7 @@ fn verify_graph_inner(
             if let Some(kind) = Protocol::from_definition(&instance.declaration)
                 && !table.key.is_bridge()
                 && !kind.host_implementable()
-                && matches!(table.for_type, Ty::Host(_))
+                && matches!((table.for_type).kind(), TyKind::Host(_))
             {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }

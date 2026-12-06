@@ -9,7 +9,7 @@ use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::declarations::TypeDefKind;
 use kagari_types::{
     language::operation::NativeCallableRequirement,
-    ty::{NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 use std::collections::BTreeMap;
 
@@ -40,10 +40,10 @@ impl DraftReference {
         if position >= self.arity {
             return Err(conflict("forward reference parameter index"));
         }
-        Ok(Type::from_semantic(Ty::Parameter {
+        Ok(Type::from_semantic(Ty::parameter(GenericParam {
             owner: (&self.id).into(),
             position,
-        }))
+        })))
     }
 
     /// The symbolic receiver of a trait contract, substituted by implementation lowering.
@@ -51,7 +51,7 @@ impl DraftReference {
         if self.kind != ReferenceKind::Trait {
             return Err(conflict("symbolic receiver requires a trait reference"));
         }
-        Ok(Type::from_semantic(Ty::SelfType(self.id.clone())))
+        Ok(Type::from_semantic(Ty::self_type(self.id.clone())))
     }
 
     /// Apply the declared expectation without inventing a completed provider.
@@ -68,11 +68,11 @@ impl DraftReference {
             associated_types: BTreeMap::new(),
         };
         let ty = match self.kind {
-            ReferenceKind::Trait => Ty::Trait(nominal),
-            ReferenceKind::Type(TypeDefKind::Enum) => Ty::Enum(nominal),
-            ReferenceKind::Type(TypeDefKind::Struct) => Ty::Struct(nominal),
-            ReferenceKind::Type(TypeDefKind::NativeStorage(_)) => Ty::NativeObject(nominal),
-            ReferenceKind::Type(TypeDefKind::Host(_)) if self.arity == 0 => Ty::Host(id),
+            ReferenceKind::Trait => Ty::interface(nominal),
+            ReferenceKind::Type(TypeDefKind::Enum) => Ty::enumeration(nominal),
+            ReferenceKind::Type(TypeDefKind::Struct) => Ty::structure(nominal),
+            ReferenceKind::Type(TypeDefKind::NativeStorage(_)) => Ty::native_object(nominal),
+            ReferenceKind::Type(TypeDefKind::Host(_)) if self.arity == 0 => Ty::host(id),
             ReferenceKind::Type(TypeDefKind::Host(_)) => {
                 return Err(conflict("external identities cannot be generic"));
             }
@@ -124,10 +124,10 @@ impl DraftMember {
         if position >= self.arity {
             return Err(conflict("forward member parameter index"));
         }
-        Ok(Type::from_semantic(Ty::Parameter {
+        Ok(Type::from_semantic(Ty::parameter(GenericParam {
             owner: (&self.id).into(),
             position,
-        }))
+        })))
     }
 
     /// Attach a non-generic associated output to its applied trait. Duplicate
@@ -146,7 +146,7 @@ impl DraftMember {
         {
             return Err(conflict("duplicate associated output"));
         }
-        Ok(Type::from_semantic(Ty::Trait(interface)))
+        Ok(Type::from_semantic(Ty::interface(interface)))
     }
 
     /// Form a symbolic associated projection without claiming a completed contract.
@@ -161,12 +161,12 @@ impl DraftMember {
             return Err(conflict("associated projection category or argument count"));
         }
         let interface = self.checked_interface(interface)?;
-        Ok(Type::from_semantic(Ty::Projection {
+        Ok(Type::from_semantic(Ty::new(TyKind::Projection {
             receiver: Box::new(receiver.abi().clone()),
             interface: Box::new(interface),
             member: self.id.clone(),
             arguments: arguments.into_iter().map(|ty| ty.abi().clone()).collect(),
-        }))
+        })))
     }
 
     /// Describe an ordered selected-call obligation. The originating assembly
@@ -191,8 +191,8 @@ impl DraftMember {
     }
 
     fn checked_interface(&self, interface: Type) -> NativeResult<NominalTy> {
-        match interface.abi() {
-            Ty::Trait(interface)
+        match interface.abi().kind() {
+            TyKind::Trait(interface)
                 if interface.declaration == self.owner.id
                     && interface.arguments.len() == self.owner.arity =>
             {
@@ -243,7 +243,7 @@ pub struct DraftCallableRequirement {
 
 impl DraftCallableRequirement {
     pub(crate) fn lower(&self) -> NativeResult<NativeCallableRequirement> {
-        let Ty::Trait(interface) = self.interface.abi().clone() else {
+        let TyKind::Trait(interface) = self.interface.abi().clone().into_kind() else {
             return Err(conflict(
                 "callable requirement requires a trait application",
             ));

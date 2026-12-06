@@ -56,9 +56,9 @@ fn source_budget_bounds_bytes_tables_type_depth_and_aggregate_type_work() {
     package.documents.clear();
     let root = DefinitionId::root(ModuleIdentity::single_file("bounded")).unwrap();
     let declaration = root.child(DefinitionKind::Function, "f", 0).unwrap();
-    let mut deep = Ty::Builtin(BuiltinType::I32);
+    let mut deep = Ty::builtin(BuiltinType::I32);
     for _ in 0..MAX_TYPE_DEPTH + 1 {
-        deep = Ty::Array(Box::new(deep));
+        deep = Ty::array(Box::new(deep));
     }
     package.executables.push(ExecutableSource {
         target: ConcreteFunctionIdentity {
@@ -75,7 +75,7 @@ fn source_budget_bounds_bytes_tables_type_depth_and_aggregate_type_work() {
         Err(DefinitionReferenceError::LimitExceeded)
     );
     let mut owner = package.executables[0].target.clone();
-    owner.arguments = vec![Ty::Builtin(BuiltinType::I32); MAX_NESTED_RECORDS + 1];
+    owner.arguments = vec![Ty::builtin(BuiltinType::I32); MAX_NESTED_RECORDS + 1];
     package.executables[0].target = ConcreteFunctionIdentity {
         declaration: root,
         arguments: vec![],
@@ -96,7 +96,7 @@ fn source_budget_bounds_bytes_tables_type_depth_and_aggregate_type_work() {
     let mut nodes = MAX_TABLE_RECORDS;
     assert_eq!(
         limits::charge_type(
-            &Ty::Builtin(BuiltinType::I32),
+            &Ty::builtin(BuiltinType::I32),
             &mut bytes,
             &mut nodes,
             &cancel

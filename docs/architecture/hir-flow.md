@@ -1,6 +1,7 @@
-# HIR analysis, one handoff at a time
+# HIR and Sema, one handoff at a time
 
-This walkthrough follows authored source through analysis. Start with the
+This walkthrough follows authored source through HIR lowering and module
+namespaces, then through Sema checking and the compiler handoff. Start with the
 [input routes](#1-how-a-compiled-project-gets-a-packageenvironment) or jump to the point where a
 piece of data is produced:
 
@@ -39,10 +40,10 @@ flowchart TD
     Capture --> Sdk["SDK validates provider captures; supplies explicitly installed std sources"]
     Sdk --> Assemble["kagari-source: merge library documents and selected package lookup defaults"]
     Assemble --> Snapshot["Complete SourceSnapshot: all file revisions plus one PackageEnvironment"]
-    Snapshot --> Query["HIR analysis"]
+    Snapshot --> Query["Sema analysis using HIR lowering and imports"]
 ```
 
-- **The package loader**, not HIR, reads manifests, resolves `path` or a supplied Host *source
+- **The package loader**, not HIR or Sema, reads manifests, resolves `path` or a supplied Host *source
   package*, selects versions and discovers out-of-line modules (`mod combat;`). See
   [project loading](../../crates/kagari-package/src/project.rs),
   [module loading](../../crates/kagari-package/src/modules.rs) and the
@@ -56,7 +57,7 @@ flowchart TD
   in `CapturedSource.module`, keeps the original display origin, and supplies the exact text.
   Module discovery descends into inline declarations to locate external children and
   counts inline paths for limits and duplicate checks. It retains only physical
-  bindings; HIR discovers inline module views from the containing text.
+  bindings; Sema discovers inline module views from the containing text.
 - **`PackageEnvironment`** in [kagari-source](../../crates/kagari-source/src/package.rs) is
   `PackageId → PackageScope { dependency_aliases, prelude, selection_fingerprint }`.
   In the package loader's snapshot, app can have `rules → rules_id`, no prelude and
@@ -73,13 +74,13 @@ flowchart TD
   project provider documents. An explicit SDK stdlib installation supplies its authored sources.
   The shared `kagari-source` assembler adds the bundled core/alloc documents and
   produces the effective package scopes, including the standard imports when selected. The
-  assembled snapshot, not the raw project capture, is the HIR input. A standalone file without
+  assembled snapshot, not the raw project capture, is the analysis input. A standalone file without
   stdlib or other package bindings can start with the empty environment before assembly.
 
 A package selection is not a `ModuleIdentity`: a package root uses `path = []`, while its child
 `combat` uses `path = ["combat"]` with the same package ID. Nor does a dependency entry mean
-that a particular name was resolved: only HIR can check whether `rules::Point` actually exists
-and is visible. Rust implementations are separate from these inputs.
+that a particular name was resolved: HIR namespace lookup checks whether `rules::Point`
+actually exists and is visible. Rust implementations are separate from these inputs.
 
 ## 2. How the editor projects a PackageEnvironment
 
@@ -147,9 +148,9 @@ flowchart TD
 
 | Part | What goes in and out |
 | --- | --- |
-| [`prepare_syntax`](../../crates/kagari-hir/src/analysis/source_preparation.rs) | `SourceFile` → shared `Arc<Parse>` plus each logical module's `ModuleLocation` in that exact parse. An inline child has a synthetic `FileId` keyed by parent/name and retains the physical origin and byte range. HIR discovers `mod inside { … }`; it does not open a file for `mod outside;`. |
-| [`lower_module_controlled`](../../crates/kagari-hir/src/lower.rs) | Logical AST → `LoweredModule`. A call links its callee and argument nodes, an annotation links to type syntax, and `HirNodes::body_root` selects a function's block independently of its header. Even declaration-only requests lower bodies; there is no type inference or lexical binding here. See [storage and IDs](hir.md#storage-and-ids). |
-| [`AnalysisDatabase::declarations`](../../crates/kagari-hir/src/analysis/declarations.rs) | Lowers the provided snapshot and uses its package scopes. It owns no separate core input or preparation path. Competing source units are not resolved by last-writer-wins. |
+| [Sema `source_preparation::prepare`](../../crates/kagari-sema/src/analysis/source_preparation.rs) | `SourceFile` → shared `Arc<Parse>` plus each logical module's `ModuleLocation` in that exact parse. An inline child has a synthetic `FileId` keyed by parent/name and retains the physical origin and byte range. This step discovers `mod inside { … }`; it does not open a file for `mod outside;`. |
+| [HIR `lower_module_controlled`](../../crates/kagari-hir/src/lower.rs) | Logical AST → `LoweredModule`. A call links its callee and argument nodes, an annotation links to type syntax, and `HirNodes::body_root` selects a function's block independently of its header. Even declaration-only requests lower bodies; there is no type inference or lexical binding here. See [storage and IDs](hir.md#storage-and-ids). |
+| [`AnalysisDatabase::declarations`](../../crates/kagari-sema/src/analysis/declarations.rs) | Lowers the provided snapshot and uses its package scopes. It owns no separate core input or preparation path. Competing source units are not resolved by last-writer-wins. |
 
 The [core resource table](../../library/core/src/lib.rs) publishes a `LibrarySource`
 with one entry for each canonical owner, `kagari-core` and `kagari-alloc`. Each package contains
@@ -158,7 +159,7 @@ the URI is `kagari-core:///core/ops.kgr` and the identity is `(kagari-core, ["op
 assembler captures this text alongside other source. Only `library/core` supplies
 modules for those two packages. HIR lowers the assembled documents through the
 ordinary path; the shared [verified core image](../spec/standard-declarations.md#core-image-and-bindings)
-supplies compiler admission evidence, not a HIR input.
+supplies compiler admission evidence, not a source-analysis input.
 
 For [SDK authored providers](../../crates/kagari/src/engine/source_providers.rs), installation
 runs the ordinary signature query on captured `.kgr` before matching Native targets and preparing
@@ -266,9 +267,9 @@ flowchart TD
 
 ```
 
-[`declare_analysis`](../../crates/kagari-hir/src/lib.rs) works with
-[`resolver::collect_declarations`](../../crates/kagari-hir/src/resolver/collect.rs) and
-[`Declarations`](../../crates/kagari-hir/src/declarations.rs). Think of it as **indexing and
+Sema's [`declare_analysis`](../../crates/kagari-sema/src/lib.rs) uses HIR's
+[`imports::collect_declarations`](../../crates/kagari-hir/src/imports/collect.rs)
+and builds Sema [`Declarations`](../../crates/kagari-sema/src/declarations.rs). Think of it as **indexing and
 checking names already stored by lowering**, not constructing another copy of `Point`. A
 local arena ID such as `StructId` finds the record in its lowering. A `DefinitionId` is
 its canonical name. The declaration inventory establishes membership; a `Declaration`
@@ -308,14 +309,16 @@ flowchart TD
     Finish --> Sig["SignatureSnapshot: FileSignatures plus shared catalog and declarations"]
 ```
 
-[`signatures`](../../crates/kagari-hir/src/analysis/signatures.rs) calls `declarations` first.
-[`TypeCatalog`](../../crates/kagari-hir/src/imports/types.rs) builds a projection from declaration
+[`signatures`](../../crates/kagari-sema/src/analysis/signatures.rs) calls `declarations` first.
+[`TypeCatalog`](../../crates/kagari-sema/src/typed_imports/types.rs) builds a projection from declaration
 owners into each module's `ImportedTypes`; it does not choose a type from a raw string alone.
 When app writes `p: Point`, the preceding import can identify the struct; the
-[signature checker](../../crates/kagari-hir/src/typeck/check.rs) resolves the `TypeRefId` into a
-semantic `TypeId`, with the right generic environment. It also resolves `Point.y`'s declared
-`i32`, `height`'s `Point → i32`, callable and owner bounds, alias targets and associated items.
-It does not infer `height`'s result from its body.
+[signature checker](../../crates/kagari-sema/src/typeck/check.rs) resolves the `TypeRefId` into a
+semantic [`Ty`](../../crates/kagari-types/src/ty.rs), with the right generic
+environment. `TypeRefId` is a source-syntax handle; `Ty` is a shared structural
+type expression, not a runtime type identity. The checker also resolves `Point.y`'s
+declared `i32`, `height`'s `Point → i32`, callable and owner bounds, alias targets
+and associated items. It does not infer `height`'s result from its body.
 
 [Unchecked HIR](../../crates/kagari-hir/src/hir/ty.rs) represents written type syntax.
 Checking resolves that syntax to scoped declaration and associated member IDs and checks
@@ -327,7 +330,7 @@ The catalog needs signatures from *all prepared modules* before completing check
 foreign contracts. For example, comparing `impl Trait for Point` to a trait owner requires the
 trait's checked member signatures as well as the impl header. The second step uses reachable
 aggregates to check rules including type applications, impl conformance and overlaps. This is
-not a second name-lookup graph. [AggregateCatalog](../../crates/kagari-hir/src/aggregates.rs)
+not a second name-lookup graph. [AggregateCatalog](../../crates/kagari-sema/src/aggregates.rs)
 answers questions such as `struct_id → checked struct fields` and
 `field_id → (owner_id, slot)`, where the slot is a position in the owning signature, not a
 memory offset. Authored Native declarations supply their source signatures here;
@@ -339,21 +342,25 @@ can still contain recovery types.
 ```mermaid
 flowchart TD
     Sig["SignatureSnapshot"] --> Index["Index callable and static contracts from prepared modules"]
-    Index --> Env["Build per-module BodyEnvironment with visible aggregates and BodySignatures"]
-    Env --> ConstNames["Resolve initializer names and attach bindings"]
-    ConstNames --> ConstCheck["Type-check and evaluate constants in their declaring module"]
-    ConstCheck --> Checked["CheckedConstants: types, scalar values, facts and diagnostics"]
-    Checked --> Imported["Project once into each consumer's ImportedConstants"]
-    Imported --> Ready["BodyEnvironment ready for the chosen body query"]
+    Index --> Owners["Select constant owners: all supplied modules or selected file and visible suppliers"]
+    Owners --> Env["Prepare visible aggregates and normalized BodySignatures for each owner"]
+    Env --> ConstNames["Resolve initializer names in their declaring module"]
+    ConstNames --> ConstCheck["Type-check and evaluate constants once per owner"]
+    ConstCheck --> Checked["CheckedConstants: types, scalar values, body facts and diagnostics"]
+    Checked --> Imported["Project valid values into each retained consumer environment"]
 ```
 
-[`SignatureSnapshot::body_environments`](../../crates/kagari-hir/src/analysis/signatures.rs)
-prepares this for both full and selected-body requests. It builds `ImportedFunctions` and
-`ImportedStatics` by resolved targets and normalizes local `BodySignatures` against the relevant
-aggregate contracts. It then calls body checking in `BodySelection::Constants` mode to collect
-`CheckedConstants` before projecting imported constant values. A consumer refers to the
-producer's checked value, not a second evaluation of its text; not every source expression is
-allowed as a constant initializer. [Static and constant ownership](hir.md#static-declaration-and-initializer-ownership)
+[`SignatureSnapshot::body_environments`](../../crates/kagari-sema/src/analysis/signatures.rs)
+prepares this for both full and selected-body requests. The latter still prepares signatures
+for all supplied modules, but evaluates constants only in the selected module, the owners of
+constant declarations reachable through its namespace, and those of visible inherent constants.
+It checks each required owner's constants once in `BodySelection::Constants` mode, including
+unused constants, local dependencies and cycle checks under the existing budgets and cancellation.
+For example, if app sees a constant from rules, two aliases share the same checked scalar;
+an unrelated supplied module's constants are not evaluated by that selected request. Full
+snapshots prepare every supplied owner. `ImportedConstants` validates the exact source unit and
+projects only matching checked scalars from owners without constant errors. It does not re-run an
+initializer or create a cross-module scheduler or a cache. [Static and constant ownership](hir.md#static-declaration-and-initializer-ownership)
 explains the different execution rules: a runtime `static` initializer is not a compile-time
 constant, though its type and body still need checking. `signatures()` alone ends before this work.
 
@@ -361,35 +368,41 @@ constant, though its type and body still need checking. `signatures()` alone end
 
 ```mermaid
 flowchart TD
-    Ready["Prepared signatures, BodyEnvironment and selected body roots"] --> Lexical["resolve_bodies: parameters, blocks, locals and value paths"]
+    Ready["Prepared signatures, BodyEnvironment and selected body roots"] --> Lexical["BodyResolver: parameters, blocks, locals and value paths"]
     Lexical --> Bindings["ResolvedNames and Declarations::with_bindings"]
     Bindings --> State["check_bodies_controlled: seed TypeCheckState and check static initializers"]
     State --> Infer["Check selected functions with parameter, generic and return context"]
     Infer --> Select["Record member targets, calls, coercions, pattern and protocol facts"]
     Select --> Finish["Finalize types, diagnostics and positive completion evidence"]
-    Finish --> Facts["ModuleFacts and TypeTable for this lowering"]
+    Finish --> Facts["ModuleFacts: per-body results and matching signature facts"]
 ```
 
-- [`resolve_bodies`](../../crates/kagari-hir/src/resolver/collect.rs) uses the declaration
+- [`BodyResolver`](../../crates/kagari-sema/src/resolver/resolve.rs) uses the declaration
   `NameTable` alongside lexical scopes. The `p` in `height` is the parameter of `height`, not
   the identically spelled parameter in its caller. The name-use node and the binding are two
   different records: a use can point to a binding, which gives navigation back to its declaration.
   Selected local functions also need scope from their lexical ancestors; resolving that context
   does not type-check all those bodies.
-- [`check_bodies_controlled`](../../crates/kagari-hir/src/typeck/check.rs) takes already-resolved
+- [`check_bodies_controlled`](../../crates/kagari-sema/src/typeck/check.rs) takes already-resolved
   names and signature facts, checks required static initializers and selected functions, and
   records **new** decisions that cannot come from lexical name lookup alone. For `p.y`, receiver
   typing determines `Point`; the checker selects the accessible field of that type and records the
   field's `DefinitionId` and the result `i32`. For `height(p)` it checks the argument and records
   the chosen call target and applied signature. Operator/iteration checks can use intrinsic or
-  trait contracts. **The type table is not just expression → type**: see `expr_fields`, `calls`,
-  `iterations`, and the other facts in [table.rs](../../crates/kagari-hir/src/typeck/table.rs).
+  trait contracts. The borrowing [`SemaQueries`](../../crates/kagari-sema/src/typeck/queries.rs)
+  boundary reads contracts and candidate lists from the prepared view, including structural
+  receivers such as `i32`; the checker still owns lexical eligibility, bounds, selection,
+  budgets and cancellation.
   In an embedded Script body, exact qualified member references and explicit call type arguments
   are checked here with the other body uses, not by `signatures()`.
-- [`ModuleFacts`](../../crates/kagari-hir/src/semantic/body.rs) keeps the final table, constant
-  facts and positive completion evidence for checked bodies/initializers. Temporary holes and
-  inference state do not become facts. For an unvisited or invalid construct, absence of a
-  recorded target is not evidence that a check succeeded.
+- [`ModuleFacts`](../../crates/kagari-sema/src/semantic/body.rs) exposes constant facts and
+  [`BodyCheckResult`](../../crates/kagari-sema/src/typeck/table.rs) records. Qualified
+  `TypeTable` and lexical reads select the lowering, body owner and relative slot; a stored
+  receiver slot is qualified with the queried body and a local call target maps to its current
+  declaration slot. [Signature and body diagnostic anchors](../../crates/kagari-sema/src/typeck/diagnostics.rs)
+  project through the matching source maps. Multiple facts can coexist at one slot (e.g. a call
+  and a protocol receiver). Recovery facts can remain, but absent facts are not positive evidence
+  of completion, and the inference workspace is not retained.
 
 ## 10. How results reach tools and the compiler
 
@@ -402,17 +415,18 @@ flowchart TD
     Func --> Tool
     Full --> Tool
     Full --> Reach["check_program: traverse from requested root in ModuleGraph"]
-    Reach --> Valid["Reject errors in closure; collect checked modules, providers and exports"]
-    Valid --> Admit["CheckedCompilation admits bodies and validates executable evidence"]
+    Reach --> Valid["Reject errors and unresolved signatures; collect checked modules and exports"]
+    Valid --> Views["CheckedSourceModule checks matching source and body evidence"]
+    Views --> Admit["Compiler CheckedCompilation validates executable evidence and provenance"]
     Admit --> Mir["Compiler elaborates admitted operations and emits MIR"]
 ```
 
 | Boundary | What it means |
 | --- | --- |
-| [Request result](../../crates/kagari-hir/src/analysis.rs) | A source typing error can leave recoverable facts plus diagnostics. Cancellation is different: it returns an error, not a completed partial snapshot. The retained result owns the corresponding sources, signature results and declaration records. A new query does not reuse an old source parse or arena just because the old result is still held. |
-| [Analyzer and lint](hir.md#editor-query-views-and-indexes) | They use semantic results for navigation/types and derive their own tool-specific views. HIR does not prebuild UI hit-testing, protocol buffers or workspace overlays. |
-| [`check_program`](../../crates/kagari-hir/src/program.rs) | Picks the root's **reachable** module set, checks its import/parse/semantic errors and prepares exports and checked declaration facts. Physical parser diagnostics are checked once per origin/revision. This selects from a full analysis; it is not another parse or type-check and need not admit an unrelated supplied module. |
-| [`CheckedSourceModule`](../../crates/kagari-hir/src/compile_input/program.rs) | Borrows the checked closure's declaration environments, verifies source identities and body completion, and retains the exact original lowering and checked facts. |
+| [Request result](../../crates/kagari-sema/src/analysis.rs) | A source typing error can leave recoverable facts plus diagnostics. Cancellation is different: it returns an error, not a completed partial snapshot. The retained result owns the corresponding sources, signature results and declaration records. A new query does not reuse an old source parse or arena just because the old result is still held. |
+| [Analyzer and lint](hir.md#editor-query-views-and-indexes) | They use semantic results for navigation/types and derive their own tool-specific views. Sema does not prebuild UI hit-testing, protocol buffers or workspace overlays. |
+| [`check_program`](../../crates/kagari-sema/src/program.rs) | Picks the root's **reachable** module set, checks its import/parse/semantic errors and prepares exports and checked declaration facts. Physical parser diagnostics are checked once per origin/revision. This selects from a full analysis; it is not another parse or type-check and need not admit an unrelated supplied module. |
+| [`CheckedSourceModule`](../../crates/kagari-sema/src/compile_input/program.rs) | Sema borrows the checked closure's declaration environments, verifies source identities, scoped references, signatures and body completion, and retains the exact original lowering and checked facts. |
 | [`CheckedCompilation`](../../crates/kagari-compiler/src/source/admission.rs) | Matches callback-free provider evidence to those source views and validates reload provenance. It borrows the original lowering rather than looking up `height` again from text. Rust entries still belong to execution/linking. |
 
 The [HIR guide](hir.md#query-work-reuse-and-publication) details request retention and

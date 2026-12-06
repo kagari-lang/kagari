@@ -205,8 +205,8 @@ impl ExecutionInstruction {
                 upcasts.push(PreparedUpcast {
                     dst: location(dst),
                     value: location(value),
-                    source: Ty::Trait(source.clone()),
-                    target: Ty::Trait(target.clone()),
+                    source: Ty::interface(source.clone()),
+                    target: Ty::interface(target.clone()),
                 });
                 Self::managed(ManagedOperation::Upcast { index })
             }

@@ -3,7 +3,7 @@ use kagari_bytecode::program::{BytecodeProgram, ModuleRef, verify_program};
 use kagari_exec::{layout::validate_layouts, updates::UpdateEvidence};
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty},
 };
 
 #[test]
@@ -37,7 +37,7 @@ fn executable_function_identities_survive_lowering_and_reject_mismatched_records
             .as_ref()
             .unwrap()
             .arguments,
-        [Ty::Builtin(kagari_types::scalar::BuiltinType::I32)]
+        [Ty::builtin(kagari_types::scalar::BuiltinType::I32)]
     );
     let mut mismatched_record = module.clone();
     mismatched_record.modules[mismatched_record.root.index()].function_table[generic].identity =
@@ -111,7 +111,7 @@ fn executable_function_identities_survive_lowering_and_reject_mismatched_records
         .as_mut()
         .unwrap()
         .arguments = vec![
-        Ty::Builtin(kagari_types::scalar::BuiltinType::I32);
+        Ty::builtin(kagari_types::scalar::BuiltinType::I32);
         kagari_exec::decode_limits::MAX_NESTED_RECORDS + 1
     ];
     oversized.modules[oversized.root.index()].function_table[generic].identity =
@@ -129,7 +129,7 @@ fn executable_function_identities_survive_lowering_and_reject_mismatched_records
         .identity
         .as_mut()
         .unwrap()
-        .arguments[0] = kagari_types::ty::Ty::Parameter {
+        .arguments[0] = Ty::parameter(GenericParam {
         owner: unresolved.modules[unresolved.root.index()].function_table[generic]
             .identity
             .as_ref()
@@ -138,7 +138,7 @@ fn executable_function_identities_survive_lowering_and_reject_mismatched_records
             .clone()
             .into(),
         position: 0,
-    };
+    });
     unresolved.modules[unresolved.root.index()].function_table[generic].identity =
         unresolved.modules[unresolved.root.index()].functions[generic]
             .identity
@@ -228,16 +228,16 @@ fn executable_struct_fields_require_concrete_resolved_types() {
         .declaration
         .clone();
     for ty in [
-        Ty::Parameter {
+        Ty::parameter(GenericParam {
             owner: declaration.into(),
             position: 0,
-        },
-        Ty::Struct(NominalTy {
+        }),
+        Ty::structure(NominalTy {
             associated_types: Default::default(),
             declaration: declaration.clone(),
-            arguments: vec![Ty::Builtin(BuiltinType::Bool)],
+            arguments: vec![Ty::builtin(BuiltinType::Bool)],
         }),
-        Ty::Builtin(BuiltinType::Bool),
+        Ty::builtin(BuiltinType::Bool),
     ] {
         let mut invalid = module.clone();
         invalid.modules[invalid.root.index()].structures[0].fields[0].ty = ty;
@@ -282,7 +282,7 @@ fn struct_instances_must_match_public_templates_locally_and_across_modules() {
         match mutation {
             0 => {
                 invalid.modules[invalid.root.index()].structures[0].fields[0].ty =
-                    Ty::Array(Box::new(Ty::Builtin(BuiltinType::Bool)))
+                    Ty::array(Box::new(Ty::builtin(BuiltinType::Bool)))
             }
             1 => invalid.modules[invalid.root.index()].structures[0].fields[0].mutable = false,
             2 => {

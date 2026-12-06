@@ -42,11 +42,11 @@ fn module() -> NativeModule {
             |cx: &mut NativeCall<'_>, a: i32, b: i32| -> NativeResult<i32> {
                 assert_eq!(
                     cx.argument_type_argument(0)?.ty(),
-                    &Ty::Builtin(BuiltinType::I32)
+                    &Ty::builtin(BuiltinType::I32)
                 );
                 assert_eq!(
                     cx.result_type_argument()?.ty(),
-                    &Ty::Builtin(BuiltinType::I32)
+                    &Ty::builtin(BuiltinType::I32)
                 );
                 Ok(a + b)
             },
@@ -65,7 +65,7 @@ fn module() -> NativeModule {
             |cx: &mut NativeCall<'_>, values: ValueHandle<'_>| -> NativeResult<i32> {
                 assert_eq!(
                     cx.argument_type_parameter(0, 0)?.ty(),
-                    &Ty::Builtin(BuiltinType::I32)
+                    &Ty::builtin(BuiltinType::I32)
                 );
                 let values = values.value(cx)?;
                 let len = cx.array_len(&values)?;

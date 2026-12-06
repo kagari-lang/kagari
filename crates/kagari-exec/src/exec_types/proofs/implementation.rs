@@ -1,18 +1,18 @@
 //! Checked implementation sources share pattern matching without invented tables.
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
-
-use crate::{
-    declarations::{FnDecl, TraitDef, callable::CallableImplementation, module::ImplDecl},
-    exec_types::{InterfaceTable, bridges::InterfaceTableKey},
-};
 use kagari_types::{
     declaration::AssociatedTypeFamily,
     ty::{
-        GenericBound, GenericParam, NominalTy, Ty,
+        GenericBound, GenericParam, NominalTy, Ty, TyKind,
         matching::ImplementationPattern,
         substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
         validation::types_in_scope,
     },
+};
+
+use crate::{
+    declarations::{FnDecl, TraitDef, callable::CallableImplementation, module::ImplDecl},
+    exec_types::{InterfaceTable, bridges::InterfaceTableKey},
 };
 
 /// Source-independent facts from a verified interface or validated registration.
@@ -83,8 +83,8 @@ impl<'a> Implementation<'a> {
 
     pub(super) fn interface(&self) -> Option<&'a NominalTy> {
         match self {
-            Self::Interface(table) => match &table.trait_type {
-                Ty::Trait(interface) => Some(interface),
+            Self::Interface(table) => match table.trait_type.kind() {
+                TyKind::Trait(interface) => Some(interface),
                 _ => None,
             },
             Self::Native { implementation, .. } => implementation.trait_type.as_ref(),

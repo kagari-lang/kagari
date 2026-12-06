@@ -9,13 +9,11 @@ use kagari_base::{
     },
 };
 use kagari_exec::exports::{ExportNamespace, ProgramExports, TypeExport};
-use kagari_hir::{
-    imports::{SourceDeclRef, SourceItem},
-    program::exports::TypeExport as SourceTypeExport,
-    resolver::resolved::ResolvedName,
-    types::semantic::lower_type,
+use kagari_hir::imports::{SourceDeclRef, SourceItem};
+use kagari_sema::{
+    program::exports::TypeExport as SourceTypeExport, resolver::resolved::ResolvedName,
 };
-use kagari_types::ty::{Ty, substitution::TypeTransformError};
+use kagari_types::ty::{Ty, TyKind, substitution::TypeTransformError};
 use std::{cmp::Ordering, collections::HashSet};
 
 pub(super) fn lower(
@@ -58,7 +56,7 @@ pub(super) fn lower(
                                         TypeExport::Declaration(id.clone())
                                     }
                                     SourceTypeExport::Closed(ty) => {
-                                        TypeExport::Closed(lower_type(ty))
+                                        TypeExport::Closed((ty).clone())
                                     }
                                     SourceTypeExport::OpenAlias { arity } => {
                                         TypeExport::OpenAlias { arity: *arity }
@@ -104,26 +102,31 @@ pub(super) fn layout_requests(
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
             check_cancel(cancel)?;
-            match ty {
-                Ty::Struct(nominal)
-                | Ty::Enum(nominal)
-                | Ty::Trait(nominal)
-                | Ty::NativeObject(nominal) => {
-                    if matches!(ty, Ty::Struct(_) | Ty::Enum(_)) {
+            match ty.kind() {
+                TyKind::Struct(nominal)
+                | TyKind::Enum(nominal)
+                | TyKind::Trait(nominal)
+                | TyKind::NativeObject(nominal) => {
+                    if matches!((ty).kind(), TyKind::Struct(_) | TyKind::Enum(_)) {
                         roots.insert(ty.clone());
                     }
                     pending.extend(&nominal.arguments);
                     pending.extend(nominal.associated_types.values());
                 }
-                Ty::Tuple(items) => pending.extend(items),
-                Ty::Function { params, result } => {
+                TyKind::Tuple(items) => pending.extend(items),
+                TyKind::Function { params, result } => {
                     pending.extend(params);
                     pending.push(result);
                 }
-                Ty::Array(target) | Ty::Range(target, _) => pending.push(target),
+                TyKind::Array(target) | TyKind::Range(target, _) => pending.push(target),
 
-                Ty::Builtin(_) | Ty::Host(_) => {}
-                Ty::Parameter { .. } | Ty::SelfType(_) | Ty::Projection { .. } => {
+                TyKind::Builtin(_) | TyKind::Host(_) => {}
+                TyKind::Parameter(_)
+                | TyKind::SelfType(_)
+                | TyKind::Projection { .. }
+                | TyKind::Infer(_)
+                | TyKind::Unknown
+                | TyKind::Error => {
                     return Err(DefinitionReferenceError::InvalidContract);
                 }
             }

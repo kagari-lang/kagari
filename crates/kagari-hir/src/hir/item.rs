@@ -89,6 +89,11 @@ pub struct ModuleItems {
 }
 
 impl ModuleItems {
+    /// Iterates authored generic parameter IDs in lowering order.
+    pub fn generic_parameter_ids(&self) -> impl Iterator<Item = GenericParamId> + '_ {
+        (0..self.generic_params.len()).map(GenericParamId::new)
+    }
+
     /// Borrows the authored binder for this module-local ID.
     ///
     /// Panics if the slot is out of bounds. The ID belongs to the matching lowering.
@@ -108,7 +113,7 @@ impl Module {
         method
     }
 
-    pub(crate) fn static_initializer_for_function(&self, mut id: FunctionId) -> Option<StaticId> {
+    pub fn static_initializer_for_function(&self, mut id: FunctionId) -> Option<StaticId> {
         while let FunctionKind::Local { block } = self.headers.functions[id.index()].kind {
             match block.owner() {
                 HirOwner::Body(BodyOwner::Static(id)) => return Some(id),

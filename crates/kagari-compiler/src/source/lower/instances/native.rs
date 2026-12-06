@@ -5,20 +5,17 @@ use kagari_exec::{
     call_contracts::generic::GenericBody, declarations::callable::CallableImplementation,
     exec_types::ConcreteFunctionIdentity, native_import::NativeImport,
 };
-use kagari_hir::{
-    resolver::resolved::ResolvedName,
-    types::{TypeId, semantic::raise_type},
-};
+use kagari_sema::resolver::resolved::ResolvedName;
 use kagari_types::{
     callable::Signature,
-    ty::{GenericParam, Ty, substitution::TypeSubstitution},
+    ty::{GenericParam, Ty, TyKind, substitution::TypeSubstitution},
 };
 
 impl InstancePlanner<'_> {
     pub(crate) fn prepare_native_target(
         &mut self,
         declaration: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         span: Span,
     ) -> Result<bool, MirLoweringError> {
         let Some(declared) = self.native_declaration(declaration).cloned() else {
@@ -61,7 +58,7 @@ impl InstancePlanner<'_> {
     pub(super) fn native_target_import(
         &self,
         declaration: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         span: Span,
     ) -> Result<NativeImport, MirLoweringError> {
         let declared =
@@ -94,7 +91,7 @@ impl InstancePlanner<'_> {
             let ty = substitution
                 .apply(ty, &self.options.cancel)
                 .map_err(|_| invalid())?;
-            Ok(self.encode_type(&self.catalog.normalize_type(&raise_type(&ty))))
+            Ok(self.encode_type(&self.catalog.normalize_type(&ty)))
         };
         let requirements = substitution
             .apply_bounds(&signature.bounds, &self.options.cancel)
@@ -139,8 +136,13 @@ impl InstancePlanner<'_> {
                 .ok_or(MirLoweringError::UnsupportedExpr(
                     "native binder scope exceeds type node limit",
                 ))?;
-            match ty {
-                Ty::Parameter { owner, position } => {
+            match ty.kind() {
+                TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                    return Err(MirLoweringError::MissingBinding(
+                        "unresolved Native application type",
+                    ));
+                }
+                TyKind::Parameter(GenericParam { owner, position }) => {
                     let parameter = GenericParam {
                         owner: owner.clone(),
                         position: *position,
@@ -161,14 +163,14 @@ impl InstancePlanner<'_> {
                     }
                 }
 
-                Ty::Struct(nominal)
-                | Ty::Enum(nominal)
-                | Ty::NativeObject(nominal)
-                | Ty::Trait(nominal) => {
+                TyKind::Struct(nominal)
+                | TyKind::Enum(nominal)
+                | TyKind::NativeObject(nominal)
+                | TyKind::Trait(nominal) => {
                     pending.extend(&nominal.arguments);
                     pending.extend(nominal.associated_types.values());
                 }
-                Ty::Projection {
+                TyKind::Projection {
                     receiver,
                     interface,
                     arguments,
@@ -179,16 +181,16 @@ impl InstancePlanner<'_> {
                     pending.extend(interface.associated_types.values());
                     pending.extend(arguments);
                 }
-                Ty::Tuple(items) => pending.extend(items),
-                Ty::Function { params, result } => {
+                TyKind::Tuple(items) => pending.extend(items),
+                TyKind::Function { params, result } => {
                     pending.extend(params);
                     pending.push(result);
                 }
-                Ty::Array(item) | Ty::Range(item, _) => {
+                TyKind::Array(item) | TyKind::Range(item, _) => {
                     pending.push(item);
                 }
 
-                Ty::Builtin(_) | Ty::Host(_) | Ty::SelfType(_) => {}
+                TyKind::Builtin(_) | TyKind::Host(_) | TyKind::SelfType(_) => {}
             }
         }
         // An application may mention only P1 inside a tuple or container. Retain
@@ -297,7 +299,7 @@ mod tests {
             let [Ty::Array(element)] = import.instance.arguments.as_slice() else {
                 continue;
             };
-            let Ty::Parameter { owner, position: 1 } = element.as_ref() else {
+            let Ty::Parameter(GenericParam { owner, position: 1 }) = element.as_ref() else {
                 continue;
             };
             assert_eq!(

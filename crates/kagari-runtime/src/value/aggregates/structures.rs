@@ -19,7 +19,10 @@ use kagari_gc::{
     object::{Gc, GcObject, ObjectCharge},
     scan::{EdgeVisitor, ScanBudget, ScanKind, ScanStatus},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::sync::Arc;
 
 /// The shared description retains immutable type backing only. A struct's
@@ -154,15 +157,15 @@ impl StructObject {
         if !contract.mutable || !value.has_representation(semantic_representation(&contract.ty)) {
             return Err(GcError::Representation);
         }
-        if let Ty::Builtin(ty) = contract.ty
-            && ty != BuiltinType::String
+        if let TyKind::Builtin(ty) = contract.ty.kind()
+            && *ty != BuiltinType::String
         {
             return Self::set_scalar(
                 cx,
                 owner,
                 expected,
                 slot,
-                ty,
+                *ty,
                 scalar::encode(&value).ok_or(GcError::Representation)?,
             );
         }
@@ -217,7 +220,7 @@ impl StructObject {
             return Err(GcError::Representation);
         }
         let contract = expected.layout().fields.get(slot).ok_or(GcError::Index)?;
-        if !contract.mutable || contract.ty != Ty::Builtin(ty) {
+        if !contract.mutable || contract.ty != Ty::builtin(ty) {
             return Err(GcError::Representation);
         }
         let StoredField::Scalar { offset, encoding } = Self::field(cx, owner, expected, slot)?

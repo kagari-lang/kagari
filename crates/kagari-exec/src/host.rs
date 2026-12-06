@@ -12,7 +12,7 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 use std::{collections::BTreeSet, slice};
 
 pub mod external;
@@ -56,7 +56,7 @@ pub fn validate_path_operations(
             if header.trait_type.is_some()
                 || !header.generic_params.is_empty()
                 || !header.bounds.is_empty()
-                || header.receiver != Ty::Host(operation.path.root.clone())
+                || header.receiver != Ty::host(operation.path.root.clone())
             {
                 return Err(LayoutValidationError::Invalid);
             }
@@ -125,17 +125,20 @@ pub fn type_references<'ty>(
     let mut result = BTreeSet::new();
     while let Some(ty) = pending.pop() {
         cancel.check()?;
-        match ty {
-            Ty::Host(id) => {
+        match ty.kind() {
+            TyKind::Host(id) => {
                 result.insert(id.clone());
             }
-            Ty::Tuple(types) => pending.extend(types),
-            Ty::Function { params, result } => {
+            TyKind::Tuple(types) => pending.extend(types),
+            TyKind::Function { params, result } => {
                 pending.extend(params);
                 pending.push(result);
             }
-            Ty::Array(ty) => pending.push(ty),
-            Ty::NativeObject(ty) | Ty::Struct(ty) | Ty::Enum(ty) | Ty::Trait(ty) => {
+            TyKind::Array(ty) => pending.push(ty),
+            TyKind::NativeObject(ty)
+            | TyKind::Struct(ty)
+            | TyKind::Enum(ty)
+            | TyKind::Trait(ty) => {
                 pending.extend(&ty.arguments);
                 pending.extend(ty.associated_types.values());
             }

@@ -9,7 +9,10 @@ use kagari_bytecode::{
 };
 use kagari_exec::exec_types::named::NamedContract;
 use kagari_runtime::module::entry::ProgramEntry;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 fn direct_callee<'a>(
     program: &'a BytecodeProgram,
@@ -77,7 +80,8 @@ fn conditional_blanket_methods_execute_for_concrete_and_open_callers() {
                 let NamedContract::Implementation(header) = &item.contract else {
                     return None;
                 };
-                let Some(Ty::Trait(applied)) = &header.trait_type else {
+                let Some(TyKind::Trait(applied)) = (header.trait_type).as_ref().map(Ty::kind)
+                else {
                     return None;
                 };
                 if applied.declaration != interface {
@@ -97,9 +101,9 @@ fn conditional_blanket_methods_execute_for_concrete_and_open_callers() {
     let owner = DefinitionId::root(caller.identity.clone()).unwrap();
     let open = owner.child(DefinitionKind::Function, "open", 0).unwrap();
     let main = caller.functions.iter().find(|f| f.name == "main").unwrap();
-    let destination = Ty::Builtin(BuiltinType::I32);
-    let tag = Ty::Builtin(BuiltinType::Bool);
-    let open_source = Ty::Builtin(BuiltinType::U64);
+    let destination = Ty::builtin(BuiltinType::I32);
+    let tag = Ty::builtin(BuiltinType::Bool);
+    let open_source = Ty::builtin(BuiltinType::U64);
     let (module, open) = direct_callee(
         program,
         program.root,
@@ -108,7 +112,7 @@ fn conditional_blanket_methods_execute_for_concrete_and_open_callers() {
         &[open_source.clone(), destination.clone()],
     );
     for (module, caller, source) in [
-        (program.root, main, Ty::Builtin(BuiltinType::I64)),
+        (program.root, main, Ty::builtin(BuiltinType::I64)),
         (module, open, open_source),
     ] {
         let (module, body) = direct_callee(

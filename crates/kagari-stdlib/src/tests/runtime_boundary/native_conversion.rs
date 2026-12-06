@@ -142,7 +142,7 @@ fn scalar_widths_tuple_arity_and_foreign_roots_are_checked() {
         .runtime_mut()
         .alloc_array(
             &owner,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(42i32)],
         )
         .unwrap();

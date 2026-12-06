@@ -47,7 +47,7 @@ use kagari_exec::{
 use kagari_types::{
     callable::Signature,
     language::{Protocol, binding::future_declaration},
-    ty::Ty,
+    ty::TyKind,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -433,7 +433,7 @@ pub(crate) fn callable_primitive(callable: &NativeCallableApplication) -> Option
             .signature
             .params
             .iter()
-            .all(|ty| matches!(ty, Ty::Builtin(_)))
+            .all(|ty| matches!((ty).kind(), TyKind::Builtin(_)))
     {
         let member = &callable.requirement.member;
         [

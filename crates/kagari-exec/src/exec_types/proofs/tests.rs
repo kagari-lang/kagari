@@ -6,12 +6,11 @@ use crate::{
     exec_types::InterfaceTable, layout::EnumVariantLayout, protocol_exec::primitive as intrinsic,
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::{AssociatedTypeDef, AssociatedTypeFamily, Param},
+    declaration::{AssociatedTypeDef, AssociatedTypeFamily, FnSignatureCore, Param},
     language::{Protocol, binding},
     scalar::BuiltinType,
-    ty::GenericParam,
+    ty::{GenericParam, Ty, TyKind},
 };
 use std::iter;
 
@@ -55,7 +54,7 @@ fn wrapper_layout(payload: Ty) -> EnumLayout {
 }
 
 fn scalar() -> Ty {
-    Ty::Builtin(BuiltinType::I32)
+    Ty::builtin(BuiltinType::I32)
 }
 
 fn table(name: &str, interface: NominalTy, receiver: Ty) -> InterfaceTable {
@@ -65,7 +64,7 @@ fn table(name: &str, interface: NominalTy, receiver: Ty) -> InterfaceTable {
         name: name.into(),
         generic_params: vec![],
         bounds: vec![],
-        trait_type: Ty::Trait(interface),
+        trait_type: Ty::interface(interface),
         for_type: receiver,
         methods: vec![],
         associated_consts: vec![],
@@ -83,8 +82,8 @@ fn bound(ty: Ty, required: NominalTy) -> GenericBound {
 #[test]
 fn character_proofs_preserve_non_numeric_domain_and_declared_conversions() {
     let cancel = CancellationToken::default();
-    let character = Ty::Builtin(BuiltinType::Char);
-    let integer = Ty::Builtin(BuiltinType::U32);
+    let character = Ty::builtin(BuiltinType::Char);
+    let integer = Ty::builtin(BuiltinType::U32);
     let from_char = intrinsic::applied(Protocol::From, vec![character.clone()]).unwrap();
     let try_from_integer = nominal(id(DefinitionKind::Trait, "TryFrom"), vec![integer.clone()]);
     let conversions = [
@@ -92,7 +91,7 @@ fn character_proofs_preserve_non_numeric_domain_and_declared_conversions() {
         table(
             "char_to_string",
             from_char.clone(),
-            Ty::Builtin(BuiltinType::String),
+            Ty::builtin(BuiltinType::String),
         ),
         table("u32_to_char", try_from_integer.clone(), character.clone()),
     ];
@@ -139,7 +138,7 @@ fn character_proofs_preserve_non_numeric_domain_and_declared_conversions() {
     assert!(catalog.holds(&from_char, &integer, &[], &cancel).unwrap());
     assert!(
         catalog
-            .holds(&from_char, &Ty::Builtin(BuiltinType::String), &[], &cancel)
+            .holds(&from_char, &Ty::builtin(BuiltinType::String), &[], &cancel)
             .unwrap()
     );
     assert!(
@@ -180,13 +179,13 @@ fn linked_proofs_discharge_generic_bounds_and_reject_ambiguity_and_cycles() {
         owner: generic.key.authored().unwrap().into(),
         position: 0,
     };
-    generic.for_type = Ty::Array(Box::new(parameter.as_type()));
+    generic.for_type = Ty::array(Box::new(parameter.as_type()));
     generic.generic_params.push(parameter.clone());
     generic.bounds.push(bound(
         parameter.as_type(),
         intrinsic::applied(Protocol::Eq, vec![]).unwrap(),
     ));
-    let query = |item| Ty::Array(Box::new(item));
+    let query = |item| Ty::array(Box::new(item));
     let catalog = ProofCatalog::new(vec![(&generic).into()], [], [], [], &cancel).unwrap();
     assert!(
         catalog
@@ -195,7 +194,7 @@ fn linked_proofs_discharge_generic_bounds_and_reject_ambiguity_and_cycles() {
     );
     assert!(
         !catalog
-            .holds(&marker, &query(Ty::Builtin(BuiltinType::F32)), &[], &cancel)
+            .holds(&marker, &query(Ty::builtin(BuiltinType::F32)), &[], &cancel)
             .unwrap()
     );
     let another = table("concrete", marker.clone(), query(scalar()));
@@ -251,12 +250,12 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
     let mut implemented = nominal(reverse.clone(), vec![d.as_type()]);
     implemented.associated_types.insert(
         output.clone(),
-        Ty::Projection {
+        Ty::new(TyKind::Projection {
             receiver: Box::new(d.as_type()),
             interface: Box::new(required.clone()),
             member: item.clone(),
             arguments: vec![],
-        },
+        }),
     );
     blanket
         .key
@@ -284,7 +283,7 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
         },
     });
     blanket.bounds.push(bound(d.as_type(), required));
-    blanket.trait_type = Ty::Trait(implemented);
+    blanket.trait_type = Ty::interface(implemented);
     blanket.for_type = s.as_type();
     blanket.generic_params = vec![s, d];
 
@@ -299,19 +298,20 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
     forged.bounds.clear();
     assert!(!admitted(&forged));
     let mut forged = blanket.clone();
-    let Ty::Trait(applied) = &mut forged.trait_type else {
+    let TyKind::Trait(mut applied) = forged.trait_type.into_kind() else {
         unreachable!()
     };
     applied.associated_types.insert(output.clone(), scalar());
+    forged.trait_type = Ty::interface(applied);
     assert!(!admitted(&forged));
 
     // Only the trait argument binds T in `impl<T> TryFrom<T> for bool`.
-    let dest = Ty::Builtin(BuiltinType::Bool);
+    let dest = Ty::builtin(BuiltinType::Bool);
     let mut leaf = table("forward", nominal(forward.clone(), vec![]), dest.clone());
     let t = parameter(leaf.key.authored().unwrap().clone(), 0);
     let mut provided = nominal(forward.clone(), vec![t.as_type()]);
     provided.associated_types.insert(item.clone(), t.as_type());
-    leaf.trait_type = Ty::Trait(provided);
+    leaf.trait_type = Ty::interface(provided);
     leaf.generic_params = vec![t.clone()];
     let caller = id(DefinitionKind::Function, "caller");
     let contracts = [
@@ -375,12 +375,12 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
             )
             .unwrap()
     );
-    let reverse_error = Ty::Projection {
+    let reverse_error = Ty::new(TyKind::Projection {
         receiver: Box::new(scalar()),
         interface: Box::new(nominal(reverse.clone(), vec![dest.clone()])),
         member: output.clone(),
         arguments: vec![],
-    };
+    });
     assert_eq!(
         forward_only.normalize(&reverse_error, &cancel).unwrap(),
         reverse_error
@@ -443,19 +443,19 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
         .push(bound(t.as_type(), nominal(reverse, vec![dest.clone()])));
     let cycle = catalog(vec![(&blanket).into(), (&cyclic).into()]);
     assert!(!cycle.holds(&concrete, &scalar(), &[], &cancel).unwrap());
-    let projection = Ty::Projection {
+    let projection = Ty::new(TyKind::Projection {
         receiver: Box::new(dest),
         interface: Box::new(nominal(forward, vec![scalar()])),
         member: item,
         arguments: vec![],
-    };
+    });
     assert_eq!(cycle.normalize(&projection, &cancel).unwrap(), projection);
 }
 
 #[test]
 fn nominal_equality_overrides_disable_defaults_and_require_owned_explicit_prerequisites() {
     let cancel = CancellationToken::default();
-    let receiver = Ty::NativeObject(nominal(id(DefinitionKind::NativeType, "Key"), vec![]));
+    let receiver = Ty::native_object(nominal(id(DefinitionKind::NativeType, "Key"), vec![]));
     let partial = table(
         "partial",
         intrinsic::applied(Protocol::PartialEq, vec![]).unwrap(),
@@ -539,7 +539,7 @@ fn family_projection_normalization_applies_both_binders_and_rejects_cycles() {
         position: 0,
     };
     implementation.generic_params.push(parameter.clone());
-    implementation.for_type = Ty::Array(Box::new(parameter.as_type()));
+    implementation.for_type = Ty::array(Box::new(parameter.as_type()));
     let input = GenericParam {
         owner: (&member).into(),
         position: 0,
@@ -550,18 +550,18 @@ fn family_projection_normalization_applies_both_binders_and_rejects_cycles() {
             declaration: member.clone(),
             generic_params: vec![input.clone()],
             bounds: vec![],
-            value: Ty::Tuple(vec![parameter.as_type(), input.as_type()]),
+            value: Ty::tuple(vec![parameter.as_type(), input.as_type()]),
         });
-    let projection = Ty::Projection {
-        receiver: Box::new(Ty::Array(Box::new(scalar()))),
+    let projection = Ty::new(TyKind::Projection {
+        receiver: Box::new(Ty::array(Box::new(scalar()))),
         interface: Box::new(interface.clone()),
         member,
-        arguments: vec![Ty::Builtin(BuiltinType::Bool)],
-    };
+        arguments: vec![Ty::builtin(BuiltinType::Bool)],
+    });
     let catalog = ProofCatalog::new(vec![(&implementation).into()], [], [], [], &cancel).unwrap();
     assert_eq!(
         catalog.normalize(&projection, &cancel).unwrap(),
-        Ty::Tuple(vec![scalar(), Ty::Builtin(BuiltinType::Bool)])
+        Ty::tuple(vec![scalar(), Ty::builtin(BuiltinType::Bool)])
     );
     implementation.associated_type_families[0].value = projection.clone();
     let catalog = ProofCatalog::new(vec![(&implementation).into()], [], [], [], &cancel).unwrap();
@@ -577,16 +577,16 @@ fn member_defaults_are_limited_to_core_enums_and_proven_payloads() {
         arguments: vec![],
         variants: vec![],
     };
-    let object = Ty::Struct(nominal(id(DefinitionKind::Struct, "Object"), vec![]));
+    let object = Ty::structure(nominal(id(DefinitionKind::Struct, "Object"), vec![]));
     for (payload, partial, key) in [
         (scalar(), true, true),
-        (Ty::Builtin(BuiltinType::F64), true, false),
-        (Ty::Enum(user.clone()), false, false),
+        (Ty::builtin(BuiltinType::F64), true, false),
+        (Ty::enumeration(user.clone()), false, false),
         (object, false, false),
-        (Ty::Array(Box::new(scalar())), false, false),
+        (Ty::array(Box::new(scalar())), false, false),
     ] {
         let layout = wrapper_layout(payload.clone());
-        let wrapper = Ty::Enum(nominal(layout.declaration.clone(), vec![payload]));
+        let wrapper = Ty::enumeration(nominal(layout.declaration.clone(), vec![payload]));
         let catalog = ProofCatalog::new(vec![], [&layout, &user_layout], [], [], &cancel).unwrap();
         for (protocol, expected) in [
             (Protocol::PartialEq, partial),
@@ -621,7 +621,7 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
     growing.for_type = parameter.as_type();
     growing.generic_params.push(parameter.clone());
     growing.bounds.push(bound(
-        Ty::Array(Box::new(parameter.as_type())),
+        Ty::array(Box::new(parameter.as_type())),
         marker.clone(),
     ));
     let catalog = ProofCatalog::new(vec![(&growing).into()], [], [], [], &cancel).unwrap();
@@ -634,7 +634,7 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
         .declaration
         .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
-    let receiver = Ty::Host(host);
+    let receiver = Ty::host(host);
     let mut applied = marker.clone();
     applied.associated_types.insert(member.clone(), scalar());
     let native_id = id(DefinitionKind::Impl, "host_native");
@@ -662,12 +662,12 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
             .unwrap(),
         1
     );
-    let projection = Ty::Projection {
+    let projection = Ty::new(TyKind::Projection {
         receiver: Box::new(receiver.clone()),
         interface: Box::new(marker.clone()),
         member,
         arguments: vec![],
-    };
+    });
     assert_eq!(catalog.normalize(&projection, &cancel).unwrap(), scalar());
     let script = table("host_script", applied, receiver.clone());
     let catalog = ProofCatalog::new(
@@ -706,8 +706,8 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
         position: 0,
     };
     set.generic_params.push(item.clone());
-    set.for_type = Ty::Array(Box::new(item.as_type()));
-    set.trait_type = Ty::Trait(nominal(
+    set.for_type = Ty::array(Box::new(item.as_type()));
+    set.trait_type = Ty::interface(nominal(
         id(DefinitionKind::Trait, "FromIterator"),
         vec![item.as_type()],
     ));
@@ -732,14 +732,14 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
     };
     lifted.generic_params = vec![element.clone(), output.clone()];
     let option = |ty| {
-        Ty::Enum(NominalTy {
+        Ty::enumeration(NominalTy {
             declaration: binding::option_declaration().clone(),
             arguments: vec![ty],
             associated_types: Default::default(),
         })
     };
     lifted.for_type = option(output.as_type());
-    lifted.trait_type = Ty::Trait(nominal(
+    lifted.trait_type = Ty::interface(nominal(
         id(DefinitionKind::Trait, "FromIterator"),
         vec![option(element.as_type())],
     ));
@@ -750,7 +750,7 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
             vec![element.as_type()],
         ),
     ));
-    let storage = |ty| Ty::Array(Box::new(ty));
+    let storage = |ty| Ty::array(Box::new(ty));
     let requested = |ty| nominal(id(DefinitionKind::Trait, "FromIterator"), vec![ty]);
     let empty = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     assert!(
@@ -775,7 +775,7 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
             )
             .unwrap()
     );
-    let float = Ty::Builtin(BuiltinType::F64);
+    let float = Ty::builtin(BuiltinType::F64);
     assert!(
         !catalog
             .holds(
@@ -799,7 +799,7 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
     assert!(
         !catalog
             .holds(
-                &requested(Ty::Builtin(BuiltinType::Bool)),
+                &requested(Ty::builtin(BuiltinType::Bool)),
                 &storage(scalar()),
                 &[],
                 &cancel
@@ -816,7 +816,7 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
 #[test]
 fn carried_iterator_outputs_supply_identity_iterable_and_reject_forged_items() {
     let cancel = CancellationToken::default();
-    let iterator = Ty::Array(Box::new(scalar()));
+    let iterator = Ty::array(Box::new(scalar()));
     let mut implemented = intrinsic::applied(Protocol::Iterator, vec![]).unwrap();
     implemented.associated_types.insert(
         implemented
@@ -844,12 +844,12 @@ fn carried_iterator_outputs_supply_identity_iterable_and_reject_forged_items() {
     let catalog = ProofCatalog::new(vec![(&implementation).into()], [], [], [], &cancel).unwrap();
     assert!(catalog.holds(&required, &iterator, &[], &cancel).unwrap());
     for (member, value) in &required.associated_types {
-        let projection = Ty::Projection {
+        let projection = Ty::new(TyKind::Projection {
             receiver: Box::new(iterator.clone()),
             interface: Box::new(required.clone()),
             member: member.clone(),
             arguments: vec![],
-        };
+        });
         assert_eq!(catalog.normalize(&projection, &cancel).unwrap(), *value);
     }
     required.associated_types.insert(
@@ -857,7 +857,7 @@ fn carried_iterator_outputs_supply_identity_iterable_and_reject_forged_items() {
             .declaration
             .child(DefinitionKind::AssociatedType, "Item", 0)
             .unwrap(),
-        Ty::Builtin(BuiltinType::Bool),
+        Ty::builtin(BuiltinType::Bool),
     );
     assert!(!catalog.holds(&required, &iterator, &[], &cancel).unwrap());
 }
@@ -865,14 +865,14 @@ fn carried_iterator_outputs_supply_identity_iterable_and_reject_forged_items() {
 #[test]
 fn equality_composition_uses_carried_payloads_and_explicit_storage_implementations() {
     let cancel = CancellationToken::default();
-    let key = Ty::Struct(nominal(id(DefinitionKind::Struct, "Key"), vec![]));
+    let key = Ty::structure(nominal(id(DefinitionKind::Struct, "Key"), vec![]));
     let partial = table(
         "key_partial",
         intrinsic::applied(Protocol::PartialEq, vec![]).unwrap(),
         key.clone(),
     );
     let instance = nominal(id(DefinitionKind::Enum, "Chain"), vec![]);
-    let chain = Ty::Enum(instance.clone());
+    let chain = Ty::enumeration(instance.clone());
     let layout = EnumLayout {
         declaration: instance.declaration,
         arguments: vec![],
@@ -887,10 +887,10 @@ fn equality_composition_uses_carried_payloads_and_explicit_storage_implementatio
     assert!(catalog.uses_custom_equality(&chain, &cancel).unwrap());
     assert!(
         catalog
-            .uses_custom_equality(&Ty::Tuple(vec![chain.clone()]), &cancel)
+            .uses_custom_equality(&Ty::tuple(vec![chain.clone()]), &cancel)
             .unwrap()
     );
-    let storages = [Ty::Array(Box::new(key))];
+    let storages = [Ty::array(Box::new(key))];
     let wrappers = storages
         .iter()
         .cloned()
@@ -908,7 +908,7 @@ fn equality_composition_uses_carried_payloads_and_explicit_storage_implementatio
         assert!(
             !catalog
                 .uses_custom_equality(
-                    &Ty::Enum(NominalTy {
+                    &Ty::enumeration(NominalTy {
                         declaration: binding::option_declaration().clone(),
                         arguments: vec![storage],
                         associated_types: Default::default()
@@ -925,7 +925,7 @@ fn equality_composition_uses_carried_payloads_and_explicit_storage_implementatio
     );
     let mut deep = scalar();
     for _ in 0..=MAX_DEPTH {
-        deep = Ty::Tuple(vec![deep]);
+        deep = Ty::tuple(vec![deep]);
     }
     assert_eq!(
         empty.uses_custom_equality(&deep, &cancel),

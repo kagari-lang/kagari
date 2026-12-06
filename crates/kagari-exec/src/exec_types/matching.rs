@@ -2,7 +2,7 @@
 use crate::exec_types::InterfaceTable;
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::ty::{
-    NominalTy, Ty,
+    NominalTy, Ty, TyKind,
     matching::{ImplementationPattern, match_pattern},
     substitution::{TypeSubstitution, TypeTransformError},
 };
@@ -13,7 +13,7 @@ pub fn match_implementation<'a>(
     receiver: &'a Ty,
     cancel: &CancellationToken,
 ) -> Result<Option<TypeSubstitution<'a>>, TypeTransformError> {
-    let Ty::Trait(implemented) = &table.trait_type else {
+    let TyKind::Trait(implemented) = table.trait_type.kind() else {
         return Err(TypeTransformError::InvalidContract);
     };
     match_pattern(
@@ -70,8 +70,8 @@ mod tests {
             bounds: vec![],
             methods: vec![],
             associated_consts: vec![],
-            for_type: Ty::Tuple(vec![parameter.as_type(), parameter.as_type()]),
-            trait_type: Ty::Trait(NominalTy {
+            for_type: Ty::tuple(vec![parameter.as_type(), parameter.as_type()]),
+            trait_type: Ty::interface(NominalTy {
                 declaration: interface_id.clone(),
                 arguments: vec![parameter.as_type()],
                 associated_types: Default::default(),
@@ -80,24 +80,24 @@ mod tests {
                 declaration: member.clone(),
                 generic_params: vec![family_parameter.clone()],
                 bounds: vec![],
-                value: Ty::Tuple(vec![parameter.as_type(), family_parameter.as_type()]),
+                value: Ty::tuple(vec![parameter.as_type(), family_parameter.as_type()]),
             }],
         };
-        let integer = Ty::Builtin(BuiltinType::I32);
-        let boolean = Ty::Builtin(BuiltinType::Bool);
+        let integer = Ty::builtin(BuiltinType::I32);
+        let boolean = Ty::builtin(BuiltinType::Bool);
         let interface = NominalTy {
             declaration: interface_id,
             arguments: vec![integer.clone()],
             associated_types: Default::default(),
         };
         let cancel = CancellationToken::default();
-        let receiver = Ty::Tuple(vec![integer.clone(), integer.clone()]);
+        let receiver = Ty::tuple(vec![integer.clone(), integer.clone()]);
         assert!(
             match_implementation(&table, &interface, &receiver, &cancel)
                 .unwrap()
                 .is_some()
         );
-        let mismatch = Ty::Tuple(vec![integer.clone(), boolean.clone()]);
+        let mismatch = Ty::tuple(vec![integer.clone(), boolean.clone()]);
         assert!(
             match_implementation(&table, &interface, &mismatch, &cancel)
                 .unwrap()
@@ -108,8 +108,8 @@ mod tests {
                 ImplementationPattern {
                     parameters: &table.generic_params,
                     receiver: &table.for_type,
-                    interface: match &table.trait_type {
-                        Ty::Trait(value) => value,
+                    interface: match (table.trait_type).kind() {
+                        TyKind::Trait(value) => value,
                         _ => unreachable!(),
                     },
                 },
@@ -121,7 +121,7 @@ mod tests {
                 &cancel
             )
             .unwrap(),
-            Some(Ty::Tuple(vec![integer, boolean]))
+            Some(Ty::tuple(vec![integer, boolean]))
         );
         cancel.cancel();
         assert!(matches!(

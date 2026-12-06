@@ -6,7 +6,7 @@ use kagari_types::{
     language::binding,
     range::RangeKind,
     ty::{
-        Ty,
+        Ty, TyKind,
         validation::{concrete_type_valid, types_in_scope},
     },
 };
@@ -40,7 +40,7 @@ pub enum BinaryOp {
 
 /// Validate endpoint presence and physical types using the range's semantic type.
 pub fn range_operands_valid(ty: &Ty, start: Option<ValueType>, end: Option<ValueType>) -> bool {
-    let Ty::Range(item, kind) = ty else {
+    let TyKind::Range(item, kind) = ty.kind() else {
         return false;
     };
     ty.within_wire_limits()
@@ -50,7 +50,7 @@ pub fn range_operands_valid(ty: &Ty, start: Option<ValueType>, end: Option<Value
 }
 
 pub fn range_bound_valid(range: &Ty, bound: &Ty) -> bool {
-    let (Ty::Range(item, kind), Ty::Enum(nominal)) = (range, bound) else {
+    let (TyKind::Range(item, kind), TyKind::Enum(nominal)) = (range.kind(), bound.kind()) else {
         return false;
     };
     range.within_wire_limits()
@@ -65,5 +65,8 @@ pub fn range_bound_valid(range: &Ty, bound: &Ty) -> bool {
 /// Whether the static script type exposes object identity. Generic arguments
 /// do not change a known object's category; interfaces hide that category.
 pub fn object_identity_type(ty: &Ty) -> bool {
-    matches!(ty, Ty::Struct(_) | Ty::NativeObject(_) | Ty::Array(_))
+    matches!(
+        (ty).kind(),
+        TyKind::Struct(_) | TyKind::NativeObject(_) | TyKind::Array(_)
+    )
 }

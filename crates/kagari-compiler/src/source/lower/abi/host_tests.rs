@@ -27,7 +27,6 @@ use kagari_exec::{
     },
     exec_types::{PublicItem, verify},
 };
-use kagari_hir::{analysis::AnalysisDatabase, types::TypeId};
 use kagari_mir::{
     codec::{decode_program, encode_program},
     function::MirFunction,
@@ -35,8 +34,13 @@ use kagari_mir::{
     program::verify_program as verify_mir_program,
 };
 use kagari_runtime::native::installation::{NativeInstallation, source::HostRegistrations};
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+    visibility::Visibility,
+};
 
 #[test]
 fn sealed_host_type_does_not_authorize_a_new_native_entry() {
@@ -176,21 +180,21 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
         fields: [
             (
                 "hp",
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 Visibility::Public,
                 true,
                 PathAccess::ReadWrite,
             ),
             (
                 "parent",
-                Ty::Host(player.clone()),
+                Ty::host(player.clone()),
                 Visibility::Private,
                 false,
                 PathAccess::ReadOnly,
             ),
             (
                 "baseline",
-                Ty::Host(player.clone()),
+                Ty::host(player.clone()),
                 Visibility::Public,
                 false,
                 PathAccess::ReadOnly,
@@ -251,7 +255,7 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
     assert_eq!(ty.fields[0], schema.fields[0]);
     assert_eq!(ty.fields[1].host_policy, schema.fields[1].host_policy);
     assert_eq!(ty.fields[1].visibility, Visibility::Private);
-    let Ty::Host(parent) = &ty.fields[1].ty else {
+    let TyKind::Host(parent) = ty.fields[1].ty.kind() else {
         panic!("nominal external member")
     };
     assert_eq!(parent, &player);
@@ -260,7 +264,7 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
     // both portable products and rejects schema copies that disagree with providers.
     let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
     let expected = &path;
-    let expanded = |owner: &DefinitionId, fields: &[(DefinitionId, TypeId)]| {
+    let expanded = |owner: &DefinitionId, fields: &[(DefinitionId, Ty)]| {
         assert_eq!(owner, &expected.root);
         assert_eq!(
             fields
@@ -269,8 +273,8 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
                 .collect::<Vec<_>>(),
             expected.segments
         );
-        assert_eq!(fields[0].1, TypeId::Host(owner.clone()));
-        assert_eq!(fields[1].1, TypeId::Builtin(BuiltinType::I32));
+        assert_eq!(fields[0].1, Ty::host(owner.clone()));
+        assert_eq!(fields[1].1, Ty::builtin(BuiltinType::I32));
     };
     let mut expanded_paths = 0;
     for module in input.modules() {

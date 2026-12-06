@@ -1,5 +1,5 @@
 //! Bounded binder substitution over executable types, without source inference.
-use crate::ty::{GenericBound, GenericParam, NominalTy, Ty, binder::BinderOwner};
+use crate::ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind, binder::BinderOwner};
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use std::collections::BTreeMap;
 
@@ -88,20 +88,20 @@ impl<'a> TypeSubstitution<'a> {
         ty: &NominalTy,
         cancel: &CancellationToken,
     ) -> Result<NominalTy, TypeTransformError> {
-        let value = Ty::Trait(Transform::new(self, None, cancel).nominal(ty, 1, true)?);
+        let value = Ty::interface(Transform::new(self, None, cancel).nominal(ty, 1, true)?);
         if !value.within_wire_limits() {
             return Err(TypeTransformError::LimitExceeded);
         }
-        let Ty::Trait(value) = value else {
+        let TyKind::Trait(value) = value.into_kind() else {
             unreachable!("nominal type construction")
         };
         Ok(value)
     }
 
     fn replacement(&self, ty: &Ty) -> Option<&'a Ty> {
-        match ty {
-            Ty::Parameter { owner, position } => self.parameter(owner, *position),
-            Ty::SelfType(owner) => self.receivers.get(owner).copied(),
+        match ty.kind() {
+            TyKind::Parameter(GenericParam { owner, position }) => self.parameter(owner, *position),
+            TyKind::SelfType(owner) => self.receivers.get(owner).copied(),
             _ => None,
         }
     }
@@ -109,10 +109,10 @@ impl<'a> TypeSubstitution<'a> {
 
 impl GenericParam {
     pub fn as_type(&self) -> Ty {
-        Ty::Parameter {
+        Ty::parameter(GenericParam {
             owner: self.owner.clone(),
             position: self.position,
-        }
+        })
     }
 }
 
@@ -157,8 +157,8 @@ fn embedded_output<'a>(
     interface
         .associated_types
         .get(member)
-        .or_else(|| match receiver {
-            Ty::Trait(actual) => actual.associated_types.get(member),
+        .or_else(|| match receiver.kind() {
+            TyKind::Trait(actual) => actual.associated_types.get(member),
             _ => None,
         })
 }
@@ -285,7 +285,7 @@ impl<'a, 'b> Transform<'a, 'b> {
     fn visit(&mut self, ty: &Ty, depth: usize, replace: bool) -> Result<Ty, TypeTransformError> {
         self.step(depth)?;
         if replace {
-            let replacement = if let Ty::Parameter { owner, position } = ty
+            let replacement = if let TyKind::Parameter(GenericParam { owner, position }) = ty.kind()
                 && let Some(lookup) = self.parameter_lookup
             {
                 lookup(owner, *position)
@@ -297,28 +297,33 @@ impl<'a, 'b> Transform<'a, 'b> {
                 return self.visit(replacement, depth, false);
             }
         }
-        Ok(match ty {
-            Ty::Builtin(kind) => Ty::Builtin(*kind),
-            Ty::Host(id) => Ty::Host(id.clone()),
-            Ty::SelfType(id) => Ty::SelfType(id.clone()),
-            Ty::Parameter { owner, position } => Ty::Parameter {
+        Ok(match ty.kind() {
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                return Err(TypeTransformError::InvalidContract);
+            }
+            TyKind::Builtin(kind) => Ty::builtin(*kind),
+            TyKind::Host(id) => Ty::host(id.clone()),
+            TyKind::SelfType(id) => Ty::self_type(id.clone()),
+            TyKind::Parameter(GenericParam { owner, position }) => Ty::parameter(GenericParam {
                 owner: owner.clone(),
                 position: *position,
-            },
-            Ty::Tuple(types) => Ty::Tuple(self.many(types, depth + 1, replace)?),
-            Ty::Function { params, result } => Ty::Function {
+            }),
+            TyKind::Tuple(types) => Ty::tuple(self.many(types, depth + 1, replace)?),
+            TyKind::Function { params, result } => Ty::new(TyKind::Function {
                 params: self.many(params, depth + 1, replace)?,
                 result: Box::new(self.visit(result, depth + 1, replace)?),
-            },
+            }),
 
-            Ty::Range(ty, kind) => Ty::Range(Box::new(self.visit(ty, depth + 1, replace)?), *kind),
-            Ty::Array(ty) => Ty::Array(Box::new(self.visit(ty, depth + 1, replace)?)),
+            TyKind::Range(ty, kind) => {
+                Ty::range(Box::new(self.visit(ty, depth + 1, replace)?), *kind)
+            }
+            TyKind::Array(ty) => Ty::array(Box::new(self.visit(ty, depth + 1, replace)?)),
 
-            Ty::Struct(ty) => Ty::Struct(self.nominal(ty, depth, replace)?),
-            Ty::NativeObject(ty) => Ty::NativeObject(self.nominal(ty, depth, replace)?),
-            Ty::Enum(ty) => Ty::Enum(self.nominal(ty, depth, replace)?),
-            Ty::Trait(ty) => Ty::Trait(self.nominal(ty, depth, replace)?),
-            Ty::Projection {
+            TyKind::Struct(ty) => Ty::structure(self.nominal(ty, depth, replace)?),
+            TyKind::NativeObject(ty) => Ty::native_object(self.nominal(ty, depth, replace)?),
+            TyKind::Enum(ty) => Ty::enumeration(self.nominal(ty, depth, replace)?),
+            TyKind::Trait(ty) => Ty::interface(self.nominal(ty, depth, replace)?),
+            TyKind::Projection {
                 receiver,
                 interface,
                 member,
@@ -371,12 +376,12 @@ impl<'a, 'b> Transform<'a, 'b> {
                     }
                     _ => {}
                 }
-                Ty::Projection {
+                Ty::new(TyKind::Projection {
                     receiver: Box::new(receiver),
                     interface: Box::new(interface),
                     member: member.clone(),
                     arguments,
-                }
+                })
             }
         })
     }

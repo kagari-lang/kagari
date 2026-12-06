@@ -479,7 +479,7 @@ pub fn verify_program(
             if let Instruction::UpcastInterface { source, target, .. } = instruction {
                 let ancestry = inheritance::interface_upcast_targets(
                     source,
-                    &Ty::Trait(source.clone()),
+                    &Ty::interface(source.clone()),
                     cancel,
                     &|id| {
                         let owner = *indices.get(id.module())?;

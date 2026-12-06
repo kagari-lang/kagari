@@ -14,10 +14,8 @@ use kagari_base::{
     },
     span::Span,
 };
-use kagari_hir::{
-    collections::HashSet, hir::item::Item, resolver::resolved::ResolvedName,
-    semantic::signatures::FunctionImplementation,
-};
+use kagari_hir::{collections::HashSet, hir::item::Item};
+use kagari_sema::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
 use kagari_source::source::SourceFile;
 use std::sync::Arc;
 

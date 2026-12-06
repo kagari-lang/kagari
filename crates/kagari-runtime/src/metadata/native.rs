@@ -20,7 +20,7 @@ use kagari_exec::{
 use kagari_types::{
     scalar::BuiltinType,
     ty::{
-        NominalTy, Ty,
+        NominalTy, Ty, TyKind,
         substitution::{MAX_TYPE_DEPTH, TypeSubstitution},
     },
     visibility::Visibility,
@@ -101,7 +101,7 @@ impl MetadataSnapshot {
                     .map_err(conflict)?;
             let id = reserve(
                 &mut staged,
-                Ty::Host(record.declaration.clone()),
+                Ty::host(record.declaration.clone()),
                 name.clone(),
                 TypeKind::HostObject,
                 fingerprint,
@@ -207,8 +207,8 @@ impl Builder<'_> {
         let fingerprint = fingerprint::value(ty, &Default::default())
             .map(AbiFingerprint)
             .map_err(conflict)?;
-        match ty {
-            Ty::Builtin(kind) => {
+        match ty.kind() {
+            TyKind::Builtin(kind) => {
                 let name = scalar_name(*kind);
                 if let Some(id) = self.inner.by_name.get(name).copied() {
                     if self.inner.by_id[id.index()].kind != TypeKind::Primitive {
@@ -229,11 +229,11 @@ impl Builder<'_> {
                 self.inner.by_name.insert(name.into(), id);
                 Ok(id)
             }
-            Ty::Host(_) => Err(conflict("external metadata target is not installed")),
-            Ty::Struct(nominal) | Ty::Enum(nominal) | Ty::NativeObject(nominal) => {
+            TyKind::Host(_) => Err(conflict("external metadata target is not installed")),
+            TyKind::Struct(nominal) | TyKind::Enum(nominal) | TyKind::NativeObject(nominal) => {
                 self.nominal(ty, nominal, fingerprint, depth)
             }
-            Ty::Tuple(elements) => {
+            TyKind::Tuple(elements) => {
                 let id = self.composite(ty, TypeKind::Tuple, fingerprint);
                 let mut fields = Vec::new();
                 for (slot, element) in elements.iter().enumerate() {
@@ -253,9 +253,9 @@ impl Builder<'_> {
                 self.inner.by_id[id.index()].fields = fields;
                 Ok(id)
             }
-            Ty::Array(element) | Ty::Range(element, _) => {
-                let kind = match ty {
-                    Ty::Array(_) => TypeKind::Array,
+            TyKind::Array(element) | TyKind::Range(element, _) => {
+                let kind = match ty.kind() {
+                    TyKind::Array(_) => TypeKind::Array,
 
                     _ => TypeKind::Struct,
                 };
@@ -264,7 +264,7 @@ impl Builder<'_> {
                 Ok(id)
             }
 
-            Ty::Function { params, result } => {
+            TyKind::Function { params, result } => {
                 let id = self.composite(ty, TypeKind::Function, fingerprint);
                 for param in params {
                     self.intern(param, depth + 1)?;
@@ -272,7 +272,7 @@ impl Builder<'_> {
                 self.intern(result, depth + 1)?;
                 Ok(id)
             }
-            Ty::Trait(nominal) => {
+            TyKind::Trait(nominal) => {
                 let contract = self
                     .catalog
                     .traits
@@ -314,10 +314,10 @@ impl Builder<'_> {
             .types
             .get(&nominal.declaration)
             .ok_or_else(|| conflict("nominal metadata target is not installed"))?;
-        let kind = match (ty, record.kind) {
-            (Ty::Struct(_), TypeDefKind::Struct) => TypeKind::Struct,
-            (Ty::Enum(_), TypeDefKind::Enum) => TypeKind::Enum,
-            (Ty::NativeObject(_), TypeDefKind::NativeStorage(_)) => TypeKind::Struct,
+        let kind = match (ty.kind(), record.kind) {
+            (TyKind::Struct(_), TypeDefKind::Struct) => TypeKind::Struct,
+            (TyKind::Enum(_), TypeDefKind::Enum) => TypeKind::Enum,
+            (TyKind::NativeObject(_), TypeDefKind::NativeStorage(_)) => TypeKind::Struct,
             _ => {
                 return Err(conflict(
                     "nominal metadata storage kind differs from its declaration",

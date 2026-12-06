@@ -12,25 +12,25 @@ use kagari_exec::{
     builtin_bridges::RuntimePrimitive,
     exec_types::{GeneratedEntry, bridges::ProtocolHelper},
 };
-use kagari_hir::{
-    compile_input::body::{BodyRoot, bindings::BindingId},
-    hir::{ids::ExprId, item::function::Function},
-    language::semantics::{ProtocolSemantics, callable_signature, ordering_type},
-    types::{TypeId, semantic::raise_nominal_type},
-};
+use kagari_hir::hir::{ids::ExprId, item::function::Function};
 use kagari_mir::{
     debug::MirCapturedBindingDebugInfo,
     function::{MirFunction, MirParameter},
     instruction::{Instruction, Terminator},
 };
+use kagari_sema::{
+    compile_input::body::{BodyRoot, bindings::BindingId},
+    language::semantics::{ProtocolSemantics, callable_signature, ordering_type},
+};
 use kagari_types::{
     language::{Protocol, operation::NativeCallableRequirement},
     scalar::BuiltinType,
+    ty::{Ty, TyKind},
 };
 use std::iter;
 
-fn completed_output(future: &TypeId) -> Result<TypeId, MirLoweringError> {
-    let TypeId::NativeObject(nominal) = future else {
+fn completed_output(future: &Ty) -> Result<Ty, MirLoweringError> {
+    let TyKind::NativeObject(nominal) = future.kind() else {
         return Err(MirLoweringError::MissingBinding("checked Future result"));
     };
     nominal
@@ -46,7 +46,9 @@ pub(crate) fn lower_callable<'a>(
     planner: &mut InstancePlanner<'a>,
 ) -> Result<MirFunction, MirLoweringError> {
     let body = instance.callable.clone().expect("callable adapter");
-    let Some(TypeId::Function { params, result }) = callable_signature(&body.interface) else {
+    let Some(TyKind::Function { params, result }) =
+        (callable_signature(&body.interface)).map(Ty::into_kind)
+    else {
         return Err(MirLoweringError::MissingBinding(
             "callable adapter signature",
         ));
@@ -153,7 +155,7 @@ pub(crate) fn lower_protocol<'a>(
         Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
             interface: Some(interface),
             ..
-        })) => raise_nominal_type(interface),
+        })) => (interface).clone(),
         _ if arithmetic => {
             return Err(MirLoweringError::MissingBinding(
                 "primitive arithmetic adapter interface",
@@ -168,11 +170,11 @@ pub(crate) fn lower_protocol<'a>(
     } else {
         None
     };
-    let generic_params = match &receiver {
-        TypeId::Tuple(members) if !receiver.is_concrete() => members
+    let generic_params = match receiver.kind() {
+        TyKind::Tuple(members) if !receiver.is_concrete() => members
             .iter()
             .filter_map(|ty| {
-                let TypeId::Generic(parameter) = ty else {
+                let TyKind::Parameter(parameter) = ty.kind() else {
                     return None;
                 };
                 Some(parameter.clone())
@@ -182,7 +184,7 @@ pub(crate) fn lower_protocol<'a>(
     };
     let bounds = generic_params
         .iter()
-        .map(|parameter| (TypeId::Generic(parameter.clone()), vec![interface.clone()]))
+        .map(|parameter| (parameter.as_type(), vec![interface.clone()]))
         .collect();
     let typed = LoweringSignature {
         bounds,
@@ -201,7 +203,7 @@ pub(crate) fn lower_protocol<'a>(
             | Protocol::From => receiver.clone(),
             Protocol::PartialOrd => ordering_type(planner.catalog, true),
             Protocol::Ord => ordering_type(planner.catalog, false),
-            _ => TypeId::Builtin(match protocol {
+            _ => Ty::builtin(match protocol {
                 Protocol::PartialEq => BuiltinType::Bool,
                 Protocol::Hash => BuiltinType::I64,
                 Protocol::Debug | Protocol::Display => BuiltinType::String,
@@ -429,7 +431,7 @@ pub(crate) fn lower_closure<'a>(
         .ok_or(MirLoweringError::MissingBinding("nested callable contract"))?;
     let result = if callable.is_block {
         callable.ty.clone()
-    } else if let TypeId::Function { result, .. } = &callable.ty {
+    } else if let TyKind::Function { result, .. } = callable.ty.kind() {
         result.as_ref().clone()
     } else {
         return Err(MirLoweringError::MissingBinding("closure type"));

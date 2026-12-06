@@ -56,19 +56,19 @@ impl<'a> TypeDeclarations<'a> {
         // any one closed application, even if that application has the same owner.
         let ty = match item {
             PublicItem::Type(record) if record.generic_params.is_empty() => match record.kind {
-                TypeDefKind::Struct => Ty::Struct(nominal),
-                TypeDefKind::Enum => Ty::Enum(nominal),
-                TypeDefKind::NativeStorage(_) => Ty::NativeObject(nominal),
-                TypeDefKind::Host(_) => Ty::Host(id.clone()),
+                TypeDefKind::Struct => Ty::structure(nominal),
+                TypeDefKind::Enum => Ty::enumeration(nominal),
+                TypeDefKind::NativeStorage(_) => Ty::native_object(nominal),
+                TypeDefKind::Host(_) => Ty::host(id.clone()),
                 TypeDefKind::Native(NativeTypeConstructor::String) => {
-                    Ty::Builtin(BuiltinType::String)
+                    Ty::builtin(BuiltinType::String)
                 }
                 TypeDefKind::Native(NativeTypeConstructor::Range(RangeKind::Full)) => {
-                    Ty::Range(Box::new(Ty::Builtin(BuiltinType::Unit)), RangeKind::Full)
+                    Ty::range(Box::new(Ty::builtin(BuiltinType::Unit)), RangeKind::Full)
                 }
                 TypeDefKind::Native(_) => return Err(invalid),
             },
-            PublicItem::Trait(record) if record.generic_params.is_empty() => Ty::Trait(nominal),
+            PublicItem::Trait(record) if record.generic_params.is_empty() => Ty::interface(nominal),
             PublicItem::Type(_) | PublicItem::Trait(_) => return Ok(export.clone()),
             _ => return Err(invalid),
         };

@@ -1,17 +1,20 @@
 //! Materialize the concrete iterator witness used by an erased dynamic result.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_base::{identity::definition::DefinitionId, span::Span};
-use kagari_hir::{
+use kagari_sema::{
     aggregates::implementations::ImplementationSearchLimits,
-    types::{TypeId, TypeSubstitution},
+    types::{NominalTyExt, TyExt, TypeSubstitution},
 };
-use kagari_types::language::Protocol;
+use kagari_types::{
+    language::Protocol,
+    ty::{Ty, TyKind},
+};
 
 impl InstancePlanner<'_> {
     pub(super) fn require_iterator_view(
         &mut self,
         declaration: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         span: Span,
     ) -> Result<(), MirLoweringError> {
         let Some(contract) = self.catalog.implementation_signature(declaration) else {
@@ -28,8 +31,8 @@ impl InstancePlanner<'_> {
             .cloned()
             .zip(arguments.iter().cloned())
             .collect();
-        let mut interface = contract.trait_type.instantiate(&substitution);
-        let receiver = contract.for_type.instantiate(&substitution);
+        let mut interface = contract.trait_type.substitute(&substitution);
+        let receiver = contract.for_type.substitute(&substitution);
         let output = self
             .catalog
             .trait_(&interface.declaration)
@@ -51,10 +54,10 @@ impl InstancePlanner<'_> {
             .interface_closure(&interface, &receiver, &self.options.cancel)
             .map_err(|_| invalid())?
             .remove(0);
-        let Some(TypeId::Trait(bound)) = view.associated_types.get(output) else {
+        let Some(TyKind::Trait(bound)) = (view.associated_types.get(output)).map(Ty::kind) else {
             return Err(invalid());
         };
-        if iterator == TypeId::Trait(bound.clone()) {
+        if iterator == Ty::interface(bound.clone()) {
             return Ok(());
         }
         let (implementation, arguments) = self

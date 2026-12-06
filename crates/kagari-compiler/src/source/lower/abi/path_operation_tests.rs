@@ -19,12 +19,12 @@ use kagari_exec::declarations::{
         NativePathOperationKind::{Add, Read, Set},
     },
 };
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
 use kagari_mir::codec::{decode_program, encode_program};
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding,
     installation::{NativeInstallation, source::HostRegistrations},
 };
+use kagari_sema::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -66,14 +66,14 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
         segments: vec![
             HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
                 name: name.into(),
-                result: Ty::Host(collection.clone()),
+                result: Ty::host(collection.clone()),
                 access: PathAccess::ReadWrite,
             }),
             HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
                 slot: 0,
-                collection: Ty::Host(collection.clone()),
-                index: Ty::Builtin(BuiltinType::U64),
-                result: Ty::Builtin(BuiltinType::I32),
+                collection: Ty::host(collection.clone()),
+                index: Ty::builtin(BuiltinType::U64),
+                result: Ty::builtin(BuiltinType::I32),
                 access: PathAccess::ReadWrite,
             }),
         ],
@@ -224,22 +224,22 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
     for slot in [read_root, add_root] {
         assert_eq!(
             relay.metadata.semantic.slots.get(&slot.index()),
-            Some(&Ty::Host(player.clone()))
+            Some(&Ty::host(player.clone()))
         );
     }
     for slot in [read_key, add_key] {
         assert_eq!(
             relay.metadata.semantic.slots.get(&slot.index()),
-            Some(&Ty::Builtin(BuiltinType::U64))
+            Some(&Ty::builtin(BuiltinType::U64))
         );
     }
     assert_eq!(read_result, rhs);
     assert_eq!(
         add_call.signature.params,
         [
-            Ty::Host(player),
-            Ty::Builtin(BuiltinType::U64),
-            Ty::Builtin(BuiltinType::I32)
+            Ty::host(player),
+            Ty::builtin(BuiltinType::U64),
+            Ty::builtin(BuiltinType::I32)
         ]
     );
 }

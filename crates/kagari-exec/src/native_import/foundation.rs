@@ -116,17 +116,17 @@ impl FoundationNative {
             }
             .as_type()
         };
-        let never = Ty::Builtin(BuiltinType::Never);
+        let never = Ty::builtin(BuiltinType::Never);
         let result = |value, error| binding::result(value, error);
         let (arity, params, result) = match self {
             Self::RangeBound(kind) => {
                 let item = parameter(0);
                 let range_item = if kind == RangeKind::Full {
-                    Ty::Builtin(BuiltinType::Unit)
+                    Ty::builtin(BuiltinType::Unit)
                 } else {
                     item.clone()
                 };
-                let bound = Ty::Enum(NominalTy {
+                let bound = Ty::enumeration(NominalTy {
                     declaration: binding::bound_declaration(),
                     arguments: vec![item],
                     associated_types: Default::default(),
@@ -134,8 +134,8 @@ impl FoundationNative {
                 (
                     1,
                     vec![
-                        Ty::Range(Box::new(range_item), kind),
-                        Ty::Builtin(BuiltinType::Bool),
+                        Ty::range(Box::new(range_item), kind),
+                        Ty::builtin(BuiltinType::Bool),
                     ],
                     bound,
                 )

@@ -12,8 +12,10 @@ use crate::{
     test_support::update_programs::{bytecode, source_code, source_free_reload_results},
 };
 use kagari_bytecode::{instruction::BytecodeInstruction, module::CallableTarget};
-
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{GenericParam, Ty, TyKind},
+};
 
 use rstest::rstest;
 
@@ -337,12 +339,12 @@ fn relative_object_aliases_share_exact_layout_and_reject_unsupported_leaves_with
     let closed = runtime.bind_type(&api, "IntCell", &[]).unwrap();
     runtime.bind_field::<i32>(&closed, "value").unwrap();
     let arguments = runtime
-        .type_arguments(&executable, None, &[Ty::Builtin(BuiltinType::I32)])
+        .type_arguments(&executable, None, &[Ty::builtin(BuiltinType::I32)])
         .unwrap();
     let direct = runtime.bind_type(&api, "Cell", &arguments).unwrap();
     assert_eq!(closed.type_argument().ty(), direct.type_argument().ty());
     assert_eq!(closed.owner().key(), direct.owner().key());
-    let Ty::Struct(nominal) = closed.type_argument().ty() else {
+    let TyKind::Struct(nominal) = closed.type_argument().ty().kind() else {
         panic!("closed object alias");
     };
     let declaration = nominal.declaration.clone();
@@ -685,10 +687,10 @@ fn assert_private_contract_baseline(loaded: &ExecutableModule) {
         .filter(|layout| layout.declaration == secret);
     assert_eq!(
         layouts.next().unwrap().arguments,
-        [Ty::Parameter {
+        [Ty::parameter(GenericParam {
             owner: (&secret).into(),
             position: 0
-        }],
+        })],
     );
     assert!(layouts.next().is_none());
 }
@@ -797,7 +799,7 @@ fn relative_object_binding_rejections_preserve_state_and_heap(
     let api = runtime.module(&program.root(), "slotless").unwrap();
     let executable = runtime.select_program(&program).unwrap();
     let arguments = runtime
-        .type_arguments(&executable, None, &[Ty::Builtin(BuiltinType::I32)])
+        .type_arguments(&executable, None, &[Ty::builtin(BuiltinType::I32)])
         .unwrap();
     let arguments = if with_arguments {
         arguments.as_slice()

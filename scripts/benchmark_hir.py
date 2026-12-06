@@ -30,6 +30,8 @@ from hir_benchmark_results import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+BENCH_PACKAGE = "kagari-analyzer"
+HARNESS_PREFIX = f"crates/{BENCH_PACKAGE}/benches/hir_baseline/"
 BENCHES = {"timing": "hir_baseline", "memory": "hir_memory"}
 PROTOCOL = {
     "execution": "serial independent fresh processes; one suite per process",
@@ -88,7 +90,7 @@ def source_state(timeout: float) -> dict:
         or name.startswith(".cargo/")
         or name in ("scripts/benchmark_hir.py", "scripts/hir_benchmark_results.py"))})
     files = {name: sha(ROOT / name) if (ROOT / name).is_file() else "deleted" for name in relevant}
-    harness = {name: value for name, value in files.items() if name.startswith("crates/kagari-hir/benches/hir_baseline/")}
+    harness = {name: value for name, value in files.items() if name.startswith(HARNESS_PREFIX)}
     require(len(harness) >= 7, "HIR harness sources are missing")
     tooling = {name: value for name, value in files.items() if name.startswith("scripts/")}
     diff = command(["git", "--no-pager", "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--",
@@ -132,7 +134,7 @@ def machine_metadata(timeout: float) -> dict:
 
 
 def build(timeout: float, output: Path) -> tuple[dict, dict]:
-    args = ["cargo", "build", "--release", "--locked", "-p", "kagari-hir",
+    args = ["cargo", "build", "--release", "--locked", "-p", BENCH_PACKAGE,
             "--bench", "hir_baseline", "--bench", "hir_memory", "--message-format=json-render-diagnostics"]
     start = time.perf_counter()
     result = command(args, timeout)
@@ -201,7 +203,7 @@ def load_run(directory: Path) -> dict:
     for key in ("source_sha256", "harness_sha256", "tooling_sha256", "lock_sha256"):
         require(run["metadata"][key] == state[key], f"source metadata mismatch: {key}")
     harness = {name: value for name, value in state["files"].items()
-               if name.startswith("crates/kagari-hir/benches/hir_baseline/")}
+               if name.startswith(HARNESS_PREFIX)}
     tooling = {name: value for name, value in state["files"].items() if name.startswith("scripts/")}
     require(object_sha(harness) == state["harness_sha256"] and object_sha(tooling) == state["tooling_sha256"]
             and state["files"]["Cargo.lock"] == state["lock_sha256"], "inconsistent source/harness fingerprint")

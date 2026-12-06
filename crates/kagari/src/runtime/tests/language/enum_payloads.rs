@@ -12,7 +12,11 @@ use kagari_runtime::{
     value_semantics::script_equal,
 };
 use kagari_source::{source::SourceFile, source_database::SourceLayer};
-use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    language::binding,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 fn compile(engine: &KagariEngine, source: &str) -> BytecodeArtifact {
     engine
@@ -77,7 +81,7 @@ fn enum_values_retain_versions_and_reject_foreign_or_changed_payload_layouts() {
     let applied = runtime
         .resolve_type_arguments(
             &_selected_loaded,
-            &[binding::option(Ty::Builtin(BuiltinType::I32))],
+            &[binding::option(Ty::builtin(BuiltinType::I32))],
         )
         .unwrap()
         .pop()
@@ -124,7 +128,7 @@ fn enum_values_retain_versions_and_reject_foreign_or_changed_payload_layouts() {
     let array = runtime
         .alloc_array(
             &_selected_loaded,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(1_i32)],
         )
         .unwrap();
@@ -271,19 +275,19 @@ fn payload_abi_roundtrips_and_rejects_changed_reload_before_publication() {
         })
         .unwrap();
     assert_eq!(variant.shape.labels().unwrap(), &["origin", "detail"]);
-    let Ty::Struct(point) = &variant.payload[0] else {
+    let TyKind::Struct(point) = variant.payload[0].kind() else {
         panic!("nominal payload")
     };
     let point = &point.declaration;
     assert_eq!(point.module(), &module.identity);
     assert_eq!(point.name().unwrap(), "Point");
-    let Ty::Tuple(payload) = &variant.payload[1] else {
+    let TyKind::Tuple(payload) = variant.payload[1].kind() else {
         panic!("tuple payload")
     };
-    assert_eq!(payload[0], Ty::Builtin(BuiltinType::I32));
+    assert_eq!(payload[0], Ty::builtin(BuiltinType::I32));
     assert_eq!(
         payload[1],
-        Ty::Array(Box::new(Ty::Builtin(BuiltinType::String)))
+        Ty::array(Box::new(Ty::builtin(BuiltinType::String)))
     );
     let decoded = BytecodeArtifact::from_bytes(&original.to_bytes().unwrap()).unwrap();
     decoded

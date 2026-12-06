@@ -22,7 +22,7 @@ use kagari_exec::{
     call_contracts::interface::InterfaceCallContract, declarations::TraitDef,
     exec_types::PublicItem,
 };
-use kagari_types::ty::{Ty, inheritance::interface_views};
+use kagari_types::ty::{Ty, TyKind, inheritance::interface_views};
 use std::{
     any::TypeId,
     collections::BTreeMap,
@@ -159,7 +159,7 @@ fn resolve_member(
                 .or_insert((&contract.abi, false));
         }
     }
-    let Ty::Trait(root) = source.ty() else {
+    let TyKind::Trait(root) = source.ty().kind() else {
         return Err(invalid());
     };
     if !contracts
@@ -169,8 +169,13 @@ fn resolve_member(
         return Err(invalid());
     }
     let lookup = |id: &DefinitionId| contracts.get(id).map(|(contract, _)| contract.ancestry());
-    let ancestry = interface_views(root, &Ty::Trait(root.clone()), &Default::default(), &lookup)
-        .map_err(|_| invalid())?;
+    let ancestry = interface_views(
+        root,
+        &Ty::interface(root.clone()),
+        &Default::default(),
+        &lookup,
+    )
+    .map_err(|_| invalid())?;
     let mut found = None;
     for interface in ancestry {
         let (contract, public) = contracts.get(&interface.declaration).ok_or_else(invalid)?;
@@ -191,16 +196,20 @@ fn resolve_member(
                 ));
             }
             let argument = source.derive(runtime, source_owner, |expression| {
-                let Ty::Trait(root) = expression else {
+                let TyKind::Trait(root) = expression.kind() else {
                     return None;
                 };
-                let ancestry =
-                    interface_views(root, &Ty::Trait(root.clone()), &Default::default(), &lookup)
-                        .ok()?;
+                let ancestry = interface_views(
+                    root,
+                    &Ty::interface(root.clone()),
+                    &Default::default(),
+                    &lookup,
+                )
+                .ok()?;
                 let parent = ancestry
                     .into_iter()
                     .find(|parent| parent.declaration == interface.declaration)?;
-                Some(Ty::Trait(parent))
+                Some(Ty::interface(parent))
             })?;
             let program = runtime
                 .retain_program(source_owner, ModuleEpochRetention::RuntimeValue, origin)
@@ -341,7 +350,7 @@ impl Runtime {
         member: &InterfaceMember,
     ) -> NativeResult<ScopedSignature> {
         let function = member.interface.derive(self, &member.owner, |expression| {
-            let Ty::Trait(interface) = expression else {
+            let TyKind::Trait(interface) = expression.kind() else {
                 return None;
             };
             let call = InterfaceCallContract {
@@ -354,24 +363,24 @@ impl Runtime {
                 arguments: vec![],
             };
             let signature = call.signature(&member.contract, &Default::default()).ok()?;
-            Some(Ty::Function {
+            Some(Ty::new(TyKind::Function {
                 params: signature.params,
                 result: Box::new(signature.result),
-            })
+            }))
         })?;
-        let Ty::Function { params, .. } = function.ty() else {
+        let TyKind::Function { params, .. } = function.ty().kind() else {
             return Err(invalid());
         };
         let params = (1..params.len())
             .map(|index| {
-                function.derive(self, &member.owner, |ty| match ty {
-                    Ty::Function { params, .. } => params.get(index).cloned(),
+                function.derive(self, &member.owner, |ty| match ty.kind() {
+                    TyKind::Function { params, .. } => params.get(index).cloned(),
                     _ => None,
                 })
             })
             .collect::<NativeResult<Vec<_>>>()?;
-        let result = function.derive(self, &member.owner, |ty| match ty {
-            Ty::Function { result, .. } => Some(*result.clone()),
+        let result = function.derive(self, &member.owner, |ty| match ty.kind() {
+            TyKind::Function { result, .. } => Some(*result.clone()),
             _ => None,
         })?;
         Ok(ScopedSignature { params, result })

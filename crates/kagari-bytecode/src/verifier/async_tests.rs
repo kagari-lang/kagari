@@ -35,15 +35,15 @@ use kagari_exec::{
 };
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 
 fn program() -> BytecodeProgram {
     let owner = ModuleDecl::new(ModuleIdentity::single_file("await-contract"));
     let root = DefinitionId::root(owner.identity.clone()).unwrap();
     let id = root.child(DefinitionKind::NativeType, "Future", 0).unwrap();
-    let output = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
-    let future = Ty::NativeObject(NominalTy {
+    let output = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
+    let future = Ty::native_object(NominalTy {
         declaration: id.clone(),
         arguments: vec![output.clone()],
         associated_types: Default::default(),
@@ -206,7 +206,7 @@ fn loop_program() -> BytecodeProgram {
         segments: vec![HostPathSegmentDeclaration::Virtual(
             HostVirtualSegmentDeclaration {
                 name: "related".into(),
-                result: Ty::Host(host.clone()),
+                result: Ty::host(host.clone()),
                 access: PathAccess::ReadOnly,
             },
         )],
@@ -255,12 +255,12 @@ fn loop_program() -> BytecodeProgram {
         .metadata
         .semantic
         .params
-        .insert(3, Ty::Host(host.clone()));
+        .insert(3, Ty::host(host.clone()));
     function
         .metadata
         .semantic
         .params
-        .insert(2, Ty::Builtin(BuiltinType::Bool));
+        .insert(2, Ty::builtin(BuiltinType::Bool));
     function.metadata.semantic.slots.retain(|&slot, _| slot < 2);
     for (&index, ty) in &function.metadata.semantic.params {
         function
@@ -274,9 +274,9 @@ fn loop_program() -> BytecodeProgram {
         .metadata
         .semantic
         .slots
-        .insert(2, Ty::Builtin(BuiltinType::Bool));
+        .insert(2, Ty::builtin(BuiltinType::Bool));
     function.metadata.semantic.slots.insert(3, array);
-    function.metadata.semantic.slots.insert(4, Ty::Host(host));
+    function.metadata.semantic.slots.insert(4, Ty::host(host));
     function.metadata.roots = RootSlotLayout::from_types(&function.metadata.slots);
     let await_instruction = function.instructions[1].clone();
     function.instructions = vec![
@@ -455,7 +455,7 @@ fn source_free_retention_checks_only_the_projected_tuple_member() {
     module.types.push(ValueType::I32);
     let f = &mut module.functions[0];
     let slot = Slot::new;
-    let tuple = Ty::Tuple(vec![f.metadata.semantic.params[&3].clone(); 2]);
+    let tuple = Ty::tuple(vec![f.metadata.semantic.params[&3].clone(); 2]);
     for i in [3, 10] {
         f.metadata.semantic.slots.insert(i, tuple.clone());
     }
@@ -598,10 +598,10 @@ fn ordinary_closure_rejects_a_view_on_one_incoming_edge() {
     };
     function.metadata.semantic.slots.insert(
         10,
-        Ty::Function {
+        Ty::new(TyKind::Function {
             params: vec![],
             result: Box::new(function.metadata.semantic.result.clone().unwrap()),
-        },
+        }),
     );
     function.instructions[6] = I::Move {
         dst: Slot::new(1),
@@ -657,7 +657,7 @@ fn async_artifact_validation_contract() {
                         .metadata
                         .semantic
                         .slots
-                        .insert(1, Ty::Array(Box::new(Ty::Builtin(BuiltinType::Bool))));
+                        .insert(1, Ty::array(Box::new(Ty::builtin(BuiltinType::Bool))));
                 }
                 4 => {
                     let I::Await { value, .. } = &mut function.instructions[1] else {
@@ -845,10 +845,12 @@ fn async_factory_artifact_contract() {
                 1 => *function = FunctionRef::new(1),
                 2 => arguments.clear(),
                 3 => {
-                    let Ty::NativeObject(nominal) = future else {
+                    let mut kind = future.kind().clone();
+                    let TyKind::NativeObject(nominal) = &mut kind else {
                         unreachable!();
                     };
-                    nominal.arguments[0] = Ty::Builtin(BuiltinType::Bool);
+                    nominal.arguments[0] = Ty::builtin(BuiltinType::Bool);
+                    *future = Ty::new(kind);
                 }
                 _ => unreachable!(),
             }

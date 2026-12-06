@@ -10,7 +10,7 @@ use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, PublicItem, named::NamedContract, trait_contract},
     updates::limits::{Budget, UpdateError},
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct Creation {
@@ -126,7 +126,7 @@ impl<'a> Context<'a> {
                     continue;
                 };
 
-                let Ty::Trait(interface) = &table.trait_type else {
+                let TyKind::Trait(interface) = table.trait_type.kind() else {
                     return Err(UpdateError::InvalidEvidence);
                 };
                 for method in &table.methods {

@@ -122,8 +122,8 @@ impl InterfaceTableKey {
             (Self::Intrinsic(left), Self::Intrinsic(right)) => {
                 let receiver = left.receiver.canonical_cmp(&right.receiver, cancel)?;
                 if receiver.is_eq() {
-                    Ty::Trait(left.interface.clone())
-                        .canonical_cmp(&Ty::Trait(right.interface.clone()), cancel)?
+                    Ty::interface(left.interface.clone())
+                        .canonical_cmp(&Ty::interface(right.interface.clone()), cancel)?
                 } else {
                     receiver
                 }

@@ -69,7 +69,7 @@ unsafe impl GcObject for Buffer {
 fn primitive_buffers_check_domains_and_preserve_bits() -> Result<(), GcError> {
     let mut heap = Heap::default();
     heap.scope(|cx| {
-        let mut narrow = ArrayValues::empty(&Ty::Builtin(BuiltinType::I8));
+        let mut narrow = ArrayValues::empty(&Ty::builtin(BuiltinType::I8));
         narrow.push(cx, ScopedValue::from(-128i32))?;
         narrow.push(cx, ScopedValue::from(127i32))?;
         assert_eq!(
@@ -85,7 +85,7 @@ fn primitive_buffers_check_domains_and_preserve_bits() -> Result<(), GcError> {
             Err(GcError::Index)
         ));
 
-        let mut wide = ArrayValues::empty(&Ty::Builtin(BuiltinType::U64));
+        let mut wide = ArrayValues::empty(&Ty::builtin(BuiltinType::U64));
         wide.push(cx, ScopedValue::from(u64::MAX))?;
         let owner = Buffer::alloc(cx, wide)?;
         assert_eq!(
@@ -93,7 +93,7 @@ fn primitive_buffers_check_domains_and_preserve_bits() -> Result<(), GcError> {
             u64::MAX
         );
 
-        let mut floats = ArrayValues::empty(&Ty::Builtin(BuiltinType::F32));
+        let mut floats = ArrayValues::empty(&Ty::builtin(BuiltinType::F32));
         // Negative zero and a noncanonical NaN payload must survive compact storage.
         for bits in [0x8000_0000, 0x7fc0_0123] {
             floats.push(cx, ScopedValue::from(f32::from_bits(bits)))?;
@@ -106,7 +106,7 @@ fn primitive_buffers_check_domains_and_preserve_bits() -> Result<(), GcError> {
             );
         }
 
-        let mut units = ArrayValues::empty(&Ty::Builtin(BuiltinType::Unit));
+        let mut units = ArrayValues::empty(&Ty::builtin(BuiltinType::Unit));
         assert_eq!(
             units.reserve(usize::MAX),
             Err(GcError::Limit("array length"))
@@ -124,12 +124,12 @@ fn primitive_buffers_check_domains_and_preserve_bits() -> Result<(), GcError> {
 fn staged_copy_has_memmove_semantics_and_rejects_before_mutation() -> Result<(), GcError> {
     let mut heap = Heap::default();
     heap.scope(|cx| {
-        let mut values = ArrayValues::empty(&Ty::Builtin(BuiltinType::I32));
+        let mut values = ArrayValues::empty(&Ty::builtin(BuiltinType::I32));
         for value in 0..5i32 {
             values.push(cx, ScopedValue::from(value))?;
         }
         let owner = Buffer::alloc(cx, values)?;
-        let mut copy = ArrayValues::empty(&Ty::Builtin(BuiltinType::I32));
+        let mut copy = ArrayValues::empty(&Ty::builtin(BuiltinType::I32));
         // SAFETY: this actual retained provider owns all initialized source cells.
         unsafe {
             PackedStorage::copy_into(cx, owner, |owner| &owner.0, 0..4, &mut copy)?;
@@ -143,7 +143,7 @@ fn staged_copy_has_memmove_semantics_and_rejects_before_mutation() -> Result<(),
                 Ok(())
             })?;
         }
-        let mut rejected = ArrayValues::empty(&Ty::Builtin(BuiltinType::I32));
+        let mut rejected = ArrayValues::empty(&Ty::builtin(BuiltinType::I32));
         // SAFETY: same retained provider; the invalid range must fail before copying.
         assert_eq!(
             unsafe { PackedStorage::copy_into(cx, owner, |owner| &owner.0, 0..6, &mut rejected) },
@@ -164,13 +164,13 @@ fn staged_copy_has_memmove_semantics_and_rejects_before_mutation() -> Result<(),
 fn published_array_cell_survives_its_unscanned_source_replacement() -> Result<(), GcError> {
     let mut heap = Heap::default();
     let original_target = heap.scope(|cx| {
-        let mut values = ArrayValues::empty(&Ty::Builtin(BuiltinType::String));
+        let mut values = ArrayValues::empty(&Ty::builtin(BuiltinType::String));
         values.push(cx, ScopedValue::unit())?;
         let target = Buffer::alloc(cx, values)?;
         cx.retain(target)
     })?;
     let source = heap.scope(|cx| {
-        let mut values = ArrayValues::empty(&Ty::Builtin(BuiltinType::String));
+        let mut values = ArrayValues::empty(&Ty::builtin(BuiltinType::String));
         for index in 0..96 {
             let text = StringObject::alloc(cx, format!("element {index}"))?;
             values.push(cx, ScopedValue::managed(text))?;
@@ -211,7 +211,7 @@ fn published_array_cell_survives_its_unscanned_source_replacement() -> Result<()
                 Ok(())
             })?;
         }
-        let mut cleared = ArrayValues::empty(&Ty::Builtin(BuiltinType::String));
+        let mut cleared = ArrayValues::empty(&Ty::builtin(BuiltinType::String));
         cleared.repeat(cx, ScopedValue::unit(), 96)?;
         // SAFETY: publish all replacement cells, admit actual owned capacity,
         // then commit one unchanged-length buffer with stable scan coordinates.
@@ -273,7 +273,7 @@ fn packed_capacities_charge_element_widths_and_ignore_zst_sentinels() -> Result<
     ] {
         let mut heap = Heap::default();
         let (root, expected) = heap.scope(|cx| {
-            let mut values = ArrayValues::empty(&Ty::Builtin(kind));
+            let mut values = ArrayValues::empty(&Ty::builtin(kind));
             values.reserve(37)?;
             values.repeat(cx, value.get(cx)?, 3)?;
             // This oracle reads Rust Vec capacities before publication, without

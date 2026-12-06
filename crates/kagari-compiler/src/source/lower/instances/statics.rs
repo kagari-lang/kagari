@@ -9,8 +9,9 @@ use crate::source::lower::{
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::statics::StaticDescriptor;
-use kagari_hir::{hir::item::Item, resolver::resolved::ResolvedName};
+use kagari_hir::hir::item::Item;
 use kagari_mir::ids::{InstanceId, ModuleSlotId};
+use kagari_sema::resolver::resolved::ResolvedName;
 
 impl InstancePlanner<'_> {
     pub(crate) fn enqueue_statics(&mut self) -> Result<(), MirLoweringError> {

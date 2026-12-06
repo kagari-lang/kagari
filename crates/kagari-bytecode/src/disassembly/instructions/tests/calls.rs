@@ -43,8 +43,8 @@ impl Fixture {
 
     fn signature(&self) -> Signature {
         Signature {
-            params: vec![Ty::Builtin(BuiltinType::U16)],
-            result: Ty::Builtin(BuiltinType::Bool),
+            params: vec![Ty::builtin(BuiltinType::U16)],
+            result: Ty::builtin(BuiltinType::Bool),
         }
     }
 
@@ -54,7 +54,7 @@ impl Fixture {
             receiver_access: None,
             instance: self.instance(),
             implementation: CallableImplementation::Script,
-            arguments: vec![Ty::Builtin(BuiltinType::U8)],
+            arguments: vec![Ty::builtin(BuiltinType::U8)],
             signature: self.signature(),
             operations: vec![],
         }
@@ -62,10 +62,10 @@ impl Fixture {
 
     fn requirement(&self) -> NativeCallableRequirement {
         NativeCallableRequirement {
-            receiver: Ty::Builtin(BuiltinType::U64),
+            receiver: Ty::builtin(BuiltinType::U64),
             interface: self.nominal(),
             member: self.member.clone(),
-            arguments: vec![Ty::Builtin(BuiltinType::F64)],
+            arguments: vec![Ty::builtin(BuiltinType::F64)],
         }
     }
 }
@@ -174,7 +174,7 @@ fn runtime_primitives_dynamic_call_and_artifact_names_are_not_debug_dumps() {
 #[test]
 fn interface_dispatch_retains_normalizations_receiver_and_forwarded_operations() {
     let fixture = Fixture::new();
-    for (receiver, expected) in [(None, "none"), (Some(Ty::Builtin(BuiltinType::U8)), "u8")] {
+    for (receiver, expected) in [(None, "none"), (Some(Ty::builtin(BuiltinType::U8)), "u8")] {
         let instruction = call(CallTarget::InterfaceMethod {
             module: ModuleRef::new(1),
             contract: Box::new(InterfaceCallContract {
@@ -182,10 +182,10 @@ fn interface_dispatch_retains_normalizations_receiver_and_forwarded_operations()
                 normalizations: vec![
                     TypeNormalization {
                         source: t(),
-                        result: Ty::Builtin(BuiltinType::U32),
+                        result: Ty::builtin(BuiltinType::U32),
                     },
                     TypeNormalization {
-                        source: Ty::Builtin(BuiltinType::I64),
+                        source: Ty::builtin(BuiltinType::I64),
                         result: t(),
                     },
                 ],
@@ -193,7 +193,7 @@ fn interface_dispatch_retains_normalizations_receiver_and_forwarded_operations()
                 operations: vec![OperationWitness::Forward(Box::new(fixture.requirement()))],
                 interface: fixture.nominal(),
                 method_slot: 0,
-                arguments: vec![Ty::Builtin(BuiltinType::F32)],
+                arguments: vec![Ty::builtin(BuiltinType::F32)],
             }),
         });
         assert_eq!(

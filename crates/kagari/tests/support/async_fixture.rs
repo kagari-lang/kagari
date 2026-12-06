@@ -120,7 +120,7 @@ fn synthetic_program(
     let future = future.apply([Type::i32()]).unwrap();
     let future = future.abi().clone();
     let request = declaration.native_declarations().unwrap();
-    let scalar = Ty::Builtin(BuiltinType::I32);
+    let scalar = Ty::builtin(BuiltinType::I32);
     let load = I::Move {
         dst: Slot::new(0),
         src: Slot::new(2),

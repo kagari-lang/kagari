@@ -10,11 +10,10 @@ roadmap retains local acceptance limits and separate follow-ups.
 
 ## Selected storage and attribute scope
 
-`Module`/`HirNodes` retain ordinary owned category tables and ID links. `Module.nodes` is shared
-module-wide storage; semantic body names such as `BodyOwner`, `BodyRoot` and `CheckedBodyInput`
-are unchanged. `Function.params` owns parameter positions; `Module` owns typed attribute
-attachments. `LoweringId` identifies one lowering, not an allocator. There is no borrowed graph,
-universal owner table or session cutover.
+HIR keeps owned category tables and ID links. `Module` owns declaration headers and typed
+attribute attachments; `HirNodes` holds per-body storage and source maps. `LoweringId` identifies
+one lowering, not an allocator. There is no borrowed graph, universal owner table or session
+cutover.
 See [storage and IDs](architecture/hir.md#storage-and-ids) for current data structures.
 
 ## Compiler and tooling boundary
@@ -22,9 +21,10 @@ See [storage and IDs](architecture/hir.md#storage-and-ids) for current data stru
 The proposed retain/move/split inventory is implemented. The
 [architecture owner](architecture/hir.md#editor-query-views-and-indexes) documents `.queries()`
 views, canonical bindings, demand-built scope/site/navigation indexes and shared semantic
-member eligibility. HIR retains checked admission, `ResolvedTypeRef.target`, import solver
-observations and diagnostic/debug/reload origins. Lint projections are private to lint;
-compiler, SDK and HIR production targets do not depend on analyzer. No new LSP capability,
+member eligibility. `kagari-hir` owns structural lowering, origins and namespace solving.
+`kagari-sema` owns checked source inputs and semantic facts such as `ResolvedTypeRef.target`;
+the compiler owns executable admission. Lint projections are private to lint; compiler,
+SDK, HIR and sema production targets do not depend on analyzer. No new LSP capability,
 references/rename index or scheduling model is implied.
 
 Each source-analysis request computes fresh facts. Within a request, stages share their
@@ -40,17 +40,18 @@ function-granularity reuse/reclamation and LSP scheduling require separate scope
 
 ## Crate-wide ownership and sharing review
 
-**Status: review requested; no migration selected.** Audit the whole `kagari-hir` crate,
-not just source preparation. `Arc` can share one allocation while adding multiple retention
-paths. Every such path should identify its owner, consumers, identity and lifetime contract.
-This is an ownership review, not an `Arc` count or a cache-capacity change.
+**Status: stage and result ownership remain open in FA06.** Audit both `kagari-hir`
+and `kagari-sema`, not just source preparation. `Arc` can share one allocation
+while adding multiple retention paths. Every such path should identify its owner,
+consumers, identity and lifetime contract. This is an ownership review, not an
+`Arc` count or a cache-capacity change.
 
 | Starting point | Ownership question |
 | --- | --- |
-| [`PreparedSource`](../crates/kagari-hir/src/analysis/source_preparation.rs) and [module assembly](../crates/kagari-hir/src/analysis/declarations.rs) | Keep the parse and lowering paired in a named product rather than unpacking and reconstructing the pair. Their independent lifetimes are intentional. |
-| [`FileSignatures`](../crates/kagari-hir/src/analysis/signatures.rs) | Its declaration and prepared signatures both retain the same lowering. Give the live result one lookup path without losing the exact lowering/declaration pairing. |
-| [`FileAnalysis`](../crates/kagari-hir/src/analysis.rs) | It stores `source` separately from `result.facts().lowered.source`. Check whether the separate strong reference owns any independent lifetime or identity. |
-| [`FunctionAnalysis` and `FunctionFacts`](../crates/kagari-hir/src/analysis/body.rs) | Keep shareable body facts distinct from the current request's signature context and eligibility. |
+| [`PreparedSource`](../crates/kagari-sema/src/analysis/source_preparation.rs) and [module assembly](../crates/kagari-sema/src/analysis/declarations.rs) | Preserve the exact parse/lowering pairing when consolidating retained products. The parse and lowering have distinct lifetimes. |
+| [`FileSignatures`](../crates/kagari-sema/src/analysis/signatures.rs) | Its declaration and prepared signatures both retain the same lowering. Give the live result one lookup path without losing the exact lowering/declaration pairing. |
+| [`FileAnalysis`](../crates/kagari-sema/src/analysis.rs) | It stores `source` separately from `result.facts().lowered.source`. Check whether the separate strong reference owns any independent lifetime or identity. |
+| [`FunctionAnalysis` and `FunctionFacts`](../crates/kagari-sema/src/analysis/body.rs) | Keep shareable body facts distinct from the current request's signature context and eligibility. |
 
 Map each product's authoritative owner, strong retention paths and read-only borrowers. Cover source/parse/HIR, declarations/imports, signatures/body facts, declaration inventories, snapshots and checked compiler input. Trace a retained old snapshot through a new edit and document what each handle keeps alive. Prefer
 `&T` for read-only access and `Arc<T>` only where independent ownership is required. Audit pointer
@@ -93,11 +94,14 @@ No implementation authorized here; global lock removal and unrelated cache chang
 
 ## Analysis flow and naming review
 
-**Status: discussion recorded; revisit after the source walkthrough.** Final names, module moves and implementation phases remain open.
+**Status: FA05 extracted semantic checking and split fact storage.** Stage wrapper
+consolidation, naming and cross-request reuse remain in
+[FA06](frontend-and-identity-architecture-plan.md#7-phase-fa06--unified-semanticdb--projectview-api-3-tier-cache--downstream-cleanup).
 
-The main flow is hard to discover: declaration/signature/body orchestration is split between
-`lib.rs`, `analysis.rs` and `analysis/{declarations,signatures,body}.rs`. Names also mix stage
-results, retained facts and query views without consistently identifying those roles.
+The main flow is hard to discover: declaration/signature/body orchestration is
+split between `kagari-sema`'s `lib.rs`, `analysis.rs` and
+`analysis/{declarations,signatures,body}.rs`. Names also mix stage results,
+retained facts and query views without consistently identifying those roles.
 
 The conceptual full-analysis path is:
 
@@ -121,7 +125,8 @@ declaration-only, signature-only and selected-body queries retain their existing
   path from the crate root. Distinguish per-module work from whole-input graph/catalog preparation.
 - Prefer the existing stage owners under `analysis/`; move core orchestration out of `lib.rs`
   where responsibilities fit. Keep import solving in `imports`, name-resolution algorithms in
-  `resolver`, checking algorithms in `typeck` and compilation admission in `program`/`compile_input`.
+  `resolver`, checking algorithms in `typeck` and checked source views in `program`/`compile_input`.
+  Executable admission stays in the compiler.
 - Separate semantic stage work from database scheduling, cache reuse and snapshot retention.
   Full and selected-body routes should share applicable mechanisms without eagerly checking more.
 - Review stage results, retained facts and file/query wrappers together before renaming; merge
@@ -132,7 +137,7 @@ declaration-only, signature-only and selected-body queries retain their existing
 | `DeclaredAnalysis`, `PreparedSignatures`, `AnalyzedModule` | Can names consistently identify the completed stage? `DeclarationAnalysis`, `SignatureAnalysis`, `ModuleAnalysis` are candidates only. |
 | `DeclarationRecord`, `SignatureRecord` | Can names express retained semantic facts and distinguish them from graph-bearing stage views? |
 | `FileDeclarations`, `FileSignatures`, `FileAnalysis` | Which wrappers own distinct source/query context, and which overlap internal stage results? Do not merge away real lifetime/retention boundaries. |
-| `TypeTable`, `ModuleFacts`, `ModuleSignatures`, `BodySignatures` | Make types, selected operations, aggregate results and signature normalization stages discoverable without multiple ambiguous "facts" owners. |
+| `TypeTable`, `ModuleFacts`, `ModuleSignatures`, `BodySignatures` | The table now projects separate signature and per-body storage. Make the remaining stage views discoverable without collapsing their lifetime and validation boundaries. |
 
 Before implementation, agree on a stage input/output diagram, an existing-type retain/merge/rename
 map and a file-ownership map. Preserve recoverable diagnostics, positive completion evidence,
@@ -151,7 +156,7 @@ records verification and remaining independent work.
 
 For `for x in xs`, two pieces of code must agree on what `next` means:
 
-- When checking the `Iterator` **declaration**, HIR's [shape checker](../crates/kagari-hir/src/language/items/shapes.rs)
+- When checking the `Iterator` **declaration**, the [semantic shape checker](../crates/kagari-sema/src/language/items/shapes.rs)
   looks up `next` by name and requires it to be the only method, with signature
   `next(self) -> Option<Self::Item>`. The rules for `Item`, the method signature and the
   method count appear in separate matches, making the complete protocol hard to read in one place.
@@ -225,11 +230,11 @@ obligations and compare operand types; inference success is not proof.
 
 | Read in this order | What to look for |
 | --- | --- |
-| [Binder identity and substitution](../crates/kagari-hir/src/types.rs#L16), `TypeId::instantiate` | `TypeSubstitution` binds `(declaring owner, position)` and owner-qualified `Self` separately. One substitution is simultaneous: `(A, B)` with `A -> B, B -> i32` becomes `(B, i32)`. The inserted `B` is not revisited. No trait lookup. |
-| [Constraint lowering](../crates/kagari-hir/src/typeck/constraints.rs#L146), [call inference](../crates/kagari-hir/src/typeck/body/calls.rs#L215), [body solving](../crates/kagari-hir/src/typeck/body/solving.rs#L339) | `GenericBounds` maps semantic subject types to applied trait requirements. Call inference gathers binder substitutions from explicit arguments, expected result and argument expressions. The body solver separately owns temporary `Inference` variables and defaults. |
-| [`qualified_projection` and `normalize`](../crates/kagari-hir/src/typeck/associated.rs#L597), [`normalize_type`](../crates/kagari-hir/src/aggregates/implementations.rs#L472) | Syntax resolution identifies the associated member and can discharge a known equality early. Later normalization walks child types, then tries the qualifier's equality, the receiver's interface equality and a lookup callback. |
-| [`proves_requirement`](../crates/kagari-hir/src/aggregates/implementations.rs#L817), [`implementation_matches`](../crates/kagari-hir/src/aggregates/implementations.rs#L994), [`projection_output`](../crates/kagari-hir/src/aggregates/implementations/projections.rs#L94) | Exact search walks applicable impls: bind receiver and trait inputs, prove substituted bounds, then compare requested associated outputs. This path carries caller assumptions, cancellation and shared search limits. |
-| [Checked call facts](../crates/kagari-hir/src/typeck/table.rs#L87), [compiler instance planning](../crates/kagari-compiler/src/source/lower/instances/calls.rs) | `ResolvedCall` retains the selected declaration/member, applied signature and ordered type arguments. Those arguments can still name enclosing binders. The compiler applies a concrete instance and picks its execution form; it does not infer source arguments again. |
+| [Binder identity and substitution](../crates/kagari-sema/src/types.rs#L14), `TyExt::substitute` | `TypeSubstitution` binds `(declaring owner, position)` and owner-qualified `Self` separately. One substitution is simultaneous: `(A, B)` with `A -> B, B -> i32` becomes `(B, i32)`. The inserted `B` is not revisited. No trait lookup. |
+| [Constraint lowering](../crates/kagari-sema/src/typeck/constraints.rs), [call inference](../crates/kagari-sema/src/typeck/body/calls.rs), [body solving](../crates/kagari-sema/src/typeck/body/solving.rs) | `GenericBounds` maps semantic subject types to applied trait requirements. Call inference gathers binder substitutions from explicit arguments, expected result and argument expressions. The body solver separately owns temporary `TyKind::Infer` variables and defaults. |
+| [`qualified_projection` and `normalize`](../crates/kagari-sema/src/typeck/associated.rs), [`normalize_type`](../crates/kagari-sema/src/aggregates/implementations.rs#L426) | Syntax resolution identifies the associated member and can discharge a known equality early. Later normalization walks child types, then tries the qualifier's equality, the receiver's interface equality and a lookup callback. |
+| [`proves_requirement`](../crates/kagari-sema/src/aggregates/implementations.rs#L726), [`implementation_matches`](../crates/kagari-sema/src/aggregates/implementations.rs#L880), [`projection_output`](../crates/kagari-sema/src/aggregates/implementations/projections.rs#L87) | Exact search walks applicable impls: bind receiver and trait inputs, prove substituted bounds, then compare requested associated outputs. This path carries caller assumptions, cancellation and shared search limits. |
+| [Checked call facts](../crates/kagari-sema/src/typeck/table.rs#L87), [compiler instance planning](../crates/kagari-compiler/src/source/lower/instances/calls.rs) | `ResolvedCall` retains the selected declaration/member, applied signature and ordered type arguments. Those arguments can still name enclosing binders. The compiler applies a concrete instance and picks its execution form; it does not infer source arguments again. |
 
 For `fn get<T: Family<Item = i32>>(x: T) -> <T as Family>::Item { x.item() }`,
 `T` stays generic. The `where`/inline environment already proves the `Item` equality, so no concrete
@@ -244,10 +249,10 @@ These are separate substitutions, neither of which proves the impl's bounds.
 | Finding | Code evidence and consequence |
 | --- | --- |
 | Equality ownership is hard to trace | `qualified_projection` can replace its local qualifier with the matching caller bound and reduce immediately. Other routes carry equalities on `Projection.interface`, on the interface value, or in search assumptions. The same source expression does not necessarily reach all consumers in the same representation. |
-| Normalization and proof have different impl-selection rules | `normalize_type`'s ordinary fallback calls [`match_implementation`](../crates/kagari-hir/src/typeck/table.rs#L502), which matches headers and compares substituted associated equalities but does not itself prove candidate impl bounds. `normalize_for_search` uses `explicit_applications` and proves those bounds. Thus two locally similar lookups have different guarantees; audit callers before classifying any divergence as a language bug. |
-| Protocol logic overlaps general lookup | `normalize_type` tries primitive/iteration outputs before its interface and impl branches. [`iteration_outputs`](../crates/kagari-hir/src/language/semantics.rs#L410) can itself search parent interfaces and explicit impls, then reenter `normalize_type` with an `Iterator` projection. The interface branch can return `None` without reaching the ordinary impl scan. These are not four independent fallback providers; do not move branches purely for readability. |
+| Normalization and proof have different impl-selection rules | `normalize_type`'s ordinary fallback calls [`match_implementation`](../crates/kagari-sema/src/typeck/table.rs#L780), which matches headers and compares substituted associated equalities but does not itself prove candidate impl bounds. `normalize_for_search` uses `explicit_applications` and proves those bounds. Thus two locally similar lookups have different guarantees; audit callers before classifying any divergence as a language bug. |
+| Protocol logic overlaps general lookup | `normalize_type` tries primitive/iteration outputs before its interface and impl branches. [`iteration_outputs`](../crates/kagari-sema/src/language/semantics.rs#L407) can itself search parent interfaces and explicit impls, then reenter `normalize_type` with an `Iterator` projection. The interface branch can return `None` without reaching the ordinary impl scan. These are not four independent fallback providers; do not move branches purely for readability. |
 | The two walks have different failure contracts | `associated::normalize` uses its own node/depth limits and an `Option` lookup. Exact search has a shared work budget, active-goal tracking and typed errors. Some `normalize_type` callback paths start fresh searches or convert errors to `None`. A symbolic generic projection, ambiguous evidence and an exhausted/cancelled pass must not become interchangeable at a checked boundary. |
-| The applied call signature is calculated twice | In the ordinary call route, `check_function_arguments` and `record_callable_application` in [body calls](../crates/kagari-hir/src/typeck/body/calls.rs#L330) instantiate and normalize parameter types from the finalized substitution. Review sharing that result, not dropping operand/coercion validation. Compiler bounded substitution and source-free `Ty` are separate boundary work, not candidates for deleting checks. |
+| The applied call signature is calculated twice | In the ordinary call route, `check_function_arguments` and `record_callable_application` in [body calls](../crates/kagari-sema/src/typeck/body/calls.rs) instantiate and normalize parameter types from the finalized substitution. Review sharing that result, not dropping operand/coercion validation. A shared `Ty` does not remove compiler substitution limits or source-free validation. |
 
 ### Rust reference and the part to borrow
 
@@ -287,7 +292,7 @@ ProjectionKey { receiver, trait_def, trait_args, member, member_args }
 ProjectionRequest { key: ProjectionKey, required_equalities }
 ResolutionContext { definitions, caller_bounds, catalog, cancel, limits }
 SearchState { active_goals, remaining_work }
-ProjectionAnswer = Known(TypeId) | Deferred
+ProjectionAnswer = Known(Ty) | Deferred
 // No solution, conflicting/ambiguous evidence, cancellation and resource failure
 // are distinct outcomes; callers decide which to diagnose at their boundary.
 ```
@@ -298,7 +303,7 @@ ProjectionAnswer = Known(TypeId) | Deferred
 - **Separate requirements from evidence.** The qualifier may require an explicit equality;
   it cannot prove itself. A caller bound is scoped evidence, not a property of the projection
   key. Interface values keep their own equalities and inherited interface surface. The initial
-  change can derive the request from the existing `Projection`; only consider changing `TypeId`
+  change can derive the request from the existing `Projection`; only consider changing `Ty`'s projection representation
   after auditing every retained projection and its environment across signatures, snapshots and
   compiler specialization. Keep member identity and full applied trait arguments in lookup.
 - **Reuse exact applicability**, rather than routing proof through the current best-effort
@@ -331,8 +336,8 @@ ProjectionAnswer = Known(TypeId) | Deferred
    from projections when generic signatures, inheritance and specialization can recover the same
    evidence without redoing source analysis. Leave wider `Ty`/ABI or language changes out.
 
-Prefer extending existing [generic inference](../crates/kagari-hir/src/analysis/tests/generic_type/context.rs),
-[GAT](../crates/kagari-hir/src/analysis/tests/gat.rs), [trait proof](../crates/kagari-hir/src/tests/typeck/traits.rs)
+Prefer extending existing [generic inference](../crates/kagari-sema/src/analysis/tests/generic_type/context.rs),
+[GAT](../crates/kagari-sema/src/analysis/tests/gat.rs), [trait proof](../crates/kagari-sema/src/tests/typeck/traits.rs)
 and [compiler handoff](../crates/kagari-compiler/src/source/elaborate/tests.rs) scenarios. Verify exact
 result/target or error kind for conditional bounds, receiver and trait-argument distinctions, inherited
 outputs, GAT inputs, explicit/derived iteration, ambiguous/cyclic/limited search and cancellation;
@@ -341,10 +346,10 @@ include one source-free contract regression. This is a proposed validation set, 
 ## LoweredModule boundary remediation
 
 [Native input implementation](architecture/hir.md#native-declaration-inputs-and-origins) uses
-binding-free HIR lowered from authored source for both tooling and compilation. `LoweredModule`
-owns the retained source and module; `Module.nodes` holds `HirNodes`, and records own their
-origins. The graph derives import scopes from the captured source and package projection,
-not registration attachments. Admission checks independent executable evidence; Runtime matches
+binding-free HIR lowered from authored source for both tooling and compilation.
+`LoweredModule` owns the retained source and module; the lowering's source maps
+retain item and body origins. The graph derives import scopes from the captured
+source and package projection, not registration attachments. Admission checks independent executable evidence; Runtime matches
 actual implementations. The [boundary contracts](native-model-design.md#9-frontend-and-linking-boundary-remediation)
 describe the owners and preserved validations. Broader provider/prebuild products stay deferred.
 
@@ -356,7 +361,7 @@ derived by the analyzer from the matching source and semantic facts. The cross-e
 signature remapping scans are removed; they are not part of this follow-up.
 
 The selected-body route still locates a scoped function definition by checking per-file
-[declaration mappings](../crates/kagari-hir/src/analysis/body.rs). If measurement warrants it,
+[declaration mappings](../crates/kagari-sema/src/analysis/body.rs). If measurement warrants it,
 evaluate a lookup owned by the current request or retained snapshot, not a cross-request cache.
 No module storage migration is selected.
 
@@ -444,13 +449,13 @@ original review; the input replacement does not close them.
    Both forms should read the Host field once and mutate `Child.hp`; neither replaces `player.child`.
 5. **P2 — An impl header can make an identical method bound appear different.** For a trait
    method requiring `T: Marker`, repeat that bound on the method of `impl<T: Marker>`.
-   [Method comparison](../crates/kagari-hir/src/typeck/check.rs) subtracts inherited bounds on
+   [Method comparison](../crates/kagari-sema/src/typeck/check.rs) subtracts inherited bounds on
    each side separately, leaving the predicate on the trait side only. Check that this impl is
    accepted while a genuinely stronger method requirement is rejected. The CLI probe timed out
    during build; it did not produce a diagnostic.
 6. **P2 — Rust trait implementations must copy positional parameter names.** For trait method
    `get(self, amount: i32)`, naming the argument `delta` in the registered impl changes no call.
-   [Source checking](../crates/kagari-hir/src/typeck/check.rs) does not require ordinary
+   [Source checking](../crates/kagari-sema/src/typeck/check.rs) does not require ordinary
    parameter names to match, so the old frontend discrepancy is gone for authored inputs.
    The [Runtime-only registration path](../crates/kagari-exec/src/declarations/module/implementation.rs)
    still compares the entire `FnDecl`, including the name; that part remains open.

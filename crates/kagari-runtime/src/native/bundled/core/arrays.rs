@@ -10,7 +10,7 @@ use crate::{
         partial_eq_requirements,
     },
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 
 pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
     for (name, callback) in [
@@ -31,7 +31,9 @@ pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
             raw(2, arrays::equal),
         )
         .with_requirements(|signature, catalog| {
-            let Some(Ty::Array(element)) = signature.params.first().map(|param| &param.ty) else {
+            let Some(TyKind::Array(element)) =
+                (signature.params.first().map(|param| &param.ty)).map(Ty::kind)
+            else {
                 return Err(RuntimeError::metadata_conflict("array equality receiver"));
             };
             partial_eq_requirements(catalog, vec![element.as_ref().clone()])

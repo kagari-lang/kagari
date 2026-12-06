@@ -57,7 +57,7 @@ fn method_lifecycle(code: &BytecodeProgram, count: usize, prepare: bool) -> (Pha
             .unwrap();
         let inputs = (1..=count)
             .map(|width| {
-                let ty: Ty = Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); width]);
+                let ty: Ty = Ty::tuple(vec![Ty::builtin(BuiltinType::I32); width]);
                 runtime.resolve_type_arguments(&loaded, &[ty]).unwrap()
             })
             .collect::<Vec<_>>();
@@ -131,7 +131,7 @@ fn shared_lifecycle(code: &BytecodeProgram, count: usize, prepare: bool) -> (Pha
         let mut prepared_source = PreparationSource::new(&mut runtime);
         let inputs = (1..=count)
             .map(|width| {
-                let ty: Ty = Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); width]);
+                let ty: Ty = Ty::tuple(vec![Ty::builtin(BuiltinType::I32); width]);
                 let arguments = runtime.resolve_type_arguments(&loaded, &[ty]).unwrap();
                 runtime
                     .alloc_environment(

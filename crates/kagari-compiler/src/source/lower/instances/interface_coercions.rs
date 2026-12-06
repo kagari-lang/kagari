@@ -4,15 +4,12 @@ use kagari_base::span::Span;
 use kagari_exec::call_contracts::construction::evidence::{
     ConstructionRequirement, ConstructionSelection,
 };
-use kagari_hir::{
-    typeck::table::{ResolvedInterfaceCoercion, ResolvedInterfaceImplementation},
-    types::{
-        NominalType, TypeId, TypeSubstitution,
-        semantic::{raise_nominal_type, raise_type},
-    },
-};
 use kagari_mir::instruction::ConstructionTarget;
-use kagari_types::ty::{NominalTy, Ty};
+use kagari_sema::{
+    typeck::table::{ResolvedInterfaceCoercion, ResolvedInterfaceImplementation},
+    types::{NominalTyExt, TypeSubstitution},
+};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 pub(crate) struct InterfacePlan {
     pub receiver: Ty,
@@ -24,8 +21,11 @@ pub(crate) struct InterfacePlan {
 impl InstancePlanner<'_> {
     /// Construction proofs keep exact implementation outputs; executable views
     /// additionally fill omitted associated outputs such as Iterable::Iter.
-    fn interface_value(&self, interface: &NominalType) -> Result<NominalTy, MirLoweringError> {
-        let Ty::Trait(value) = self.encode_type(&TypeId::Trait(interface.clone())) else {
+    fn interface_value(&self, interface: &NominalTy) -> Result<NominalTy, MirLoweringError> {
+        let TyKind::Trait(value) = self
+            .encode_type(&Ty::interface(interface.clone()))
+            .into_kind()
+        else {
             return Err(MirLoweringError::MissingBinding("interface value type"));
         };
         Ok(value)
@@ -47,12 +47,12 @@ impl InstancePlanner<'_> {
             let types = self.arguments(
                 &[
                     coercion.concrete_type.clone(),
-                    TypeId::Trait(proven.clone()),
+                    Ty::interface(proven.clone()),
                 ],
                 substitution,
                 span,
             )?;
-            let TypeId::Trait(interface) = &types[1] else {
+            let TyKind::Trait(interface) = types[1].kind() else {
                 return Err(MirLoweringError::MissingBinding(
                     "bound construction target",
                 ));
@@ -74,13 +74,13 @@ impl InstancePlanner<'_> {
                     constructions,
                 } => {
                     let Some(declaration) = implementation.key.authored() else {
-                        let constructed = raise_nominal_type(&selected.requirement.interface);
+                        let constructed = selected.requirement.interface.clone();
                         let target = self.arguments(
-                            &[TypeId::Trait(coercion.interface_type)],
+                            &[Ty::interface(coercion.interface_type)],
                             substitution,
                             span,
                         )?;
-                        let TypeId::Trait(target) = &target[0] else {
+                        let TyKind::Trait(target) = target[0].kind() else {
                             return Err(MirLoweringError::MissingBinding(
                                 "bridge construction view",
                             ));
@@ -105,24 +105,22 @@ impl InstancePlanner<'_> {
                     };
                     ResolvedInterfaceImplementation::Declared {
                         declaration: declaration.clone(),
-                        arguments: implementation.arguments.iter().map(raise_type).collect(),
+                        arguments: implementation.arguments.to_vec(),
                     }
                 }
                 ConstructionSelection::Interface => ResolvedInterfaceImplementation::Upcast,
                 ConstructionSelection::Forward => {
                     let target = self.arguments(
-                        &[TypeId::Trait(coercion.interface_type)],
+                        &[Ty::interface(coercion.interface_type)],
                         substitution,
                         span,
                     )?;
-                    let Ty::Trait(target) = self.encode_type(&target[0]) else {
+                    let TyKind::Trait(target) = self.encode_type(&target[0]).into_kind() else {
                         return Err(MirLoweringError::MissingBinding("bound construction view"));
                     };
                     return Ok(InterfacePlan {
                         receiver: selected.requirement.receiver.clone(),
-                        source: self.interface_value(&raise_nominal_type(
-                            &selected.requirement.interface,
-                        ))?,
+                        source: self.interface_value(&selected.requirement.interface)?,
                         target,
                         construction: Some(ConstructionTarget::Bound(selected.requirement)),
                     });
@@ -136,18 +134,19 @@ impl InstancePlanner<'_> {
             let types = self.arguments(
                 &[
                     coercion.concrete_type,
-                    TypeId::Trait(coercion.interface_type),
+                    Ty::interface(coercion.interface_type),
                 ],
                 substitution,
                 span,
             )?;
-            let [Ty::Trait(source), Ty::Trait(target)] =
-                [self.encode_type(&types[0]), self.encode_type(&types[1])]
-            else {
+            let [TyKind::Trait(source), TyKind::Trait(target)] = [
+                self.encode_type(&types[0]).into_kind(),
+                self.encode_type(&types[1]).into_kind(),
+            ] else {
                 return Err(MirLoweringError::MissingBinding("interface upcast types"));
             };
             return Ok(InterfacePlan {
-                receiver: Ty::Trait(source.clone()),
+                receiver: Ty::interface(source.clone()),
                 source,
                 target,
                 construction: None,
@@ -156,12 +155,12 @@ impl InstancePlanner<'_> {
         let types = self.arguments(
             &[
                 coercion.concrete_type.clone(),
-                TypeId::Trait(coercion.interface_type.clone()),
+                Ty::interface(coercion.interface_type.clone()),
             ],
             substitution,
             span,
         )?;
-        let TypeId::Trait(interface) = &types[1] else {
+        let TyKind::Trait(interface) = types[1].kind() else {
             return Err(MirLoweringError::MissingBinding("interface demand type"));
         };
         // Boxing changes representation; retain the checked input type
@@ -178,7 +177,7 @@ impl InstancePlanner<'_> {
                         .arguments(
                             &[
                                 coercion.concrete_type,
-                                TypeId::Trait(coercion.interface_type),
+                                Ty::interface(coercion.interface_type),
                             ],
                             substitution,
                             span,
@@ -186,7 +185,7 @@ impl InstancePlanner<'_> {
                         .into_iter();
                     let receiver = types.next().expect("receiver argument");
                     let applied = types.next().expect("interface argument");
-                    let TypeId::Trait(interface) = applied else {
+                    let TyKind::Trait(interface) = applied.into_kind() else {
                         return Err(MirLoweringError::MissingBinding("intrinsic interface type"));
                     };
                     (
@@ -217,7 +216,7 @@ impl InstancePlanner<'_> {
                         .cloned()
                         .zip(arguments.iter().cloned())
                         .collect();
-                    let constructed = contract.trait_type.instantiate(&substitution);
+                    let constructed = contract.trait_type.substitute(&substitution);
                     (
                         declaration.into(),
                         arguments.iter().map(|ty| self.encode_type(ty)).collect(),

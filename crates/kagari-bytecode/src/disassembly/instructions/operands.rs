@@ -20,7 +20,7 @@ pub(super) fn scalar_operand(
             writer,
             "@{module}:const#{}:{}",
             constant.index(),
-            context.ty(&Ty::Builtin(ty))
+            context.ty(&Ty::builtin(ty))
         ),
     }
 }
@@ -119,10 +119,10 @@ pub(super) fn numeric(
     write!(
         writer,
         "{name}(input={}, rhs=",
-        context.ty(&Ty::Builtin(*input))
+        context.ty(&Ty::builtin(*input))
     )?;
     match rhs {
-        Some(rhs) => write!(writer, "{}", context.ty(&Ty::Builtin(*rhs)))?,
+        Some(rhs) => write!(writer, "{}", context.ty(&Ty::builtin(*rhs)))?,
         None => write!(writer, "none")?,
     }
     write!(writer, ")")

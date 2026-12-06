@@ -546,10 +546,9 @@ mod tests {
             wire::{DefinitionEncoding, PortableDefinitionTable},
         },
     };
-    use kagari_types::ty::binder::TupleProtocol;
     use kagari_types::{
         scalar::BuiltinType,
-        ty::{GenericParam, NominalTy, Ty},
+        ty::{GenericParam, NominalTy, Ty, binder::TupleProtocol},
     };
     use std::sync::Arc;
 
@@ -569,12 +568,12 @@ mod tests {
         .unwrap();
         let interface = NominalTy {
             declaration: interface,
-            arguments: vec![Ty::Builtin(BuiltinType::Bool)],
-            associated_types: [(output, Ty::Builtin(BuiltinType::I32))].into(),
+            arguments: vec![Ty::builtin(BuiltinType::Bool)],
+            associated_types: [(output, Ty::builtin(BuiltinType::I32))].into(),
         };
         let mut value = ConcreteFunctionIdentity {
             declaration: base,
-            arguments: vec![Ty::Builtin(BuiltinType::Bool)],
+            arguments: vec![Ty::builtin(BuiltinType::Bool)],
             generated: None,
         };
         for site in 1..depth {
@@ -599,7 +598,7 @@ mod tests {
                 _ => GeneratedEntry::CallableAdapter(CallableAdapterKey {
                     owner,
                     site: site as u32,
-                    receiver: Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32)]),
+                    receiver: Ty::tuple(vec![Ty::builtin(BuiltinType::I32)]),
                     interface: interface.clone(),
                 }),
             };
@@ -679,7 +678,7 @@ mod tests {
         let (mut base, encoding) = identity_chain(1);
         let cancel = CancellationToken::default();
         base.arguments
-            .resize(MAX_NESTED_RECORDS, Ty::Builtin(BuiltinType::Bool));
+            .resize(MAX_NESTED_RECORDS, Ty::builtin(BuiltinType::Bool));
         let closure = |owner: ConcreteFunctionIdentity| ConcreteFunctionIdentity {
             declaration: owner.declaration.parent().unwrap().clone(),
             arguments: vec![],
@@ -701,7 +700,7 @@ mod tests {
             value
         );
 
-        base.arguments.push(Ty::Builtin(BuiltinType::Bool));
+        base.arguments.push(Ty::builtin(BuiltinType::Bool));
         assert!(matches!(
             ConcreteFunctionIdentityRecord::encode(&closure(base), &encoding, &cancel),
             Err(DefinitionReferenceError::LimitExceeded)
@@ -758,7 +757,7 @@ mod tests {
                 protocol: TupleProtocol::PartialEq,
                 arity: 2.try_into().unwrap(),
             },
-            arguments: vec![argument, Ty::Builtin(BuiltinType::I32)],
+            arguments: vec![argument, Ty::builtin(BuiltinType::I32)],
         };
         let encoding = PortableDefinitionTable::encode(&[root, owner]).unwrap();
         let decoding = encoding.table.decode().unwrap();

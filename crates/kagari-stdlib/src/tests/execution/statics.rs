@@ -40,7 +40,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use rstest::rstest;
 use std::{

@@ -6,7 +6,7 @@ use kagari_bytecode::{
     module::BytecodeFunction,
 };
 use kagari_exec::abi::representation::ValueType;
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 use std::ops::Range;
 
 const MAX_WORK: usize = 4_000_000;
@@ -155,7 +155,9 @@ pub(super) fn select(
         let I::LoadConst { dst, constant } = function.instructions[pc] else {
             continue;
         };
-        let Some(Ty::Builtin(ty)) = function.metadata.semantic.slots.get(&dst.index()) else {
+        let Some(TyKind::Builtin(ty)) =
+            (function.metadata.semantic.slots.get(&dst.index())).map(Ty::kind)
+        else {
             continue;
         };
         if dst.index() < homes

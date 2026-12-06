@@ -17,7 +17,6 @@ use kagari_exec::{
         type_contract,
     },
 };
-
 use kagari_types::{
     language::{
         Protocol,
@@ -28,8 +27,9 @@ use kagari_types::{
         schema::{CoreEnum, constructor_shape_valid},
     },
     range::RangeKind,
-    ty::Ty,
+    ty::TyKind,
 };
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Only follow the requesting module's verified edges. A layout in that module,
@@ -438,7 +438,7 @@ pub(super) fn implementation_matches(
         && actual.for_type == expected.for_type
         && actual.associated_type_families.is_empty()
         && actual.associated_consts.is_empty()
-        && matches!(&actual.trait_type, Ty::Trait(interface) if Some(interface) == expected.trait_type.as_ref())
+        && matches!((actual.trait_type).kind(), TyKind::Trait(interface) if Some(interface) == expected.trait_type.as_ref())
         && matching::implementation_methods(id, expected, &actual.methods)
 }
 
@@ -471,7 +471,7 @@ mod tests {
         exec_types::{PublicItem, inherent::InherentTable},
         layout::{EnumLayout, EnumVariantLayout},
     };
-    use kagari_hir::analysis::AnalysisDatabase;
+    use kagari_sema::analysis::AnalysisDatabase;
     use kagari_types::{
         declaration::{FnSignatureCore, Param, VariantDef},
         language::{Protocol, binding},
@@ -494,13 +494,13 @@ mod tests {
             owner: (&method).into(),
             position: 0,
         };
-        let receiver = Ty::Array(Box::new(outer.as_type()));
+        let receiver = Ty::array(Box::new(outer.as_type()));
         let constraint = |argument| NominalTy {
             declaration: interface.clone(),
             arguments: vec![argument],
             associated_types: Default::default(),
         };
-        let inherited = constraint(Ty::Builtin(BuiltinType::I32));
+        let inherited = constraint(Ty::builtin(BuiltinType::I32));
         let own = constraint(local.as_type());
         let bound = |constraints| GenericBound {
             ty: outer.as_type(),
@@ -519,7 +519,7 @@ mod tests {
                     ty: receiver.clone(),
                     mutable: false,
                 }],
-                return_type: Ty::Builtin(BuiltinType::Bool),
+                return_type: Ty::builtin(BuiltinType::Bool),
             },
         };
         let mut table = InherentTable {

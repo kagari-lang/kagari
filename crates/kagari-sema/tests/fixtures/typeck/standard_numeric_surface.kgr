@@ -1,0 +1,13 @@
+use core::cmp::PartialOrd;
+
+fn signed(value: i16) -> i16 {
+    -value
+}
+
+fn unsigned(lhs: u64, rhs: u64) -> u64 {
+    lhs + rhs
+}
+
+fn float(lhs: f64, rhs: f64) -> bool {
+    lhs < rhs
+}

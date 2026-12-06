@@ -2,7 +2,6 @@
 use crate::tests::support::bytecode::load_bytecode;
 use crate::{authored_standard, test_library};
 use kagari_analyzer::AnalyzerQueries;
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     Runtime, RuntimeConfig,
     module::{ExecutableModule, entry::ProgramEntry},
@@ -18,6 +17,7 @@ use kagari_runtime::{
     },
     value::carriers::RootedValue,
 };
+use kagari_sema::analysis::AnalysisDatabase;
 
 use kagari_bytecode::program::BytecodeProgram;
 use std::sync::Arc;

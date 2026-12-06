@@ -4,11 +4,10 @@ use kagari_base::span::Span;
 use kagari_exec::{
     call_contracts::shared::SharedCall, declarations::callable::CallableImplementation,
 };
-use kagari_hir::types::semantic::{raise_nominal_type, raise_type};
 use kagari_mir::ids::InstanceId;
 use kagari_types::{
     language::{adapter::adapter_contract, operation::NativeCallableRequirement},
-    ty::Ty,
+    ty::TyKind,
 };
 
 impl InstancePlanner<'_> {
@@ -20,7 +19,7 @@ impl InstancePlanner<'_> {
     ) -> Result<SharedCall, MirLoweringError> {
         let (_, signature) = adapter_contract(&required)
             .ok_or(MirLoweringError::MissingBinding("tuple protocol signature"))?;
-        let Ty::Tuple(arguments) = &required.receiver else {
+        let TyKind::Tuple(arguments) = required.receiver.kind() else {
             return Err(MirLoweringError::MissingBinding("tuple protocol receiver"));
         };
         let mut requirements = Vec::new();
@@ -35,12 +34,7 @@ impl InstancePlanner<'_> {
         }
         let construction_requirements = requirements
             .iter()
-            .map(|required| {
-                self.construction_requirement(
-                    &raise_type(&required.receiver),
-                    &raise_nominal_type(&required.interface),
-                )
-            })
+            .map(|required| self.construction_requirement(&required.receiver, &required.interface))
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .flatten()

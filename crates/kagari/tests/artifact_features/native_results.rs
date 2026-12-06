@@ -34,7 +34,7 @@ use kagari_source::{
 };
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 use rstest::rstest;
 
@@ -66,11 +66,11 @@ fn bind_result(
         .bind_contract(
             target,
             move |signature, catalog| {
-                let Ty::Trait(interface) = &signature.return_type else {
+                let TyKind::Trait(interface) = signature.return_type.kind() else {
                     panic!("Native test target must return Item<T>");
                 };
                 let boxed = catalog.checked_named_type(&owner, "Box")?;
-                let result = Ty::NativeObject(NominalTy {
+                let result = Ty::native_object(NominalTy {
                     declaration: boxed.id(),
                     arguments: interface.arguments.clone(),
                     associated_types: Default::default(),
@@ -273,7 +273,7 @@ fn forged_native_result_conversions_are_rejected() {
             .unwrap();
         match corruption {
             0 => import.result_adapter = None,
-            1 => import.result_adapter.as_mut().unwrap().receiver = Ty::Builtin(BuiltinType::I32),
+            1 => import.result_adapter.as_mut().unwrap().receiver = Ty::builtin(BuiltinType::I32),
             2 => import
                 .result_adapter
                 .as_mut()

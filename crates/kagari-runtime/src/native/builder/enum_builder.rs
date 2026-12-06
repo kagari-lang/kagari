@@ -66,7 +66,7 @@ impl<'module> EnumBuilder<'module> {
 
     /// Refer to the current enum with its own parameters, including in recursive payloads.
     pub fn self_type(&self) -> NativeResult<Type> {
-        Ok(Type::from_semantic(Ty::Enum(NominalTy {
+        Ok(Type::from_semantic(Ty::enumeration(NominalTy {
             declaration: self.id.clone(),
             arguments: self
                 .declaration

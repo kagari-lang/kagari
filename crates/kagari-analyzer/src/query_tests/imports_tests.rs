@@ -2,14 +2,14 @@ use crate::{AnalyzerQueries, query_tests::with_foundation};
 use kagari_base::identity::*;
 use kagari_hir::imports::*;
 use kagari_source::identity::*;
+use kagari_types::{names::NameNamespace, ty::Ty};
 
-use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
+use kagari_sema::analysis::{AnalysisDatabase, AnalysisSnapshot};
 
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::names::NameNamespace;
 
 fn identity(name: &str) -> ModuleIdentity {
     ModuleIdentity::new("pkg", name.split("::")).unwrap()
@@ -92,9 +92,7 @@ fn cycles_are_reachable_without_invalidating_dependents() {
             .unwrap()
             .queries()
             .type_at("use pkg::b; fn good() -> i32 { ".len()),
-        Some(kagari_hir::types::TypeId::Builtin(
-            kagari_types::scalar::BuiltinType::I32
-        ))
+        Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
     );
 
     let mut seeded = SourceDatabase::default();
@@ -468,11 +466,7 @@ fn deep_aliases_and_direct_leaves_share_declarations_without_child_bindings() {
             .facts()
             .names
             .items
-            .lookup(
-                &snapshot.module_graph().catalog,
-                "nested",
-                NameNamespace::Type
-            )
+            .lookup("nested", NameNamespace::Type)
             .is_none()
     );
     let missing = insert(

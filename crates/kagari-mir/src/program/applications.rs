@@ -12,7 +12,7 @@ use kagari_exec::{
         validate_declarations, validate_function, validate_layouts, validate_slots, validate_types,
     },
 };
-use kagari_types::ty::{Ty, substitution::TypeTransformError};
+use kagari_types::ty::{TyKind, substitution::TypeTransformError};
 
 pub(super) fn validate<'a>(
     module: &MirModule,
@@ -70,7 +70,7 @@ pub(super) fn validate<'a>(
             match instruction {
                 Instruction::Await { future, .. } | Instruction::MakeFuture { future, .. } => {
                     validator.validate_type(future)?;
-                    let Ty::NativeObject(future) = future else {
+                    let TyKind::NativeObject(future) = future.kind() else {
                         return Err(TypeTransformError::InvalidContract);
                     };
                     let valid = match nominal(&future.declaration) {

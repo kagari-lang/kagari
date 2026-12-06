@@ -14,7 +14,7 @@ use crate::{
     },
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::slice;
 
 impl Runtime {
@@ -128,7 +128,7 @@ impl<'call> NativeCall<'call> {
             .ok_or_else(invalid_argument)?;
         let expected = self.declared_enum_variant(applied, variant)?;
         let value = self.argument(index)?;
-        if !matches!(applied.ty(), Ty::Enum(_)) {
+        if !matches!((applied.ty()).kind(), TyKind::Enum(_)) {
             return Err(invalid_argument());
         }
         let mut conversion = ConversionContext::in_native_call(self)?;
@@ -152,7 +152,7 @@ impl<'call> NativeCall<'call> {
             .ok_or_else(invalid_argument)?;
         let expected = self.declared_enum_variant(applied, variant)?;
         let value = self.argument(index)?;
-        if !matches!(applied.ty(), Ty::Enum(_)) {
+        if !matches!((applied.ty()).kind(), TyKind::Enum(_)) {
             return Err(invalid_argument());
         }
         self.convert_value(|conversion| {

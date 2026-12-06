@@ -12,7 +12,7 @@ use crate::{
 };
 use kagari_exec::abi::representation::ValueType;
 use kagari_gc::{access::Scope, error::GcError};
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::fmt::{self, Write};
 
 struct Output<'a> {
@@ -208,7 +208,7 @@ fn render<'gc>(
                 .downcast::<NativeObject>(required()?)
                 .map_err(storage_error)?;
             cx.read(object, |value| {
-                let Ty::NativeObject(nominal) = value.applied().ty() else {
+                let TyKind::NativeObject(nominal) = value.applied().ty().kind() else {
                     return Err(unsupported());
                 };
                 let name = nominal.declaration.name().ok_or_else(unsupported)?;

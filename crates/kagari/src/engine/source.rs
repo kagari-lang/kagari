@@ -27,7 +27,9 @@ use kagari_compiler::source::{
     lower::instances::MirLoweringOptions,
 };
 use kagari_core_source::{add_foundation, foundation_fingerprint, packaged_modules};
-use kagari_hir::{
+use kagari_mir::passes::PassOptions;
+use kagari_package::snapshot::ProgramInputs;
+use kagari_sema::{
     analysis::{
         AnalysisSnapshot, body::FunctionAnalysis, declarations::DeclarationSnapshot,
         error::AnalysisError, signatures::SignatureSnapshot,
@@ -35,8 +37,6 @@ use kagari_hir::{
     program::CheckedProgram,
     typeck::const_budget::ConstLimits,
 };
-use kagari_mir::passes::PassOptions;
-use kagari_package::snapshot::ProgramInputs;
 use kagari_source::{
     identity::FileId,
     source::SourceFile,

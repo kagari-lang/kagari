@@ -10,14 +10,11 @@ use kagari_exec::{
     },
     exec_types::InterfaceTableApplication,
 };
-use kagari_hir::{
-    aggregates::implementations::ImplementationSearchLimits,
-    types::{
-        NominalType, TypeId,
-        semantic::{raise_nominal_type, raise_type},
-    },
+use kagari_sema::aggregates::implementations::ImplementationSearchLimits;
+use kagari_types::{
+    language::Protocol,
+    ty::{NominalTy, Ty, TyKind},
 };
-use kagari_types::{language::Protocol, ty::Ty};
 use std::cmp::Ordering;
 
 pub(in crate::source::lower) struct BoundEvidence {
@@ -28,8 +25,8 @@ pub(in crate::source::lower) struct BoundEvidence {
 impl InstancePlanner<'_> {
     pub(super) fn construction_requirement(
         &self,
-        receiver: &TypeId,
-        interface: &NominalType,
+        receiver: &Ty,
+        interface: &NominalTy,
     ) -> Result<Option<ConstructionRequirement>, MirLoweringError> {
         let invalid = || MirLoweringError::MissingBinding("construction bound declaration");
         let contract = self
@@ -42,15 +39,21 @@ impl InstancePlanner<'_> {
                 applied
                     .associated_types
                     .entry(member.clone())
-                    .or_insert_with(|| TypeId::Projection {
-                        receiver: Box::new(receiver.clone()),
-                        interface: Box::new(interface.clone()),
-                        member: member.clone(),
-                        arguments: vec![],
+                    .or_insert_with(|| {
+                        Ty::new(TyKind::Projection {
+                            receiver: Box::new(receiver.clone()),
+                            interface: Box::new(interface.clone()),
+                            member: member.clone(),
+                            arguments: vec![],
+                        })
                     });
             }
         }
-        let TypeId::Trait(applied) = self.catalog.normalize_type(&TypeId::Trait(applied)) else {
+        let TyKind::Trait(applied) = self
+            .catalog
+            .normalize_type(&Ty::interface(applied))
+            .into_kind()
+        else {
             return Err(invalid());
         };
         if self
@@ -84,8 +87,8 @@ impl InstancePlanner<'_> {
                 .canonical_cmp(&right.receiver, &self.options.cancel)
                 .and_then(|order| {
                     if order.is_eq() {
-                        Ty::Trait(left.interface.clone()).canonical_cmp(
-                            &Ty::Trait(right.interface.clone()),
+                        Ty::interface(left.interface.clone()).canonical_cmp(
+                            &Ty::interface(right.interface.clone()),
                             &self.options.cancel,
                         )
                     } else {
@@ -119,9 +122,9 @@ impl InstancePlanner<'_> {
     ) -> Result<ConstructionWitness, MirLoweringError> {
         self.check()?;
         let invalid = || MirLoweringError::MissingBinding("selected interface construction");
-        let receiver = raise_type(&required.receiver);
-        let interface = raise_nominal_type(&required.interface);
-        if let TypeId::Tuple(items) = &receiver
+        let receiver = required.receiver.clone();
+        let interface = required.interface.clone();
+        if let TyKind::Tuple(items) = receiver.kind()
             && !receiver.is_concrete()
             && matches!(
                 Protocol::from_definition(&interface.declaration),
@@ -144,7 +147,7 @@ impl InstancePlanner<'_> {
                 },
             });
         }
-        if let TypeId::Trait(source) = &receiver
+        if let TyKind::Trait(source) = receiver.kind()
             && self
                 .catalog
                 .interface_closure(source, &receiver, &self.options.cancel)
@@ -158,8 +161,8 @@ impl InstancePlanner<'_> {
             });
         }
         if matches!(
-            receiver,
-            TypeId::Generic(_) | TypeId::Projection { .. } | TypeId::SelfType(_)
+            (receiver).kind(),
+            TyKind::Parameter(_) | TyKind::Projection { .. } | TyKind::SelfType(_)
         ) {
             return Ok(ConstructionWitness {
                 requirement: required,

@@ -9,7 +9,7 @@ use crate::{
 };
 use kagari_exec::declarations::host::HostPassingStyle;
 use kagari_gc::error::GcError;
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 
 impl<'call> NativeCall<'call> {
     pub(crate) fn narrow_host_arguments(&mut self) -> NativeResult<()> {
@@ -24,7 +24,7 @@ impl<'call> NativeCall<'call> {
                 self.poll()?;
             }
             let shared = policy.passing.get(index) == Some(&HostPassingStyle::SharedBorrow)
-                && matches!(parameter.ty(), Ty::Host(_));
+                && matches!((parameter.ty()).kind(), TyKind::Host(_));
             if !shared {
                 continue;
             }

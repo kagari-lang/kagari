@@ -6,16 +6,13 @@ use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };
-use kagari_hir::{
-    analysis::{AnalysisDatabase, FileAnalysis},
-    types::TypeId,
-};
+use kagari_sema::analysis::{AnalysisDatabase, FileAnalysis};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
-use kagari_types::{scalar::BuiltinType, visibility::Visibility};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 const LEFT: &str = "exports/left.kgr";
 const RIGHT: &str = "exports/right.kgr";
@@ -69,7 +66,7 @@ fn assert_field_at(
     package: &str,
     name: &str,
     writeable: bool,
-    ty: TypeId,
+    ty: Ty,
 ) {
     let field = file.queries().field_at(offset).unwrap();
     let expected = definition_path(
@@ -115,7 +112,7 @@ fn field_reads_keep_offline_field_identity_after_neighbor_edits() {
             "left",
             "score",
             false,
-            TypeId::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
         );
         assert_eq!(file.queries().field_at(start - 1), None);
         assert_eq!(file.queries().field_at(start + "score".len()), None);
@@ -140,11 +137,11 @@ fn field_reads_keep_offline_field_identity_after_neighbor_edits() {
     assert_eq!(
         file.queries()
             .type_at(incomplete.find("left::make()").unwrap()),
-        Some(TypeId::Host(item_id("left")))
+        Some(Ty::host(item_id("left")))
     );
     assert_eq!(
         file.queries().type_at(incomplete.rfind('7').unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
 }
 
@@ -171,7 +168,7 @@ fn field_write_navigation_survives_neighbor_edits_and_immutable_field_diagnostic
         old_file.queries().field_at(write_start + "target".len()),
         None
     );
-    let scalar = TypeId::Builtin(BuiltinType::I32);
+    let scalar = Ty::builtin(BuiltinType::I32);
     assert_field_at(
         old_file,
         write_start + "target.".len(),
@@ -281,8 +278,8 @@ fn source_and_host_field_chains_navigate_each_declared_member() {
             assert_eq!(queries.field_at(offset - 1), None);
         }
         for (package, name, ty) in [
-            ("left", "related", TypeId::Host(item_id("right"))),
-            ("right", "count", TypeId::Builtin(BuiltinType::I32)),
+            ("left", "related", Ty::host(item_id("right"))),
+            ("right", "count", Ty::builtin(BuiltinType::I32)),
         ] {
             let offset = start + chain.find(name).unwrap();
             assert_field_at(file, offset, package, name, true, ty);

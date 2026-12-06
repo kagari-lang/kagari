@@ -194,7 +194,7 @@ Use the existing owners as templates, not a new universal runner:
   path fields map the owned temp root to `$FIXTURE`; arbitrary message/excerpt text
   and CRLF are not rewritten. The existing toolchain target owns bounded pipe
   capture, process deadlines, kill/wait cleanup and exclusive temporary directories.
-- [HIR UI cases](../crates/kagari-hir/src/tests/ui.rs) group bare, installed-standard
+- [Semantic UI cases](../crates/kagari-sema/src/tests/ui.rs) group bare, installed-standard
   and local-function diagnostics without inferring policy from source comments.
   They bind final records to captured sources before projection. Stronger typed
   payloads, healthy-neighbor facts, query identity and codegen rejection remain
@@ -403,8 +403,8 @@ Select cases at the layer whose behavior changed; this table is not a local swee
 | --- | --- |
 | Manifest inheritance, source identity/path policy, declared module trees and workspace selection | `kagari-package/src/modules/input_tests.rs` and `src/workspace/tests.rs` |
 | Shared locks, exact host integrity, cycles/diamonds, disjoint revisions and relocation with a portable lock | `kagari-package/src/graph/tests.rs` |
-| Importer aliases, empty roots, visibility, unused bodies, implementation-only dependencies and retained scopes | `kagari-package/src/tests/analysis.rs` and the HIR import/signature owners |
-| Canonical native contracts and provider/query-setting identity | `kagari-types` native compiler-input unit case and `kagari-hir` environment-identity unit case |
+| Importer aliases, empty roots, visibility, unused bodies, implementation-only dependencies and retained scopes | `kagari-package/src/tests/analysis.rs` and the HIR import/sema signature owners |
+| Canonical native contracts and provider/query-setting identity | `kagari-types` native compiler-input unit case and `kagari-sema` environment-identity unit case |
 | Public export target/signature validation and malformed source-free artifacts | Compiler/bytecode export cases and runtime/VM `package_exports` unit modules |
 | Exact SDK capture, affected roots, frozen dependency constants, current generic bodies and publication through decoded artifacts | `kagari/src/engine/tests/package_inputs.rs` |
 | CLI discovery/selection, shared products, locked edits and standalone artifacts | `kagari-cli` project and artifact-pipeline cases |
@@ -605,7 +605,7 @@ For a small representative HIR check:
 uv run python scripts/benchmark_hir.py --check --workload plain --size 96
 ```
 
-The runner builds both release drivers and checks one process per selected mode
+The runner builds both `kagari-analyzer` release drivers and checks one process per selected mode
 without warmup or a performance summary. Select `generic` or `dependency_edit` only
 when those mechanisms are affected. For direct AST correctness:
 
@@ -623,7 +623,7 @@ does not collect timing campaigns or enforce performance budgets.
 ## Source-tool acceptance
 
 Formatter syntax, comment attachment and layout tests live in `kagari-format`;
-rule/level/partial-fact cases live in `kagari-lint`. HIR owns eligibility and
+rule/level/partial-fact cases live in `kagari-lint`. `kagari-sema` owns eligibility and
 snapshot isolation, package tests own recovery/completeness, and CLI tests own argument,
 reporting and writeback behavior. Select affected filters locally. The
 `toolchain` executable includes one representative workspace that proves formatter

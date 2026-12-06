@@ -1,0 +1,69 @@
+//! Infer numeric literal types from context and validate their representable values.
+//! Scalar facts preserve checked literal values for constant evaluation and lowering.
+
+use crate::typeck::{body::BodyChecker, scalar::ScalarValue};
+use kagari_hir::hir::{
+    expr::literal::{Literal, LiteralKind},
+    ids::ExprId,
+};
+use kagari_source::{
+    diagnostic::{Diagnostic, DiagnosticKind},
+    literal,
+};
+use kagari_types::{
+    scalar::BuiltinType,
+    surface as standard_surface,
+    ty::{Ty, TyKind},
+};
+
+impl BodyChecker<'_> {
+    pub(super) fn infer_numeric_literal(
+        &mut self,
+        site: ExprId,
+        literal: &Literal,
+        expected: Option<&Ty>,
+        negative: bool,
+    ) -> Ty {
+        let (_, suffix) = literal::numeric_literal_parts(&literal.text);
+        let suffix = suffix.and_then(standard_surface::builtin_type);
+        let fallback = if literal.kind == LiteralKind::Float {
+            BuiltinType::F64
+        } else {
+            BuiltinType::I32
+        };
+        let ty = if let Some(suffix) = suffix {
+            Ty::builtin(suffix)
+        } else if self.body_inference {
+            let variable = self.solver.numeric_variable(site, fallback);
+            if let Some(expected) = expected {
+                self.constrain_types(&variable, expected);
+            }
+            self.solver.resolve(&variable)
+        } else {
+            expected.cloned().unwrap_or(Ty::builtin(fallback))
+        };
+        if self.solving && matches!((ty).kind(), TyKind::Infer(_)) {
+            return ty;
+        }
+        let target = match ty.kind() {
+            TyKind::Builtin(ty) => Some(*ty),
+            _ => None,
+        };
+        match ScalarValue::parse_expected(literal, target, negative) {
+            Ok(value) => {
+                let ty = value.ty();
+                self.type_table.insert_scalar(site, value);
+                ty
+            }
+            Err(reason) => {
+                self.diagnostics.push(
+                    Diagnostic::error(DiagnosticKind::InvalidLiteral {
+                        reason: reason.to_string(),
+                    })
+                    .with_span(self.lowered.module.expr_span(site)),
+                );
+                Ty::error()
+            }
+        }
+    }
+}

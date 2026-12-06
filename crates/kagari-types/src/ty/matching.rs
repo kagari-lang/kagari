@@ -7,7 +7,7 @@ use self::overlap::Comparison;
 use crate::{
     declaration::AssociatedTypeFamily,
     ty::{
-        GenericParam, NominalTy, Ty,
+        GenericParam, NominalTy, Ty, TyKind,
         shape::{self, ShapeBudget},
         substitution::{MAX_TYPE_NODES, TypeSubstitution, TypeTransformError},
     },
@@ -177,8 +177,8 @@ fn match_pairs<'a>(
             return Err(TypeTransformError::LimitExceeded);
         }
         remaining -= 1;
-        match (template, actual) {
-            (Ty::Parameter { owner, position }, actual)
+        match (template.kind(), actual.kind()) {
+            (TyKind::Parameter(GenericParam { owner, position }), _)
                 if parameters
                     .iter()
                     .any(|p| p.owner == *owner && p.position == *position) =>
@@ -191,10 +191,10 @@ fn match_pairs<'a>(
                     bindings.bind(owner, *position, actual);
                 }
             }
-            (Ty::Struct(left), Ty::Struct(right))
-            | (Ty::NativeObject(left), Ty::NativeObject(right))
-            | (Ty::Enum(left), Ty::Enum(right))
-            | (Ty::Trait(left), Ty::Trait(right)) => {
+            (TyKind::Struct(left), TyKind::Struct(right))
+            | (TyKind::NativeObject(left), TyKind::NativeObject(right))
+            | (TyKind::Enum(left), TyKind::Enum(right))
+            | (TyKind::Trait(left), TyKind::Trait(right)) => {
                 if left.declaration != right.declaration
                     || left.arguments.len() != right.arguments.len()
                     || !left
@@ -211,16 +211,16 @@ fn match_pairs<'a>(
                         .zip(right.associated_types.values()),
                 );
             }
-            (Ty::Tuple(left), Ty::Tuple(right)) if left.len() == right.len() => {
+            (TyKind::Tuple(left), TyKind::Tuple(right)) if left.len() == right.len() => {
                 pending.extend(left.iter().zip(right))
             }
 
             (
-                Ty::Function {
+                TyKind::Function {
                     params: left,
                     result: lr,
                 },
-                Ty::Function {
+                TyKind::Function {
                     params: right,
                     result: rr,
                 },
@@ -228,9 +228,11 @@ fn match_pairs<'a>(
                 pending.push((lr, rr));
                 pending.extend(left.iter().zip(right));
             }
-            (Ty::Range(left, a), Ty::Range(right, b)) if a == b => pending.push((left, right)),
+            (TyKind::Range(left, a), TyKind::Range(right, b)) if a == b => {
+                pending.push((left, right))
+            }
 
-            (Ty::Array(left), Ty::Array(right)) => pending.push((left, right)),
+            (TyKind::Array(left), TyKind::Array(right)) => pending.push((left, right)),
 
             (left, right) if left == right => {}
             _ => return Ok(None),

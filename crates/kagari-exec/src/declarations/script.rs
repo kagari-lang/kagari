@@ -100,7 +100,7 @@ impl ScriptExpr {
                         && member.occurrence() == Some(0)
                         && member.parent() == Some(&interface.declaration)
                         && valid(receiver)
-                        && valid(&Ty::Trait(interface.clone()))
+                        && valid(&Ty::interface(interface.clone()))
                 }
                 Self::Call { type_arguments, .. } => type_arguments.iter().all(valid),
                 _ => true,

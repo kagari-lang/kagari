@@ -43,7 +43,7 @@ fn main() {
         let baseline = runtime.gc_stats();
         // Host allocations return genuine roots. After parent construction only
         // its root retains the complete graph; child Host leases are released.
-        let element = Ty::Builtin(BuiltinType::I32);
+        let element = Ty::builtin(BuiltinType::I32);
         let mut leaves = Vec::with_capacity(LEAVES);
         for _ in 0..LEAVES {
             leaves.push(
@@ -53,7 +53,7 @@ fn main() {
             );
         }
         let retained = runtime
-            .alloc_array(&owner, Ty::Array(Box::new(element)), &leaves)
+            .alloc_array(&owner, Ty::array(Box::new(element)), &leaves)
             .unwrap();
         drop(leaves);
         let live = runtime.collect_garbage().unwrap();

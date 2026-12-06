@@ -9,7 +9,7 @@ use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
     ty::{
-        GenericBound, NominalTy, Ty,
+        GenericBound, NominalTy, Ty, TyKind,
         substitution::{TypeSubstitution, TypeTransformError},
     },
 };
@@ -35,7 +35,7 @@ pub fn requirements(
     if Protocol::from_definition(&interface.declaration) == Some(Protocol::From)
         && interface.associated_types.is_empty()
         && (interface.arguments.as_slice() == [receiver.clone()]
-            || matches!((receiver, interface.arguments.as_slice()), (Ty::Builtin(target), [Ty::Builtin(source)]) if numeric::lossless_from(*source, *target)))
+            || matches!((receiver.kind(), interface.single_argument().map(Ty::kind)), (TyKind::Builtin(target), Some(TyKind::Builtin(source))) if numeric::lossless_from(*source, *target)))
     {
         return Ok(Some(vec![]));
     }
@@ -86,21 +86,21 @@ pub fn associated_output(
 fn operator_output(interface: &NominalTy, receiver: &Ty) -> Option<Ty> {
     let kind = Protocol::from_definition(&interface.declaration)?;
     if kind == Protocol::Fn
-        && let Ty::Function { params, result } = receiver
+        && let TyKind::Function { params, result } = receiver.kind()
     {
         let arguments = if params.is_empty() {
-            Ty::Builtin(BuiltinType::Unit)
+            Ty::builtin(BuiltinType::Unit)
         } else {
-            Ty::Tuple(params.clone())
+            Ty::tuple(params.clone())
         };
         return (interface.arguments == [arguments]).then(|| result.as_ref().clone());
     }
     if kind == Protocol::Index
-        && let Ty::Array(element) = receiver
+        && let TyKind::Array(element) = receiver.kind()
     {
-        return matches!(interface.arguments.as_slice(), [Ty::Builtin(ty)] if ty.integer_layout().is_some()).then(|| element.as_ref().clone());
+        return matches!(interface.single_argument().map(Ty::kind), Some(TyKind::Builtin(ty)) if ty.integer_layout().is_some()).then(|| element.as_ref().clone());
     }
-    let Ty::Builtin(lhs) = receiver else {
+    let TyKind::Builtin(lhs) = receiver.kind() else {
         return None;
     };
     if interface.arguments.is_empty() {
@@ -114,7 +114,7 @@ fn operator_output(interface: &NominalTy, receiver: &Ty) -> Option<Ty> {
         };
         return unary.then(|| receiver.clone());
     }
-    let [Ty::Builtin(rhs)] = interface.arguments.as_slice() else {
+    let Some(TyKind::Builtin(rhs)) = interface.single_argument().map(Ty::kind) else {
         return None;
     };
     let binary = match kind {

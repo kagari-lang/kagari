@@ -5,15 +5,18 @@ use kagari_exec::{
     call_contracts::shared::SharedCall, declarations::callable::CallableImplementation,
     exec_types::ConcreteFunctionIdentity,
 };
-use kagari_hir::{
+use kagari_mir::instruction::{CallTarget, SourceFunctionContract};
+use kagari_sema::{
     aggregates::traits::MethodDefault,
     callable::AppliedCallSignature,
     resolver::resolved::ResolvedName,
     semantic::signatures::FunctionImplementation,
-    types::{GenericParameterType, TypeId, TypeSubstitution},
+    types::{TyExt, TypeSubstitution},
 };
-use kagari_mir::instruction::{CallTarget, SourceFunctionContract};
-use kagari_types::callable::Signature;
+use kagari_types::{
+    callable::Signature,
+    ty::{GenericParam, Ty, TyKind},
+};
 use std::slice;
 
 impl InstancePlanner<'_> {
@@ -22,7 +25,7 @@ impl InstancePlanner<'_> {
     pub(crate) fn direct_call(
         &mut self,
         declaration: DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         application: &AppliedCallSignature,
         substitution: &TypeSubstitution,
         span: Span,
@@ -117,7 +120,7 @@ impl InstancePlanner<'_> {
     pub(crate) fn shared_call(
         &mut self,
         declaration: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         signature: Signature,
         span: Span,
     ) -> Result<SharedCall, MirLoweringError> {
@@ -156,14 +159,15 @@ impl InstancePlanner<'_> {
             inherited.insert_receiver(method.owner.clone(), implementation.for_type.clone());
             let mut bounds = implementation.bounds.clone();
             for (ty, constraints) in &method.bounds {
-                let apply = |ty: &TypeId| {
-                    ty.instantiate(&inherited)
+                let apply = |ty: &Ty| {
+                    ty.substitute(&inherited)
                         .with_associated_types(&implementation.trait_type, &implementation.for_type)
                 };
                 let constraints = constraints
                     .iter()
                     .map(|constraint| {
-                        let TypeId::Trait(interface) = apply(&TypeId::Trait(constraint.clone()))
+                        let TyKind::Trait(interface) =
+                            apply(&Ty::interface(constraint.clone())).into_kind()
                         else {
                             unreachable!("checked trait bound")
                         };
@@ -180,11 +184,10 @@ impl InstancePlanner<'_> {
         let canonical: Vec<_> = parameters
             .iter()
             .enumerate()
-            .map(|(position, parameter)| {
-                TypeId::Generic(GenericParameterType {
+            .map(|(position, _parameter)| {
+                Ty::parameter(GenericParam {
                     owner: declaration.into(),
                     position,
-                    name: parameter.name.clone(),
                 })
             })
             .collect();

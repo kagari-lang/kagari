@@ -8,7 +8,7 @@ use kagari_base::{identity::ModuleIdentity, span::Span};
 use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
 use kagari_core_source::include_foundation;
 use kagari_exec::{source::ExecutableOrigin, updates::BodyClassification};
-use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
+use kagari_sema::{analysis::AnalysisDatabase, program::CheckedProgram};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceLayer},

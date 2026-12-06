@@ -56,7 +56,7 @@ fn main() -> i32 { boxed().read() }
     let expected = vm
         .resolve_type_arguments(
             &loaded,
-            &[Ty::Trait(NominalTy {
+            &[Ty::interface(NominalTy {
                 declaration: parent_decl.clone(),
                 arguments: vec![],
                 associated_types: Default::default(),
@@ -65,7 +65,7 @@ fn main() -> i32 { boxed().read() }
         .unwrap()
         .pop()
         .unwrap();
-    assert_eq!(expected.ty(), &Ty::Trait(parent.clone()));
+    assert_eq!(expected.ty(), &Ty::interface(parent.clone()));
     drop(resolved);
     vm.collect_garbage().unwrap();
     assert_eq!(

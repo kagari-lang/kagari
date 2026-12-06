@@ -13,15 +13,15 @@ use crate::source::elaborate::{
     },
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_hir::{
+use kagari_hir::hir::{expr::ExprKind, ids::ExprId};
+use kagari_sema::{
     compile_input::{
         body::{BodyRoot, CheckedBodyInput, bindings::BindingId, flow::BodyCompletion},
         environment::CheckedEnvironment,
     },
-    hir::{expr::ExprKind, ids::ExprId},
     resolver::resolved::ResolvedName,
-    types::TypeId,
 };
+use kagari_types::ty::Ty;
 
 /// Prepares callable metadata without traversing the root's executable body.
 /// Only `finish` expands operations; async factories need just the metadata.
@@ -210,7 +210,7 @@ impl<'a, 'c> Builder<'a, 'c> {
         value.ok_or_else(|| self.error(span, reason))
     }
 
-    fn valid_type(&self, ty: TypeId, span: Option<Span>) -> Result<TypeId, ElaborationError> {
+    fn valid_type(&self, ty: Ty, span: Option<Span>) -> Result<Ty, ElaborationError> {
         if ty.is_unresolved() {
             Err(self.error(span, "unresolved type in executable operation"))
         } else {
@@ -218,7 +218,7 @@ impl<'a, 'c> Builder<'a, 'c> {
         }
     }
 
-    fn value_type(&self, id: ExprId) -> Result<TypeId, ElaborationError> {
+    fn value_type(&self, id: ExprId) -> Result<Ty, ElaborationError> {
         let span = self.input.expression_span(id);
         let facts = self.require(self.input.expression_facts(id), span, "foreign expression")?;
         self.valid_type(
@@ -227,13 +227,7 @@ impl<'a, 'c> Builder<'a, 'c> {
         )
     }
 
-    fn append(
-        &mut self,
-        source: ExprId,
-        span: Span,
-        ty: TypeId,
-        kind: CheckedExprKind,
-    ) -> OperationId {
+    fn append(&mut self, source: ExprId, span: Span, ty: Ty, kind: CheckedExprKind) -> OperationId {
         let id = OperationId(self.body.operations.len());
         self.body.operations.push(CheckedExpr {
             source,

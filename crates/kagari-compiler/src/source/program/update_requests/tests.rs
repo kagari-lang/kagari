@@ -1,4 +1,9 @@
 use crate::tests::common::{compilation, lower_root, program_ok};
+use kagari_types::{
+    callable::Signature,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty, TyKind},
+};
 use std::slice;
 
 use super::*;
@@ -22,8 +27,7 @@ use kagari_exec::{
         limits::Budget,
     },
 };
-use kagari_hir::program::CheckedProgram;
-use kagari_types::{callable::Signature, scalar::BuiltinType, ty::NominalTy};
+use kagari_sema::program::CheckedProgram;
 
 fn checked(source: &str) -> CheckedProgram {
     program_ok(source)
@@ -65,17 +69,17 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
     let checked = checked(include_str!(
         "../../../../tests/fixtures/updates/demand-products.kgr"
     ));
-    let i32_ty = Ty::Builtin(BuiltinType::I32);
-    let i64_ty = Ty::Builtin(BuiltinType::I64);
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    let i64_ty = Ty::builtin(BuiltinType::I64);
     let nominal = |declaration, arguments| NominalTy {
         declaration,
         arguments,
         associated_types: Default::default(),
     };
-    let receiver = Ty::Struct(nominal(named(&checked, "Box"), vec![i32_ty.clone()]));
-    let layout = Ty::Struct(nominal(named(&checked, "Unused"), vec![i64_ty.clone()]));
+    let receiver = Ty::structure(nominal(named(&checked, "Box"), vec![i32_ty.clone()]));
+    let layout = Ty::structure(nominal(named(&checked, "Unused"), vec![i64_ty.clone()]));
     let interface = nominal(named(&checked, "Read"), vec![]);
-    let implementation = inventory(&checked).into_iter().find(|item| matches!(&item.contract, NamedContract::Implementation(contract) if contract.trait_type == Some(Ty::Trait(interface.clone())))).unwrap().declaration;
+    let implementation = inventory(&checked).into_iter().find(|item| matches!(&item.contract, NamedContract::Implementation(contract) if contract.trait_type == Some(Ty::interface(interface.clone())))).unwrap().declaration;
     let function = ConcreteFunctionIdentity {
         generated: None,
         declaration: named(&checked, "retained"),
@@ -228,7 +232,7 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
         .unwrap();
     assert_eq!(read.instance.arguments, [i32_ty]);
     assert!(read.semantic.generic.is_none());
-    let Ty::Struct(layout) = layout else {
+    let TyKind::Struct(layout) = layout.kind() else {
         unreachable!()
     };
     assert!(
@@ -301,12 +305,12 @@ fn shared_receiver_and_method_binder_identity_remains_exact() {
     let identity = ConcreteFunctionIdentity {
         generated: None,
         declaration: method.clone(),
-        arguments: vec![Ty::Builtin(BuiltinType::I32)],
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
     };
     let requests = DemandRequests {
         shared: vec![BodyApplication {
             body: identity.clone(),
-            arguments: vec![Ty::Builtin(BuiltinType::I64)],
+            arguments: vec![Ty::builtin(BuiltinType::I64)],
         }],
         ..Default::default()
     };
@@ -349,7 +353,7 @@ fn retained_impl_members_follow_semantic_headers_after_reordering() {
         requirements: vec![CallRequirement::Direct(ConcreteFunctionIdentity {
             generated: None,
             declaration: old,
-            arguments: vec![Ty::Builtin(BuiltinType::I32)],
+            arguments: vec![Ty::builtin(BuiltinType::I32)],
         })],
         ..Default::default()
     };

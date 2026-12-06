@@ -15,7 +15,7 @@ use crate::hir::{
         PlaceId, StaticId, StmtId, TypeRefId,
     },
     nodes::{
-        sources::{BodySourceMap, SpanKind},
+        sources::BodySourceMap,
         storage::{
             Body, BodyBuilder,
             ty::{TypeBuilder, TypeStorage},
@@ -32,6 +32,30 @@ use crate::hir::{
 #[derive(Debug, Clone, Copy)]
 pub struct Local<'a> {
     pub name: &'a str,
+}
+
+/// The category of one source range inside a body-local source map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodySourceKind {
+    Expr,
+    Stmt,
+    Block,
+    Place,
+    Pattern,
+    Type,
+    Local,
+}
+
+impl BodySourceKind {
+    const ALL: [Self; 7] = [
+        Self::Expr,
+        Self::Stmt,
+        Self::Block,
+        Self::Place,
+        Self::Pattern,
+        Self::Type,
+        Self::Local,
+    ];
 }
 
 /// The executable root qualified by this directory's lowering and owner.
@@ -159,14 +183,42 @@ impl HirNodes {
         Some(self.entry(owner)?.body.root.qualify(self.arena, owner))
     }
 
-    pub(crate) fn try_expr(&self, id: ExprId) -> Option<ExprView<'_>> {
+    /// Visits relative source slots of just the selected body, without decoding its nodes.
+    pub fn body_source_sites(
+        &self,
+        owner: BodyOwner,
+    ) -> impl Iterator<Item = (BodySourceKind, usize, Span)> {
+        self.entry(owner).into_iter().flat_map(|entry| {
+            BodySourceKind::ALL.into_iter().flat_map(move |kind| {
+                entry
+                    .sources
+                    .rows(kind)
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(move |(slot, span)| (kind, slot, span))
+            })
+        })
+    }
+
+    /// Looks up a relative source slot in the selected body and category.
+    pub fn body_source_span(
+        &self,
+        owner: BodyOwner,
+        kind: BodySourceKind,
+        slot: usize,
+    ) -> Option<Span> {
+        self.entry(owner)?.sources.span(kind, slot)
+    }
+
+    pub fn try_expr(&self, id: ExprId) -> Option<ExprView<'_>> {
         self.owned_entry(id.arena(), id.owner())?.body.expr(id)
     }
 
-    pub(crate) fn try_expr_span(&self, id: ExprId) -> Option<Span> {
+    pub fn try_expr_span(&self, id: ExprId) -> Option<Span> {
         self.owned_entry(id.arena(), id.owner())?
             .sources
-            .span(SpanKind::Expr, id.index())
+            .span(BodySourceKind::Expr, id.index())
     }
 
     /// Decodes the expression in its qualified lowering and body without allocating.
@@ -218,7 +270,7 @@ impl HirNodes {
     }
 
     /// Decodes a statement in its qualified lowering and body, or returns `None`.
-    pub(crate) fn try_stmt(&self, id: StmtId) -> Option<StmtView> {
+    pub fn try_stmt(&self, id: StmtId) -> Option<StmtView> {
         let node = self
             .owned_entry(id.arena(), id.owner())?
             .body
@@ -227,10 +279,10 @@ impl HirNodes {
         Some(self.stmt_view(id, node))
     }
 
-    pub(crate) fn try_stmt_span(&self, id: StmtId) -> Option<Span> {
+    pub fn try_stmt_span(&self, id: StmtId) -> Option<Span> {
         self.owned_entry(id.arena(), id.owner())?
             .sources
-            .span(SpanKind::Stmt, id.index())
+            .span(BodySourceKind::Stmt, id.index())
     }
 
     /// Decodes the statement's qualified links; panics for a foreign or invalid ID.
@@ -254,14 +306,14 @@ impl HirNodes {
         })
     }
 
-    pub(crate) fn try_place(&self, id: PlaceId) -> Option<PlaceView<'_>> {
+    pub fn try_place(&self, id: PlaceId) -> Option<PlaceView<'_>> {
         self.owned_entry(id.arena(), id.owner())?.body.place(id)
     }
 
-    pub(crate) fn try_place_span(&self, id: PlaceId) -> Option<Span> {
+    pub fn try_place_span(&self, id: PlaceId) -> Option<Span> {
         self.owned_entry(id.arena(), id.owner())?
             .sources
-            .span(SpanKind::Place, id.index())
+            .span(BodySourceKind::Place, id.index())
     }
 
     /// Decodes a place from the matching lowering and body; panics for an invalid ID.
@@ -285,14 +337,14 @@ impl HirNodes {
         })
     }
 
-    pub(crate) fn try_pattern(&self, id: PatternId) -> Option<PatternView<'_>> {
+    pub fn try_pattern(&self, id: PatternId) -> Option<PatternView<'_>> {
         self.owned_entry(id.arena(), id.owner())?.body.pattern(id)
     }
 
-    pub(crate) fn try_pattern_span(&self, id: PatternId) -> Option<Span> {
+    pub fn try_pattern_span(&self, id: PatternId) -> Option<Span> {
         self.owned_entry(id.arena(), id.owner())?
             .sources
-            .span(SpanKind::Pattern, id.index())
+            .span(BodySourceKind::Pattern, id.index())
     }
 
     /// Decodes a pattern from the matching lowering and body; panics for an invalid ID.
@@ -317,14 +369,14 @@ impl HirNodes {
         })
     }
 
-    pub(crate) fn try_local(&self, id: LocalId) -> Option<(Local<'_>, Span)> {
+    pub fn try_local(&self, id: LocalId) -> Option<(Local<'_>, Span)> {
         let entry = self.owned_entry(id.arena(), id.owner())?;
         let &symbol = entry.body.locals.get(id.index())?;
         Some((
             Local {
                 name: entry.body.names.resolve(symbol),
             },
-            entry.sources.span(SpanKind::Local, id.index())?,
+            entry.sources.span(BodySourceKind::Local, id.index())?,
         ))
     }
 
@@ -343,7 +395,7 @@ impl HirNodes {
     /// Looks up the local's range in the same body; panics for foreign or invalid IDs.
     pub fn local_span(&self, id: LocalId) -> Span {
         self.owned_entry(id.arena(), id.owner())
-            .and_then(|entry| entry.sources.span(SpanKind::Local, id.index()))
+            .and_then(|entry| entry.sources.span(BodySourceKind::Local, id.index()))
             .expect("foreign or invalid HIR local")
     }
 
@@ -362,11 +414,11 @@ impl HirNodes {
     }
 
     /// Looks up a block and its source range in the exact lowering.
-    pub(crate) fn try_block(&self, id: BlockId) -> Option<(BlockView<'_>, Span)> {
+    pub fn try_block(&self, id: BlockId) -> Option<(BlockView<'_>, Span)> {
         let entry = self.owned_entry(id.arena(), id.owner())?;
         Some((
             entry.body.block(id)?,
-            entry.sources.span(SpanKind::Block, id.index())?,
+            entry.sources.span(BodySourceKind::Block, id.index())?,
         ))
     }
 
@@ -380,7 +432,7 @@ impl HirNodes {
     /// Looks up the block's range in the same lowering; panics for an invalid ID.
     pub fn block_span(&self, id: BlockId) -> Span {
         self.owned_entry(id.arena(), id.owner())
-            .and_then(|entry| entry.sources.span(SpanKind::Block, id.index()))
+            .and_then(|entry| entry.sources.span(BodySourceKind::Block, id.index()))
             .expect("foreign or invalid HIR block")
     }
 
@@ -434,11 +486,12 @@ impl HirNodes {
     /// without decoding syntax.
     pub fn type_ref_sites(&self) -> impl Iterator<Item = (TypeRefId, Span)> {
         iter::once((HirOwner::Declaration, self.declaration_spans.as_ref()))
-            .chain(
-                self.entries().map(|(owner, entry)| {
-                    (HirOwner::Body(owner), entry.sources.rows(SpanKind::Type))
-                }),
-            )
+            .chain(self.entries().map(|(owner, entry)| {
+                (
+                    HirOwner::Body(owner),
+                    entry.sources.rows(BodySourceKind::Type),
+                )
+            }))
             .flat_map(move |(owner, spans)| {
                 spans
                     .iter()
@@ -465,7 +518,10 @@ impl HirNodes {
         (id.arena() == self.arena).then_some(())?;
         match id.owner() {
             HirOwner::Declaration => self.declaration_spans.get(id.index()).copied(),
-            HirOwner::Body(owner) => self.entry(owner)?.sources.span(SpanKind::Type, id.index()),
+            HirOwner::Body(owner) => self
+                .entry(owner)?
+                .sources
+                .span(BodySourceKind::Type, id.index()),
         }
     }
 
@@ -494,7 +550,7 @@ impl HirNodes {
         })
     }
 
-    pub(crate) fn visit_pattern_names<E>(
+    pub fn visit_pattern_names<E>(
         &self,
         pattern: PatternId,
         visit: &mut impl FnMut(PatternId, LocalId) -> Result<(), E>,

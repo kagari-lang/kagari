@@ -19,12 +19,12 @@ use kagari_core_source::{include_foundation, packaged_modules};
 use kagari_exec::{
     declarations::executable::ExecutableModule, native_import::foundation::FoundationNative,
 };
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_runtime::native::{
     bundled::{Target, core_bindings},
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
     installation::NativeInstallation,
 };
+use kagari_sema::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::{fmt::Debug, sync::Arc};
 

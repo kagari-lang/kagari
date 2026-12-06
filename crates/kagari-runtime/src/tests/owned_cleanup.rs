@@ -277,14 +277,14 @@ impl Fixture {
         };
         metadata.effects.may_suspend = true;
         metadata.semantic.params =
-            [(0, future.clone()), (1, Ty::Builtin(BuiltinType::String))].into();
+            [(0, future.clone()), (1, Ty::builtin(BuiltinType::String))].into();
         metadata.semantic.slots = [
             (0, future.clone()),
-            (1, Ty::Builtin(BuiltinType::String)),
-            (2, Ty::Builtin(BuiltinType::I32)),
+            (1, Ty::builtin(BuiltinType::String)),
+            (2, Ty::builtin(BuiltinType::I32)),
         ]
         .into();
-        metadata.semantic.result = Some(Ty::Builtin(BuiltinType::I32));
+        metadata.semantic.result = Some(Ty::builtin(BuiltinType::I32));
         let instructions = vec![
             I::Await {
                 dst: Slot::new(2),

@@ -3,10 +3,10 @@ use super::{after_failure_source, array_i32, inspect_retained};
 use crate::authored_standard;
 use kagari_analyzer::AnalyzerQueries;
 use kagari_base::identity::definition::DefinitionId;
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     RuntimeConfig, module::entry::ProgramEntry, native::conversion::context::ConversionContext,
 };
+use kagari_sema::analysis::AnalysisDatabase;
 
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;

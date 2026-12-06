@@ -1,12 +1,12 @@
 use crate::tests::common;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{GenericParam, NominalTy, Ty, TyKind},
+};
 
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
 use kagari_exec::exec_types::PublicItem;
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty},
-};
 
 fn owner(module: &ModuleIdentity, kind: DefinitionKind, name: &str) -> DefinitionId {
     let root = DefinitionId::root(module.clone()).unwrap();
@@ -68,9 +68,9 @@ fn interface_tables_require_distinct_local_impl_identities() {
             unreachable!()
         };
         match corruption {
-            0 => table.methods[0].signature.return_type = Ty::Builtin(BuiltinType::Bool),
+            0 => table.methods[0].signature.return_type = Ty::builtin(BuiltinType::Bool),
             1 => table.methods[0].signature.params[0].mutable = true,
-            _ => table.methods[0].signature.params[0].ty = Ty::Builtin(BuiltinType::I32),
+            _ => table.methods[0].signature.params[0].ty = Ty::builtin(BuiltinType::I32),
         }
         assert!(matches!(
             verify_program(&module, &Default::default()),
@@ -83,12 +83,14 @@ fn interface_tables_require_distinct_local_impl_identities() {
     else {
         unreachable!()
     };
-    let Ty::Trait(reference) = &mut table.trait_type else {
+    let mut kind = table.trait_type.kind().clone();
+    let TyKind::Trait(reference) = &mut kind else {
         unreachable!()
     };
     common::edit_definition(&mut reference.declaration, |_, segments| {
         segments[0].occurrence = 1
     });
+    table.trait_type = Ty::new(kind);
     assert!(matches!(
         verify_program(&wrong_trait, &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)
@@ -151,23 +153,24 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
                 *owner = declaration.into();
             }
             1 => {
-                if let Ty::Parameter { position, .. } = &mut method.params[1].ty {
-                    *position = 99;
+                if let TyKind::Parameter(mut binder) = method.params[1].ty.kind().clone() {
+                    binder.position = 99;
+                    method.params[1].ty = Ty::parameter(binder);
                 }
             }
             2 => {
                 function.return_type =
-                    Ty::SelfType(owner(&identity, DefinitionKind::Trait, "Identity"))
+                    Ty::self_type(owner(&identity, DefinitionKind::Trait, "Identity"))
             }
             3 => {
-                function.return_type = Ty::Enum(kagari_types::ty::NominalTy {
+                function.return_type = Ty::enumeration(kagari_types::ty::NominalTy {
                     declaration: kagari_types::language::binding::result_declaration(),
-                    arguments: vec![Ty::Builtin(BuiltinType::I32)],
+                    arguments: vec![Ty::builtin(BuiltinType::I32)],
                     associated_types: Default::default(),
                 })
             }
             4 => {
-                function.return_type = Ty::Struct(NominalTy {
+                function.return_type = Ty::structure(NominalTy {
                     associated_types: Default::default(),
                     declaration: owner(&identity, DefinitionKind::Trait, "Identity"),
                     arguments: vec![],
@@ -198,7 +201,7 @@ fn public_signatures_reject_foreign_parameters_invalid_arity_and_escaped_self() 
         panic!("public trait")
     };
     interface.methods[0].signature.return_type =
-        Ty::SelfType(owner(&identity, DefinitionKind::Trait, "Other"));
+        Ty::self_type(owner(&identity, DefinitionKind::Trait, "Other"));
     assert!(matches!(
         verify_program(&module, &Default::default()),
         Err(BytecodeVerificationError::InvalidPublicAbi)

@@ -1,0 +1,287 @@
+//! A checked, snapshot-owned source dependency closure for compilation and linking.
+
+use crate::{program::exports::ProgramExports, semantic::signatures::TypedFunction};
+use kagari_hir::collections::{HashMap, HashSet};
+
+pub mod exports;
+
+use {
+    kagari_base::identity::{ModuleIdentity, definition::DefinitionId},
+    kagari_source::{
+        diagnostic::{Diagnostic, Severity},
+        identity::{FileId, Revision},
+    },
+};
+
+use {
+    crate::{CheckedAnalysis, analysis::AnalysisSnapshot},
+    kagari_base::cancellation::CancellationToken,
+    kagari_hir::imports::{ModuleOrderError, SourceDeclRef, SourceUnit},
+    std::ptr,
+};
+
+/// An error diagnostic paired with the source file revision that produced it.
+#[derive(Debug, Clone)]
+pub struct ProgramDiagnostic {
+    /// Physical or synthetic file owning the diagnostic.
+    pub file: FileId,
+    /// Analyzed revision of that file.
+    pub revision: Revision,
+    /// Source diagnostic retained from analysis.
+    pub diagnostic: Diagnostic,
+}
+
+/// Failure to form an error-free checked source dependency closure.
+#[derive(Debug)]
+pub enum ProgramCheckError {
+    /// The root or a reachable graph node has no file analysis in the snapshot.
+    MissingFile(FileId),
+    /// The import graph cannot provide a valid reachable module closure.
+    Graph(ModuleOrderError),
+    /// Reachable file analyses contain error-severity diagnostics.
+    Diagnostics(Vec<ProgramDiagnostic>),
+    /// Cooperative cancellation interrupted closure validation.
+    Cancelled,
+    /// Checked module facts do not belong to the graph source unit.
+    InvalidSourceUnit(FileId),
+    /// A prepared signature contains a recovery type despite having no error diagnostics.
+    UnresolvedTypes(FileId),
+    /// Checked public namespace records are ambiguous, incomplete or exceed their bound.
+    Exports(String),
+}
+
+/// An error-free, immutable source dependency closure for compilation and linking.
+///
+/// ```text
+/// CheckedProgram
+///   root: FileId --by_file index--> modules: Vec<CheckedAnalysis>
+///   dependencies: ModuleIdentity -> direct imported module identities
+/// SourceDeclRef --file + complete SourceUnit check--> module -> TypedFunction
+/// ```
+///
+/// Built by [`AnalysisSnapshot::check_program`]. Module ordering is deterministic,
+/// not a topological execution order; cycles and diamonds contain each member once.
+/// Members cannot be replaced with facts from another snapshot after checking.
+/// The next compiler stage consumes checked HIR; this value is not executable code.
+#[derive(Debug, Clone)]
+pub struct CheckedProgram {
+    root: FileId,
+    modules: Vec<CheckedAnalysis>,
+    by_file: HashMap<FileId, usize>,
+    dependencies: HashMap<ModuleIdentity, Vec<ModuleIdentity>>,
+    exports: ProgramExports,
+}
+
+impl CheckedProgram {
+    /// Public namespace, function and type bindings, plus the separate root CLI entry.
+    pub fn exports(&self) -> &ProgramExports {
+        &self.exports
+    }
+
+    /// Borrows the checked root requested when this closure was built.
+    pub fn root(&self) -> &CheckedAnalysis {
+        &self.modules[self.by_file[&self.root]]
+    }
+
+    /// Deterministic order. Diamonds and cycles contain each module once.
+    pub fn modules(&self) -> &[CheckedAnalysis] {
+        &self.modules
+    }
+
+    /// Returns direct dependencies of a member module; `None` means the module is outside this closure.
+    pub fn dependencies(&self, module: &ModuleIdentity) -> Option<&[ModuleIdentity]> {
+        self.dependencies.get(module).map(Vec::as_slice)
+    }
+
+    /// Looks up a canonical source function inside this checked closure.
+    ///
+    /// Checks the complete source unit (file, revision, arena and module identity) before
+    /// using the function index. Returns `None` for a stale/foreign unit, a non-function
+    /// reference or a function absent from the checked module.
+    pub fn source_function(
+        &self,
+        id: &SourceDeclRef,
+    ) -> Option<(&CheckedAnalysis, &TypedFunction)> {
+        let module = self.source_module(id.unit)?;
+        let function = module
+            .typed
+            .signatures
+            .functions()
+            .iter()
+            .find(|function| Some(function.id) == id.function())?;
+        Some((module, function))
+    }
+
+    /// Returns a read-only declaration membership check for an exact program member.
+    ///
+    /// A separately owned analysis, even a clone for the same source unit, is not a
+    /// member. The definition must belong to the member's reachable module scope.
+    pub fn definition_scope_from<'a>(
+        &'a self,
+        owner: &'a CheckedAnalysis,
+    ) -> impl Fn(&DefinitionId) -> bool + 'a {
+        let member = self
+            .by_file
+            .get(&owner.lowered.source.id())
+            .is_some_and(|&index| ptr::eq(&self.modules[index], owner));
+        move |id| member && owner.aggregates.includes_module(id.module()) && self.declares(id)
+    }
+
+    fn declares(&self, id: &DefinitionId) -> bool {
+        self.root()
+            .names
+            .catalog
+            .source_unit(id.module())
+            .and_then(|unit| self.source_module(unit))
+            .is_some_and(|module| module.declarations.owns_definition(id))
+    }
+
+    /// Borrows a member only when its complete source unit matches this program.
+    ///
+    /// Returns `None` for a stale revision, foreign file, lowering or namespace catalog.
+    pub fn source_module(&self, unit: SourceUnit) -> Option<&CheckedAnalysis> {
+        let module = self.modules.get(*self.by_file.get(&unit.file)?)?;
+        unit.matches(&module.lowered, &self.root().names.catalog)
+            .then_some(module)
+    }
+}
+
+impl AnalysisSnapshot {
+    /// Validates and captures the root's reachable source dependency closure.
+    ///
+    /// Reads already prepared file analysis; it neither executes scripts nor verifies MIR.
+    /// Every returned member is error-free and retains this snapshot's checked facts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProgramCheckError`] for a missing file, invalid graph, error diagnostics,
+    /// cancellation or inconsistent source ownership. Warnings alone do not reject a program.
+    ///
+    /// # Example: follow an imported alias to its source function
+    ///
+    /// ```
+    /// use kagari_base::identity::ModuleIdentity;
+    /// use kagari_hir::imports::ResolvedTarget;
+    /// use kagari_sema::analysis::AnalysisDatabase;
+    /// use kagari_source::source_database::{SourceDatabase, SourceLayer};
+    ///
+    /// let mut sources = SourceDatabase::default();
+    /// sources.bind_module("math.kgr", ModuleIdentity::new("pkg", ["math"]).unwrap()).unwrap();
+    /// let math = sources.set("math.kgr",
+    ///     "pub fn sum(x: i32) -> i32 { x + 1 }".into(), SourceLayer::Base).unwrap();
+    /// sources.bind_module("api.kgr", ModuleIdentity::new("pkg", ["api"]).unwrap()).unwrap();
+    /// sources.set("api.kgr", "pub use pkg::math::*;".into(), SourceLayer::Base).unwrap();
+    /// sources.bind_module("app.kgr", ModuleIdentity::new("pkg", ["app"]).unwrap()).unwrap();
+    /// let app = sources.set("app.kgr",
+    ///     "use pkg::api::sum as add; fn main() -> i32 { add(41) }".into(),
+    ///     SourceLayer::Base).unwrap();
+    /// let mut database = AnalysisDatabase::default();
+    /// let snapshot = database.snapshot(sources.snapshot(), &Default::default()).unwrap();
+    /// let analysis = snapshot.file(app).unwrap();
+    /// let target = analysis.result().facts().names.imports.directives[0]
+    ///     .resolution.target().unwrap();
+    /// let ResolvedTarget::Source(target) = target else { panic!("expected a source function") };
+    /// assert_eq!(target.unit.file, math);
+    /// let program = snapshot.check_program(app, &Default::default()).unwrap();
+    /// let (module, function) = program.source_function(target).unwrap();
+    /// assert_eq!(module.lowered.source.id(), math);
+    /// assert_eq!(module.lowered.module.headers.functions[function.id.index()].name, "sum");
+    /// ```
+    pub fn check_program(
+        &self,
+        root: FileId,
+        cancel: &CancellationToken,
+    ) -> Result<CheckedProgram, ProgramCheckError> {
+        cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+        let root_source = self
+            .file(root)
+            .ok_or(ProgramCheckError::MissingFile(root))?;
+        let order = self
+            .module_graph()
+            .reachable_order(root_source.source().module_identity(), cancel)
+            .map_err(|error| match error {
+                ModuleOrderError::Cancelled => ProgramCheckError::Cancelled,
+                error => ProgramCheckError::Graph(error),
+            })?;
+        let mut modules = Vec::with_capacity(order.len());
+        let mut by_file = HashMap::default();
+        let mut dependencies = HashMap::default();
+        let mut diagnostics = Vec::new();
+        let mut physical_parses = HashSet::default();
+        for identity in order {
+            cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+            let node = self
+                .module_graph()
+                .node(&identity)
+                .expect("ordered graph node");
+            let file = self
+                .file(node.file)
+                .ok_or(ProgramCheckError::MissingFile(node.file))?;
+            let facts = file.result().facts();
+            let unit = facts.names.items.source_unit();
+            if file.source().revision() != node.revision
+                || unit.is_none_or(|unit| {
+                    unit.file != node.file
+                        || !unit.matches(&facts.lowered, &self.module_graph().catalog)
+                })
+            {
+                return Err(ProgramCheckError::InvalidSourceUnit(node.file));
+            }
+            let source_diagnostics = &facts.source_diagnostics;
+            if physical_parses.insert((file.source().origin_id(), file.source().revision())) {
+                for diagnostic in source_diagnostics
+                    .iter()
+                    .filter(|d| d.severity == Severity::Error)
+                {
+                    cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+                    diagnostics.push(ProgramDiagnostic {
+                        file: file.source().origin_id(),
+                        revision: file.source().revision(),
+                        diagnostic: diagnostic.clone(),
+                    });
+                }
+            }
+            for diagnostic in file.semantic_diagnostics() {
+                cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+                if diagnostic.severity == Severity::Error {
+                    diagnostics.push(ProgramDiagnostic {
+                        file: node.file,
+                        revision: file.source().revision(),
+                        diagnostic: diagnostic.clone(),
+                    });
+                }
+            }
+            by_file.insert(node.file, modules.len());
+            dependencies.insert(identity, node.dependencies().to_vec());
+            // Source imports are valid here: every reachable module belongs to this
+            // immutable snapshot and is checked before the program is returned.
+            if !source_diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error)
+                && !file
+                    .result()
+                    .diagnostics()
+                    .iter()
+                    .any(|diagnostic| diagnostic.severity == Severity::Error)
+            {
+                if facts.typed.signatures().has_unresolved_types() {
+                    return Err(ProgramCheckError::UnresolvedTypes(node.file));
+                }
+                modules.push(CheckedAnalysis::from_analyzed(facts));
+            }
+        }
+        cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
+        if !diagnostics.is_empty() {
+            return Err(ProgramCheckError::Diagnostics(diagnostics));
+        }
+        let mut program = CheckedProgram {
+            root,
+            modules,
+            by_file,
+            dependencies,
+            exports: ProgramExports::default(),
+        };
+        program.exports = ProgramExports::collect(&program, cancel)?;
+        Ok(program)
+    }
+}

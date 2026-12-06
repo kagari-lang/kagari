@@ -1,33 +1,36 @@
 //! Instantiate assumptions and select implementations within the compilation budget.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_base::identity::definition::DefinitionId;
-use kagari_hir::{
+use kagari_sema::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
     language::semantics::ProtocolSemantics,
     typeck::GenericBounds,
-    types::{NominalType, TypeId, TypeSubstitution},
+    types::{NominalTyExt, TyExt, TypeSubstitution},
 };
-use kagari_types::language::{Protocol, operation::NativeCallableRequirement};
+use kagari_types::{
+    language::{Protocol, operation::NativeCallableRequirement},
+    ty::{NominalTy, Ty, TyKind},
+};
 use std::collections::HashSet;
 
 /// Select only the recursive composition that needs script-aware equality/hash.
 pub(crate) enum ProtocolPlan {
     Primitive,
     Method {
-        interface: NominalType,
+        interface: NominalTy,
         method: DefinitionId,
     },
-    Tuple(Vec<TypeId>),
-    Enum(Vec<(usize, Vec<TypeId>)>),
+    Tuple(Vec<Ty>),
+    Enum(Vec<(usize, Vec<Ty>)>),
     Runtime,
 }
 
 impl InstancePlanner<'_> {
     pub(crate) fn protocol_adapter_result(
         &self,
-        interface: &NominalType,
-        receiver: &TypeId,
-    ) -> Result<TypeId, MirLoweringError> {
+        interface: &NominalTy,
+        receiver: &Ty,
+    ) -> Result<Ty, MirLoweringError> {
         let method = self
             .catalog
             .trait_(&interface.declaration)
@@ -46,8 +49,8 @@ impl InstancePlanner<'_> {
     pub(crate) fn has_protocol_application(
         &self,
         required: &NativeCallableRequirement,
-        receiver: &TypeId,
-        interface: &NominalType,
+        receiver: &Ty,
+        interface: &NominalTy,
     ) -> Result<bool, MirLoweringError> {
         Ok(self
             .catalog
@@ -59,10 +62,10 @@ impl InstancePlanner<'_> {
     pub(crate) fn protocol_plan(
         &self,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         bounds: &GenericBounds,
     ) -> Result<ProtocolPlan, MirLoweringError> {
-        let dynamic = if let TypeId::Trait(child) = ty {
+        let dynamic = if let TyKind::Trait(child) = ty.kind() {
             self.catalog
                 .interface_closure(child, ty, &self.options.cancel)?
                 .iter()
@@ -70,7 +73,10 @@ impl InstancePlanner<'_> {
         } else {
             false
         };
-        if !matches!(ty, TypeId::Generic(_)) && !dynamic && !self.has_custom_protocol(ty, bounds)? {
+        if !matches!((ty).kind(), TyKind::Parameter(_))
+            && !dynamic
+            && !self.has_custom_protocol(ty, bounds)?
+        {
             return Ok(ProtocolPlan::Primitive);
         }
         let interface = protocol
@@ -84,7 +90,7 @@ impl InstancePlanner<'_> {
             .and_then(|contract| contract.methods.first())
             .map(|method| method.id.clone())
             .ok_or(MirLoweringError::MissingBinding("checked protocol method"))?;
-        if matches!(ty, TypeId::Generic(_))
+        if matches!((ty).kind(), TyKind::Parameter(_))
             || dynamic
             || self
                 .implementation_method(&method, &interface, ty, bounds)?
@@ -92,9 +98,9 @@ impl InstancePlanner<'_> {
         {
             return Ok(ProtocolPlan::Method { interface, method });
         }
-        Ok(match ty {
-            TypeId::Tuple(members) => ProtocolPlan::Tuple(members.clone()),
-            TypeId::Enum(nominal) => {
+        Ok(match ty.kind() {
+            TyKind::Tuple(members) => ProtocolPlan::Tuple(members.clone()),
+            TyKind::Enum(nominal) => {
                 let contract = self
                     .catalog
                     .enumeration(&nominal.declaration)
@@ -115,7 +121,7 @@ impl InstancePlanner<'_> {
                                 variant
                                     .payload
                                     .iter()
-                                    .map(|ty| ty.instantiate(&substitution))
+                                    .map(|ty| ty.substitute(&substitution))
                                     .collect(),
                             )
                         })
@@ -133,11 +139,11 @@ impl InstancePlanner<'_> {
     ) -> Result<GenericBounds, MirLoweringError> {
         let mut bounds = GenericBounds::default();
         for (ty, constraints) in scope {
-            let actual = self.catalog.normalize_type(&ty.instantiate(substitution));
+            let actual = self.catalog.normalize_type(&ty.substitute(substitution));
             bounds.entry(actual).or_default().extend(
                 constraints
                     .iter()
-                    .map(|interface| interface.instantiate(substitution)),
+                    .map(|interface| interface.substitute(substitution)),
             );
         }
         Ok(self
@@ -148,10 +154,10 @@ impl InstancePlanner<'_> {
     pub(crate) fn implementation_method(
         &self,
         method: &DefinitionId,
-        interface: &NominalType,
-        ty: &TypeId,
+        interface: &NominalTy,
+        ty: &Ty,
         bounds: &GenericBounds,
-    ) -> Result<Option<(DefinitionId, Vec<TypeId>)>, MirLoweringError> {
+    ) -> Result<Option<(DefinitionId, Vec<Ty>)>, MirLoweringError> {
         Ok(self.catalog.implementation_method(
             method,
             interface,
@@ -169,7 +175,7 @@ impl InstancePlanner<'_> {
 
     fn has_custom_protocol(
         &self,
-        ty: &TypeId,
+        ty: &Ty,
         bounds: &GenericBounds,
     ) -> Result<bool, MirLoweringError> {
         let mut pending = vec![ty.clone()];
@@ -184,12 +190,12 @@ impl InstancePlanner<'_> {
                     "protocol composition exceeds type node limit",
                 ));
             }
-            match &ty {
-                TypeId::Trait(_) | TypeId::Generic(_) => return Ok(true),
-                TypeId::Array(_)
-                | TypeId::NativeObject(_)
-                | TypeId::Struct(_)
-                | TypeId::Enum(_) => {
+            match ty.kind() {
+                TyKind::Trait(_) | TyKind::Parameter(_) => return Ok(true),
+                TyKind::Array(_)
+                | TyKind::NativeObject(_)
+                | TyKind::Struct(_)
+                | TyKind::Enum(_) => {
                     // Primitive member composition needs no method import.
                     // A checked explicit implementation requires its callable.
                     if self
@@ -210,7 +216,7 @@ impl InstancePlanner<'_> {
                     {
                         return Ok(true);
                     }
-                    if let TypeId::Enum(n) = &ty
+                    if let TyKind::Enum(n) = ty.kind()
                         && let Some(contract) = self.catalog.enumeration(&n.declaration)
                     {
                         let substitution = contract
@@ -221,12 +227,12 @@ impl InstancePlanner<'_> {
                             .collect();
                         pending.extend(
                             contract.variants.iter().flat_map(|v| {
-                                v.payload.iter().map(|t| t.instantiate(&substitution))
+                                v.payload.iter().map(|t| t.substitute(&substitution))
                             }),
                         );
                     }
                 }
-                TypeId::Tuple(members) => pending.extend(members.iter().cloned()),
+                TyKind::Tuple(members) => pending.extend(members.iter().cloned()),
                 _ => {}
             }
         }

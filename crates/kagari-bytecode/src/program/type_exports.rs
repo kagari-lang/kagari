@@ -23,7 +23,7 @@ use kagari_exec::{
 };
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{GenericBound, GenericParam, NominalTy, Ty, substitution::TypeTransformError},
+    ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind, substitution::TypeTransformError},
     visibility::Visibility,
 };
 
@@ -58,7 +58,7 @@ fn fixture() -> (BytecodeProgram, DefinitionId) {
         owner: (&id).into(),
         position: 0,
     };
-    let int = Ty::Builtin(BuiltinType::I32);
+    let int = Ty::builtin(BuiltinType::I32);
     let program = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         root: ModuleRef::new(0),
@@ -70,7 +70,7 @@ fn fixture() -> (BytecodeProgram, DefinitionId) {
                         ("Cell".into(), TypeExport::Declaration(id.clone())),
                         (
                             "IntCell".into(),
-                            TypeExport::Closed(Ty::Struct(application(
+                            TypeExport::Closed(Ty::structure(application(
                                 id.clone(),
                                 vec![int.clone()],
                             ))),
@@ -196,7 +196,7 @@ fn type_exports_reject_nonpublic_wrong_kind_arity_and_nonconcrete_targets() {
     let member = trait_id
         .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
-    let int = Ty::Builtin(BuiltinType::I32);
+    let int = Ty::builtin(BuiltinType::I32);
     let mut associated = application(id.clone(), vec![int.clone()]);
     associated
         .associated_types
@@ -204,25 +204,25 @@ fn type_exports_reject_nonpublic_wrong_kind_arity_and_nonconcrete_targets() {
     let forged = [
         TypeExport::Declaration(occurrence),
         TypeExport::Declaration(nested),
-        TypeExport::Closed(Ty::Struct(application(unbacked, vec![]))),
-        TypeExport::Closed(Ty::Enum(application(id.clone(), vec![int.clone()]))),
-        TypeExport::Closed(Ty::Struct(application(id.clone(), vec![]))),
-        TypeExport::Closed(Ty::Struct(application(
+        TypeExport::Closed(Ty::structure(application(unbacked, vec![]))),
+        TypeExport::Closed(Ty::enumeration(application(id.clone(), vec![int.clone()]))),
+        TypeExport::Closed(Ty::structure(application(id.clone(), vec![]))),
+        TypeExport::Closed(Ty::structure(application(
             id.clone(),
             vec![int.clone(), int.clone()],
         ))),
-        TypeExport::Closed(Ty::Struct(associated)),
-        TypeExport::Closed(Ty::Tuple(vec![Ty::Parameter {
+        TypeExport::Closed(Ty::structure(associated)),
+        TypeExport::Closed(Ty::tuple(vec![Ty::parameter(GenericParam {
             owner: id.into(),
             position: 0,
-        }])),
-        TypeExport::Closed(Ty::Array(Box::new(Ty::SelfType(trait_id.clone())))),
-        TypeExport::Closed(Ty::Projection {
+        })])),
+        TypeExport::Closed(Ty::array(Box::new(Ty::self_type(trait_id.clone())))),
+        TypeExport::Closed(Ty::new(TyKind::Projection {
             arguments: vec![],
             receiver: Box::new(int),
             interface: Box::new(application(trait_id, vec![])),
             member,
-        }),
+        })),
     ];
     for export in forged {
         let mut forged = program.clone();
@@ -240,8 +240,8 @@ fn type_exports_reject_nonpublic_wrong_kind_arity_and_nonconcrete_targets() {
 #[test]
 fn type_exports_require_exact_closed_layout_and_declaration_owned_templates() {
     let (program, id) = fixture();
-    let int = Ty::Builtin(BuiltinType::I32);
-    let boolean = Ty::Builtin(BuiltinType::Bool);
+    let int = Ty::builtin(BuiltinType::I32);
+    let boolean = Ty::builtin(BuiltinType::Bool);
     let mut missing = program.clone();
     missing.modules[1].structures.clear();
     assert!(matches!(
@@ -278,7 +278,7 @@ fn type_exports_require_exact_closed_layout_and_declaration_owned_templates() {
     let mut wrong_application = program.clone();
     replace(
         &mut wrong_application,
-        TypeExport::Closed(Ty::Struct(application(id.clone(), vec![boolean]))),
+        TypeExport::Closed(Ty::structure(application(id.clone(), vec![boolean]))),
     );
     assert!(matches!(
         verify_program(&wrong_application, &Default::default()),
@@ -327,9 +327,9 @@ fn type_exports_cannot_borrow_function_assumptions_for_nominal_bounds() {
     }
     replace(
         &mut program,
-        TypeExport::Closed(Ty::Struct(application(
+        TypeExport::Closed(Ty::structure(application(
             id,
-            vec![Ty::Builtin(BuiltinType::I32)],
+            vec![Ty::builtin(BuiltinType::I32)],
         ))),
     );
     assert!(matches!(
@@ -356,7 +356,7 @@ fn type_exports_open_declaration_keeps_private_layout_arguments_private() {
     let (mut program, cell) = fixture();
     let root = DefinitionId::root(program.modules[1].identity.clone()).unwrap();
     let hidden = root.child(DefinitionKind::Struct, "Hidden", 0).unwrap();
-    let argument = Ty::Struct(application(hidden.clone(), vec![]));
+    let argument = Ty::structure(application(hidden.clone(), vec![]));
     program.modules[1].structures[0].arguments = vec![argument.clone()];
     program.modules[1].structures[0].fields[0].ty = argument.clone();
     program.modules[1].structures.push(StructLayout {
@@ -407,14 +407,14 @@ fn type_exports_open_declaration_keeps_private_layout_arguments_private() {
             visibility: Visibility::Private,
             declaration: field,
             name: "extra".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
+            ty: Ty::builtin(BuiltinType::I32),
             mutable: false,
         });
     assert!(verify_program(&mismatched, &Default::default()).is_err());
     for export in [
         TypeExport::Declaration(hidden),
         TypeExport::Closed(argument.clone()),
-        TypeExport::Closed(Ty::Struct(application(cell, vec![argument]))),
+        TypeExport::Closed(Ty::structure(application(cell, vec![argument]))),
     ] {
         // Prove Cell's private specialization first, then ensure that cached
         // dependency evidence cannot authorize a later public target.
@@ -457,15 +457,15 @@ fn type_exports_check_nested_bounds_in_open_declaration_layouts() {
             variants: vec![],
         }),
     ]);
-    let nested = Ty::Struct(application(
+    let nested = Ty::structure(application(
         restricted.clone(),
-        vec![Ty::Builtin(BuiltinType::I32)],
+        vec![Ty::builtin(BuiltinType::I32)],
     ));
     program.modules[1].structures[0].arguments = vec![nested.clone()];
     program.modules[1].structures[0].fields[0].ty = nested;
     program.modules[1].structures.push(StructLayout {
         declaration: restricted.clone(),
-        arguments: vec![Ty::Builtin(BuiltinType::I32)],
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
         fields: vec![],
     });
     replace(&mut program, TypeExport::Declaration(id));
@@ -516,12 +516,12 @@ fn type_exports_public_trait_alias_can_retain_private_supertrait_proofs() {
         .push(PublicItem::Trait(record));
     replace(
         &mut program,
-        TypeExport::Closed(Ty::Trait(application(api, vec![]))),
+        TypeExport::Closed(Ty::interface(application(api, vec![]))),
     );
     verify_program(&program, &Default::default()).unwrap();
     for export in [
         TypeExport::Declaration(sealed.clone()),
-        TypeExport::Closed(Ty::Trait(application(sealed, vec![]))),
+        TypeExport::Closed(Ty::interface(application(sealed, vec![]))),
     ] {
         replace(&mut program, export);
         assert!(matches!(
@@ -570,12 +570,12 @@ fn type_exports_index_many_layouts_and_reuse_alias_proofs_with_bounded_work() {
     .unwrap();
     let last = layouts.last().unwrap().declaration.clone();
     let declaration = TypeExport::Declaration(last.clone());
-    let closed = TypeExport::Closed(Ty::Struct(application(last, vec![])));
+    let closed = TypeExport::Closed(Ty::structure(application(last, vec![])));
     for _ in 0..32_768 {
         validator.validate(&declaration).unwrap();
         validator.validate(&closed).unwrap();
     }
-    let wide = TypeExport::Closed(Ty::Tuple(vec![Ty::Builtin(BuiltinType::Unit); 4095]));
+    let wide = TypeExport::Closed(Ty::tuple(vec![Ty::builtin(BuiltinType::Unit); 4095]));
     let mut exhausted = false;
     for _ in 0..2048 {
         if validator.validate(&wide) == Err(TypeTransformError::LimitExceeded) {
@@ -648,14 +648,14 @@ fn type_exports_keep_native_storage_distinct_from_script_structs() {
     };
     for export in [
         TypeExport::Declaration(id.clone()),
-        TypeExport::Closed(Ty::NativeObject(application(id.clone(), vec![]))),
+        TypeExport::Closed(Ty::native_object(application(id.clone(), vec![]))),
     ] {
         replace(&mut program, export);
         verify_program(&program, &Default::default()).unwrap();
     }
     replace(
         &mut program,
-        TypeExport::Closed(Ty::Struct(application(id, vec![]))),
+        TypeExport::Closed(Ty::structure(application(id, vec![]))),
     );
     assert!(matches!(
         verify_program(&program, &Default::default()),

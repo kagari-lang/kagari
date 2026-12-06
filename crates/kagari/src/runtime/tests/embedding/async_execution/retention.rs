@@ -35,7 +35,7 @@ use kagari_runtime::{
 use kagari_types::{
     arithmetic::ArithmeticError,
     scalar::{BuiltinType, error::ScalarError},
-    ty::Ty,
+    ty::{Ty, TyKind},
     visibility::Visibility,
 };
 use std::{
@@ -150,7 +150,7 @@ fn managed_native_capture_survives_gc_and_releases_roots_on_trap_and_cancel() {
         },
     );
     assert_direct_capture(&f, ValueType::HeapObject, |ty| {
-        matches!(ty, Ty::NativeObject(_))
+        matches!((ty).kind(), TyKind::NativeObject(_))
     });
     f.runtime.collect_garbage().unwrap();
     let baseline = f.runtime.gc_stats();
@@ -208,7 +208,7 @@ fn player_registrations(
             bounds: vec![],
             fields: vec![FieldDef {
                 name: "hp".into(),
-                ty: Ty::Builtin(BuiltinType::I32),
+                ty: Ty::builtin(BuiltinType::I32),
                 mutable: false,
                 visibility: Visibility::Public,
                 host_policy: Some(HostFieldPolicy {
@@ -263,7 +263,9 @@ fn resumed_host_capture_resolves_original_player_or_traps_before_adapter() {
             )
         },
     );
-    assert_direct_capture(&f, ValueType::HostHandle, |ty| matches!(ty, Ty::Host(_)));
+    assert_direct_capture(&f, ValueType::HostHandle, |ty| {
+        matches!((ty).kind(), TyKind::Host(_))
+    });
     let ty = f.runtime.types().get_by_name("game::Player").unwrap().id;
     let epoch = HostSchemaEpoch::new(0);
     let a = f.runtime.register_host_root(A, ty, epoch).unwrap();

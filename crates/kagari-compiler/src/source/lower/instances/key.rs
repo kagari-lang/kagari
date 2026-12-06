@@ -3,10 +3,8 @@ use super::{Instance, MirLoweringOptions, instantiate, unresolved_type};
 use crate::source::lower::MirLoweringError;
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::exec_types::{ConcreteFunctionIdentity, GeneratedEntry};
-use kagari_hir::{
-    aggregates::AggregateCatalog,
-    types::{TypeId, semantic::lower_type},
-};
+use kagari_sema::aggregates::AggregateCatalog;
+use kagari_types::ty::{Ty, TyKind};
 
 use std::sync::Arc;
 
@@ -15,7 +13,7 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(in crate::source::lower) struct InstanceKey {
     pub declaration: DefinitionId,
-    pub arguments: Vec<TypeId>,
+    pub arguments: Vec<Ty>,
     pub generated: Option<Arc<GeneratedEntry>>,
 }
 
@@ -61,7 +59,7 @@ impl Instance {
                 if !argument.is_concrete() {
                     return Err(unresolved_type(&argument, span));
                 }
-                Ok(lower_type(&catalog.canonical_value_type(&argument)))
+                Ok(catalog.canonical_value_type(&argument))
             })
             .collect::<Result<_, _>>()?;
         Ok(ConcreteFunctionIdentity {
@@ -72,6 +70,6 @@ impl Instance {
     }
 }
 
-fn is_own_template_argument(declaration: &DefinitionId, argument: &TypeId) -> bool {
-    matches!(argument, TypeId::Generic(parameter) if parameter.owner.authored().is_some_and(|owner| owner.contains(declaration)))
+fn is_own_template_argument(declaration: &DefinitionId, argument: &Ty) -> bool {
+    matches!((argument).kind(), TyKind::Parameter(parameter) if parameter.owner.authored().is_some_and(|owner| owner.contains(declaration)))
 }

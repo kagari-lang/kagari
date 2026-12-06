@@ -3,8 +3,7 @@
 //! Start at [`item::Module`] for declaration collections, [`nodes::HirNodes`] for node
 //! storage and [`ids`] for lookup rules. These are owned Rust records, unlike the
 //! typed CST views in `kagari-syntax`. Child IDs address other records; they do not
-//! own subtrees. Name/type/call results live separately in [`crate::resolver::resolved::ResolvedNames`]
-//! and [`crate::typeck::table::TypeTable`].
+//! own subtrees. Name, type and call results are added by semantic analysis, not stored in HIR.
 
 //! # Source-to-field reading order
 //!

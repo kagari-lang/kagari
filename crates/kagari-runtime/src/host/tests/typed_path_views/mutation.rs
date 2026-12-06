@@ -403,7 +403,7 @@ fn commit_panics_quarantine_only_the_affected_runtime() {
     let array = runtime
         .alloc_array(
             &allocation,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(1i32)],
         )
         .unwrap();
@@ -446,7 +446,7 @@ fn commit_panics_quarantine_only_the_affected_runtime() {
 
     assert_eq!(
         runtime
-            .alloc_array(&allocation, Ty::Builtin(BuiltinType::I32), &[])
+            .alloc_array(&allocation, Ty::builtin(BuiltinType::I32), &[])
             .unwrap_err()
             .kind(),
         RuntimeErrorKind::EngineFault
@@ -469,7 +469,7 @@ fn commit_panics_quarantine_only_the_affected_runtime() {
     let unaffected_owner = allocation_owner(&mut unaffected);
     assert!(
         unaffected
-            .alloc_array(&unaffected_owner, Ty::Builtin(BuiltinType::I32), &[])
+            .alloc_array(&unaffected_owner, Ty::builtin(BuiltinType::I32), &[])
             .is_ok()
     );
 }
@@ -496,14 +496,14 @@ fn bound_whole_path_mutates_below_val_but_a_separate_view_cannot() {
         (
             "Stats",
             "hp",
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             true,
             PathAccess::ReadWrite,
         ),
         (
             "Player",
             "baseline",
-            Ty::Host(stats),
+            Ty::host(stats),
             false,
             PathAccess::ReadOnly,
         ),
@@ -798,7 +798,7 @@ fn narrow_path_add_checks_the_old_value_and_sum_before_preparing_a_write() {
     root_module(
         "game::Player",
         PathAccess::ReadWrite,
-        vec![("hp", Ty::Builtin(BuiltinType::I8))],
+        vec![("hp", Ty::builtin(BuiltinType::I8))],
     )
     .install(&mut runtime)
     .unwrap();

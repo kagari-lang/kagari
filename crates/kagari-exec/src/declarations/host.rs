@@ -3,7 +3,11 @@ use crate::{
     declarations::{FieldDef, FnDecl, callable::CallableImplementation},
     decode_limits,
 };
-use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    language::binding,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use serde::{Deserialize, Serialize};
 use std::iter;
 
@@ -99,9 +103,9 @@ impl HostCallPolicy {
                 .zip(&function.signature.params)
                 .all(|(passing, param)| {
                     *passing == HostPassingStyle::Owned
-                        || matches!(param.ty, Ty::Host(_))
+                        || matches!((param.ty).kind(), TyKind::Host(_))
                         || (*passing == HostPassingStyle::SharedBorrow
-                            && param.ty == Ty::Builtin(BuiltinType::String))
+                            && param.ty == Ty::builtin(BuiltinType::String))
                 })
             && (!self.effects.may_read_immutable_configuration
                 || (self
@@ -140,9 +144,10 @@ pub fn requires_host_policy(function: &FnDecl) -> bool {
         .chain(iter::once(&function.signature.return_type))
         .collect::<Vec<_>>();
     while let Some(ty) = pending.pop() {
-        match ty {
-            Ty::Host(_) => return true,
-            Ty::Projection {
+        match ty.kind() {
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {}
+            TyKind::Host(_) => return true,
+            TyKind::Projection {
                 receiver,
                 interface,
                 arguments,
@@ -153,21 +158,21 @@ pub fn requires_host_policy(function: &FnDecl) -> bool {
                 pending.extend(interface.associated_types.values());
                 pending.extend(arguments);
             }
-            Ty::Tuple(items) => pending.extend(items),
-            Ty::Function { params, result } => {
+            TyKind::Tuple(items) => pending.extend(items),
+            TyKind::Function { params, result } => {
                 pending.extend(params);
                 pending.push(result);
             }
-            Ty::Array(item) | Ty::Range(item, _) => pending.push(item),
+            TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
 
-            Ty::Struct(nominal)
-            | Ty::Enum(nominal)
-            | Ty::NativeObject(nominal)
-            | Ty::Trait(nominal) => {
+            TyKind::Struct(nominal)
+            | TyKind::Enum(nominal)
+            | TyKind::NativeObject(nominal)
+            | TyKind::Trait(nominal) => {
                 pending.extend(&nominal.arguments);
                 pending.extend(nominal.associated_types.values());
             }
-            Ty::Builtin(_) | Ty::Parameter { .. } | Ty::SelfType(_) => {}
+            TyKind::Builtin(_) | TyKind::Parameter(_) | TyKind::SelfType(_) => {}
         }
     }
     false
@@ -176,10 +181,10 @@ pub fn requires_host_policy(function: &FnDecl) -> bool {
 fn immutable_value(ty: &Ty) -> bool {
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
-        match ty {
-            Ty::Builtin(_) => {}
-            Ty::Tuple(items) => pending.extend(items),
-            Ty::Enum(nominal)
+        match ty.kind() {
+            TyKind::Builtin(_) => {}
+            TyKind::Tuple(items) => pending.extend(items),
+            TyKind::Enum(nominal)
                 if nominal.associated_types.is_empty()
                     && ((nominal.arguments.len() == 1
                         && binding::matches(

@@ -33,7 +33,7 @@ use kagari_bytecode::module::CallableTarget;
 use kagari_exec::declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation};
 use kagari_types::{
     language::operation::NativeCallableRequirement,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 use std::{
     cell::RefCell,
@@ -88,7 +88,10 @@ impl NativeAdapter<(), ()> for Adapter {
         self.counts.prepares.fetch_add(1, Ordering::SeqCst);
         assert_eq!(authored.signature.name, "answer");
         assert_eq!(authored.signature.params[0].name, "self");
-        assert!(matches!(authored.signature.params[0].ty, Ty::SelfType(_)));
+        assert!(matches!(
+            (authored.signature.params[0].ty).kind(),
+            TyKind::SelfType(_)
+        ));
         assert!(
             authored.signature.generic_params.is_empty(),
             "adapter receives authored, not template binders"
@@ -134,7 +137,7 @@ fn assembly(provenance: Provenance, counts: Counts) -> NativeResult<ModuleAssemb
             Ok(())
         })?;
         let requirement = NativeCallableRequirement {
-            receiver: Ty::SelfType(interface_id.clone()),
+            receiver: Ty::self_type(interface_id.clone()),
             interface: NominalTy { declaration: interface_id, arguments: vec![], associated_types: BTreeMap::new() },
             member: base_id, arguments: vec![],
         };

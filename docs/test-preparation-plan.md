@@ -787,7 +787,9 @@ has cold process-local initialization even when build artifacts are cached.
 
 Build/Cargo wall times, excluded above: HIR 0.35 s, compiler 0.28 s, VM 0.28 s,
 GC 3.13 s (dependency rebuild), CLI 6.60 s (rebuild). All 31 cases passed.
-Exact scope, reproducible through Cargo (sampling used the resulting binaries):
+Exact scope at the recorded revision (sampling used the resulting binaries).
+For current semantic cases, FA05 moved the analysis test owner to `kagari-sema`;
+use the [testing guide](testing.md) rather than these historical filters:
 
 ```text
 cargo test -p kagari-hir --lib analysis::body_queries::tests::

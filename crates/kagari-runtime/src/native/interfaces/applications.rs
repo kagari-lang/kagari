@@ -66,7 +66,7 @@ impl ApplicationEvidence {
                     else {
                         continue;
                     };
-                    let interface = Ty::Trait(contract.interface.clone());
+                    let interface = Ty::interface(contract.interface.clone());
                     if contract.receiver.is_some()
                         || contract.method_slot as usize != member.slot
                         || !interface.is_concrete()

@@ -12,8 +12,8 @@ use kagari_compiler::{
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::declarations::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::native::{installation::NativeInstallation, module::NativeModule};
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},

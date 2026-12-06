@@ -6,8 +6,8 @@ use crate::{
         TraitId, TypeAliasId, VariantId,
     },
     imports::bindings::{LookupOutcome, PerNamespace},
+    imports::scope::NameTable,
     lower::LoweredModule,
-    resolver::{resolved::ResolvedName, table::NameTable},
 };
 use kagari_base::identity::{ModuleIdentity, PackageId, definition::DefinitionId};
 use kagari_source::{
@@ -23,14 +23,13 @@ use std::{
 pub mod bindings;
 mod builder;
 pub mod catalog;
-pub mod constants;
+pub mod collect;
+pub mod declared;
 
-pub mod functions;
 mod participation;
 mod resolve;
+pub mod scope;
 pub mod solver;
-pub mod statics;
-pub mod types;
 
 /// Identity of one logical source module in one immutable lowering.
 ///
@@ -105,21 +104,6 @@ impl SourceItem {
             | Self::Trait(_) => NameNamespace::Type,
         }
     }
-
-    /// Converts eligible declaration kinds to local names; variants use definition identities.
-    pub fn local(self) -> Option<ResolvedName> {
-        Some(match self {
-            Self::Function(id) => ResolvedName::Function(id),
-            Self::Const(id) => ResolvedName::Const(id),
-            Self::Static(id) => ResolvedName::Static(id),
-            Self::TypeAlias(id) => ResolvedName::TypeAlias(id),
-            Self::Struct(id) => ResolvedName::Struct(id),
-            Self::Enum(id) => ResolvedName::Enum(id),
-            Self::NativeType(id) => ResolvedName::NativeType(id),
-            Self::Trait(id) => ResolvedName::Trait(id),
-            Self::Variant(_) => return None,
-        })
-    }
 }
 
 /// An exact declaration address for graph membership, navigation and admission.
@@ -137,8 +121,7 @@ impl SourceItem {
 /// ```
 ///
 /// Aliases and re-exports retain this same target. The local function ID must never
-/// index `app`'s function vector. [`crate::program::CheckedProgram::source_function`]
-/// is a checked-program consumer; signature projection also verifies the source unit.
+/// index `app`'s function vector. Consumers verify the exact source unit before indexing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SourceDeclRef {
     /// Complete identity of the lowering that owns the declaration.
@@ -361,6 +344,13 @@ pub struct ModuleImportFacts {
     pub diagnostics: Vec<Diagnostic>,
     /// Deduplicated module dependencies used for reachability and cache checks.
     pub dependencies: Vec<ModuleIdentity>,
+}
+
+impl ModuleImportFacts {
+    /// Whether a canonical trait is in scope for method lookup.
+    pub fn includes_method_trait(&self, trait_id: &DefinitionId) -> bool {
+        self.method_traits.contains(trait_id)
+    }
 }
 
 /// A logical module graph node pointing to its source revision and import facts.

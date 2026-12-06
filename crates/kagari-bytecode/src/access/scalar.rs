@@ -9,7 +9,10 @@ use kagari_exec::{
     abi::representation::{ValueType, builtin_representation},
     numeric_exec::NumericOperation,
 };
-use kagari_types::{scalar::BuiltinType as B, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType as B,
+    ty::{Ty, TyKind},
+};
 
 fn operand_flows(
     operand: ScalarOperand,
@@ -18,17 +21,19 @@ fn operand_flows(
 ) -> bool {
     match operand {
         ScalarOperand::Slot(slot) => get(slot).is_none_or(|fact| flows(&fact, expected)),
-        ScalarOperand::Constant { ty, .. } => &Ty::Builtin(ty) == expected,
+        ScalarOperand::Constant { ty, .. } => &Ty::builtin(ty) == expected,
     }
 }
 
 fn builtin(operand: ScalarOperand, get: &impl Fn(Slot) -> Option<Fact>) -> Option<B> {
     match operand {
         ScalarOperand::Constant { ty, .. } => Some(ty),
-        ScalarOperand::Slot(slot) => get(slot).and_then(|fact| match fact.ty.as_deref() {
-            Some(Ty::Builtin(ty)) => Some(*ty),
-            _ => None,
-        }),
+        ScalarOperand::Slot(slot) => {
+            get(slot).and_then(|fact| match (fact.ty.as_deref()).map(Ty::kind) {
+                Some(TyKind::Builtin(ty)) => Some(*ty),
+                _ => None,
+            })
+        }
     }
 }
 
@@ -94,5 +99,5 @@ pub(super) fn binary(
             _ => return Err(invalid()),
         }
     };
-    Ok(Fact::typed(Ty::Builtin(result)))
+    Ok(Fact::typed(Ty::builtin(result)))
 }

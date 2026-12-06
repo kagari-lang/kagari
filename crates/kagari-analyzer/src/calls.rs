@@ -1,12 +1,12 @@
 use crate::file::FileQueries;
+use kagari_types::ty::Ty;
 
-use kagari_hir::{
+use kagari_hir::hir::expr::ExprKind;
+use kagari_sema::{
     callable::{AppliedCallSignature, CallableSignature},
     declarations::DeclarationId,
-    hir::expr::ExprKind,
     resolver::resolved::ResolvedName,
     typeck::table::CallTarget,
-    types::TypeId,
 };
 
 /// Presentation view of a checked call with identities scoped to its semantic owner.
@@ -16,9 +16,9 @@ pub struct CallSignature {
     pub declaration: DeclarationId,
     /// Receiver parameters are omitted for method syntax. Missing or invalid
     /// arguments do not replace the declared parameter types.
-    pub parameters: Vec<(String, TypeId)>,
+    pub parameters: Vec<(String, Ty)>,
     /// Checked return type after applying available generic substitutions.
-    pub result: TypeId,
+    pub result: Ty,
 }
 
 impl FileQueries<'_> {

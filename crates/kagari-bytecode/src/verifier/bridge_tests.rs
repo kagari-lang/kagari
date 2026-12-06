@@ -41,7 +41,7 @@ fn tuple_wrapper_requires_the_exact_table_route() {
         arguments: vec![],
         associated_types: Default::default(),
     };
-    let result = Ty::Builtin(BuiltinType::I64);
+    let result = Ty::builtin(BuiltinType::I64);
     let binder = |role| {
         BinderOwner::Tuple(Box::new(TupleBinder {
             module: placement.clone(),
@@ -71,7 +71,7 @@ fn tuple_wrapper_requires_the_exact_table_route() {
     let table_owner = binder(TupleBinderRole::Table);
     let table_params = parameters(&table_owner, [0, 1]);
     let table_args: Vec<_> = table_params.iter().map(GenericParam::as_type).collect();
-    let table_ty = Ty::Tuple(table_args.clone());
+    let table_ty = Ty::tuple(table_args.clone());
     let table = InterfaceTable {
         method_origins: vec![],
         associated_type_families: vec![],
@@ -84,7 +84,7 @@ fn tuple_wrapper_requires_the_exact_table_route() {
         name: "tuple hash".into(),
         generic_params: table_params,
         bounds: bounds(&table_args),
-        trait_type: Ty::Trait(interface.clone()),
+        trait_type: Ty::interface(interface.clone()),
         for_type: table_ty.clone(),
         methods: vec![FnDecl {
             host_policy: None,
@@ -108,7 +108,7 @@ fn tuple_wrapper_requires_the_exact_table_route() {
     let fixture = |owner: &BinderOwner, positions| {
         let parameters = parameters(owner, positions);
         let arguments: Vec<_> = parameters.iter().map(GenericParam::as_type).collect();
-        let receiver = Ty::Tuple(arguments.clone());
+        let receiver = Ty::tuple(arguments.clone());
         let instance = ConcreteFunctionIdentity {
             generated: Some(
                 GeneratedEntry::ProtocolHelper(ProtocolHelper::SharedTuple {

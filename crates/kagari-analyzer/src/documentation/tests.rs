@@ -5,7 +5,7 @@ use crate::query_tests::{
 };
 use kagari_base::{identity::DefinitionKind, span::Span};
 use kagari_core_source::packaged_modules;
-use kagari_hir::{
+use kagari_sema::{
     analysis::AnalysisDatabase, declarations::DeclarationId,
     semantic::signatures::FunctionImplementation,
 };

@@ -216,8 +216,26 @@ impl<T: WireValue> WireValue for Box<T> {
     }
 }
 
+macro_rules! decode_leaf {
+    ($value:ident, $decode:ident, $decoding:ident, $budget:ident) => {{
+        let decoded = $value
+            .$decode($decoding, $budget.cancel)
+            .map_err(DefinitionReferenceError::from)?;
+        decoded.check_leaf($budget)?;
+        Ok(decoded)
+    }};
+    ($value:ident, $decode:ident, $decoding:ident, $budget:ident, $nodes:ident) => {{
+        // These leaves charge only their type nodes after the wrapper. The flat
+        // counts are exact for a successful decode, so charge before building Ty.
+        $budget.records($value.$nodes())?;
+        Ok($value
+            .$decode($decoding, $budget.cancel)
+            .map_err(DefinitionReferenceError::from)?)
+    }};
+}
+
 macro_rules! leaf {
-    ($model:ty, $wire:ty, $encode:ident, $decode:ident) => {
+    ($model:ty, $wire:ty, $encode:ident, $decode:ident $(, $nodes:ident)?) => {
         impl WireValue for $model {
             type Record = $wire;
 
@@ -241,18 +259,14 @@ macro_rules! leaf {
             ) -> Result<Self, UpdateError> {
                 budget.records(1)?;
                 size(&value, budget)?;
-                let decoded = value
-                    .$decode(decoding, budget.cancel)
-                    .map_err(DefinitionReferenceError::from)?;
-                decoded.check_leaf(budget)?;
-                Ok(decoded)
+                decode_leaf!(value, $decode, decoding, budget $(, $nodes)?)
             }
         }
     };
 }
 
-leaf!(Ty, WireType, encode, decode);
-leaf!(Signature, SignatureRecord, encode, decode);
+leaf!(Ty, WireType, encode, decode, node_count);
+leaf!(Signature, SignatureRecord, encode, decode, type_node_count);
 leaf!(
     ConcreteFunctionIdentity,
     ConcreteFunctionIdentityRecord,
@@ -286,3 +300,64 @@ leaf!(
     encode_construction,
     decode_construction
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::updates::limits::Limits;
+    use kagari_base::{
+        cancellation::CancellationToken,
+        identity::{DefinitionKind, ModuleIdentity, wire::PortableDefinitionTable},
+    };
+
+    fn check_leaf_records<M: WireValue + PartialEq + std::fmt::Debug>(
+        model: &M,
+        records: usize,
+        encoding: &DefinitionEncoding,
+    ) {
+        let cancel = CancellationToken::default();
+        let decoding = encoding.table.decode().unwrap();
+        let limits = |records| Limits {
+            records,
+            ..Limits::default()
+        };
+        let encode = || {
+            model.encode_value(
+                encoding,
+                &mut Budget::new(limits(records), &cancel).unwrap(),
+            )
+        };
+        let mut short = Budget::new(limits(records - 1), &cancel).unwrap();
+        assert!(matches!(
+            M::decode_value(encode().unwrap(), &decoding, &mut short),
+            Err(UpdateError::LimitExceeded)
+        ));
+        let mut exact = Budget::new(limits(records), &cancel).unwrap();
+        assert_eq!(
+            &M::decode_value(encode().unwrap(), &decoding, &mut exact).unwrap(),
+            model
+        );
+        assert_eq!(exact.records(1), Err(UpdateError::LimitExceeded));
+
+        let record = encode().unwrap();
+        cancel.cancel();
+        assert!(matches!(
+            M::decode_value(record, &decoding, &mut exact),
+            Err(UpdateError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn flat_type_leaves_charge_each_node_once() {
+        let root = DefinitionId::root(ModuleIdentity::single_file("update-types.kgr")).unwrap();
+        let host = root.child(DefinitionKind::HostType, "Entity", 0).unwrap();
+        let encoding = PortableDefinitionTable::encode([&host]).unwrap();
+        let ty = Ty::tuple(vec![Ty::host(host.clone()), Ty::host(host)]);
+        check_leaf_records(&ty, 1 + 3, &encoding);
+        let signature = Signature {
+            params: vec![ty.clone()],
+            result: ty,
+        };
+        check_leaf_records(&signature, 1 + 3 + 3, &encoding);
+    }
+}

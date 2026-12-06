@@ -14,12 +14,14 @@ use crate::{
 use kagari_bytecode::instruction::BytecodeInstruction;
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_exec::{abi::representation::ValueType, operations::BinaryOp};
-use kagari_hir::{aggregates::implementations::ImplementationSearchError, program::CheckedProgram};
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
     function::MirFunction,
     instruction::{Constant, Instruction, MirValue, Terminator},
     verify::{MirVerificationErrorKind, VerifiedMirModule, verify_mir},
+};
+use kagari_sema::{
+    aggregates::implementations::ImplementationSearchError, program::CheckedProgram,
 };
 use kagari_source::diagnostic::DiagnosticKind;
 

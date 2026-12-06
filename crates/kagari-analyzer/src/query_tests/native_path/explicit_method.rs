@@ -1,9 +1,9 @@
 use super::{inputs, insert_client, insert_left, left_method};
 use crate::AnalyzerQueries;
 use kagari_base::span::Span;
-use kagari_hir::{analysis::AnalysisDatabase, declarations::DeclarationId, types::TypeId};
+use kagari_sema::{analysis::AnalysisDatabase, declarations::DeclarationId};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 const CLIENT: &str = include_str!("../../../tests/fixtures/explicit-path-method.kgr");
 
@@ -32,7 +32,7 @@ fn explicitly_declared_host_method_does_not_create_index_or_virtual_members() {
     assert_eq!(target.source_location(), location);
     let signature = queries.call_signature_at(offset).unwrap();
     assert_eq!(signature.declaration, expected);
-    assert_eq!(signature.result, TypeId::Builtin(BuiltinType::I32));
+    assert_eq!(signature.result, Ty::builtin(BuiltinType::I32));
 
     let index = CLIENT.find("item[index]").unwrap();
     let bracket = index + "item".len();

@@ -161,14 +161,14 @@ fn source_free_named_inventory_rejects_forged_binders_signatures_and_semantic_du
             let NamedContract::Function(function) = &mut record.contract else {
                 unreachable!()
             };
-            function.signature.return_type = Ty::Builtin(BuiltinType::Bool);
+            function.signature.return_type = Ty::builtin(BuiltinType::Bool);
         }
         InventoryCorruption::ImplReceiver => {
             let record = module.named_declarations.iter_mut().find(|record| matches!(&record.contract, NamedContract::Implementation(header) if header.trait_type.is_some())).unwrap();
             let NamedContract::Implementation(header) = &mut record.contract else {
                 unreachable!()
             };
-            header.receiver = Ty::Builtin(BuiltinType::Bool);
+            header.receiver = Ty::builtin(BuiltinType::Bool);
         }
         InventoryCorruption::DuplicateMethod => {
             let added = module.named_declarations.iter().find(|record| matches!(&record.contract, NamedContract::Function(function) if function.signature.name == "added")).unwrap();

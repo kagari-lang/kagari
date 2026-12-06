@@ -196,7 +196,7 @@ fn nested_execution_rejects_an_unpinned_program_or_foreign_runtime() {
                 );
                 assert_eq!(
                     runtime
-                        .alloc_array(module, Ty::Builtin(BuiltinType::Unit), &[])
+                        .alloc_array(module, Ty::builtin(BuiltinType::Unit), &[])
                         .unwrap_err()
                         .kind(),
                     RuntimeErrorKind::ExecutionPhaseViolation
@@ -231,7 +231,7 @@ fn cancellation_is_sticky_until_all_scopes_exit_and_next_root_can_run() {
     let before_objects = session.runtime().memory.stats().objects;
     let object = session
         .runtime_mut()
-        .alloc_array(&module, Ty::Builtin(BuiltinType::I32), &[42i32.into()])
+        .alloc_array(&module, Ty::builtin(BuiltinType::I32), &[42i32.into()])
         .unwrap();
     token.cancel();
     // Cancellation detected by a matcher cannot inspect suspended frames while
@@ -246,7 +246,7 @@ fn cancellation_is_sticky_until_all_scopes_exit_and_next_root_can_run() {
         } = session.runtime_mut();
         let id = resources.active_session().unwrap().id;
         let _frames = resources.sessions.frames_mut(id).unwrap();
-        let expected = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
+        let expected = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
         let error = memory
             .scope(resources, |cx, roots| {
                 ExecutionRoots::with(roots, cx, |slots| {
@@ -287,7 +287,7 @@ fn cancellation_is_sticky_until_all_scopes_exit_and_next_root_can_run() {
     assert_eq!(
         session
             .runtime_mut()
-            .alloc_array(&module, Ty::Builtin(BuiltinType::I32), &[])
+            .alloc_array(&module, Ty::builtin(BuiltinType::I32), &[])
             .unwrap_err()
             .kind(),
         RuntimeErrorKind::Cancelled
@@ -344,7 +344,7 @@ fn root_heap_peak_counters_do_not_reuse_a_previous_roots_peak() {
             .runtime_mut()
             .alloc_array(
                 &module,
-                Ty::Builtin(BuiltinType::Unit),
+                Ty::builtin(BuiltinType::Unit),
                 &vec![RootedValue::unit(); depth as usize],
             )
             .unwrap();
@@ -536,7 +536,7 @@ fn candidate_host_results_reject_nested_old_objects_but_accept_candidate_allocat
     let retained: Arc<Mutex<Option<RootedValue>>> = Arc::new(Mutex::new(None));
     let mut builder = ModuleBuilder::new("sessions", &Default::default()).unwrap();
     for symbol in ["old", "fresh"] {
-        let array = Type::from_semantic(Ty::Array(Box::new(Ty::Array(Box::new(Ty::Builtin(
+        let array = Type::from_semantic(Ty::array(Box::new(Ty::array(Box::new(Ty::builtin(
             BuiltinType::I32,
         ))))));
         let function_policy = HostCallPolicy {
@@ -567,7 +567,7 @@ fn candidate_host_results_reject_nested_old_objects_but_accept_candidate_allocat
                         .runtime_mut()
                         .alloc_array(
                             &owner,
-                            Ty::Builtin(BuiltinType::I32),
+                            Ty::builtin(BuiltinType::I32),
                             &[RootedValue::from(42i32)],
                         )
                         .unwrap();
@@ -575,7 +575,7 @@ fn candidate_host_results_reject_nested_old_objects_but_accept_candidate_allocat
                         .runtime_mut()
                         .alloc_array(
                             &owner,
-                            Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))),
+                            Ty::array(Box::new(Ty::builtin(BuiltinType::I32))),
                             &[inner],
                         )
                         .unwrap();
@@ -592,14 +592,14 @@ fn candidate_host_results_reject_nested_old_objects_but_accept_candidate_allocat
     let old_object = runtime
         .alloc_array(
             &baseline,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(7i32)],
         )
         .unwrap();
     let old_object = runtime
         .alloc_array(
             &baseline,
-            Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))),
+            Ty::array(Box::new(Ty::builtin(BuiltinType::I32))),
             &[old_object],
         )
         .unwrap();

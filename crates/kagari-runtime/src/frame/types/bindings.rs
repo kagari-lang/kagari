@@ -15,7 +15,7 @@ use kagari_exec::call_contracts::generic::GenericBody;
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     ty::{
-        GenericParam, NominalTy, Ty,
+        GenericParam, NominalTy, Ty, TyKind,
         binder::BinderOwner,
         substitution::{normalize_projections, substitute_parameters},
     },
@@ -303,7 +303,10 @@ impl TypeBindings {
         &self,
         required: &NativeCallableRequirement,
     ) -> Result<NativeCallableRequirement, RuntimeError> {
-        let Ty::Trait(interface) = self.resolve(&Ty::Trait(required.interface.clone()))? else {
+        let TyKind::Trait(interface) = self
+            .resolve(&Ty::interface(required.interface.clone()))?
+            .into_kind()
+        else {
             return Err(RuntimeError::module_validation("constraint interface type"));
         };
         Ok(NativeCallableRequirement {

@@ -3,9 +3,10 @@ use crate::source::lower::{
     MirLoweringError,
     instances::{CallableInstance, Instance, InstanceClassification, InstancePlanner},
 };
+use kagari_types::ty::{Ty, TyKind};
 
 use kagari_exec::exec_types::{CallableAdapterKey, GeneratedEntry};
-use kagari_hir::types::TypeId;
+
 use kagari_mir::ids::InstanceId;
 
 impl InstancePlanner<'_> {
@@ -18,13 +19,14 @@ impl InstancePlanner<'_> {
         body.receiver = self
             .arguments(&[body.receiver], &parent.substitution, body.span)?
             .remove(0);
-        let TypeId::Trait(interface) = self
+        let TyKind::Trait(interface) = self
             .arguments(
-                &[TypeId::Trait(body.interface)],
+                &[Ty::interface(body.interface)],
                 &parent.substitution,
                 body.span,
             )?
             .remove(0)
+            .into_kind()
         else {
             unreachable!()
         };

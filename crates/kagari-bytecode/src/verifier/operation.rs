@@ -24,7 +24,7 @@ use kagari_exec::{
 };
 use kagari_types::{
     callable::Signature,
-    ty::{Ty, validation::types_in_scope},
+    ty::{Ty, TyKind, validation::types_in_scope},
 };
 
 pub(super) fn verify_instruction(
@@ -72,7 +72,7 @@ pub(super) fn verify_instruction(
                 reason: "invalid cold script Future contract",
             };
             let callee = module.functions.get(target.index()).ok_or_else(invalid)?;
-            let Ty::NativeObject(nominal) = future else {
+            let TyKind::NativeObject(nominal) = future.kind() else {
                 return Err(invalid());
             };
             let owner = if nominal.declaration.module() == &module.identity {
@@ -123,7 +123,7 @@ pub(super) fn verify_instruction(
                 function: function.id,
                 reason: "invalid Future or Task await contract",
             };
-            let Ty::NativeObject(nominal) = future else {
+            let TyKind::NativeObject(nominal) = future.kind() else {
                 return Err(invalid());
             };
             let owner = if nominal.declaration.module() == &module.identity {
@@ -355,7 +355,10 @@ pub(super) fn verify_instruction(
                 "interface receiver",
             )?;
             if !types_in_scope(
-                [&Ty::Trait(source.clone()), &Ty::Trait(target.clone())],
+                [
+                    &Ty::interface(source.clone()),
+                    &Ty::interface(target.clone()),
+                ],
                 function
                     .metadata
                     .semantic

@@ -48,7 +48,7 @@ fn module(name: &str) -> BytecodeModule {
 }
 
 fn integer() -> Ty {
-    Ty::Builtin(BuiltinType::I32)
+    Ty::builtin(BuiltinType::I32)
 }
 
 fn method(name: &str, receiver: Ty) -> FnDecl {
@@ -88,8 +88,8 @@ fn verified_dynamic_dispatch_resolves_declared_member_and_signature_without_an_i
             generic_params: vec![],
             bounds: vec![],
             methods: vec![
-                method("zeta", Ty::SelfType(declaration.clone())),
-                method("alpha", Ty::SelfType(declaration.clone())),
+                method("zeta", Ty::self_type(declaration.clone())),
+                method("alpha", Ty::self_type(declaration.clone())),
             ],
             associated_types: vec![],
             conversion_adapter: None,
@@ -121,15 +121,15 @@ fn verified_dynamic_dispatch_resolves_declared_member_and_signature_without_an_i
         metadata
             .semantic
             .params
-            .insert(0, Ty::Trait(interface.clone()));
+            .insert(0, Ty::interface(interface.clone()));
         metadata
             .semantic
             .slots
-            .insert(0, Ty::Trait(interface.clone()));
+            .insert(0, Ty::interface(interface.clone()));
         metadata
             .semantic
             .slots
-            .insert(2, Ty::Trait(interface.clone()));
+            .insert(2, Ty::interface(interface.clone()));
         metadata.semantic.slots.insert(1, integer());
         metadata.semantic.result = Some(integer());
         let call = BytecodeInstruction::Call {
@@ -279,7 +279,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
     };
     caller.native_imports.push(import.clone());
     let mut wrong_signature = import.clone();
-    wrong_signature.signature.result = Ty::Builtin(BuiltinType::Bool);
+    wrong_signature.signature.result = Ty::builtin(BuiltinType::Bool);
     owner.native_imports.extend([wrong_signature, import]);
     owner.native_declarations.push(NativeDeclaration {
         path_operation: None,
@@ -305,7 +305,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
             name: "table".into(),
             generic_params: vec![parameter.clone()],
             bounds: vec![],
-            trait_type: Ty::Trait(interface.clone()),
+            trait_type: Ty::interface(interface.clone()),
             for_type: parameter.as_type(),
             methods: vec![],
         })));
@@ -362,10 +362,10 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
     assert_eq!(
         resolution.interface(&InterfaceTableApplication {
             key: table.into(),
-            arguments: vec![Ty::Parameter {
+            arguments: vec![Ty::parameter(GenericParam {
                 owner: entry.into(),
                 position: 0
-            }]
+            })]
         }),
         (1, 2)
     );

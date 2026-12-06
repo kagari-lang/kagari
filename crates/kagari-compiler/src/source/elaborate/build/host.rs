@@ -4,14 +4,12 @@
 use super::Builder;
 use crate::source::elaborate::{ElaborationError, model::HostFields};
 use kagari_base::{identity::definition::DefinitionId, span::Span};
-use kagari_hir::{
-    hir::{
-        expr::ExprKind,
-        ids::{ExprId, PlaceId},
-        place::PlaceKind,
-    },
-    types::TypeId,
+use kagari_hir::hir::{
+    expr::ExprKind,
+    ids::{ExprId, PlaceId},
+    place::PlaceKind,
 };
+use kagari_types::ty::{Ty, TyKind};
 
 impl Builder<'_, '_> {
     pub(super) fn host_read(
@@ -59,13 +57,15 @@ impl Builder<'_, '_> {
         mut node: N,
         span: Span,
         base: impl Fn(N) -> Option<N>,
-        facts: impl Fn(N) -> Option<(Option<DefinitionId>, Option<TypeId>)>,
+        facts: impl Fn(N) -> Option<(Option<DefinitionId>, Option<Ty>)>,
     ) -> Result<Option<HostFields<N>>, ElaborationError> {
         let mut owner = None;
         let mut fields = Vec::new();
         while let Some(receiver) = base(node) {
             self.check()?;
-            let Some(TypeId::Host(id)) = facts(receiver).and_then(|(_, ty)| ty) else {
+            let Some(TyKind::Host(id)) =
+                (facts(receiver).and_then(|(_, ty)| ty)).map(Ty::into_kind)
+            else {
                 break;
             };
             let Some((Some(field), Some(ty))) = facts(node) else {

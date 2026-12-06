@@ -88,7 +88,7 @@ fn main() -> i32 { 42 }
         .find(|function| function.name == "inspect")
         .unwrap();
     let original = function.metadata.semantic.params[&0].clone();
-    let replacement = Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32)]);
+    let replacement = Ty::tuple(vec![Ty::builtin(BuiltinType::I32)]);
     let semantic = &mut function.metadata.semantic;
     for ty in semantic
         .params

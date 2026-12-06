@@ -191,7 +191,7 @@ fn call_argument_admission_preserves_failure_precedence_and_atomicity(
     let mut foreign = Runtime::default();
     let (_foreign_module_program, foreign_module) = loaded(&mut foreign);
     let foreign_value = foreign
-        .alloc_array(&foreign_module, Ty::Builtin(BuiltinType::I32), &[])
+        .alloc_array(&foreign_module, Ty::builtin(BuiltinType::I32), &[])
         .unwrap();
 
     let mut runtime = Runtime::new(RuntimeConfig {
@@ -215,7 +215,7 @@ fn call_argument_admission_preserves_failure_precedence_and_atomicity(
             fixture_metadata
                 .semantic
                 .params
-                .insert(index, Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))));
+                .insert(index, Ty::array(Box::new(Ty::builtin(BuiltinType::I32))));
         }
         if fixture_metadata.parameter_slots.is_empty() {
             fixture_metadata.parameter_slots =
@@ -257,7 +257,7 @@ fn call_argument_admission_preserves_failure_precedence_and_atomicity(
             .unwrap()
     });
     let old_object = runtime
-        .alloc_array(&baseline, Ty::Builtin(BuiltinType::I32), &[])
+        .alloc_array(&baseline, Ty::builtin(BuiltinType::I32), &[])
         .unwrap();
     let mut foreign_source = ConversionContext::new(&mut foreign, &foreign_module).unwrap();
     let foreign_view = foreign_source.import(&foreign_value).unwrap();
@@ -328,7 +328,7 @@ fn invalid_prepared_argument_faults_without_publishing_another_frame() {
             slot_count: 1,
             metadata: FunctionMetadata {
                 semantic: BytecodeSemanticSlots {
-                    params: [(0, Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))))].into(),
+                    params: [(0, Ty::array(Box::new(Ty::builtin(BuiltinType::I32))))].into(),
                     ..Default::default()
                 },
                 slots: vec![ValueType::HeapObject],
@@ -348,7 +348,7 @@ fn invalid_prepared_argument_faults_without_publishing_another_frame() {
         },
     );
     let input = runtime
-        .alloc_array(&module, Ty::Builtin(BuiltinType::I32), &[])
+        .alloc_array(&module, Ty::builtin(BuiltinType::I32), &[])
         .unwrap();
     let roots_before = runtime.gc_stats().root_registrations;
     let mut activation = runtime.enter_execution_stack(&module).unwrap();
@@ -403,7 +403,7 @@ fn set_frame_array(runtime: &mut Runtime, stack: &FrameStack, owner: &Executable
     let array = runtime
         .alloc_array(
             owner,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(item)],
         )
         .unwrap();
@@ -731,7 +731,7 @@ fn ending_a_suspended_session_does_not_count_candidate_frames_as_leaks() {
     let old_object = runtime
         .alloc_array(
             &old,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(7i32)],
         )
         .unwrap();
@@ -996,7 +996,7 @@ fn frame_access_rejects_a_foreign_context_before_changing_slots_or_program_point
     let original = runtime
         .alloc_array(
             &module,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(3i32)],
         )
         .unwrap();

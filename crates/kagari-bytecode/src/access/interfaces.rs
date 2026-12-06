@@ -21,7 +21,7 @@ pub(super) fn construction_types<'a>(
     match target {
         ConstructionTarget::Bound(required) => Some(ConstructionTypes {
             receiver: required.receiver.clone(),
-            interface: Ty::Trait(required.interface.clone()),
+            interface: Ty::interface(required.interface.clone()),
             requires_fact: true,
         }),
         ConstructionTarget::Declared {

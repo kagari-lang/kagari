@@ -14,17 +14,14 @@ use kagari_exec::{
         callables::{NativeCallableApplication, NativeCallableOrigin},
     },
 };
-use kagari_hir::{
+use kagari_sema::{
     aggregates::implementations::ImplementationSearchLimits,
-    types::{
-        TypeId, TypeSubstitution as HirSubstitution,
-        semantic::{raise_nominal_type, raise_type},
-    },
+    types::{TyExt, TypeSubstitution as HirSubstitution},
 };
 use kagari_types::{
     callable::Signature,
     language::{Protocol, operation::NativeCallableRequirement},
-    ty::{Ty, substitution::TypeSubstitution},
+    ty::{Ty, TyKind, substitution::TypeSubstitution},
 };
 
 impl InstancePlanner<'_> {
@@ -95,14 +92,14 @@ impl InstancePlanner<'_> {
         for mut required in requirements {
             required = self.normalize_callable_requirement(required)?;
             if !required.receiver.is_concrete()
-                && matches!(&required.receiver, Ty::Tuple(items) if !items.is_empty())
+                && matches!((required.receiver).kind(), TyKind::Tuple(items) if !items.is_empty())
                 && let Some(protocol @ (Protocol::PartialEq | Protocol::Hash)) =
                     Protocol::from_definition(&required.interface.declaration)
             {
                 let function = self.enqueue_selected_protocol(
                     protocol,
-                    &raise_type(&required.receiver),
-                    &raise_nominal_type(&required.interface),
+                    &required.receiver,
+                    &required.interface,
                     span,
                     true,
                 )?;
@@ -127,8 +124,8 @@ impl InstancePlanner<'_> {
                 let implementation = self
                     .catalog
                     .concrete_interface_implementation(
-                        &raise_nominal_type(&required.interface),
-                        &raise_type(&required.receiver),
+                        &required.interface,
+                        &required.receiver,
                         &Default::default(),
                         ImplementationSearchLimits {
                             max_checks: 100_000,
@@ -204,16 +201,17 @@ impl InstancePlanner<'_> {
         &self,
         mut required: NativeCallableRequirement,
     ) -> Result<NativeCallableRequirement, MirLoweringError> {
-        let receiver = self.catalog.normalize_type(&raise_type(&required.receiver));
-        let TypeId::Trait(mut interface) = self
+        let receiver = self.catalog.normalize_type(&required.receiver);
+        let TyKind::Trait(mut interface) = self
             .catalog
-            .normalize_type(&TypeId::Trait(raise_nominal_type(&required.interface)))
+            .normalize_type(&Ty::interface(required.interface.clone()))
+            .into_kind()
         else {
             return Err(MirLoweringError::MissingBinding(
                 "normalized callable interface",
             ));
         };
-        if matches!(receiver, TypeId::Trait(_))
+        if matches!((receiver).kind(), TyKind::Trait(_))
             && Protocol::from_definition(&interface.declaration).is_some_and(Protocol::iteration)
         {
             for name in ["Item", "Iter"] {
@@ -236,12 +234,12 @@ impl InstancePlanner<'_> {
                     ))?
                     .clone();
                 if !interface.associated_types.contains_key(&member) {
-                    let output = self.catalog.normalize_type(&TypeId::Projection {
+                    let output = self.catalog.normalize_type(&Ty::new(TyKind::Projection {
                         receiver: Box::new(receiver.clone()),
                         interface: Box::new(interface.clone()),
                         member: member.clone(),
                         arguments: vec![],
-                    });
+                    }));
                     interface.associated_types.insert(member, output);
                 }
             }
@@ -254,7 +252,7 @@ impl InstancePlanner<'_> {
         required.arguments = required
             .arguments
             .iter()
-            .map(|ty| self.encode_type(&self.catalog.normalize_type(&raise_type(ty))))
+            .map(|ty| self.encode_type(&self.catalog.normalize_type(ty)))
             .collect();
         Ok(required)
     }
@@ -268,8 +266,8 @@ impl InstancePlanner<'_> {
         let mut selected = vec![];
         for mut required in requirements {
             required = self.normalize_callable_requirement(required)?;
-            let receiver = raise_type(&required.receiver);
-            let interface = raise_nominal_type(&required.interface);
+            let receiver = required.receiver.clone();
+            let interface = required.interface.clone();
             let implementation = self
                 .catalog
                 .concrete_interface_implementation(
@@ -338,17 +336,13 @@ impl InstancePlanner<'_> {
                 .iter()
                 .cloned()
                 .zip(interface.arguments.iter().cloned())
-                .chain(
-                    own.iter()
-                        .cloned()
-                        .zip(required.arguments.iter().map(raise_type)),
-                )
+                .chain(own.iter().cloned().zip(required.arguments.iter().cloned()))
                 .collect();
             substitution.insert_receiver(interface.declaration.clone(), receiver.clone());
-            let normalize = |ty: &TypeId| {
+            let normalize = |ty: &Ty| {
                 self.encode_type(
                     &self.catalog.normalize_type(
-                        &ty.instantiate(&substitution)
+                        &ty.substitute(&substitution)
                             .with_associated_types(&interface, &receiver),
                     ),
                 )
@@ -369,7 +363,7 @@ impl InstancePlanner<'_> {
             let instance_arguments = arguments
                 .iter()
                 .cloned()
-                .chain(required.arguments.iter().map(raise_type))
+                .chain(required.arguments.iter().cloned())
                 .collect::<Vec<_>>();
             self.record_interface(&implementation, &arguments, span)?;
             self.record_layout_root(&receiver, &Default::default(), span)?;

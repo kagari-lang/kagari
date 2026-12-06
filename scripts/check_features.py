@@ -62,7 +62,9 @@ def check_shared_layer_boundaries(output: Path) -> None:
     workspace = {item["name"] for item in metadata["packages"]}
     base_tools = {"syntax", "source", "package", "format", "core-source", "std-source", "syntax-fuzz"}
     base_layer = base_tools | {"base"}
-    frontend_layer = base_layer | {"types", "hir", "analyzer", "lint"}
+    hir_layer = {"base", "types", "syntax", "source", "hir"}
+    sema_layer = hir_layer | {"sema"}
+    frontend_layer = base_layer | sema_layer | {"analyzer", "lint"}
     # "Base-only" restricts the shared layer; peers such as format still use syntax.
     allowed = {
         "base": {"base"},
@@ -70,7 +72,8 @@ def check_shared_layer_boundaries(output: Path) -> None:
         "exec": {"base", "types", "exec"},
         **dict.fromkeys(sorted(base_tools - {"format"}), base_layer),
         "format": {"base", "format", "source", "syntax"},
-        "hir": frontend_layer - {"format", "lint"},
+        "hir": hir_layer,
+        "sema": sema_layer,
         "analyzer": frontend_layer,
         "lint": frontend_layer - {"format"},
     }
@@ -90,11 +93,39 @@ def check_shared_layer_boundaries(output: Path) -> None:
     print(f"{len(allowed)} base, frontend and Exec normal/build dependency graphs pass", flush=True)
 
 
+def check_semantic_feature_boundaries(output: Path) -> None:
+    semantic = {"kagari-hir", "kagari-sema"}
+    cases = [
+        ("hir-tests", "kagari-hir", ("--all-features",), "normal,build,dev",
+         {"kagari-hir"}, {"kagari-sema", "kagari-analyzer", "kagari-exec", "bincode"}),
+        ("compiler-artifact", "kagari-compiler", ("--no-default-features",), "normal,build",
+         set(), semantic | {"kagari-source", "kagari-syntax"}),
+        ("compiler-source", "kagari-compiler", ("--no-default-features", "--features", "source"), "normal,build",
+         semantic | {"kagari-source", "kagari-syntax"}, {"kagari-stdlib", "kagari-std-source"}),
+        ("sdk-artifact", "kagari", ("--no-default-features",), "normal,build",
+         set(), semantic | {"kagari-source", "kagari-syntax", "kagari-package"}),
+        ("sdk-native-artifact", "kagari", ("--no-default-features", "--features", "native,aot-load"), "normal,build",
+         {"kagari-compiler"}, semantic | {"kagari-source", "kagari-syntax", "kagari-package"}),
+        ("sdk-source", "kagari", ("--no-default-features", "--features", "source"), "normal,build",
+         semantic | {"kagari-source", "kagari-syntax", "kagari-package"}, {"kagari-stdlib", "kagari-std-source"}),
+        ("sdk-stdlib", "kagari", ("--no-default-features", "--features", "stdlib"), "normal,build",
+         semantic | {"kagari-stdlib", "kagari-std-source"}, set()),
+    ]
+    for label, package, features, edges, required, forbidden in cases:
+        packages = read_workspace_graph(
+            output, f"{label}-semantic-features", package, edges=edges, features=features,
+            all_targets=True, offline=False,
+        )
+        assert required <= packages and not forbidden & packages, (label, required - packages, forbidden & packages)
+    print(f"{len(cases)} semantic feature and test dependency graphs pass", flush=True)
+
+
 def check_crate_boundaries(output: Path = OUTPUT) -> None:
     check_shared_layer_boundaries(output)
+    check_semantic_feature_boundaries(output)
     check_library_source_boundaries(output)
     source = {
-        "kagari-core-source", "kagari-std-source", "kagari-source", "kagari-hir",
+        "kagari-core-source", "kagari-std-source", "kagari-source", "kagari-hir", "kagari-sema",
         "kagari-syntax", "kagari-package", "kagari-analyzer", "kagari-syntax-fuzz",
     }
     compiling = {"kagari-mir", "kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"}
@@ -275,14 +306,14 @@ def run(mode: str) -> None:
             forbidden |= {"kagari-stdlib", "kagari-analyzer"}
             assert {"kagari", "kagari-runtime", "kagari-bytecode"} <= packages, label
         if "source" not in features:
-            forbidden |= {"kagari-core-source", "kagari-source", "kagari-hir", "kagari-syntax", "kagari-package"}
+            forbidden |= {"kagari-core-source", "kagari-source", "kagari-hir", "kagari-sema", "kagari-syntax", "kagari-package"}
         if not features:
             forbidden |= {"kagari-compiler", "kagari-mir", "kagari-codegen", "kagari-codegen-cranelift"}
         if features == "source":
             forbidden |= {"kagari-codegen", "kagari-codegen-cranelift"}
         assert not packages & forbidden, (label, packages & forbidden)
         if "source" in features:
-            assert {"kagari-core-source", "kagari-source", "kagari-hir", "kagari-syntax", "kagari-package"} <= packages, label
+            assert {"kagari-core-source", "kagari-source", "kagari-hir", "kagari-sema", "kagari-syntax", "kagari-package"} <= packages, label
         log_label = label
         if mode == "core":
             log_label += "-core"

@@ -13,7 +13,7 @@ use kagari_exec::{
 };
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 use std::collections::BTreeSet;
 
@@ -432,7 +432,7 @@ pub fn greet(player: Player) -> String {
 "#,
     );
 
-    let player = Ty::Struct(NominalTy {
+    let player = Ty::structure(NominalTy {
         associated_types: Default::default(),
         declaration: module.modules[module.root.index()]
             .structures
@@ -446,17 +446,15 @@ pub fn greet(player: Player) -> String {
     assert!(module.modules[module.root.index()].public_items.iter().any(|item| matches!(
         item,
         PublicItem::Const(item)
-            if item.name == "VERSION" && item.ty == Ty::Builtin(BuiltinType::I32) && item.value == "const-v1:i32:1"
-    )));
+            if item.name == "VERSION" && item.ty == Ty::builtin(BuiltinType::I32) && item.value == "const-v1:i32:1")));
     assert!(module.modules[module.root.index()].public_items.iter().any(|item| matches!(
         item,
         PublicItem::Type(item)
             if item.name == "Player"
                 && item.kind == TypeDefKind::Struct
                 && item.fields.iter().any(|field| {
-                    field.name == "score" && field.ty == Ty::Builtin(BuiltinType::I32) && field.mutable
-                })
-    )));
+                    field.name == "score" && field.ty == Ty::builtin(BuiltinType::I32) && field.mutable
+                }))));
     assert!(
         module.modules[module.root.index()]
             .public_items
@@ -474,16 +472,14 @@ pub fn greet(player: Player) -> String {
         PublicItem::Trait(item)
             if item.name == "Display"
                 && item.methods.iter().any(|method| {
-                    method.signature.name == "show" && method.signature.return_type == Ty::Builtin(BuiltinType::String)
-                })
-    )));
+                    method.signature.name == "show" && method.signature.return_type == Ty::builtin(BuiltinType::String)
+                }))));
     assert!(module.modules[module.root.index()].public_items.iter().any(|item| matches!(
         item,
         PublicItem::InterfaceTable(item)
-            if matches!(&item.trait_type, Ty::Trait(ty) if *ty.declaration.module() == module.modules[module.root.index()].identity && ty.declaration.name().unwrap() == "Display")
+            if matches!((item.trait_type).kind(), TyKind::Trait(ty) if *ty.declaration.module() == module.modules[module.root.index()].identity && ty.declaration.name().unwrap() == "Display")
                 && item.for_type == player
-                && item.methods.iter().any(|method| method.signature.name == "show")
-    )));
+                && item.methods.iter().any(|method| method.signature.name == "show"))));
     let table = module.modules[module.root.index()]
         .public_items
         .iter()
@@ -515,8 +511,7 @@ pub fn greet(player: Player) -> String {
                     if item.signature.name == "greet"
                         && item.signature.params.len() == 1
                         && item.signature.params[0].ty == player
-                        && item.signature.return_type == Ty::Builtin(BuiltinType::String)
-            ))
+                        && item.signature.return_type == Ty::builtin(BuiltinType::String)))
     );
 
     let artifact =

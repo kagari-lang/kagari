@@ -2,13 +2,12 @@ mod defaults;
 
 use crate::authored_fixture;
 use kagari_bytecode::artifact::KbcArtifact;
-use kagari_hir::{
-    analysis::AnalysisDatabase, imports::ModuleOrderError, program::ProgramCheckError,
-};
+use kagari_hir::imports::ModuleOrderError;
 use kagari_runtime::{
     Runtime, module::VerifiedProgram, native::binding::NativeResult, program::Program,
     task::value::TaskScope,
 };
+use kagari_sema::{analysis::AnalysisDatabase, program::ProgramCheckError};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use std::{
     future::Future,

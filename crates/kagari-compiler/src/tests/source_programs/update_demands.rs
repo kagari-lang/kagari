@@ -93,7 +93,7 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
                 .is_some_and(|name| name == "kept")
         })
         .unwrap();
-    assert_eq!(kept.instance.arguments, [Ty::Builtin(BuiltinType::I32)]);
+    assert_eq!(kept.instance.arguments, [Ty::builtin(BuiltinType::I32)]);
     assert!(
         candidate
             .update_evidence()

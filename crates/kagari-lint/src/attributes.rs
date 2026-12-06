@@ -4,10 +4,8 @@ use kagari_base::{
     identity::{ModuleIdentity, ModuleIdentityError},
     span::Span,
 };
-use kagari_hir::{
-    analysis::FileAnalysis,
-    hir::{attribute::AttributeTarget, item::Item},
-};
+use kagari_hir::hir::{attribute::AttributeTarget, item::Item};
+use kagari_sema::analysis::FileAnalysis;
 
 /// A policy target's lexical range and optional child-module scope.
 pub(crate) struct PolicySite {

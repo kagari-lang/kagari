@@ -11,7 +11,7 @@ use crate::{
     },
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 
 #[derive(Debug, Clone)]
 pub(crate) struct AppliedReceiver {
@@ -70,7 +70,10 @@ impl KagariType for RetainedReceiver {
 
     fn check_type(cx: &ConversionContext<'_>, expected: &TypeArgument) -> NativeResult<()> {
         expected.validate(cx.runtime())?;
-        if matches!(expected.ty(), Ty::Struct(_) | Ty::NativeObject(_)) {
+        if matches!(
+            (expected.ty()).kind(),
+            TyKind::Struct(_) | TyKind::NativeObject(_)
+        ) {
             Ok(())
         } else {
             Err(RuntimeError::module_validation("method receiver type"))

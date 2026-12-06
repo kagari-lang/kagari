@@ -49,7 +49,7 @@ fn flat_operation_records_reject_invalid_tree_shapes_and_depth() {
     let decoding = encoding.table.decode().unwrap();
     // Codec shape is independent of the later semantic adapter proof.
     let requirement = NativeCallableRequirement {
-        receiver: Ty::Builtin(BuiltinType::I32),
+        receiver: Ty::builtin(BuiltinType::I32),
         interface: NominalTy {
             declaration,
             arguments: vec![],
@@ -70,7 +70,7 @@ fn flat_operation_records_reject_invalid_tree_shapes_and_depth() {
         arguments: vec![requirement.receiver.clone()],
         signature: Signature {
             params: vec![requirement.receiver.clone(); 2],
-            result: Ty::Builtin(BuiltinType::Bool),
+            result: Ty::builtin(BuiltinType::Bool),
         },
         operations: vec![],
     };

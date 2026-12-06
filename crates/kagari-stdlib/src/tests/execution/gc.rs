@@ -208,7 +208,7 @@ fn native_scalar_execution_visits_the_same_collection_safepoint() {
     let dead = runtime
         .alloc_array(
             &loaded,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(7i32)],
         )
         .unwrap();

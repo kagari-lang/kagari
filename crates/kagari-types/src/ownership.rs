@@ -3,7 +3,7 @@
 use crate::{
     language::constructors::NativeTypeConstructor,
     scalar::BuiltinType,
-    ty::{Ty, validation::nominal_identity_valid},
+    ty::{Ty, TyKind, validation::nominal_identity_valid},
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use std::iter;
@@ -27,8 +27,8 @@ pub fn trait_impl_orphan_error(
         return None;
     }
     for input in iter::once(receiver).chain(arguments) {
-        if matches!(input, Ty::Parameter { .. })
-            || matches!(input, Ty::Projection { .. }) && input.contains_parameter()
+        if matches!((input).kind(), TyKind::Parameter(_))
+            || matches!((input).kind(), TyKind::Projection { .. }) && input.contains_parameter()
         {
             return Some("uncovered impl parameter before the first local type");
         }
@@ -53,13 +53,13 @@ pub fn receiver_owner(
     let core = |segment| {
         Some(ModuleIdentity::new("kagari-core", [segment]).expect("fixed builtin module path"))
     };
-    let constructor = match ty {
-        Ty::Builtin(BuiltinType::Char) => return core("char"),
+    let constructor = match ty.kind() {
+        TyKind::Builtin(BuiltinType::Char) => return core("char"),
         // Primitive scalar identity is part of language semantics, not a library recipe.
-        Ty::Builtin(kind) if *kind != BuiltinType::String => return core("num"),
-        Ty::Builtin(BuiltinType::String) => NativeTypeConstructor::String,
-        Ty::Array(..) => return core("array"),
-        Ty::Range(_, kind) => NativeTypeConstructor::Range(*kind),
+        TyKind::Builtin(kind) if *kind != BuiltinType::String => return core("num"),
+        TyKind::Builtin(BuiltinType::String) => NativeTypeConstructor::String,
+        TyKind::Array(..) => return core("array"),
+        TyKind::Range(_, kind) => NativeTypeConstructor::Range(*kind),
         _ => return None,
     };
     constructor_owner(constructor)

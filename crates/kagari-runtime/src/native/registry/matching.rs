@@ -9,7 +9,7 @@ use kagari_exec::{
     exec_types::{PublicItem, materialization},
 };
 use kagari_types::ty::{
-    GenericBound, Ty,
+    GenericBound, Ty, TyKind,
     substitution::{TypeTransformError, normalize_projections},
 };
 
@@ -39,11 +39,13 @@ fn signature(
                         }
                     }
                 }
-                Ok((reduced != *interface).then(|| Ty::Projection {
-                    receiver: Box::new(receiver.clone()),
-                    interface: Box::new(reduced),
-                    member: member.clone(),
-                    arguments: arguments.to_vec(),
+                Ok((reduced != *interface).then(|| {
+                    Ty::new(TyKind::Projection {
+                        receiver: Box::new(receiver.clone()),
+                        interface: Box::new(reduced),
+                        member: member.clone(),
+                        arguments: arguments.to_vec(),
+                    })
                 }))
             },
             &cancel,
@@ -62,7 +64,8 @@ fn signature(
                         .constraints
                         .iter()
                         .map(|constraint| {
-                            let Ty::Trait(nominal) = normalize(&Ty::Trait(constraint.clone()))?
+                            let TyKind::Trait(nominal) =
+                                normalize(&Ty::interface(constraint.clone()))?.into_kind()
                             else {
                                 return Err(TypeTransformError::InvalidContract);
                             };

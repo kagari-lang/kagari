@@ -23,7 +23,7 @@ use kagari_runtime::native::{
 
 use kagari_bytecode::program::verify_program;
 
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::diagnostic::DiagnosticKind;
 
 use kagari_exec::declarations::reference::ReferenceAccess;

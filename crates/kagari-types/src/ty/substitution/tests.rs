@@ -2,7 +2,10 @@ use super::*;
 use crate::{
     language::Protocol,
     scalar::BuiltinType,
-    ty::binder::{TupleBinder, TupleBinderRole, TupleProtocol},
+    ty::{
+        GenericParam, Ty, TyKind,
+        binder::{TupleBinder, TupleBinderRole, TupleProtocol},
+    },
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use std::slice;
@@ -19,10 +22,10 @@ fn associated(owner: &DefinitionId, name: &str) -> DefinitionId {
 }
 
 fn parameter(owner: &DefinitionId, position: usize) -> Ty {
-    Ty::Parameter {
+    Ty::parameter(GenericParam {
         owner: owner.into(),
         position,
-    }
+    })
 }
 
 #[test]
@@ -32,18 +35,18 @@ fn substitutes_one_binder_layer_without_capturing_caller_or_family_parameters() 
     let first = parameter(&outer, 0);
     let second = parameter(&outer, 1);
     let local = parameter(&family, 0);
-    let value = Ty::Builtin(BuiltinType::I32);
+    let value = Ty::builtin(BuiltinType::I32);
     let mut substitution = TypeSubstitution::default();
     substitution.bind(&outer, 0, &second);
     substitution.bind(&outer, 1, &value);
     assert_eq!(
         substitution
             .apply(
-                &Ty::Tuple(vec![first, second.clone(), local.clone()]),
+                &Ty::tuple(vec![first, second.clone(), local.clone()]),
                 &CancellationToken::default()
             )
             .unwrap(),
-        Ty::Tuple(vec![second, value, local]),
+        Ty::tuple(vec![second, value, local]),
     );
 }
 
@@ -68,17 +71,17 @@ fn tuple_substitution_selects_one_role_and_keeps_the_callers_binder() {
     ));
     let table_ty = table.as_type();
     let wrapper_ty = wrapper.as_type();
-    let concrete = Ty::Builtin(BuiltinType::I32);
+    let concrete = Ty::builtin(BuiltinType::I32);
     let mut substitution = TypeSubstitution::for_owner(&helper.owner, slice::from_ref(&table_ty));
     substitution.bind(&table.owner, 0, &concrete);
-    let input = Ty::Tuple(vec![
+    let input = Ty::tuple(vec![
         make(TupleBinderRole::Helper).as_type(),
         table_ty.clone(),
         wrapper_ty.clone(),
     ]);
     assert_eq!(
         substitution.apply(&input, &CancellationToken::default()),
-        Ok(Ty::Tuple(vec![
+        Ok(Ty::tuple(vec![
             table_ty.clone(),
             concrete.clone(),
             wrapper_ty.clone()
@@ -87,7 +90,7 @@ fn tuple_substitution_selects_one_role_and_keeps_the_callers_binder() {
     let contextual = |owner: &BinderOwner, position| substitution.parameter(owner, position);
     assert_eq!(
         substitute_parameters(&input, &contextual, &CancellationToken::default()),
-        Ok(Ty::Tuple(vec![table_ty, concrete.clone(), wrapper_ty]))
+        Ok(Ty::tuple(vec![table_ty, concrete.clone(), wrapper_ty]))
     );
 }
 
@@ -95,28 +98,28 @@ fn tuple_substitution_selects_one_role_and_keeps_the_callers_binder() {
 fn receiver_substitution_preserves_member_and_interface_binder_identity() {
     let outer = owner("Outer");
     let other = owner("Other");
-    let value = Ty::Builtin(BuiltinType::I32);
+    let value = Ty::builtin(BuiltinType::I32);
     let mut substitution = TypeSubstitution::default();
     substitution.bind_receiver(&outer, &value);
-    let input = Ty::Tuple(vec![
-        Ty::SelfType(outer.clone()),
-        Ty::SelfType(other.clone()),
+    let input = Ty::tuple(vec![
+        Ty::self_type(outer.clone()),
+        Ty::self_type(other.clone()),
     ]);
     assert_eq!(
         substitution
             .apply(&input, &CancellationToken::default())
             .unwrap(),
-        Ty::Tuple(vec![value, Ty::SelfType(other.clone())])
+        Ty::tuple(vec![value, Ty::self_type(other.clone())])
     );
 }
 
 #[test]
 fn substitution_rejects_oversized_replacement_expansion_and_honors_cancellation() {
     let outer = owner("Outer");
-    let replacement = Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); MAX_TYPE_NODES / 2]);
+    let replacement = Ty::tuple(vec![Ty::builtin(BuiltinType::I32); MAX_TYPE_NODES / 2]);
     let mut substitution = TypeSubstitution::default();
     substitution.bind(&outer, 0, &replacement);
-    let input = Ty::Tuple(vec![parameter(&outer, 0), parameter(&outer, 0)]);
+    let input = Ty::tuple(vec![parameter(&outer, 0), parameter(&outer, 0)]);
     assert_eq!(
         substitution.apply(&input, &CancellationToken::default()),
         Err(TypeTransformError::LimitExceeded)
@@ -132,9 +135,9 @@ fn substitution_rejects_oversized_replacement_expansion_and_honors_cancellation(
 #[test]
 fn substitution_checks_combined_depth_after_inserting_a_replacement() {
     let outer = owner("Outer");
-    let mut replacement = Ty::Builtin(BuiltinType::I32);
+    let mut replacement = Ty::builtin(BuiltinType::I32);
     for _ in 0..MAX_TYPE_DEPTH - 1 {
-        replacement = Ty::Array(Box::new(replacement));
+        replacement = Ty::array(Box::new(replacement));
     }
     let mut substitution = TypeSubstitution::default();
     substitution.bind(&outer, 0, &replacement);
@@ -145,7 +148,7 @@ fn substitution_checks_combined_depth_after_inserting_a_replacement() {
     );
     assert_eq!(
         substitution.apply(
-            &Ty::Array(Box::new(parameter(&outer, 0))),
+            &Ty::array(Box::new(parameter(&outer, 0))),
             &CancellationToken::default()
         ),
         Err(TypeTransformError::LimitExceeded)
@@ -153,12 +156,12 @@ fn substitution_checks_combined_depth_after_inserting_a_replacement() {
 }
 
 fn projection(interface: &NominalTy, member: &DefinitionId) -> Ty {
-    Ty::Projection {
-        receiver: Box::new(Ty::SelfType(interface.declaration.clone())),
+    Ty::new(TyKind::Projection {
+        receiver: Box::new(Ty::self_type(interface.declaration.clone())),
         interface: Box::new(interface.clone()),
         member: member.clone(),
         arguments: vec![],
-    }
+    })
 }
 
 #[test]
@@ -178,28 +181,38 @@ fn associated_outputs_expand_nested_projections_but_preserve_unrelated_owners() 
     };
     let unrelated = projection(&other, &associated(&other.declaration, "Item"));
     let applied = NominalTy {
-        associated_types: [(item, Ty::Builtin(BuiltinType::I32))].into(),
+        associated_types: [(item, Ty::builtin(BuiltinType::I32))].into(),
         ..interface
     };
-    let mut other_receiver = projected.clone();
-    let Ty::Projection { receiver, .. } = &mut other_receiver else {
+    let TyKind::Projection {
+        arguments,
+        interface,
+        member,
+        ..
+    } = projected.clone().into_kind()
+    else {
         unreachable!()
     };
-    **receiver = Ty::Parameter {
-        owner: owner("source").into(),
-        position: 0,
-    };
-    let input = Ty::Tuple(vec![projected, unrelated.clone(), other_receiver.clone()]);
+    let other_receiver = Ty::new(TyKind::Projection {
+        arguments,
+        interface,
+        member,
+        receiver: Box::new(Ty::parameter(GenericParam {
+            owner: owner("source").into(),
+            position: 0,
+        })),
+    });
+    let input = Ty::tuple(vec![projected, unrelated.clone(), other_receiver.clone()]);
     assert_eq!(
         resolve_associated_outputs(
             &input,
             &applied,
-            &Ty::SelfType(applied.declaration.clone()),
+            &Ty::self_type(applied.declaration.clone()),
             &CancellationToken::default()
         )
         .unwrap(),
-        Ty::Tuple(vec![
-            Ty::Builtin(BuiltinType::I32),
+        Ty::tuple(vec![
+            Ty::builtin(BuiltinType::I32),
             unrelated,
             other_receiver
         ])
@@ -221,7 +234,7 @@ fn associated_output_cycles_fail_instead_of_recursing_indefinitely() {
         resolve_associated_outputs(
             &projected,
             &interface,
-            &Ty::SelfType(interface.declaration.clone()),
+            &Ty::self_type(interface.declaration.clone()),
             &CancellationToken::default()
         ),
         Err(TypeTransformError::LimitExceeded)
@@ -231,7 +244,7 @@ fn associated_output_cycles_fail_instead_of_recursing_indefinitely() {
 #[test]
 fn applied_bounds_merge_equal_receivers_and_keep_canonical_order() {
     let outer = owner("Outer");
-    let target = Ty::Builtin(BuiltinType::I32);
+    let target = Ty::builtin(BuiltinType::I32);
     // Supply the later spelling first to exercise canonical ordering.
     let second = NominalTy {
         declaration: owner("Second"),

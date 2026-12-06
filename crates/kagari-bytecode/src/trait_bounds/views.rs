@@ -20,7 +20,7 @@ use kagari_exec::{
     native_import::{NativeImport, result::NativeResultAdapter},
 };
 use kagari_types::ty::{
-    GenericParam, NominalTy, Ty,
+    GenericParam, NominalTy, Ty, TyKind,
     inheritance::{erased_iterator_view, interface_views},
     substitution::{TypeSubstitution, TypeTransformError},
 };
@@ -47,7 +47,7 @@ pub fn links(
     let table = template
         .instantiate(&linked.arguments, &template.generic_params)
         .ok_or(invalid)?;
-    let Ty::Trait(interface) = &table.trait_type else {
+    let TyKind::Trait(interface) = table.trait_type.kind() else {
         return Err(invalid);
     };
     let ancestry = |id: &DefinitionId| contract(id, closure).map(TraitDef::ancestry);
@@ -129,12 +129,12 @@ pub fn links(
                 if signature.result == raw_result {
                     continue;
                 }
-                let Ty::Trait(result) = signature.result else {
+                let TyKind::Trait(result) = signature.result.kind() else {
                     return Err(invalid);
                 };
                 let selected = select(
                     &module.identity,
-                    &result,
+                    result,
                     &raw_result,
                     &template.generic_params,
                     closure,
@@ -215,7 +215,7 @@ fn select(
                 continue;
             }
             let applied = template.instantiate(&arguments, scope).ok_or(invalid)?;
-            let Ty::Trait(actual) = &applied.trait_type else {
+            let TyKind::Trait(actual) = applied.trait_type.kind() else {
                 return Err(invalid);
             };
             let view = if actual == interface {
@@ -329,7 +329,7 @@ pub(super) fn native_result_valid(
     let Some(adapter) = &import.result_adapter else {
         return true;
     };
-    let Ty::Trait(interface) = &import.signature.result else {
+    let TyKind::Trait(interface) = import.signature.result.kind() else {
         return false;
     };
     let scope = import

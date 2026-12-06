@@ -20,7 +20,7 @@ fn construction_records_reject_forged_shapes_and_bound_depth() {
         PortableDefinitionTable::encode(&[declaration.clone(), implementation.clone()]).unwrap();
     let decoding = encoding.table.decode().unwrap();
     let requirement = ConstructionRequirement {
-        receiver: Ty::Builtin(BuiltinType::I32),
+        receiver: Ty::builtin(BuiltinType::I32),
         interface: NominalTy {
             declaration,
             arguments: vec![],

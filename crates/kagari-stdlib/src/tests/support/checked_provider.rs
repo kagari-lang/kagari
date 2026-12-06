@@ -10,12 +10,12 @@ use kagari_exec::declarations::{
     FnDecl, NativeDeclaration,
     callable::{CallableImplementation, MethodPolicy},
 };
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding,
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
     installation::{NativeInstallation, source::SourceRegistrations},
 };
+use kagari_sema::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
@@ -24,7 +24,7 @@ use kagari_source::{
 use kagari_types::{
     declaration::FnSignatureCore,
     language::operation::NativeCallableRequirement,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 
 /// A prepared authored provider, reused when only the caller is recompiled.
@@ -198,7 +198,7 @@ pub(crate) fn receiver_requirement(
     method: &str,
 ) -> NativeCallableRequirement {
     let receiver = signature.params[0].ty.clone();
-    let Ty::SelfType(interface) = &receiver else {
+    let TyKind::SelfType(interface) = receiver.kind() else {
         panic!("checked default receiver")
     };
     requirement(receiver.clone(), interface, method)

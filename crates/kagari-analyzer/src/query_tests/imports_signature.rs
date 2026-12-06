@@ -1,12 +1,12 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::{typeck::table::CallTarget, types::TypeId};
+use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::typeck::table::CallTarget;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn signatures_and_imported_calls_survive_dependency_body_errors() {
@@ -27,11 +27,11 @@ fn signatures_and_imported_calls_survive_dependency_body_errors() {
     assert_eq!(signature.id.unit.file, library);
     assert_eq!(
         signature.signature.return_type,
-        TypeId::Builtin(BuiltinType::I32)
+        Ty::builtin(BuiltinType::I32)
     );
     assert_eq!(
         file.queries().type_at(text.find("lib::echo(42)").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     assert_eq!(
         file.result()
@@ -78,8 +78,8 @@ fn signatures_and_imported_calls_survive_dependency_body_errors() {
         .iter()
         .find(|f| f.name == "broken")
         .unwrap();
-    assert_eq!(broken.params[0].ty, TypeId::Error);
-    assert_eq!(broken.return_type, TypeId::Error);
+    assert_eq!(broken.params[0].ty, Ty::error());
+    assert_eq!(broken.return_type, Ty::error());
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn facade_signature_changes_retype_unchanged_transitive_callers() {
             .unwrap()
             .signature
             .return_type,
-        TypeId::Builtin(BuiltinType::I32)
+        Ty::builtin(BuiltinType::I32)
     );
     assert_eq!(
         second
@@ -195,7 +195,7 @@ fn facade_signature_changes_retype_unchanged_transitive_callers() {
             .unwrap()
             .signature
             .return_type,
-        TypeId::Builtin(BuiltinType::Bool)
+        Ty::builtin(BuiltinType::Bool)
     );
 }
 
@@ -209,7 +209,7 @@ fn cyclic_modules_keep_signatures_and_can_generate_code() {
     let file = snapshot.file(a).unwrap();
     assert_eq!(
         file.queries().type_at(text.find("b::b()").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     assert!(file.result().diagnostics().is_empty());
     assert!(file.result().clone().into_codegen().is_ok());

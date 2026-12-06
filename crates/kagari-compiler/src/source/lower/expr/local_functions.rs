@@ -3,15 +3,16 @@
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::abi::representation::ValueType;
-use kagari_hir::{hir::ids::ExprId, types::TypeId};
+use kagari_hir::hir::ids::ExprId;
 use kagari_mir::instruction::{Instruction, MirValue, ValueBuffer};
+use kagari_types::ty::Ty;
 
 impl FunctionLowerer<'_, '_> {
     pub(super) fn lower_local_function_value(
         &mut self,
         expr: ExprId,
         declaration: DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
     ) -> Result<MirValue, MirLoweringError> {
         let span = self.expression_span(expr);
         let arguments = self

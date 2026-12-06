@@ -8,6 +8,7 @@ license.workspace = true
 kagari-core-source.workspace = true
 kagari-std-source.workspace = true
 kagari-hir.workspace = true
+kagari-sema.workspace = true
 kagari-base.workspace = true
 kagari-syntax.workspace = true
 kagari-types.workspace = true
@@ -19,4 +20,17 @@ serde.workspace = true
 serde_json = "1"
 
 [dev-dependencies]
+blake3 = "1"
 rstest.workspace = true
+
+[[bench]]
+name = "hir_baseline"
+path = "benches/hir_baseline/main.rs"
+harness = false
+test = false
+
+[[bench]]
+name = "hir_memory"
+path = "benches/hir_baseline/memory.rs"
+harness = false
+test = false

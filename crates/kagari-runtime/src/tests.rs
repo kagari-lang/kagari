@@ -19,8 +19,7 @@ use kagari_exec::{
     exec_types::PublicItem,
     ids::FunctionRef,
 };
-use kagari_types::declaration::FnSignatureCore;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty};
 
 fn module_with_public_function(return_type: BuiltinType) -> BytecodeModule {
     BytecodeModule {
@@ -33,7 +32,7 @@ fn module_with_public_function(return_type: BuiltinType) -> BytecodeModule {
                 generic_params: Vec::new(),
                 bounds: Vec::new(),
                 params: Vec::new(),
-                return_type: Ty::Builtin(return_type),
+                return_type: Ty::builtin(return_type),
             },
         })],
         ..BytecodeModule::default()

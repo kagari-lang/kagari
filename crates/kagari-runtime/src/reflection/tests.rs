@@ -23,7 +23,7 @@ fn wide_indices_do_not_mutate_arrays_or_tuples() {
     let array = runtime
         .alloc_array(
             &owner,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(7i32)],
         )
         .unwrap();

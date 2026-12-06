@@ -154,7 +154,7 @@ impl ModuleDraft<'_> {
             &declaration.signature.name,
         )?;
         let documentation = declaration.signature.documentation.take();
-        let receiver = Type::from_semantic(Ty::SelfType(owner.id.clone()));
+        let receiver = Type::from_semantic(Ty::self_type(owner.id.clone()));
         let mut signature = declaration.lower(receiver)?;
         let mut requirements = vec![];
         let mut concrete_results = BTreeMap::new();
@@ -222,7 +222,7 @@ pub(crate) fn lower_defaults(draft: &mut DraftState) -> NativeResult<()> {
             .ok_or_else(|| conflict("missing authored default method"))?;
         let authored = contract.methods[index].clone();
         let arguments = intent.arguments.unwrap_or_else(|| {
-            [Ty::SelfType(intent.owner.clone())]
+            [Ty::self_type(intent.owner.clone())]
                 .into_iter()
                 .chain(
                     contract

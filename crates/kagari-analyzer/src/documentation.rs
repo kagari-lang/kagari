@@ -3,10 +3,8 @@ use crate::{
     snapshot::SnapshotQueries,
 };
 
-use kagari_hir::{
-    declarations::{Declaration, DeclarationId},
-    imports::{NamespaceId, ResolvedTarget},
-};
+use kagari_hir::imports::{NamespaceId, ResolvedTarget};
+use kagari_sema::declarations::{Declaration, DeclarationId};
 use kagari_syntax::ast::borrow::AstNode;
 
 use {

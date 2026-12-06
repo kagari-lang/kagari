@@ -10,7 +10,7 @@ use crate::{
     native::{binding::NativeResult, storage::NativeStorage},
 };
 use kagari_exec::declarations::native::NativeStorageLayout;
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::marker::PhantomData;
 
 /// A checked Rust representation of one applied nominal type and generation.
@@ -66,7 +66,7 @@ pub(crate) fn mapped_storage<'a, T: Send + 'static>(
     runtime.resources().ensure_execution_allowed()?;
     runtime.validate_executable_module(owner)?;
     expected.validate(runtime)?;
-    let Ty::NativeObject(nominal) = expected.ty() else {
+    let TyKind::NativeObject(nominal) = expected.ty().kind() else {
         return Err(invalid());
     };
     runtime

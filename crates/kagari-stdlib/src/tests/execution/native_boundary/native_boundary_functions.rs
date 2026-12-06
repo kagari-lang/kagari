@@ -578,7 +578,7 @@ fn native_declaration_handles_bind_checked_installed_entries_directly() {
     let types = vm
         .resolve_type_arguments(
             prepared.owner(),
-            &[Ty::Builtin(BuiltinType::I32), Ty::Builtin(BuiltinType::I32)],
+            &[Ty::builtin(BuiltinType::I32), Ty::builtin(BuiltinType::I32)],
         )
         .unwrap();
     let mut cx = ConversionContext::new(&mut vm, prepared.owner()).unwrap();

@@ -37,7 +37,7 @@ fn assembly(invalid_second_codec: bool) -> ModuleAssembly {
         ModuleIdentity::new("scalar_targets", ["identity"]).unwrap(),
         move |module| {
             let owner = module.definition(DefinitionKind::Trait, "Identity")?;
-            let result = Type::from_semantic(Ty::SelfType(owner.clone()));
+            let result = Type::from_semantic(Ty::self_type(owner.clone()));
             let method =
                 module.trait_method(owner, MethodDecl::instance("identity").returns(result))?;
             let interface = module.define_trait("Identity", 0, |contract| {

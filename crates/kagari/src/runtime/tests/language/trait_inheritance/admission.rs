@@ -1,7 +1,7 @@
 use super::compile;
 use kagari_bytecode::program::verify_program;
 use kagari_exec::exec_types::PublicItem;
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 
 #[test]
 fn artifact_inheritance_cycles_and_missing_parent_implementations_are_rejected() {
@@ -28,7 +28,7 @@ fn artifact_inheritance_cycles_and_missing_parent_implementations_are_rejected()
             };
             ty.supertraits.push(parent);
         } else {
-            module.public_items.retain(|item| !matches!(item, PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(ty) if ty.declaration.clone().name().unwrap() == "Parent")));
+            module.public_items.retain(|item| !matches!(item, PublicItem::InterfaceTable(table) if matches!((table.trait_type).kind(), TyKind::Trait(ty) if ty.declaration.clone().name().unwrap() == "Parent")));
         }
         assert!(verify_program(&program, &Default::default()).is_err());
     }

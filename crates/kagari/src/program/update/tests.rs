@@ -10,7 +10,6 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::source::AuthoredKind;
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_package::{modules::VirtualSources, project::ProjectInputs};
 use kagari_runtime::error::RuntimeErrorKind;
 use kagari_runtime::reload::ReloadValidationError;
@@ -19,6 +18,7 @@ use kagari_runtime::{
     native::function_handle::Function,
     source::{SourceDeclaration, SourceQuery},
 };
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::{
     identity::FileId,
     source::SourceFile,

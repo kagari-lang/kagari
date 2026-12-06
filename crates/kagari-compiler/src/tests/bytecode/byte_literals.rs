@@ -58,7 +58,7 @@ fn byte_literals_keep_fresh_make_array_sites_in_source_free_bytecode() {
             BytecodeInstruction::MakeArray {
                 element, elements, ..
             } => {
-                assert_eq!(*element, Ty::Builtin(BuiltinType::U8));
+                assert_eq!(*element, Ty::builtin(BuiltinType::U8));
                 arrays.push(
                     elements
                         .iter()

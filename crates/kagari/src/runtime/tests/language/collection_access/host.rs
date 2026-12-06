@@ -48,7 +48,7 @@ fn host_results_preserve_builtin_array_shape_through_artifacts_and_binding_check
                         .runtime_mut()
                         .alloc_array(
                             &owner,
-                            Ty::Builtin(BuiltinType::I32),
+                            Ty::builtin(BuiltinType::I32),
                             &[RootedValue::from(40_i32)],
                         )
                         .unwrap();

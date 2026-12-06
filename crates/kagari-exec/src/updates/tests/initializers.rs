@@ -52,7 +52,7 @@ fn lexical_generated_bodies_are_local_but_retained_calls_do_not_establish_owners
                 GeneratedEntry::CallableAdapter(CallableAdapterKey {
                     owner,
                     site: 0,
-                    receiver: Ty::Builtin(BuiltinType::I32),
+                    receiver: Ty::builtin(BuiltinType::I32),
                     interface: NominalTy {
                         declaration: f.root.child(DefinitionKind::Trait, "Target", 0).unwrap(),
                         arguments: vec![],

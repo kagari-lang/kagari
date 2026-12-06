@@ -23,15 +23,12 @@ use kagari_exec::{
     },
     updates::{BodyApplication, DemandEnvelope, DemandRequests, InterfaceRequest},
 };
-use kagari_hir::{
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
-    types::{
-        TypeSubstitution,
-        semantic::{lower_type, raise_nominal_type, raise_type},
-    },
-};
 use kagari_mir::verify::VerifiedMirModule;
-use kagari_types::ty::{Ty, substitution::TypeTransformError};
+use kagari_sema::{
+    aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
+    types::{TyExt, TypeSubstitution},
+};
+use kagari_types::ty::{Ty, TyKind, substitution::TypeTransformError};
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
@@ -265,7 +262,7 @@ impl RequestQueue {
     }
 
     pub fn layout(&mut self, ty: Ty) -> Result<bool, MirLoweringError> {
-        let (Ty::Struct(nominal) | Ty::Enum(nominal)) = &ty else {
+        let (TyKind::Struct(nominal) | TyKind::Enum(nominal)) = ty.kind() else {
             return Err(MirLoweringError::MissingBinding(
                 "retained aggregate layout",
             ));
@@ -321,7 +318,7 @@ impl RequestQueue {
             for implementation in catalog.implementations() {
                 check_cancel(cancel)?;
                 if implementation.generic_params.is_empty() {
-                    receivers.insert(lower_type(&implementation.for_type));
+                    receivers.insert(implementation.for_type.clone());
                 }
             }
             for instance in self
@@ -339,13 +336,13 @@ impl RequestQueue {
                         .generic_params
                         .iter()
                         .cloned()
-                        .zip(instance.arguments.iter().map(raise_type))
+                        .zip(instance.arguments.iter().cloned())
                         .collect();
-                    receivers.insert(lower_type(&implementation.for_type.instantiate(&bindings)));
+                    receivers.insert(implementation.for_type.substitute(&bindings));
                 }
             }
         }
-        let interface = raise_nominal_type(&request.interface);
+        let interface = request.interface.clone();
         let mut changed = false;
         let mut found = false;
         let mut receivers = receivers.into_iter().collect::<Vec<_>>();
@@ -365,7 +362,7 @@ impl RequestQueue {
         }
         for receiver in receivers {
             check_cancel(cancel)?;
-            let source_receiver = raise_type(&receiver);
+            let source_receiver = receiver.clone();
             let selected = catalog.concrete_interface_implementation(
                 &interface,
                 &source_receiver,

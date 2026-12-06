@@ -10,17 +10,20 @@ use crate::source::elaborate::{
 };
 use kagari_base::span::Span;
 use kagari_exec::numeric_exec::NumericConversion;
-use kagari_hir::{
-    hir::{
-        expr::{ExprKind, ops::BinaryOp},
-        ids::ExprId,
-    },
+use kagari_hir::hir::{
+    expr::{ExprKind, ops::BinaryOp},
+    ids::ExprId,
+};
+use kagari_sema::{
     language::semantics::callable_signature,
     resolver::resolved::ResolvedName,
     typeck::table::{CallTarget, ResolvedCall},
-    types::TypeId,
 };
-use kagari_types::{language::Protocol, scalar::BuiltinType};
+use kagari_types::{
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 impl Builder<'_, '_> {
     pub(super) fn expression(&mut self, id: ExprId) -> Result<OperationId, ElaborationError> {
@@ -31,7 +34,7 @@ impl Builder<'_, '_> {
         let span = self.require(self.input.expression_span(id), None, "foreign expression")?;
         let kind = self.expression_kind(id, span)?;
         let ty = if matches!(kind, CheckedExprKind::Diverging(_)) {
-            TypeId::Builtin(BuiltinType::Never)
+            Ty::builtin(BuiltinType::Never)
         } else {
             self.value_type(id)?
         };
@@ -67,7 +70,7 @@ impl Builder<'_, '_> {
                 operation = self.append(
                     id,
                     span,
-                    TypeId::Trait(conversion.interface_type.clone()),
+                    Ty::interface(conversion.interface_type.clone()),
                     CheckedExprKind::Convert {
                         value: operation,
                         conversion: Conversion::Interface(conversion.clone()),
@@ -196,9 +199,10 @@ impl Builder<'_, '_> {
             }
             ExprKind::Cast { expr, .. } => {
                 self.expression(expr)?;
-                let (TypeId::Builtin(source), TypeId::Builtin(target)) =
-                    (self.value_type(expr)?, self.value_type(id)?)
-                else {
+                let (TyKind::Builtin(source), TyKind::Builtin(target)) = (
+                    self.value_type(expr)?.into_kind(),
+                    self.value_type(id)?.into_kind(),
+                ) else {
                     return Err(self.error(Some(span), "non-numeric cast types"));
                 };
                 let conversion = NumericConversion { source, target };
@@ -346,14 +350,11 @@ impl Builder<'_, '_> {
                 self.expression(expr)?;
                 CheckedExprKind::Propagate {
                     value: expr,
-                    protocol: Box::new(
-                        self.require(
-                            facts.propagation,
-                            Some(span),
-                            "missing propagation contract",
-                        )?
-                        .clone(),
-                    ),
+                    protocol: Box::new(self.require(
+                        facts.propagation,
+                        Some(span),
+                        "missing propagation contract",
+                    )?),
                 }
             }
             ExprKind::Block(block) => {
@@ -532,7 +533,9 @@ impl Builder<'_, '_> {
             ..
         } = &target
         {
-            let Some(TypeId::Function { params, .. }) = callable_signature(interface) else {
+            let Some(TyKind::Function { params, .. }) =
+                (callable_signature(interface)).map(Ty::into_kind)
+            else {
                 return Err(self.error(span, "missing callable operand signature"));
             };
             // Authored f(a, b) retains flat operands; the selected Fn method takes

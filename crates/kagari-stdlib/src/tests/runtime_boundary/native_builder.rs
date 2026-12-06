@@ -38,7 +38,7 @@ fn ordinary_rust_binding_keeps_explicit_kagari_signature() {
     };
     let signature = &function.signature;
     assert_eq!(signature.name, "add");
-    assert_eq!(signature.return_type, Ty::Builtin(BuiltinType::I32));
+    assert_eq!(signature.return_type, Ty::builtin(BuiltinType::I32));
     assert_eq!(
         signature
             .params
@@ -46,15 +46,15 @@ fn ordinary_rust_binding_keeps_explicit_kagari_signature() {
             .map(|param| (param.name.as_str(), &param.ty))
             .collect::<Vec<_>>(),
         [
-            ("left", &Ty::Builtin(BuiltinType::I32)),
-            ("right", &Ty::Builtin(BuiltinType::I32))
+            ("left", &Ty::builtin(BuiltinType::I32)),
+            ("right", &Ty::builtin(BuiltinType::I32))
         ],
     );
 }
 
 #[test]
 fn builtin_inherent_methods_require_the_language_owner_even_for_raw_declarations() {
-    let string = Ty::Builtin(BuiltinType::String);
+    let string = Ty::builtin(BuiltinType::String);
     let mut owner = ModuleDecl::new(namespaces::module("std", "string").unwrap());
     assert!(owner.owns_inherent_receiver(&string, &namespaces::receiver_owner));
     owner.implementations.push(ImplDecl {
@@ -115,6 +115,6 @@ fn trait_groups_bind_declared_members_and_associated_outputs() {
         .unwrap();
     assert_eq!(
         interface.associated_types[&member],
-        Ty::Builtin(BuiltinType::U64)
+        Ty::builtin(BuiltinType::U64)
     );
 }

@@ -15,9 +15,10 @@ use crate::{
     exec_types::{InterfaceTable, proofs::implementation::Implementation},
     updates::admission::validate_semantics,
 };
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::Param, language::operation::NativeCallableRequirement, ty::GenericBound,
+    declaration::{FnSignatureCore, Param},
+    language::operation::NativeCallableRequirement,
+    ty::GenericBound,
 };
 
 struct SharedFixture {
@@ -50,10 +51,10 @@ impl SharedFixture {
                 bounds: vec![],
                 params: vec![Param {
                     name: "self".into(),
-                    ty: Ty::SelfType(declaration),
+                    ty: Ty::self_type(declaration),
                     mutable: false,
                 }],
-                return_type: Ty::Builtin(BuiltinType::I32),
+                return_type: Ty::builtin(BuiltinType::I32),
             },
         };
         let contract = TraitDef {
@@ -76,8 +77,8 @@ impl SharedFixture {
             name: "ReadForI32".into(),
             generic_params: vec![],
             bounds: vec![],
-            for_type: Ty::Builtin(BuiltinType::I32),
-            trait_type: Ty::Trait(interface.clone()),
+            for_type: Ty::builtin(BuiltinType::I32),
+            trait_type: Ty::interface(interface.clone()),
             associated_consts: vec![],
             associated_type_families: vec![],
             methods: vec![FnDecl {
@@ -85,7 +86,7 @@ impl SharedFixture {
                 signature: FnSignatureCore {
                     params: vec![Param {
                         name: "self".into(),
-                        ty: Ty::Builtin(BuiltinType::I32),
+                        ty: Ty::builtin(BuiltinType::I32),
                         mutable: false,
                     }],
                     ..method.signature
@@ -176,7 +177,7 @@ impl SharedFixture {
         let argument = if forwarded {
             parameter.as_type()
         } else {
-            Ty::Builtin(BuiltinType::I32)
+            Ty::builtin(BuiltinType::I32)
         };
         if forwarded {
             body.requirement.generic = Some(GenericBody {
@@ -327,7 +328,7 @@ fn verified_dynamic_interface_allows_empty_targets_but_preserves_known_history()
 fn verified_concrete_interface_still_requires_executable_coverage() {
     let f = SharedFixture::new();
     let mut candidate = f.f.evidence();
-    let receiver = Ty::Builtin(BuiltinType::I32);
+    let receiver = Ty::builtin(BuiltinType::I32);
     let mut caller = f.f.body("read_selected", vec![]);
     let parameter = GenericParam {
         owner: (&caller.requirement.origin.declaration).into(),
@@ -452,7 +453,7 @@ fn retained_witnessless_shared_call_rejects_stronger_candidate_after_caller_remo
         catalog
             .holds(
                 &f.interface,
-                &Ty::Builtin(BuiltinType::I32),
+                &Ty::builtin(BuiltinType::I32),
                 &[],
                 &f.f.cancel
             )
@@ -538,7 +539,7 @@ fn retained_shared_call_checks_the_current_instantiated_signature() {
     let callee = f.callee(false);
     let old = f.evidence(callee.clone(), Some(f.caller(&callee, false)));
     let mut candidate = f.evidence(callee, None);
-    candidate.bodies[0].signature.result = Ty::Builtin(BuiltinType::Bool);
+    candidate.bodies[0].signature.result = Ty::builtin(BuiltinType::Bool);
     let catalog = f.catalog();
     validate_semantics(&candidate, &HashSet::new(), [], &catalog, &mut f.f.budget()).unwrap();
     let envelope = f.envelope(&old, &candidate);

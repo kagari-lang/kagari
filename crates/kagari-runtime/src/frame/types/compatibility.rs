@@ -6,7 +6,7 @@ use crate::{
     module::{ExecutableModule, InstallationId, ModuleKey, dispatch::identity::PublicationMapping},
 };
 use kagari_base::identity::definition::DefinitionId;
-use kagari_types::ty::{NominalTy, Ty, substitution::TypeSubstitution};
+use kagari_types::ty::{GenericParam, NominalTy, Ty, TyKind, substitution::TypeSubstitution};
 use std::{borrow::Cow, collections::HashSet, ptr};
 
 #[derive(Clone, Copy)]
@@ -106,13 +106,13 @@ impl<'a> TypeView<'a> {
 
     pub(crate) fn function_parameter(self, index: usize) -> Option<Self> {
         let view = self.normalized()?;
-        let Ty::Function { params, .. } = view.ty else {
+        let TyKind::Function { params, .. } = view.ty.kind() else {
             return None;
         };
         Some(Self {
             ty: params.get(index)?,
-            prepared: view.prepared.and_then(|ty| match ty {
-                Ty::Function { params, .. } => params.get(index),
+            prepared: view.prepared.and_then(|ty| match ty.kind() {
+                TyKind::Function { params, .. } => params.get(index),
                 _ => None,
             }),
             ..view
@@ -121,13 +121,13 @@ impl<'a> TypeView<'a> {
 
     pub(crate) fn function_result(self) -> Option<Self> {
         let view = self.normalized()?;
-        let Ty::Function { result, .. } = view.ty else {
+        let TyKind::Function { result, .. } = view.ty.kind() else {
             return None;
         };
         Some(Self {
             ty: result,
-            prepared: view.prepared.and_then(|ty| match ty {
-                Ty::Function { result, .. } => Some(result.as_ref()),
+            prepared: view.prepared.and_then(|ty| match ty.kind() {
+                TyKind::Function { result, .. } => Some(result.as_ref()),
                 _ => None,
             }),
             ..view
@@ -150,8 +150,8 @@ impl<'a> TypeView<'a> {
 
     pub(crate) fn normalized(mut self) -> Option<Self> {
         loop {
-            match self.ty {
-                Ty::Parameter { owner, position } => {
+            match self.ty.kind() {
+                TyKind::Parameter(GenericParam { owner, position }) => {
                     self = if let Some(application) = self.application
                         && owner.authored() == Some(&application.declaration)
                     {
@@ -162,7 +162,7 @@ impl<'a> TypeView<'a> {
                             .view(self.owner)
                     };
                 }
-                Ty::Projection {
+                TyKind::Projection {
                     receiver,
                     interface,
                     member,
@@ -173,9 +173,10 @@ impl<'a> TypeView<'a> {
                         return None;
                     }
                     let receiver = environment.resolve(receiver).ok()?;
-                    let Ty::Trait(interface) = environment
-                        .resolve(&Ty::Trait(interface.as_ref().clone()))
+                    let TyKind::Trait(interface) = environment
+                        .resolve(&Ty::interface(interface.as_ref().clone()))
                         .ok()?
+                        .into_kind()
                     else {
                         return None;
                     };
@@ -226,9 +227,9 @@ impl<'a> TypeView<'a> {
     }
 
     fn installation_nominal(self) -> bool {
-        match self.ty {
-            Ty::Struct(_) | Ty::Enum(_) => true,
-            Ty::Trait(nominal) => !self.owner.is_shared_native_trait(&nominal.declaration),
+        match self.ty.kind() {
+            TyKind::Struct(_) | TyKind::Enum(_) => true,
+            TyKind::Trait(nominal) => !self.owner.is_shared_native_trait(&nominal.declaration),
             _ => false,
         }
     }
@@ -299,7 +300,7 @@ impl<'a> TypeView<'a> {
         {
             return true;
         }
-        if matches!(a.as_ref(), Ty::Struct(_) | Ty::Enum(_)) {
+        if matches!((a.as_ref()).kind(), TyKind::Struct(_) | TyKind::Enum(_)) {
             let (Some(a_key), Some(b_key)) = (left.identity(), right.identity()) else {
                 return false;
             };
@@ -352,8 +353,8 @@ impl<'a> TypeView<'a> {
                     visited,
                 )
             };
-        match closed {
-            Ty::Struct(ty) => {
+        match closed.kind() {
+            TyKind::Struct(ty) => {
                 let (Some(a), Some(b)) = (
                     self.owner.find_struct_layout(ty),
                     other.owner.find_struct_layout(ty),
@@ -367,7 +368,7 @@ impl<'a> TypeView<'a> {
                         },
                     )
             }
-            Ty::Enum(ty) => {
+            TyKind::Enum(ty) => {
                 let (Some(a), Some(b)) = (
                     self.owner.find_enum_definition(ty),
                     other.owner.find_enum_definition(ty),
@@ -404,12 +405,18 @@ impl<'a> TypeView<'a> {
             return false;
         };
         if matches!(
-            closed.as_ref(),
-            Ty::Host(_) | Ty::Parameter { .. } | Ty::SelfType(_) | Ty::Projection { .. }
+            (closed.as_ref()).kind(),
+            TyKind::Host(_)
+                | TyKind::Parameter(_)
+                | TyKind::SelfType(_)
+                | TyKind::Projection { .. }
         ) {
             return false;
         }
-        if matches!(closed.as_ref(), Ty::Struct(_) | Ty::Enum(_)) {
+        if matches!(
+            (closed.as_ref()).kind(),
+            TyKind::Struct(_) | TyKind::Enum(_)
+        ) {
             let Some(key) = view.identity() else {
                 return false;
             };
@@ -429,8 +436,8 @@ impl<'a> TypeView<'a> {
                 }
                 .check_heap_type(visited)
             };
-            match closed.as_ref() {
-                Ty::Struct(ty) => {
+            match closed.as_ref().kind() {
+                TyKind::Struct(ty) => {
                     let Some(layout) = view.owner.find_struct_layout(ty) else {
                         return false;
                     };
@@ -443,7 +450,7 @@ impl<'a> TypeView<'a> {
                         return false;
                     }
                 }
-                Ty::Enum(ty) => {
+                TyKind::Enum(ty) => {
                     let Some((owner, id)) = view.owner.find_enum_definition(ty) else {
                         return false;
                     };
@@ -466,8 +473,8 @@ impl<'a> TypeView<'a> {
 }
 
 fn nominal(ty: &Ty) -> Option<&NominalTy> {
-    match ty {
-        Ty::Struct(ty) | Ty::Enum(ty) => Some(ty),
+    match ty.kind() {
+        TyKind::Struct(ty) | TyKind::Enum(ty) => Some(ty),
         _ => None,
     }
 }
@@ -477,11 +484,11 @@ fn children_match<'a>(
     right: &'a Ty,
     mut test: impl FnMut(&'a Ty, &'a Ty) -> bool,
 ) -> bool {
-    match (left, right) {
-        (Ty::Struct(a), Ty::Struct(b))
-        | (Ty::Enum(a), Ty::Enum(b))
-        | (Ty::Trait(a), Ty::Trait(b))
-        | (Ty::NativeObject(a), Ty::NativeObject(b)) => {
+    match (left.kind(), right.kind()) {
+        (TyKind::Struct(a), TyKind::Struct(b))
+        | (TyKind::Enum(a), TyKind::Enum(b))
+        | (TyKind::Trait(a), TyKind::Trait(b))
+        | (TyKind::NativeObject(a), TyKind::NativeObject(b)) => {
             a.arguments.len() == b.arguments.len()
                 && a.associated_types.len() == b.associated_types.len()
                 && a.arguments
@@ -493,15 +500,17 @@ fn children_match<'a>(
                     .zip(&b.associated_types)
                     .all(|((a_id, a), (b_id, b))| a_id == b_id && test(a, b))
         }
-        (Ty::Tuple(a), Ty::Tuple(b)) => a.iter().zip(b).all(|(a, b)| test(a, b)),
-        (Ty::Array(a), Ty::Array(b)) | (Ty::Range(a, _), Ty::Range(b, _)) => test(a, b),
+        (TyKind::Tuple(a), TyKind::Tuple(b)) => a.iter().zip(b).all(|(a, b)| test(a, b)),
+        (TyKind::Array(a), TyKind::Array(b)) | (TyKind::Range(a, _), TyKind::Range(b, _)) => {
+            test(a, b)
+        }
 
         (
-            Ty::Function {
+            TyKind::Function {
                 params: a,
                 result: ar,
             },
-            Ty::Function {
+            TyKind::Function {
                 params: b,
                 result: br,
             },

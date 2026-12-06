@@ -3,7 +3,7 @@ use crate::call_contracts::interface::dynamic_interface_valid;
 use crate::declarations::TraitDef;
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::ty::{
-    GenericParam, Ty,
+    GenericParam, Ty, TyKind,
     substitution::{MAX_TYPE_NODES, TypeTransformError},
 };
 
@@ -22,17 +22,20 @@ pub(super) fn validate<'ty, 'declaration>(
             remaining = remaining
                 .checked_sub(1)
                 .ok_or(TypeTransformError::LimitExceeded)?;
-            match ty {
-                Ty::Trait(interface) => {
+            match ty.kind() {
+                TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                    return Err(TypeTransformError::InvalidContract);
+                }
+                TyKind::Trait(interface) => {
                     interfaces.push(interface);
                     pending.extend(&interface.arguments);
                     pending.extend(interface.associated_types.values());
                 }
-                Ty::Struct(nominal) | Ty::Enum(nominal) | Ty::NativeObject(nominal) => {
+                TyKind::Struct(nominal) | TyKind::Enum(nominal) | TyKind::NativeObject(nominal) => {
                     pending.extend(&nominal.arguments);
                     pending.extend(nominal.associated_types.values());
                 }
-                Ty::Projection {
+                TyKind::Projection {
                     receiver,
                     interface,
                     arguments,
@@ -44,7 +47,7 @@ pub(super) fn validate<'ty, 'declaration>(
                     pending.extend(interface.associated_types.values());
                     pending.extend(arguments);
                 }
-                Ty::Parameter { owner, position } => {
+                TyKind::Parameter(GenericParam { owner, position }) => {
                     let parameter = GenericParam {
                         owner: owner.clone(),
                         position: *position,
@@ -53,14 +56,14 @@ pub(super) fn validate<'ty, 'declaration>(
                         parameters.push(parameter);
                     }
                 }
-                Ty::Tuple(items) => pending.extend(items),
-                Ty::Function { params, result } => {
+                TyKind::Tuple(items) => pending.extend(items),
+                TyKind::Function { params, result } => {
                     pending.extend(params);
                     pending.push(result);
                 }
-                Ty::Array(item) | Ty::Range(item, _) => pending.push(item),
+                TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
 
-                Ty::Builtin(_) | Ty::Host(_) | Ty::SelfType(_) => {}
+                TyKind::Builtin(_) | TyKind::Host(_) | TyKind::SelfType(_) => {}
             }
             if pending.len() > remaining {
                 return Err(TypeTransformError::LimitExceeded);

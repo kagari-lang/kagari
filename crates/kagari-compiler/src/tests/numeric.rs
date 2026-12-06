@@ -211,7 +211,7 @@ fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
                         .values_mut()
                         .next()
                         .unwrap();
-                    *output = Ty::Builtin(BuiltinType::I32);
+                    *output = Ty::builtin(BuiltinType::I32);
                 }
                 1 => {
                     forged.interface.associated_types.clear();
@@ -225,7 +225,7 @@ fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
                     if protocol == Protocol::Neg {
                         forged.interface.arguments.push(forged.receiver.clone());
                     } else {
-                        forged.interface.arguments[0] = Ty::Builtin(BuiltinType::I32);
+                        forged.interface.arguments[0] = Ty::builtin(BuiltinType::I32);
                     }
                 }
                 4 => forged.arguments.push(forged.receiver.clone()),
@@ -248,7 +248,7 @@ fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
                 7 => {
                     // Keep the signature shape consistent: only the existing
                     // primitive proof can reject this nonnumeric receiver.
-                    forged.receiver = Ty::Builtin(BuiltinType::Bool);
+                    forged.receiver = Ty::builtin(BuiltinType::Bool);
                     forged.interface.arguments.fill(forged.receiver.clone());
                     for output in forged.interface.associated_types.values_mut() {
                         *output = forged.receiver.clone();

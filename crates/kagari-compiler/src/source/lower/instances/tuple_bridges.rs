@@ -5,11 +5,10 @@ use crate::source::lower::{
 };
 use kagari_base::span::Span;
 use kagari_exec::exec_types::{InterfaceTableApplication, bridges::InterfaceTableKey};
-use kagari_hir::types::{GenericParameterType, NominalType, TypeId};
 use kagari_types::{
     language::Protocol,
     ty::{
-        GenericParam,
+        GenericParam, NominalTy, Ty,
         binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
     },
 };
@@ -25,7 +24,7 @@ pub(super) fn tuple_protocol(protocol: Protocol) -> Option<TupleProtocol> {
 }
 
 pub(in crate::source::lower) fn bare_tuple_protocol(
-    interface: &NominalType,
+    interface: &NominalTy,
 ) -> Option<(Protocol, TupleProtocol)> {
     if !interface.arguments.is_empty() || !interface.associated_types.is_empty() {
         return None;
@@ -37,15 +36,15 @@ pub(in crate::source::lower) fn bare_tuple_protocol(
 impl InstancePlanner<'_> {
     pub(super) fn tuple_interface_bridge(
         &mut self,
-        items: &[TypeId],
-        interface: &NominalType,
+        items: &[Ty],
+        interface: &NominalTy,
         span: Span,
     ) -> Result<InterfaceTableApplication, MirLoweringError> {
         let (_, tuple_protocol) = bare_tuple_protocol(interface)
             .ok_or(MirLoweringError::MissingBinding("tuple interface protocol"))?;
         if items.is_empty() {
             let declaration =
-                self.intrinsic_interface_bridge(&TypeId::Tuple(vec![]), interface, span)?;
+                self.intrinsic_interface_bridge(&Ty::tuple(vec![]), interface, span)?;
             return Ok(InterfaceTableApplication {
                 key: declaration,
                 arguments: vec![],
@@ -80,14 +79,13 @@ impl InstancePlanner<'_> {
                     position,
                 })
                 .collect();
-            let receiver = TypeId::Tuple(
+            let receiver = Ty::tuple(
                 parameters
                     .iter()
                     .map(|parameter| {
-                        TypeId::Generic(GenericParameterType {
+                        Ty::parameter(GenericParam {
                             owner: parameter.owner.clone(),
                             position: parameter.position,
-                            name: format!("T{}", parameter.position),
                         })
                     })
                     .collect(),

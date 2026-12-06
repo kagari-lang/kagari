@@ -443,9 +443,9 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
         root: ModuleRef::new(0),
         modules: vec![BytecodeModule::default()],
     };
-    let mut deep = Ty::Builtin(BuiltinType::I32);
+    let mut deep = Ty::builtin(BuiltinType::I32);
     for _ in 0..64 {
-        deep = Ty::Array(Box::new(deep));
+        deep = Ty::array(Box::new(deep));
     }
     let root = DefinitionId::root(valid.modules[0].identity.clone()).unwrap();
     let declaration = root.child(DefinitionKind::Function, "deep", 0).unwrap();
@@ -500,9 +500,9 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
         };
         let mut generic = valid.clone();
         let mut function = native.modules[0].native_declarations[0].function.clone();
-        function.signature.return_type = Ty::Builtin(BuiltinType::I32);
+        function.signature.return_type = Ty::builtin(BuiltinType::I32);
         function.signature.bounds.push(GenericBound {
-            ty: Ty::Builtin(BuiltinType::I32),
+            ty: Ty::builtin(BuiltinType::I32),
             constraints: vec![required.clone()],
         });
         generic.modules[0]
@@ -589,7 +589,7 @@ fn nested_layout_and_host_path_counts_are_bounded_on_all_artifact_routes() {
                 visibility: Visibility::Public,
                 declaration: field_id.clone(),
                 name: "field".into(),
-                ty: Ty::Builtin(BuiltinType::I32),
+                ty: Ty::builtin(BuiltinType::I32),
                 mutable: false,
             };
             MAX_ARTIFACT_NESTED_RECORDS + 1
@@ -605,7 +605,7 @@ fn nested_layout_and_host_path_counts_are_bounded_on_all_artifact_routes() {
             reports_failure: false,
             shape: Default::default(),
             declaration: id(DefinitionKind::Variant),
-            payload: vec![Ty::Builtin(BuiltinType::I32); MAX_ARTIFACT_NESTED_RECORDS + 1],
+            payload: vec![Ty::builtin(BuiltinType::I32); MAX_ARTIFACT_NESTED_RECORDS + 1],
         }],
     });
     cases.push(enumeration);
@@ -637,7 +637,7 @@ fn nested_layout_and_host_path_counts_are_bounded_on_all_artifact_routes() {
                     host_policy: None,
                     visibility: Visibility::Public,
                     name: "field".into(),
-                    ty: Ty::Builtin(BuiltinType::I32),
+                    ty: Ty::builtin(BuiltinType::I32),
                     mutable: false,
                 };
                 MAX_ARTIFACT_NESTED_RECORDS + 1
@@ -656,7 +656,7 @@ fn nested_layout_and_host_path_counts_are_bounded_on_all_artifact_routes() {
                 associated_consts: vec![
                     AssociatedConstDef {
                         declaration: id(DefinitionKind::Const),
-                        ty: Ty::Builtin(BuiltinType::I32),
+                        ty: Ty::builtin(BuiltinType::I32),
                         default_value: None,
                     };
                     MAX_ARTIFACT_NESTED_RECORDS + 1

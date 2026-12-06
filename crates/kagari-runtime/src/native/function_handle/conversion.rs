@@ -18,25 +18,25 @@ use crate::{
     value::{carriers::RootedValue, view::ValueView},
 };
 use kagari_bytecode::module::CallableTarget;
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::{marker::PhantomData, sync::Arc};
 
 fn signature(cx: &ConversionContext<'_>, expected: &TypeArgument) -> NativeResult<ScopedSignature> {
-    let Ty::Function { params, .. } = expected.ty() else {
+    let TyKind::Function { params, .. } = expected.ty().kind() else {
         return Err(RuntimeError::module_validation(
             "function handle requires a function type",
         ));
     };
     let params = (0..params.len())
         .map(|index| {
-            expected.derive(cx.runtime(), cx.owner(), |ty| match ty {
-                Ty::Function { params, .. } => params.get(index).cloned(),
+            expected.derive(cx.runtime(), cx.owner(), |ty| match ty.kind() {
+                TyKind::Function { params, .. } => params.get(index).cloned(),
                 _ => None,
             })
         })
         .collect::<NativeResult<Vec<_>>>()?;
-    let result = expected.derive(cx.runtime(), cx.owner(), |ty| match ty {
-        Ty::Function { result, .. } => Some(*result.clone()),
+    let result = expected.derive(cx.runtime(), cx.owner(), |ty| match ty.kind() {
+        TyKind::Function { result, .. } => Some(*result.clone()),
         _ => None,
     })?;
     Ok(ScopedSignature { params, result })

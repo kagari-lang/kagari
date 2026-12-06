@@ -5,7 +5,7 @@ use crate::{
     range::RangeKind,
     scalar::BuiltinType,
     ty::{
-        GenericBound, GenericParam, NominalTy, Ty, binder::BinderOwner, shape,
+        GenericBound, GenericParam, NominalTy, Ty, TyKind, binder::BinderOwner, shape,
         substitution::MAX_TYPE_NODES,
     },
 };
@@ -58,7 +58,7 @@ pub fn constraints_with(
         if !constraint.within_wire_limits(cancel) {
             return false;
         }
-        let constraint = Ty::Trait(constraint.clone());
+        let constraint = Ty::interface(constraint.clone());
         if !valid(&constraint) || previous.as_ref().is_some_and(|p| !before(p, &constraint)) {
             return false;
         }
@@ -242,7 +242,7 @@ fn type_valid_with<'a>(
     self_owner: Option<&DefinitionId>,
     cancel: &CancellationToken,
 ) -> bool {
-    if shape::validate(ty, Some(cancel)).is_err() {
+    if ty.is_unresolved() || shape::validate(ty, Some(cancel)).is_err() {
         return false;
     }
     let associated = |member: &DefinitionId, parent: &DefinitionId| {
@@ -266,8 +266,9 @@ fn type_valid_with<'a>(
         {
             return false;
         }
-        match ty {
-            Ty::Projection {
+        match ty.kind() {
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => return false,
+            TyKind::Projection {
                 receiver,
                 interface,
                 member,
@@ -291,44 +292,45 @@ fn type_valid_with<'a>(
                 }
                 pending.extend(&interface.arguments);
             }
-            Ty::Parameter { owner, position } => {
+            TyKind::Parameter(GenericParam { owner, position }) => {
                 if !parameter_in_scope(owner, *position) {
                     return false;
                 }
             }
-            Ty::SelfType(owner) => {
+            TyKind::SelfType(owner) => {
                 if Some(owner) != self_owner {
                     return false;
                 }
             }
-            Ty::Builtin(_) | Ty::Host(_) => {}
-            Ty::Tuple(types) => pending.extend(types),
-            Ty::Function { params, result } => {
+            TyKind::Builtin(_) | TyKind::Host(_) => {}
+            TyKind::Tuple(types) => pending.extend(types),
+            TyKind::Function { params, result } => {
                 pending.extend(params);
                 pending.push(result);
             }
-            Ty::Range(ty, kind) => {
+            TyKind::Range(ty, kind) => {
                 if *kind == RangeKind::Full {
-                    if **ty != Ty::Builtin(BuiltinType::Unit) {
+                    if **ty != Ty::builtin(BuiltinType::Unit) {
                         return false;
                     }
                 } else {
-                    match ty.as_ref() {
-                        Ty::Builtin(t) if t.integer_layout().is_some() => {}
-                        Ty::Parameter { .. } | Ty::Projection { .. } | Ty::SelfType(_) => {
+                    match ty.as_ref().kind() {
+                        TyKind::Builtin(t) if t.integer_layout().is_some() => {}
+                        TyKind::Parameter(_) | TyKind::Projection { .. } | TyKind::SelfType(_) => {
                             pending.push(ty)
                         }
                         _ => return false,
                     }
                 }
             }
-            Ty::Array(ty) => pending.push(ty),
-            Ty::Struct(nominal)
-            | Ty::NativeObject(nominal)
-            | Ty::Enum(nominal)
-            | Ty::Trait(nominal) => {
+            TyKind::Array(ty) => pending.push(ty),
+            TyKind::Struct(nominal)
+            | TyKind::NativeObject(nominal)
+            | TyKind::Enum(nominal)
+            | TyKind::Trait(nominal) => {
                 pending.extend(&nominal.arguments);
-                if !matches!(ty, Ty::Trait(_)) && !nominal.associated_types.is_empty() {
+                if !matches!((ty).kind(), TyKind::Trait(_)) && !nominal.associated_types.is_empty()
+                {
                     return false;
                 }
                 for (member, value) in &nominal.associated_types {
@@ -364,23 +366,23 @@ mod tests {
         let mut nominal = NominalTy {
             declaration: declaration.clone(),
             arguments: vec![],
-            associated_types: [(member, Ty::Builtin(BuiltinType::I32))].into(),
+            associated_types: [(member, Ty::builtin(BuiltinType::I32))].into(),
         };
-        let mut cases = vec![(Ty::Trait(nominal.clone()), true)];
+        let mut cases = vec![(Ty::interface(nominal.clone()), true)];
         let (_, value) = nominal.associated_types.pop_first().unwrap();
         let wrong_member = declaration
             .child(DefinitionKind::AssociatedType, "Item", 1)
             .unwrap();
         nominal.associated_types.insert(wrong_member, value);
-        cases.push((Ty::Trait(nominal), false));
+        cases.push((Ty::interface(nominal), false));
         let root = DefinitionId::root(ModuleIdentity::single_file("game")).unwrap();
         let host = root.child(DefinitionKind::HostType, "Entity", 0).unwrap();
-        cases.push((Ty::Host(host.clone()), true));
+        cases.push((Ty::host(host.clone()), true));
         let wrong_host = root.child(DefinitionKind::Struct, "Entity", 0).unwrap();
-        cases.push((Ty::Host(wrong_host), false));
+        cases.push((Ty::host(wrong_host), false));
         let wrong_nominal = interface(DefinitionKind::Struct);
         cases.push((
-            Ty::Trait(NominalTy {
+            Ty::interface(NominalTy {
                 declaration: wrong_nominal,
                 arguments: vec![],
                 associated_types: Default::default(),

@@ -112,7 +112,7 @@ fn registered_payload_labels_must_be_source_identifiers() {
     ] {
         let (mut draft, _) = fixture();
         let variant = &mut draft.declaration.types[0].variants[0];
-        variant.payload.push(Ty::Builtin(BuiltinType::I32));
+        variant.payload.push(Ty::builtin(BuiltinType::I32));
         variant.shape = VariantShape::Named(vec![label.into()]);
         if matches!(label, "host" | "_x2") {
             let providers = DeclarationCatalog::declared(&[]).unwrap();
@@ -135,7 +135,7 @@ fn registration_cannot_mark_an_unrelated_payload_as_a_failure() {
     let (mut draft, _) = fixture();
     draft.declaration.types[0].variants[0]
         .payload
-        .push(Ty::Builtin(BuiltinType::I32));
+        .push(Ty::builtin(BuiltinType::I32));
     draft.declaration.validate(&|_| None).unwrap();
     draft.declaration.types[0].variants[0].reports_failure = true;
     assert_rejected(draft, "invalid or unsupported native declaration");
@@ -240,11 +240,13 @@ fn complete_catalog_checks_nominal_arity_before_binding_preparation() {
     let mut container = draft.declaration.types[0].clone();
     container.name = "Container".into();
     container.generic_params.clear();
-    container.variants[0].payload.push(Ty::Enum(NominalTy {
-        declaration: choice,
-        arguments: vec![],
-        associated_types: BTreeMap::new(),
-    }));
+    container.variants[0]
+        .payload
+        .push(Ty::enumeration(NominalTy {
+            declaration: choice,
+            arguments: vec![],
+            associated_types: BTreeMap::new(),
+        }));
     draft.declaration.types.push(container);
 
     assert_rejected(draft, "type applications:");
@@ -266,7 +268,7 @@ fn local_shape_and_foreign_inherent_ownership_are_not_weakened() {
         generic_params: vec![],
         bounds: vec![],
         trait_type: None,
-        for_type: Ty::Enum(NominalTy {
+        for_type: Ty::enumeration(NominalTy {
             declaration: foreign,
             arguments: vec![],
             associated_types: BTreeMap::new(),

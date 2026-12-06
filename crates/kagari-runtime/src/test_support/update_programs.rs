@@ -20,7 +20,7 @@ use kagari_compiler::{
         program::{lower_program_to_mir, lower_program_to_mir_with_demands},
     },
 };
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 pub(crate) fn source_code(text: &str) -> VerifiedProgram {

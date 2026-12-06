@@ -19,12 +19,11 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::{AssociatedTypeDef, Param},
+    declaration::{AssociatedTypeDef, FnSignatureCore, Param},
     language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
-    ty::{GenericBound, GenericParam, NominalTy, Ty, substitution::TypeTransformError},
+    ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind, substitution::TypeTransformError},
 };
 
 struct Fixture {
@@ -47,7 +46,7 @@ fn nominal(declaration: DefinitionId) -> NominalTy {
 }
 
 fn scalar() -> Ty {
-    Ty::Builtin(BuiltinType::I32)
+    Ty::builtin(BuiltinType::I32)
 }
 
 fn contract(name: &str) -> TraitDef {
@@ -94,10 +93,10 @@ impl Fixture {
                 bounds: vec![],
                 params: vec![Param {
                     name: "self".into(),
-                    ty: Ty::SelfType(read.clone()),
+                    ty: Ty::self_type(read.clone()),
                     mutable: false,
                 }],
-                return_type: Ty::Builtin(BuiltinType::Bool),
+                return_type: Ty::builtin(BuiltinType::Bool),
             },
         };
         let mut read_contract = contract("Read");
@@ -122,8 +121,8 @@ impl Fixture {
                 ty: applied.as_type(),
                 constraints: vec![nominal(read.clone())],
             }],
-            trait_type: Ty::Trait(interface),
-            for_type: Ty::Tuple(vec![applied.as_type()]),
+            trait_type: Ty::interface(interface),
+            for_type: Ty::tuple(vec![applied.as_type()]),
             methods: vec![],
             associated_consts: vec![],
             associated_type_families: vec![],
@@ -134,7 +133,7 @@ impl Fixture {
             name: "ReadForI32".into(),
             generic_params: vec![],
             bounds: vec![],
-            trait_type: Ty::Trait(nominal(read.clone())),
+            trait_type: Ty::interface(nominal(read.clone())),
             for_type: scalar(),
             methods: vec![FnDecl {
                 implementation: CallableImplementation::Script,
@@ -184,7 +183,7 @@ impl Fixture {
             .insert(self.output.clone(), argument.clone());
         (
             ConstructionRequirement {
-                receiver: Ty::Tuple(vec![argument.clone()]),
+                receiver: Ty::tuple(vec![argument.clone()]),
                 interface,
             },
             InterfaceTableApplication {
@@ -351,7 +350,7 @@ fn wrong_selected_application_receiver_and_associated_outputs_fail_closed() {
                     .requirement
                     .interface
                     .associated_types
-                    .insert(fixture.output.clone(), Ty::Builtin(BuiltinType::Bool));
+                    .insert(fixture.output.clone(), Ty::builtin(BuiltinType::Bool));
             }
             _ => witness.requirement.receiver = scalar(),
         }
@@ -379,10 +378,10 @@ fn nested_shared_method_retains_forwarded_dependencies() {
         ty: parameter.as_type(),
         constraints: vec![nominal(fixture.read.clone())],
     }];
-    nested.for_type = Ty::Tuple(vec![parameter.as_type()]);
+    nested.for_type = Ty::tuple(vec![parameter.as_type()]);
     nested.methods[0].signature.params[0].ty = nested.for_type.clone();
     let catalog = fixture.catalog(vec![&fixture.selected, &nested]);
-    let argument = Ty::Tuple(vec![fixture.parameter.as_type()]);
+    let argument = Ty::tuple(vec![fixture.parameter.as_type()]);
     let implementation = InterfaceTableApplication {
         key: declaration.into(),
         arguments: vec![fixture.parameter.as_type()],
@@ -450,13 +449,13 @@ fn normalized_outputs_and_inherited_views_preserve_the_selected_application() {
     )
     .unwrap();
     let mut witness = fixture.concrete();
-    let projection = Ty::Projection {
+    let projection = Ty::new(TyKind::Projection {
         receiver: Box::new(witness.requirement.receiver.clone()),
         interface: Box::new(nominal(fixture.view.clone())),
         member: fixture.output.clone(),
         arguments: vec![],
-    };
-    witness.requirement.receiver = Ty::Tuple(vec![projection.clone()]);
+    });
+    witness.requirement.receiver = Ty::tuple(vec![projection.clone()]);
     witness
         .requirement
         .interface

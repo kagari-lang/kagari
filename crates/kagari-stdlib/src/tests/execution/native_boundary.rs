@@ -396,7 +396,7 @@ fn typed_array_bulk_changes_validate_before_committing_and_trace_reference_eleme
     let wrong = vm
         .alloc_array(
             &loaded,
-            Ty::Builtin(BuiltinType::Bool),
+            Ty::builtin(BuiltinType::Bool),
             &vec![RootedValue::from(true); 4],
         )
         .unwrap();
@@ -483,7 +483,7 @@ fn every_scalar_array_preserves_its_declared_element_and_values() {
                         let array = cx.argument(0)?;
                         assert_eq!(
                             cx.argument_type_parameter(0, 0)?.ty(),
-                            &Ty::Builtin(BuiltinType::$kind)
+                            &Ty::builtin(BuiltinType::$kind)
                         );
                         let len = cx.array_len(&array)?;
                         assert!(len <= 2);

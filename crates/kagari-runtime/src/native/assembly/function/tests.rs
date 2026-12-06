@@ -8,7 +8,7 @@ use crate::native::{
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::declarations::TypeDefKind;
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::{
     cell::Cell,
     rc::Rc,
@@ -196,8 +196,10 @@ fn free_function_concrete_results_and_selected_calls_keep_required_proofs() {
                     })
                     .implementation_with(|view| {
                         assert!(matches!(
-                            view.declaration().concrete_result,
-                            Some(Ty::Struct(_))
+                            (view.declaration().concrete_result)
+                                .as_ref()
+                                .map(|ty| ty.kind()),
+                            Some(TyKind::Struct(_))
                         ));
                         Ok(NativeBinding::new(vec![Codec::Value], Codec::Value, |_| {
                             panic!("not executed")

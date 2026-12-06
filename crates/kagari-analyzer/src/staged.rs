@@ -2,16 +2,16 @@
 
 use crate::{
     declarations::DeclarationQueries,
-    file::{member_receiver_type_in, type_at_in, type_reference_at},
+    file::{member_receiver_type_in, type_annotations_at, type_at_in, type_reference_at},
     sites::SourceSites,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_hir::{
+use kagari_hir::hir::item::{Item, function::FunctionImplementation};
+use kagari_sema::{
     analysis::{body::FunctionAnalysis, signatures::FileSignatures},
     declarations::Declaration,
-    hir::item::{Item, function::FunctionImplementation},
-    types::TypeId,
 };
+use kagari_types::ty::Ty;
 
 /// Queries borrowing checked signatures, never forcing body analysis.
 #[derive(Debug, Clone, Copy)]
@@ -39,7 +39,7 @@ impl<'a> SignatureQueries<'a> {
                 type_reference_at(
                     self.analysis.lowered(),
                     &sites,
-                    self.analysis.signatures().facts().type_table(),
+                    self.analysis.signatures().facts().signature_facts(),
                     self.analysis.declarations(),
                     offset,
                 )
@@ -48,12 +48,14 @@ impl<'a> SignatureQueries<'a> {
     }
 
     /// Body annotations have no facts until a selected/full body query checks them.
-    pub fn type_at(&self, offset: usize) -> Option<TypeId> {
-        type_at_in(
+    pub fn type_at(&self, offset: usize) -> Option<Ty> {
+        type_annotations_at(
             self.analysis.lowered(),
-            self.analysis.signatures().facts().type_table(),
+            self.analysis.signatures().facts().signature_facts(),
             offset,
         )
+        .min_by_key(|(len, _)| *len)
+        .map(|(_, ty)| ty)
     }
 }
 
@@ -84,14 +86,14 @@ impl<'a> FunctionQueries<'a> {
     }
 
     /// Returns checked types only inside the selected function's lexical extent.
-    pub fn type_at(&self, offset: usize) -> Option<TypeId> {
+    pub fn type_at(&self, offset: usize) -> Option<Ty> {
         self.contains(offset)
             .then(|| type_at_in(self.analysis.lowered(), self.analysis.type_table(), offset))
             .flatten()
     }
 
     /// Returns a checked receiver only inside the selected function.
-    pub fn member_receiver_type(&self, offset: usize) -> Option<TypeId> {
+    pub fn member_receiver_type(&self, offset: usize) -> Option<Ty> {
         self.contains(offset)
             .then(|| {
                 member_receiver_type_in(self.analysis.lowered(), self.analysis.type_table(), offset)

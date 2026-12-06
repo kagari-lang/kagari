@@ -1,0 +1,221 @@
+//! Canonical bundled roles and forwarders, checked from their authored source.
+
+use super::tests::assert_clean;
+use crate::{
+    analysis::{AnalysisDatabase, FileAnalysis},
+    resolver::resolved::ResolvedName,
+    tests::{edit_source, with_standard_sources},
+};
+use kagari_base::identity::DefinitionKind;
+use kagari_core_source::packaged_modules;
+use kagari_hir::hir::item::Item;
+use kagari_source::{
+    diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
+};
+use kagari_types::{
+    language::{Protocol, binding, role::LangRole},
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+use std::sync::Arc;
+
+/// Check both forwarders against their authored trait member and generic obligation.
+fn check_forwarding_declarations(file: &FileAnalysis) {
+    let facts = file.result().facts();
+    let definitions = file.declarations();
+    let root = definitions.source_root(&Protocol::From.module()).unwrap();
+    for (trait_name, method_name) in [("Into", "into"), ("TryInto", "try_into")] {
+        let interface = definitions
+            .member(root, DefinitionKind::Trait, trait_name, 0)
+            .unwrap()
+            .clone();
+        let mut candidates = facts.aggregates.implementations().filter(|i| {
+            i.trait_type.declaration == interface && i.id.module() == &Protocol::From.module()
+        });
+        let signature = candidates.next().unwrap();
+        assert!(candidates.next().is_none());
+        let member = definitions
+            .member(&interface, DefinitionKind::Method, method_name, 0)
+            .unwrap()
+            .clone();
+        let method = definitions
+            .member(&signature.id, DefinitionKind::Method, method_name, 0)
+            .unwrap();
+        assert_eq!(signature.methods[&member], method.clone());
+        let actual = facts
+            .typed
+            .signatures
+            .functions()
+            .iter()
+            .find(|f| facts.declarations.definition(ResolvedName::Function(f.id)) == Some(method))
+            .unwrap();
+        assert_eq!(actual.bounds, signature.bounds);
+        assert_eq!(actual.bounds.values().map(Vec::len).sum::<usize>(), 1);
+    }
+}
+
+#[test]
+fn authored_foundation_roles_and_forwarders_control_application() {
+    let source = Arc::new(SourceFile::new(
+        "foundation.kgr",
+        include_str!("../../../tests/fixtures/analysis/external/foundation_client.kgr"),
+    ));
+    let root = source.id();
+    let sources = with_standard_sources(SourceSnapshot::single_file(source));
+    let mut db = AnalysisDatabase::default();
+    let cancel = Default::default();
+    let fingerprint = db.environment_fingerprint(&cancel).unwrap();
+    let snapshot = db.snapshot(sources.clone(), &cancel).unwrap();
+    assert_clean(&snapshot);
+    let convert = packaged_modules()
+        .iter()
+        .find(|m| m.module_identity() == &Protocol::From.module())
+        .unwrap();
+    check_forwarding_declarations(snapshot.file(convert.id()).unwrap());
+    let roles = snapshot
+        .files()
+        .map(|file| file.result().facts().declarations.language_items.len())
+        .sum::<usize>();
+    assert_eq!(roles, LangRole::ALL.len());
+    let file = snapshot.file(root).unwrap();
+    {
+        let result = file
+            .declarations()
+            .canonical_source_name(&binding::result_declaration())
+            .unwrap();
+        let result = file
+            .result()
+            .facts()
+            .aggregates
+            .enumerations()
+            .find(|item| &item.id == result)
+            .unwrap();
+        assert_eq!(
+            result
+                .variants
+                .iter()
+                .map(|variant| (variant.name.as_str(), variant.reports_failure))
+                .collect::<Vec<_>>(),
+            [("Ok", false), ("Err", true)]
+        );
+    }
+    let facts = file.result().facts();
+    let iteration = facts
+        .lowered
+        .module
+        .nodes
+        .expressions()
+        .find_map(|(id, _)| facts.typed.type_table().iteration(id))
+        .unwrap();
+    assert_eq!(
+        Some(iteration.into_interface.declaration.clone()),
+        Some(Protocol::Iterable.definition())
+    );
+    assert_eq!(
+        Some(iteration.next_interface.declaration.clone()),
+        Some(Protocol::Iterator.definition())
+    );
+    let TyKind::Struct(iterator) = iteration.iterator.kind() else {
+        panic!(
+            "map should use its authored adapter, got {:?}",
+            iteration.iterator
+        );
+    };
+    let definitions = file.declarations();
+    let owner = definitions
+        .source_root(&Protocol::Iterator.module())
+        .unwrap();
+    assert_eq!(
+        Some(iterator.declaration.clone()),
+        definitions
+            .member(owner, DefinitionKind::Struct, "MapIterator", 0)
+            .cloned()
+    );
+    let item = Ty::builtin(BuiltinType::I32);
+    assert_eq!(iterator.arguments, [item.clone(), item.clone()]);
+    assert_eq!(iteration.item, item);
+
+    let ops = packaged_modules()
+        .iter()
+        .find(|m| *m.module_identity() == Protocol::Add.module())
+        .unwrap()
+        .clone();
+    let (altered, _) = edit_source(&sources, &ops, |text| {
+        let method = text.find("    fn add(self, rhs: Rhs)").unwrap();
+        let result = method + text[method..].find(" -> ").unwrap();
+        let end = result + text[result..].find(';').unwrap();
+        format!("{} -> i64{}", &text[..result], &text[end..])
+    });
+    let rejected = db.snapshot(altered, &cancel).unwrap();
+    assert_eq!(fingerprint, db.environment_fingerprint(&cancel).unwrap());
+    assert!(rejected.files().flat_map(|file| file.result().diagnostics()).any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "add" && reason.contains("member shapes"))));
+    // Removing just the blanket leaves TryFrom and its concrete impls intact.
+
+    let facts = snapshot.file(convert.id()).unwrap().result().facts();
+    let implementation = facts
+        .lowered
+        .module
+        .headers
+        .impls
+        .iter()
+        .find(|item| item.methods.iter().any(|method| method.name == "try_into"))
+        .unwrap();
+    let span = facts
+        .lowered
+        .module
+        .item_site(Item::Impl(implementation.id))
+        .full;
+    let (missing, _) = edit_source(&sources, convert, |text| {
+        let mut text = text.to_owned();
+        text.replace_range(span.start..span.end, "");
+        text
+    });
+    let rejected = db.snapshot(missing, &cancel).unwrap();
+    assert!(
+        rejected
+            .file(root)
+            .unwrap()
+            .result()
+            .diagnostics()
+            .iter()
+            .any(|d| matches!(&d.kind, DiagnosticKind::UnknownName { name } if name == "try_into"))
+    );
+
+    // Canonical conversion recognition must reject additional trait or method obligations.
+    let text = convert.text();
+    let start = text.find("fn try_from(value: S)").unwrap();
+    let method = &text[start..start + text[start..].find(';').unwrap()];
+    let bounded_method = format!("{method} where Self: Marker");
+    for (from, to) in [
+        ("pub trait TryFrom<S> {", "pub trait TryFrom<S>: Marker {"),
+        ("pub trait TryFrom<S> {", "pub trait TryFrom<S: Marker> {"),
+        (method, bounded_method.as_str()),
+    ] {
+        let (constrained, replacement) = edit_source(&sources, convert, |text| {
+            assert!(text.contains(from), "missing conversion witness {from}");
+            format!("pub trait Marker {{}}\n{}", text.replace(from, to))
+        });
+        let rejected = db.snapshot(constrained, &cancel).unwrap();
+        let diagnostics = rejected
+            .file(replacement.id())
+            .unwrap()
+            .result()
+            .diagnostics();
+        assert!(diagnostics.iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { reason, .. } if reason == "invalid static conversion relationship")), "{from}: {diagnostics:?}");
+        assert!(
+            !diagnostics.iter().any(|diagnostic| matches!(
+                diagnostic.kind,
+                kagari_source::diagnostic::DiagnosticKind::UnknownTrait { .. }
+            )),
+            "{diagnostics:?}"
+        );
+        assert!(rejected.check_program(root, &Default::default()).is_err());
+    }
+
+    let (incomplete, _) = edit_source(&sources, &ops, |text| {
+        text.replace("#[lang = \"add\"]", "#[meta = \"add\"]")
+    });
+    let rejected = db.snapshot(incomplete, &cancel).unwrap();
+    assert!(rejected.files().flat_map(|file| file.result().diagnostics()).any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "add" && reason.contains("missing required"))));
+    snapshot.check_program(root, &cancel).unwrap();
+}

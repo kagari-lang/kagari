@@ -459,7 +459,7 @@ and impl signatures, bounds, associated outputs and complete Script bodies.
 Export preserves the text, including re-exports; the importing environment still
 determines which accessible declarations those paths resolve to.
 
-[Provider projection](../../crates/kagari-hir/src/compile_input/provider.rs)
+[Provider projection](../../crates/kagari-sema/src/compile_input/provider.rs)
 rejects `:` bounds on the Host declaration itself and any checked bounds from
 its `where` clause. For example, even if `host struct Player: Marker;` passes
 declaration analysis, it cannot be projected into a provider record.
@@ -494,7 +494,7 @@ are validated independently.
 String and range constructors require the exact canonical definition and a public,
 unbounded, fieldless Native declaration with the required arity. Another declaration
 owner cannot acquire this interpretation.
-[Reserved language roles](../../crates/kagari-hir/src/language/items.rs) require their
+[Reserved language roles](../../crates/kagari-sema/src/language/items.rs) require their
 canonical owners and independent visibility/binder/parent/member-shape checks,
 uniqueness and completeness, not an origin-granted foundation privilege. The canonical
 `TryFrom` relationship selects the declared forward member, its associated `Error`
@@ -602,7 +602,7 @@ has one checked semantic kind without an installed-entry selector. HIR retains
 caller-visible call facts. Ordered Rust callable requirements and extra result
 constraints arrive as independently checked executable evidence. Method selection
 uses the declared Kagari `self`; the compiler obtains any receiver-loan requirement
-from the selected member's checked executable contract, not from HIR method lookup. The [compiler handoff](../../crates/kagari-hir/src/compile_input/program.rs)
+from the selected member's checked executable contract, not from HIR method lookup. The [compiler handoff](../../crates/kagari-sema/src/compile_input/program.rs)
 requires complete checked facts, matching executable evidence and supported
 operations, not a Runtime registry. Linking still requires the actual matching
 installed implementations; their absence is not a different type-checking result.

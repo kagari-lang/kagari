@@ -8,12 +8,11 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::Param,
+    declaration::{FnSignatureCore, Param},
     language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
-    ty::{GenericBound, GenericParam, NominalTy, Ty, substitution::TypeTransformError},
+    ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind, substitution::TypeTransformError},
 };
 use std::collections::BTreeMap;
 
@@ -27,7 +26,7 @@ fn identity(kind: DefinitionKind, name: &str) -> DefinitionId {
 }
 
 fn scalar() -> Ty {
-    Ty::Builtin(BuiltinType::I32)
+    Ty::builtin(BuiltinType::I32)
 }
 
 fn interface(owner: &DefinitionId, arguments: Vec<Ty>) -> NominalTy {
@@ -86,7 +85,7 @@ impl Fixture {
         let method = function(
             "echo",
             CallableImplementation::Native(binding),
-            Ty::SelfType(owner.clone()),
+            Ty::self_type(owner.clone()),
         );
         let mut derived = method.clone();
         derived.signature.params[0].ty = scalar();
@@ -126,7 +125,7 @@ impl Fixture {
                 name: "script_default".into(),
                 generic_params: vec![],
                 bounds: vec![],
-                trait_type: Ty::Trait(interface(&owner, vec![])),
+                trait_type: Ty::interface(interface(&owner, vec![])),
                 for_type: scalar(),
                 methods: vec![derived],
                 associated_consts: vec![],
@@ -149,8 +148,8 @@ impl Fixture {
         let member = self.owner.child(DefinitionKind::Method, "echo", 0).unwrap();
         NativeCallableRequirement {
             receiver: self.table.for_type.clone(),
-            interface: match &self.table.trait_type {
-                Ty::Trait(ty) => ty.clone(),
+            interface: match self.table.trait_type.kind() {
+                TyKind::Trait(ty) => ty.clone(),
                 _ => unreachable!(),
             },
             member,
@@ -206,8 +205,8 @@ fn native_defaults_preserve_inherited_binding_and_signature() {
                 table.methods[0].implementation =
                     CallableImplementation::Native(fixture.template.declaration.clone());
             }
-            1 => table.methods[0].signature.params[0].ty = Ty::Builtin(BuiltinType::Bool),
-            _ => table.methods[0].signature.return_type = Ty::Builtin(BuiltinType::Bool),
+            1 => table.methods[0].signature.params[0].ty = Ty::builtin(BuiltinType::Bool),
+            _ => table.methods[0].signature.return_type = Ty::builtin(BuiltinType::Bool),
         }
         assert!(!verify::interface_methods_match(
             &table,

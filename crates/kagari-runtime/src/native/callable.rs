@@ -50,7 +50,7 @@ impl<'call> CallableHandle<'call> {
         arguments: A,
     ) -> NativeResult<R> {
         let signature = self.selected.record().signature();
-        if signature.result.ty() != &Ty::Builtin(R::abi_type())
+        if signature.result.ty() != &Ty::builtin(R::abi_type())
             || !A::matches(signature.params.iter().map(|argument| argument.ty()))
         {
             return Err(RuntimeError::module_validation(

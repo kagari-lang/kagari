@@ -14,7 +14,7 @@ use kagari_exec::{
     },
     native_import::NativeImport,
 };
-use kagari_types::ty::{GenericParam, Ty, substitution::TypeTransformError};
+use kagari_types::ty::{GenericParam, Ty, TyKind, substitution::TypeTransformError};
 use std::collections::HashSet;
 
 /// A module view also usable before bridge wrappers receive candidate-local IDs.
@@ -74,7 +74,7 @@ pub fn construction_methods(
             let Some(table) = table.instantiate(&instance.arguments, &[]) else {
                 continue;
             };
-            let Ty::Trait(interface) = &table.trait_type else {
+            let TyKind::Trait(interface) = table.trait_type.kind() else {
                 continue;
             };
             let Some(contract) = modules.iter().find_map(|module| {

@@ -24,11 +24,11 @@ use crate::{
         scoped::{self, CheckError},
     },
 };
+use kagari_types::ty::{Ty, TyKind};
 
 use kagari_bytecode::{instruction::Slot, module::CallableTarget};
 use kagari_exec::{abi::representation::semantic_representation, ids::FunctionRef};
 use kagari_gc::error::GcError;
-use kagari_types::ty::Ty;
 use std::borrow::Cow;
 
 impl FrameStack {
@@ -241,7 +241,7 @@ impl ExecutionFrame {
                             .resolve(semantic)?,
                     )
                 };
-                let Ty::Function { params, result } = resolved.as_ref() else {
+                let TyKind::Function { params, result } = resolved.as_ref().kind() else {
                     return Err(RuntimeError::module_validation("shared closure call type"));
                 };
                 closure.matches_physical_signature(

@@ -21,7 +21,6 @@ use kagari_exec::{
     declarations::host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle},
     exec_types::PublicItem,
 };
-use kagari_hir::declarations::DeclarationId;
 use kagari_runtime::{error::RuntimeErrorKind, execution::reentry::reenter};
 use kagari_runtime::{
     host::{HostObjectId, HostSchemaEpoch},
@@ -29,6 +28,7 @@ use kagari_runtime::{
     native::host,
     value::{kind::ObjectKind, view::ValueView},
 };
+use kagari_sema::declarations::DeclarationId;
 use kagari_source::source_database::SourceLayer;
 use kagari_types::ty::Ty;
 use std::sync::{
@@ -289,7 +289,7 @@ fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
         panic!("public pass")
     };
     let result = &pass.signature.return_type;
-    assert_eq!(result, &Ty::Host(expected[0].declaration.clone()));
+    assert_eq!(result, &Ty::host(expected[0].declaration.clone()));
     assert_eq!(semantic_representation(result), ValueType::HostHandle);
     let mut invalid = artifact.program.clone();
     invalid.modules[invalid.root.index()].external_types.clear();

@@ -14,28 +14,34 @@ use kagari_exec::{
     numeric_exec::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
 };
-use kagari_hir::{
+use kagari_hir::hir::expr::ops::BinaryOp as HirBinaryOp;
+use kagari_mir::instruction::CallTarget;
+use kagari_sema::{
     aggregates::traits::MethodDefault,
     callable::AppliedCallSignature,
-    hir::expr::ops::BinaryOp as HirBinaryOp,
     language::semantics as traits,
     typeck::GenericBounds,
-    types::{NominalType, TypeId, TypeSubstitution},
+    types::{TyExt, TypeSubstitution},
 };
-use kagari_mir::instruction::CallTarget;
-use kagari_types::{conversion, integer::IntegerOp, language::Protocol, scalar::BuiltinType};
+use kagari_types::{
+    conversion,
+    integer::IntegerOp,
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty, TyKind},
+};
 
 use std::slice;
 
 pub(crate) struct MethodApplication<'a> {
-    pub interface: &'a NominalType,
-    pub receiver: &'a TypeId,
+    pub interface: &'a NominalTy,
+    pub receiver: &'a Ty,
     pub method: &'a DefinitionId,
-    pub arguments: &'a [TypeId],
+    pub arguments: &'a [Ty],
 }
 
 pub(crate) struct MethodPlan {
-    pub result: TypeId,
+    pub result: Ty,
     pub operation: MethodOperation,
 }
 
@@ -43,12 +49,12 @@ pub(crate) enum MethodOperation {
     Call(CallTarget),
     /// A function value receives the unpacked tuple elements.
     Callable {
-        params: Vec<TypeId>,
+        params: Vec<Ty>,
     },
     Identity,
     Protocol {
         protocol: Protocol,
-        receiver: TypeId,
+        receiver: Ty,
     },
     Convert(NumericConversion),
     Numeric(NumericOperation),
@@ -76,9 +82,10 @@ impl InstancePlanner<'_> {
         let receiver = self
             .arguments(slice::from_ref(receiver), substitution, span)?
             .remove(0);
-        let TypeId::Trait(interface) = self
-            .arguments(&[TypeId::Trait(interface.clone())], substitution, span)?
+        let TyKind::Trait(interface) = self
+            .arguments(&[Ty::interface(interface.clone())], substitution, span)?
             .remove(0)
+            .into_kind()
         else {
             unreachable!()
         };
@@ -87,10 +94,10 @@ impl InstancePlanner<'_> {
 
     fn applied_method_plan(
         &mut self,
-        mut interface: NominalType,
-        receiver: TypeId,
+        mut interface: NominalTy,
+        receiver: Ty,
         method: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         bounds: &GenericBounds,
         span: Span,
     ) -> Result<MethodPlan, MirLoweringError> {
@@ -98,7 +105,7 @@ impl InstancePlanner<'_> {
 
         let protocol = Protocol::from_definition(&interface.declaration);
         if protocol == Some(Protocol::Fn)
-            && let TypeId::Function { params, result } = &receiver
+            && let TyKind::Function { params, result } = receiver.kind()
         {
             return Ok(MethodPlan {
                 result: *result.clone(),
@@ -107,7 +114,7 @@ impl InstancePlanner<'_> {
                 },
             });
         }
-        let parents = if let TypeId::Trait(child) = &receiver {
+        let parents = if let TyKind::Trait(child) = receiver.kind() {
             self.catalog
                 .interface_closure(child, &receiver, &self.options.cancel)?
         } else {
@@ -143,10 +150,10 @@ impl InstancePlanner<'_> {
             )
             .collect();
         substitution.insert_receiver(contract.id.clone(), receiver.clone());
-        let instantiate = |ty: &TypeId| {
+        let instantiate = |ty: &Ty| {
             self.catalog.normalize_type(
                 &ty.with_self(&contract.id, &receiver)
-                    .instantiate(&substitution)
+                    .substitute(&substitution)
                     .with_associated_types(&interface, &receiver),
             )
         };
@@ -158,7 +165,7 @@ impl InstancePlanner<'_> {
             .collect::<Vec<_>>();
         // An interface value can itself implement another trait (e.g. identity
         // Iterable for Iterator). Only its own inherited slots use its vtable.
-        if matches!(receiver, TypeId::Generic(_)) || parents.contains(&interface) {
+        if matches!((receiver).kind(), TyKind::Parameter(_)) || parents.contains(&interface) {
             let evidence = self.method_evidence(method, &interface, &receiver, arguments, span)?;
             let normalizations =
                 self.method_normalizations(method, &interface, &receiver, arguments)?;
@@ -168,7 +175,7 @@ impl InstancePlanner<'_> {
                     InterfaceCallContract {
                         constructions: evidence.constructions,
                         normalizations,
-                        receiver: matches!(receiver, TypeId::Generic(_))
+                        receiver: matches!((receiver).kind(), TyKind::Parameter(_))
                             .then(|| self.encode_type(&receiver)),
                         operations: evidence.operations,
                         arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
@@ -178,7 +185,7 @@ impl InstancePlanner<'_> {
                 ))),
             });
         }
-        if let TypeId::Builtin(input) = &receiver {
+        if let TyKind::Builtin(input) = receiver.kind() {
             let op = match protocol {
                 Some(Protocol::BitAnd) => Some(IntegerOp::BitAnd),
                 Some(Protocol::BitOr) => Some(IntegerOp::BitOr),
@@ -189,8 +196,8 @@ impl InstancePlanner<'_> {
                 _ => None,
             };
             if let Some(op) = op {
-                let rhs = match interface.arguments.first() {
-                    Some(TypeId::Builtin(rhs)) => Some(*rhs),
+                let rhs = match (interface.arguments.first()).map(Ty::kind) {
+                    Some(TyKind::Builtin(rhs)) => Some(*rhs),
                     None => None,
                     _ => return Err(MirLoweringError::MissingBinding("numeric rhs type")),
                 };
@@ -211,7 +218,7 @@ impl InstancePlanner<'_> {
         let implementation = self.implementation_method(method, &interface, &receiver, bounds)?;
         if let Some(protocol) = protocol
             && protocol.equality_protocol()
-            && !matches!(receiver, TypeId::Trait(_) | TypeId::Generic(_))
+            && !matches!((receiver).kind(), TyKind::Trait(_) | TyKind::Parameter(_))
             && implementation.is_none()
         {
             return Ok(MethodPlan {
@@ -229,8 +236,9 @@ impl InstancePlanner<'_> {
                     operation: MethodOperation::Identity,
                 });
             }
-            if let (TypeId::Builtin(target), [TypeId::Builtin(source)]) =
-                (&receiver, interface.arguments.as_slice())
+            if let [source] = interface.arguments.as_slice()
+                && let (TyKind::Builtin(target), TyKind::Builtin(source)) =
+                    (receiver.kind(), source.kind())
                 && conversion::lossless_from(*source, *target)
             {
                 let conversion = NumericConversion {
@@ -305,16 +313,16 @@ impl InstancePlanner<'_> {
                     Protocol::Rem => (BinaryOp::Rem, HirBinaryOp::Rem),
                     _ => unreachable!(),
                 };
-                if let TypeId::Builtin(
+                if let TyKind::Builtin(
                     input @ (BuiltinType::I8
                     | BuiltinType::I16
                     | BuiltinType::U8
                     | BuiltinType::U16
                     | BuiltinType::U32),
-                ) = receiver
+                ) = receiver.kind()
                 {
                     MethodOperation::Numeric(
-                        types::lower_numeric_operation(source_op, input, input)
+                        types::lower_numeric_operation(source_op, *input, *input)
                             .expect("checked integer arithmetic"),
                     )
                 } else {
@@ -323,12 +331,13 @@ impl InstancePlanner<'_> {
             }
             Some(protocol @ (Protocol::Neg | Protocol::Not)) => {
                 if protocol == Protocol::Neg
-                    && let TypeId::Builtin(input @ (BuiltinType::I8 | BuiltinType::I16)) = receiver
+                    && let TyKind::Builtin(input @ (BuiltinType::I8 | BuiltinType::I16)) =
+                        receiver.kind()
                 {
                     MethodOperation::NegateSmallInteger(NumericOperation {
                         op: IntegerOp::CheckedSub,
-                        input,
-                        rhs: Some(input),
+                        input: *input,
+                        rhs: Some(*input),
                     })
                 } else {
                     MethodOperation::Unary(if protocol == Protocol::Neg {

@@ -11,7 +11,7 @@ use crate::{
     },
 };
 use kagari_base::identity::DefinitionKind;
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::sync::Arc;
 
 pub(super) fn pending(fallible: bool) -> PendingBinding {
@@ -49,7 +49,7 @@ fn check_pair(
     output: &TypeArgument,
     inputs: [&TypeArgument; 2],
 ) -> NativeResult<()> {
-    if !matches!(output.ty(), Ty::Tuple(elements) if elements.len() == 2) {
+    if !matches!((output.ty()).kind(), TyKind::Tuple(elements) if elements.len() == 2) {
         return Err(invalid());
     }
     for (index, input) in inputs.into_iter().enumerate() {

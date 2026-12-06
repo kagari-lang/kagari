@@ -1,4 +1,4 @@
-use kagari_hir::{analysis::AnalysisSnapshot, declarations::Declaration};
+use kagari_sema::{analysis::AnalysisSnapshot, declarations::Declaration};
 
 #[track_caller]
 pub(super) fn assert_source_spelling(

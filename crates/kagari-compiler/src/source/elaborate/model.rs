@@ -17,16 +17,16 @@
 
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::numeric_exec::NumericConversion;
-use kagari_hir::{
+use kagari_hir::hir::{
+    expr::{
+        Condition,
+        ops::{BinaryOp, PrefixOp},
+    },
+    ids::{BlockId, ExprId, LocalId, PatternId, PlaceId, StmtId},
+};
+use kagari_sema::{
     callable::AppliedCallSignature,
     compile_input::body::{BodyKey, BodyRoot, bindings::BindingId},
-    hir::{
-        expr::{
-            Condition,
-            ops::{BinaryOp, PrefixOp},
-        },
-        ids::{BlockId, ExprId, LocalId, PatternId, PlaceId, StmtId},
-    },
     typeck::{
         scalar::ScalarValue,
         table::{
@@ -34,8 +34,8 @@ use kagari_hir::{
             propagation::ResolvedPropagation,
         },
     },
-    types::{NominalType, TypeId},
 };
+use kagari_types::ty::{NominalTy, Ty};
 
 use std::collections::{HashMap, HashSet};
 
@@ -48,7 +48,7 @@ pub struct OperationId(pub(super) usize);
 pub struct CheckedExpr {
     pub source: ExprId,
     pub span: Span,
-    pub ty: TypeId,
+    pub ty: Ty,
     pub kind: CheckedExprKind,
 }
 
@@ -76,15 +76,15 @@ pub enum MethodOperands {
 pub enum CheckedCallTarget {
     Direct {
         declaration: DefinitionId,
-        arguments: Vec<TypeId>,
+        arguments: Vec<Ty>,
     },
     /// Retains the proved application and exact member, without another spelling lookup.
     Method {
         operands: MethodOperands,
         method: DefinitionId,
-        interface: NominalType,
-        receiver: TypeId,
-        arguments: Vec<TypeId>,
+        interface: NominalTy,
+        receiver: Ty,
+        arguments: Vec<Ty>,
     },
     /// Callee is evaluated once before the operands; it is not an argument.
     Value { callee: ExprId },
@@ -93,10 +93,7 @@ pub enum CheckedCallTarget {
 /// Explicit synthetic conversion at the original expression's source position.
 #[derive(Debug, Clone)]
 pub enum Conversion {
-    Callable {
-        receiver: TypeId,
-        interface: NominalType,
-    },
+    Callable { receiver: Ty, interface: NominalTy },
     Interface(ResolvedInterfaceCoercion),
 }
 
@@ -114,7 +111,7 @@ pub enum ValueBinding {
 pub struct HostFields<R> {
     pub root: R,
     pub owner: DefinitionId,
-    pub fields: Vec<(DefinitionId, TypeId)>,
+    pub fields: Vec<(DefinitionId, Ty)>,
 }
 
 /// Executable expression meaning, with names/fields/constructors already selected.
@@ -124,7 +121,7 @@ pub enum CheckedExprKind {
     Read(ValueBinding),
     FunctionValue {
         declaration: DefinitionId,
-        arguments: Vec<TypeId>,
+        arguments: Vec<Ty>,
     },
     AssociatedConstant(ResolvedAssociatedConst),
     Call(CheckedCall),
@@ -162,7 +159,7 @@ pub enum CheckedExprKind {
         lhs: ExprId,
         rhs: ExprId,
         negate: bool,
-        receiver: TypeId,
+        receiver: Ty,
     },
     /// A string formatting segment already has the required string representation.
     Identity(ExprId),
@@ -259,7 +256,7 @@ pub struct CheckedCapture {
     pub id: BindingId,
     pub name: String,
     pub span: Span,
-    pub ty: TypeId,
+    pub ty: Ty,
     /// Mutable locals share a cell across the owner and every capturing callable.
     pub by_cell: bool,
 }
@@ -269,7 +266,7 @@ pub struct CheckedLocal {
     pub id: LocalId,
     pub span: Span,
     pub name: String,
-    pub ty: TypeId,
+    pub ty: Ty,
 }
 
 #[derive(Debug, Clone)]
@@ -325,7 +322,7 @@ pub enum CheckedStmtKind {
 #[derive(Debug, Clone)]
 pub struct CheckedPlace {
     /// Stored value type, or `Never` when preparation produces no location.
-    pub ty: TypeId,
+    pub ty: Ty,
     pub kind: CheckedPlaceKind,
 }
 
@@ -355,10 +352,10 @@ pub enum CheckedPlaceKind {
 #[derive(Debug, Clone)]
 pub enum IndexWrite {
     Aggregate,
-    ReadMethod(NominalType),
+    ReadMethod(NominalTy),
     Method {
-        read: NominalType,
-        write: NominalType,
+        read: NominalTy,
+        write: NominalTy,
         setter: DefinitionId,
     },
 }
@@ -395,7 +392,7 @@ pub enum CheckedPatternKind {
 #[derive(Debug, Clone)]
 pub struct CallableBody {
     pub span: Span,
-    pub ty: TypeId,
+    pub ty: Ty,
     pub is_async: bool,
     pub is_block: bool,
     pub parameters: Vec<CheckedLocal>,

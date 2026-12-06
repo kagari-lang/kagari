@@ -13,7 +13,7 @@ use kagari_bytecode::{instruction::StructId, program::ModuleRef};
 use kagari_exec::abi::representation::ValueType;
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 use std::slice;
 
@@ -65,8 +65,8 @@ fn slot_access_checks_nominal_owner_schema_permission_and_representation() {
         &mut runtime,
         "Point",
         &[
-            ("x", Ty::Builtin(BuiltinType::I32), true),
-            ("fixed", Ty::Builtin(BuiltinType::Bool), false),
+            ("x", Ty::builtin(BuiltinType::I32), true),
+            ("fixed", Ty::builtin(BuiltinType::Bool), false),
         ],
     );
     let object = runtime
@@ -157,13 +157,13 @@ fn allocation_rejects_foreign_layout_and_invalid_initializers_before_accounting(
     let layout = layouts::layout(
         &mut runtime,
         "Point",
-        &[("x", Ty::Builtin(BuiltinType::I32), true)],
+        &[("x", Ty::builtin(BuiltinType::I32), true)],
     );
     let mut other = Runtime::default();
     let foreign = layouts::layout(
         &mut other,
         "Point",
-        &[("x", Ty::Builtin(BuiltinType::I32), true)],
+        &[("x", Ty::builtin(BuiltinType::I32), true)],
     );
     let before = runtime.collected_gc_stats();
     assert_eq!(
@@ -220,7 +220,7 @@ fn objects_retain_old_layouts_and_require_equal_schemas_across_generations() {
     let original = layouts::layout(
         &mut runtime,
         "Point",
-        &[("x", Ty::Builtin(BuiltinType::I32), true)],
+        &[("x", Ty::builtin(BuiltinType::I32), true)],
     );
     let program = runtime
         .load_verified_program("Point", original.module().verified_program().clone())
@@ -284,7 +284,7 @@ fn objects_retain_old_layouts_and_require_equal_schemas_across_generations() {
     let changed = layouts::layout(
         &mut runtime,
         "Point",
-        &[("x", Ty::Builtin(BuiltinType::I32), false)],
+        &[("x", Ty::builtin(BuiltinType::I32), false)],
     );
     {
         let mut conversion = ConversionContext::new(&mut runtime, &next).unwrap();
@@ -332,20 +332,20 @@ fn nested_field_types_reject_wrong_nominals_before_allocation_or_commit() {
     let leaf = layouts::layout(
         &mut runtime,
         "Leaf",
-        &[("x", Ty::Builtin(BuiltinType::I32), true)],
+        &[("x", Ty::builtin(BuiltinType::I32), true)],
     );
     let wrapper = layouts::layout(
         &mut runtime,
         "Wrapper",
-        &[("items", Ty::Builtin(BuiltinType::I32), true)],
+        &[("items", Ty::builtin(BuiltinType::I32), true)],
     );
     let wrong = layouts::layout(
         &mut runtime,
         "Other",
-        &[("x", Ty::Builtin(BuiltinType::I32), true)],
+        &[("x", Ty::builtin(BuiltinType::I32), true)],
     );
     let wrong_owner = wrong.module().clone();
-    let wrong_type = Ty::Struct(NominalTy {
+    let wrong_type = Ty::structure(NominalTy {
         declaration: wrong.layout().declaration.clone(),
         arguments: vec![],
         associated_types: Default::default(),
@@ -356,13 +356,13 @@ fn nested_field_types_reject_wrong_nominals_before_allocation_or_commit() {
     let mut bytecode = wrapper.module().to_unverified();
     let leaf = leaf.module().to_unverified();
     bytecode.structures.push(leaf.structures[0].clone());
-    bytecode.structures[0].fields[0].ty = Ty::Array(Box::new(Ty::Tuple(vec![
-        Ty::Struct(NominalTy {
+    bytecode.structures[0].fields[0].ty = Ty::array(Box::new(Ty::tuple(vec![
+        Ty::structure(NominalTy {
             associated_types: Default::default(),
             declaration: bytecode.structures[1].declaration.clone(),
             arguments: vec![],
         }),
-        Ty::Builtin(BuiltinType::Bool),
+        Ty::builtin(BuiltinType::Bool),
     ])));
     let module_program = load_bytecode(
         &mut runtime,
@@ -381,7 +381,7 @@ fn nested_field_types_reject_wrong_nominals_before_allocation_or_commit() {
     let valid = runtime
         .alloc_struct(leaf, &[RootedValue::from(42i32)])
         .unwrap();
-    let Ty::Array(element) = &wrapper.layout().fields[0].ty else {
+    let TyKind::Array(element) = wrapper.layout().fields[0].ty.kind() else {
         panic!("array field")
     };
     let element = (**element).clone();
@@ -392,10 +392,10 @@ fn nested_field_types_reject_wrong_nominals_before_allocation_or_commit() {
     let target = runtime
         .alloc_struct(wrapper.clone(), slice::from_ref(&initial))
         .unwrap();
-    let Ty::Tuple(mut wrong_member_type) = element.clone() else {
+    let TyKind::Tuple(mut wrong_member_type) = element.clone().into_kind() else {
         panic!("tuple element")
     };
-    wrong_member_type[1] = Ty::Builtin(BuiltinType::I32);
+    wrong_member_type[1] = Ty::builtin(BuiltinType::I32);
     let wrong_tuple = rooted_tuple(
         &mut runtime,
         &wrong_owner,
@@ -405,15 +405,15 @@ fn nested_field_types_reject_wrong_nominals_before_allocation_or_commit() {
     for (owner, ty, values) in [
         (
             &wrong_owner,
-            Ty::Tuple(vec![wrong_type, Ty::Builtin(BuiltinType::Bool)]),
+            Ty::tuple(vec![wrong_type, Ty::builtin(BuiltinType::Bool)]),
             vec![wrong_tuple],
         ),
         (
             &module,
-            Ty::Tuple(wrong_member_type.clone()),
+            Ty::tuple(wrong_member_type.clone()),
             vec![wrong_scalar],
         ),
-        (&module, Ty::Tuple(wrong_member_type), vec![]),
+        (&module, Ty::tuple(wrong_member_type), vec![]),
     ] {
         let invalid = runtime.alloc_array(owner, ty, &values).unwrap();
         let before = runtime.resources().counters();
@@ -528,7 +528,7 @@ fn mixed_scalar_fields_preserve_full_domains_and_float_bits_at_value_boundaries(
     let fields = cases
         .iter()
         .zip(&names)
-        .map(|((ty, _, _), name)| (name.as_str(), Ty::Builtin(*ty), true))
+        .map(|((ty, _, _), name)| (name.as_str(), Ty::builtin(*ty), true))
         .collect::<Vec<_>>();
     let mut runtime = Runtime::default();
     let layout = layouts::layout(&mut runtime, "Scalars", &fields);
@@ -649,15 +649,15 @@ fn mixed_layouts_keep_aliased_fields_across_collection_and_growth() {
     let small = layouts::layout(
         &mut runtime,
         "Small",
-        &[("flag", Ty::Builtin(BuiltinType::Bool), true)],
+        &[("flag", Ty::builtin(BuiltinType::Bool), true)],
     );
     let packed = layouts::layout(
         &mut runtime,
         "Packed",
         &[
-            ("number", Ty::Builtin(BuiltinType::I8), true),
-            ("text", Ty::Builtin(BuiltinType::String), true),
-            ("bits", Ty::Builtin(BuiltinType::F64), true),
+            ("number", Ty::builtin(BuiltinType::I8), true),
+            ("text", Ty::builtin(BuiltinType::String), true),
+            ("bits", Ty::builtin(BuiltinType::F64), true),
         ],
     );
     let owner = packed.module().clone();

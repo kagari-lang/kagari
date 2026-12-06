@@ -1,5 +1,5 @@
 use crate::AnalyzerQueries;
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 
 #[test]
 fn constructor_binders_and_diagnostics_follow_associated_type_edits() {

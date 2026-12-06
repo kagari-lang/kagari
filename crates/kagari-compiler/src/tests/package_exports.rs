@@ -18,7 +18,6 @@ use kagari_exec::{
     exec_types::PublicItem,
     exports::{ExportNamespace, TypeExport},
 };
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_mir::{
     codec::{decode_program, encode_program},
     program::{ProgramErrorKind, VerifiedMirProgram, records::MirProgram, verify_program},
@@ -31,8 +30,12 @@ use kagari_runtime::native::{
     },
     storage::NativeStorage,
 };
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::SourceDatabase;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 fn compiled() -> VerifiedMirProgram {
     let cancel = CancellationToken::default();
@@ -121,7 +124,10 @@ fn assert_type_exports(namespace: &ExportNamespace) {
     let TypeExport::Declaration(model) = &namespace.types["Model"] else {
         panic!("public struct declaration")
     };
-    let TypeExport::Closed(Ty::Struct(alias)) = &namespace.types["Alias"] else {
+    let TypeExport::Closed(alias) = &namespace.types["Alias"] else {
+        panic!("closed struct alias")
+    };
+    let TyKind::Struct(alias) = alias.kind() else {
         panic!("closed struct alias")
     };
     assert_eq!(*model, alias.declaration);
@@ -129,25 +135,34 @@ fn assert_type_exports(namespace: &ExportNamespace) {
 
     assert!(model.module().path_eq(&["hidden"]));
     assert_eq!(model.name().unwrap(), "User");
-    let TypeExport::Closed(Ty::Struct(cell)) = &namespace.types["IntCell"] else {
+    let TypeExport::Closed(cell) = &namespace.types["IntCell"] else {
         panic!("unused closed generic struct alias")
     };
-    assert_eq!(cell.arguments, [Ty::Builtin(BuiltinType::I32)]);
+    let TyKind::Struct(cell) = cell.kind() else {
+        panic!("unused closed generic struct alias")
+    };
+    assert_eq!(cell.arguments, [Ty::builtin(BuiltinType::I32)]);
     let declaration = &cell.declaration;
     assert!(declaration.module().path_eq(&["hidden"]));
     assert_eq!(declaration.name().unwrap(), "Cell");
     let TypeExport::Declaration(packet) = &namespace.types["Packet"] else {
         panic!("unused public enum")
     };
-    let TypeExport::Closed(Ty::Enum(message)) = &namespace.types["Message"] else {
+    let TypeExport::Closed(message) = &namespace.types["Message"] else {
+        panic!("closed enum alias")
+    };
+    let TyKind::Enum(message) = message.kind() else {
         panic!("closed enum alias")
     };
     assert_eq!(*packet, message.declaration);
-    assert_eq!(message.arguments, [Ty::Builtin(BuiltinType::I32)]);
+    assert_eq!(message.arguments, [Ty::builtin(BuiltinType::I32)]);
     let TypeExport::Declaration(marker) = &namespace.types["Marker"] else {
         panic!("unused public trait")
     };
-    let TypeExport::Closed(Ty::Trait(interface)) = &namespace.types["Interface"] else {
+    let TypeExport::Closed(interface) = &namespace.types["Interface"] else {
+        panic!("closed interface alias")
+    };
+    let TyKind::Trait(interface) = interface.kind() else {
         panic!("closed interface alias")
     };
     assert_eq!(*marker, interface.declaration);
@@ -156,12 +171,15 @@ fn assert_type_exports(namespace: &ExportNamespace) {
     };
     assert_eq!(
         namespace.types["Handle"],
-        TypeExport::Closed(Ty::Host(token.clone()))
+        TypeExport::Closed(Ty::host(token.clone()))
     );
     let TypeExport::Declaration(payload) = &namespace.types["Payload"] else {
         panic!("unused Native declaration")
     };
-    let TypeExport::Closed(Ty::NativeObject(value)) = &namespace.types["Value"] else {
+    let TypeExport::Closed(value) = &namespace.types["Value"] else {
+        panic!("closed Native alias")
+    };
+    let TyKind::NativeObject(value) = value.kind() else {
         panic!("closed Native alias")
     };
     assert_eq!(*payload, value.declaration);
@@ -179,13 +197,13 @@ fn assert_type_exports(namespace: &ExportNamespace) {
     }
     assert_eq!(
         namespace.types["Count"],
-        TypeExport::Closed(Ty::Builtin(BuiltinType::I32))
+        TypeExport::Closed(Ty::builtin(BuiltinType::I32))
     );
     assert_eq!(
         namespace.types["Pair"],
-        TypeExport::Closed(Ty::Tuple(vec![
-            Ty::Builtin(BuiltinType::I32),
-            Ty::Builtin(BuiltinType::Bool)
+        TypeExport::Closed(Ty::tuple(vec![
+            Ty::builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::Bool)
         ]))
     );
     assert_eq!(
@@ -409,7 +427,7 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
                         _ => None,
                     })
                     .unwrap();
-                item.return_type = Ty::Builtin(BuiltinType::Bool);
+                item.return_type = Ty::builtin(BuiltinType::Bool);
             }
             7 => {
                 forged
@@ -460,7 +478,7 @@ fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
                     _ => None,
                 })
                 .unwrap();
-            item.return_type = Ty::Builtin(BuiltinType::Bool);
+            item.return_type = Ty::builtin(BuiltinType::Bool);
         }
         if corruption == 7 {
             forged_bytecode.modules[forged_bytecode.root.index()]

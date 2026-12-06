@@ -8,7 +8,7 @@ use crate::{
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::module::CallableTarget;
-use kagari_types::ty::{GenericParam, NominalTy, Ty};
+use kagari_types::ty::{GenericParam, NominalTy, Ty, TyKind};
 use std::sync::OnceLock;
 
 #[derive(Debug)]
@@ -91,7 +91,7 @@ impl InterfaceDescription {
     }
 
     pub(crate) fn interface_type(&self) -> &NominalTy {
-        let Ty::Trait(interface) = &self.interface_type else {
+        let TyKind::Trait(interface) = self.interface_type.kind() else {
             unreachable!("prepared interface type");
         };
         interface

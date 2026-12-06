@@ -33,7 +33,7 @@ use kagari_compiler::{
     },
 };
 use kagari_exec::source::ExecutableOrigin;
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::SourceDatabase;
 use rstest::rstest;
 use std::sync::Arc;

@@ -15,8 +15,8 @@ use kagari_exec::declarations::{
     TypeDeclaration, TypeDef, TypeDefKind,
     host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
 };
-use kagari_hir::typeck::const_budget::ConstLimits;
 use kagari_runtime::native::installation::source::HostRegistrations;
+use kagari_sema::typeck::const_budget::ConstLimits;
 use kagari_source::package::{PackageEnvironment, PackageScope};
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -25,6 +25,7 @@ use kagari_source::{
 };
 use kagari_std_source::{LIBRARY, add_standard};
 use kagari_syntax::parser::ParseLimits;
+use kagari_types::ty::Ty;
 use std::{
     slice,
     sync::Arc,
@@ -601,9 +602,7 @@ fn default_parser_limits_retain_queryable_facts_across_recursive_syntax() {
         assert_eq!(
             file.queries()
                 .type_at("fn good(value: i32) -> i32 { ".len()),
-            Some(kagari_hir::types::TypeId::Builtin(
-                kagari_types::scalar::BuiltinType::I32
-            )),
+            Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32)),
             "case {index}: preceding function body remains typed",
         );
         assert!(
@@ -661,7 +660,7 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
         .iter()
         .find(|d| d.name == "main")
         .unwrap();
-    let kagari_hir::declarations::DeclarationId::Definition(owner) = &declaration.id else {
+    let kagari_sema::declarations::DeclarationId::Definition(owner) = &declaration.id else {
         panic!("function definition")
     };
     let old_body = engine
@@ -774,9 +773,7 @@ fn const_budget_counts_short_circuit_work_and_rejects_deep_dependencies() {
     assert_eq!(
         file.queries()
             .type_at("fn good(value: i32) -> i32 { ".len()),
-        Some(kagari_hir::types::TypeId::Builtin(
-            kagari_types::scalar::BuiltinType::I32
-        ))
+        Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
     );
     assert!(analysis.check_program(id, &Default::default()).is_err());
 }
@@ -864,9 +861,7 @@ fn invalid_const_types_cannot_bypass_validation_budget() {
         assert_eq!(
             file.queries()
                 .type_at("fn good(value: i32) -> i32 { ".len()),
-            Some(kagari_hir::types::TypeId::Builtin(
-                kagari_types::scalar::BuiltinType::I32
-            ))
+            Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
         );
         assert!(analysis.check_program(id, &Default::default()).is_err());
     }

@@ -1,0 +1,360 @@
+//! Protocol-independent immutable source analysis. Queries never execute code.
+
+#[cfg(test)]
+pub(crate) mod external;
+mod input_fingerprint;
+pub mod inputs;
+pub(crate) mod records;
+pub(crate) mod source_preparation;
+
+#[cfg(test)]
+use crate::tests::cancellation::{Checkpoint, checkpoint};
+
+use crate::{
+    AnalysisPolicy, AnalysisResult, AnalyzedModule,
+    analysis::{
+        declarations::DeclarationSnapshot, error::AnalysisError, inputs::AnalysisInputs,
+        signatures::SignatureSnapshot, source_preparation::ParsedModule,
+    },
+    analyze_parsed,
+    declarations::{Declaration, DeclarationId, Declarations},
+    typeck::{ModuleSignatures, const_budget::ConstLimits},
+};
+use kagari_base::cancellation::CancellationToken;
+#[cfg(test)]
+use kagari_hir::imports::solver::SolverLimits;
+use kagari_hir::{collections::HashMap, imports::ModuleGraph};
+use kagari_source::{
+    diagnostic::Diagnostic,
+    identity::{FileId, Revision},
+    source::SourceFile,
+    source_database::{SourceDatabase, SourceDatabaseError, SourceSnapshot},
+};
+use kagari_syntax::{ast::module::ModuleSyntax, parser::ParseLimits};
+use std::{cell::OnceCell, collections::BTreeMap, sync::Arc};
+
+const DEFAULT_MAX_SEMANTIC_DIAGNOSTICS: usize = 1_000;
+
+pub mod error;
+
+pub mod body;
+pub mod eligibility;
+
+pub mod declarations;
+pub(crate) mod recovery;
+pub mod signatures;
+
+/// One file's parsed source and completed semantic analysis, retained by a snapshot.
+///
+/// `result` owns recoverable semantic facts and diagnostics;
+/// completed analysis does not imply error-free source or compilation eligibility.
+/// Local HIR IDs index `result().facts().lowered`; canonical names identify declarations.
+/// Editor projections are owned by kagari-analyzer.
+#[derive(Debug)]
+pub struct FileAnalysis {
+    /// Borrows the immutable source revision analyzed by this result.
+    source: Arc<SourceFile>,
+    shared_valid: bool,
+
+    parsed: ParsedModule,
+    /// Semantic facts and diagnostics of the retained source.
+    result: AnalysisResult<AnalyzedModule>,
+}
+
+impl FileAnalysis {
+    /// Borrows the shared signature-stage result used to check this file.
+    pub fn signatures(&self) -> &Arc<AnalysisResult<ModuleSignatures>> {
+        &self.result.facts().signatures
+    }
+
+    /// Returns the retained AST for this logical module and source revision.
+    pub fn syntax(&self) -> ModuleSyntax {
+        self.parsed.syntax()
+    }
+
+    /// Borrows the immutable source revision analyzed by this result.
+    pub fn source(&self) -> &SourceFile {
+        &self.source
+    }
+
+    /// Semantic prefix before this logical view's appended parse diagnostics.
+    pub(crate) fn semantic_diagnostics(&self) -> &[Diagnostic] {
+        let diagnostics = self.result().diagnostics();
+        &diagnostics[..diagnostics.len() - self.parsed.diagnostics().len()]
+    }
+
+    /// Borrows the declaration and binding sites from this exact analysis.
+    pub fn declarations(&self) -> &Declarations {
+        &self.result.facts().declarations
+    }
+
+    /// Borrows recoverable semantic facts and diagnostics, including body analysis.
+    pub fn result(&self) -> &AnalysisResult<AnalyzedModule> {
+        &self.result
+    }
+}
+
+/// Mutable owner of analysis inputs.
+///
+/// Choose the required depth explicitly:
+///
+/// ```text
+/// SourceSnapshot (all documents + package bindings)
+///   declarations() -> DeclarationSnapshot: parse, lower, imports, declaration names
+///   signatures()   -> SignatureSnapshot: declarations + checked signatures
+///   body(owner)    -> FunctionAnalysis: signatures + selected body/constant prerequisites
+///   snapshot()     -> AnalysisSnapshot: signatures + all file bodies
+/// ```
+///
+/// The last two entrypoints check bodies before returning; snapshot position
+/// queries are reads of prepared facts. Analysis errors describe cancellation, import
+/// solver failure or invalid inputs/identity metadata; ordinary source errors are retained as diagnostics.
+///
+/// Each request computes source facts from its current inputs. Returned snapshots
+/// retain the exact source and records.
+#[derive(Debug, Clone)]
+pub struct AnalysisDatabase {
+    source_root: String,
+    #[cfg(test)]
+    pub(crate) import_solver_limits: Option<SolverLimits>,
+    const_limits: ConstLimits,
+    parse_limits: ParseLimits,
+    max_semantic_diagnostics: usize,
+    /// Stable synthetic file IDs keyed by parent file and inline-module name.
+    inline_ids: HashMap<(FileId, String), FileId>,
+    /// Portable analysis settings identity, invalidated when query limits change.
+    environment_fingerprint: OnceCell<String>,
+}
+
+impl Default for AnalysisDatabase {
+    fn default() -> Self {
+        Self::new(SourceDatabase::default().root()).expect("captured source root")
+    }
+}
+
+impl AnalysisDatabase {
+    /// Creates an analysis session with an explicit absolute root for replay.
+    /// Each query supplies its complete source and package environment.
+    ///
+    /// No filesystem access or working-directory lookup is performed. Invalid or
+    /// relative roots return an error. Supplied snapshots retain their own source names.
+    pub fn new(source_root: &str) -> Result<Self, SourceDatabaseError> {
+        let sources = SourceDatabase::new(source_root)?;
+        Ok(Self {
+            source_root: sources.root().to_owned(),
+            #[cfg(test)]
+            import_solver_limits: None,
+            parse_limits: Default::default(),
+            const_limits: Default::default(),
+            max_semantic_diagnostics: DEFAULT_MAX_SEMANTIC_DIAGNOSTICS,
+            inline_ids: HashMap::default(),
+
+            environment_fingerprint: OnceCell::new(),
+        })
+    }
+}
+
+impl AnalysisDatabase {
+    /// Sets the per-analysis diagnostic budget.
+    pub fn set_max_semantic_diagnostics(&mut self, limit: usize) {
+        if self.max_semantic_diagnostics != limit {
+            self.environment_fingerprint.take();
+            self.max_semantic_diagnostics = limit;
+        }
+    }
+
+    /// Sets constant-evaluation limits.
+    pub fn set_const_limits(&mut self, limits: ConstLimits) {
+        if self.const_limits != limits {
+            self.environment_fingerprint.take();
+            self.const_limits = limits;
+        }
+    }
+
+    /// Limits are query inputs. Existing immutable snapshots retain their facts;
+    /// subsequent requests use the new limits.
+    pub fn set_parse_limits(&mut self, limits: ParseLimits) {
+        if self.parse_limits == limits {
+            return;
+        }
+        self.parse_limits = limits;
+        self.environment_fingerprint.take();
+    }
+
+    /// Prepares signatures and checks bodies for every supplied/discovered file.
+    ///
+    /// Returns an immutable result even when source diagnostics exist. Use
+    /// [`AnalysisSnapshot::check_program`] to require an error-free dependency closure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AnalysisError`] on cancellation, invalid source inputs, identity
+    /// limits or import solver failure. Failed preparation does not publish
+    /// a complete analysis snapshot.
+    pub fn snapshot(
+        &mut self,
+        source: SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<AnalysisSnapshot, AnalysisError> {
+        cancel.check()?;
+        let signature_snapshot = self.signatures(source.clone(), cancel)?;
+        let files = self.analyze_bodies(&signature_snapshot, cancel)?;
+        #[cfg(test)]
+        checkpoint(Checkpoint::Publish);
+        cancel.check()?;
+        Ok(AnalysisSnapshot {
+            inputs: self.inputs(),
+            source: source.clone(),
+            graph: signature_snapshot.declarations.graph.clone(),
+            signatures: signature_snapshot,
+            revision: source.revision(),
+            files: Arc::new(files),
+        })
+    }
+
+    /// Returns diagnostics keyed by physical origin, with byte spans in the supplied revision.
+    /// An unrepresentable inline module is diagnosed at its declaration; its body has no
+    /// logical identity. Unlike `snapshot`, this query exposes no partial semantic facts.
+    /// Cancellation and other preparation errors return no diagnostics batch.
+    pub fn diagnostics(
+        &mut self,
+        source: &SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<FileId, Vec<Diagnostic>>, AnalysisError> {
+        let mut diagnostics = BTreeMap::new();
+        let declarations = self.prepare_declarations(source, Some(&mut diagnostics), cancel)?;
+        let signatures = self.prepare_signatures(declarations, cancel)?;
+        for file in self.analyze_bodies(&signatures, cancel)?.into_values() {
+            cancel.check()?;
+            diagnostics
+                .entry(file.source().origin_id())
+                .or_default()
+                .extend_from_slice(file.result().diagnostics());
+        }
+        cancel.check()?;
+        Ok(diagnostics)
+    }
+
+    fn analyze_bodies(
+        &self,
+        signature_snapshot: &SignatureSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<HashMap<FileId, Arc<FileAnalysis>>, AnalysisError> {
+        let shared_valid = signature_snapshot.shared_inputs_valid();
+        let mut environments =
+            signature_snapshot.body_environments(None, self.const_limits, cancel)?;
+        let mut files = HashMap::default();
+        for (id, file) in signature_snapshot.files.iter() {
+            cancel.check()?;
+            let environment = environments.remove(id).expect("prepared body environment");
+            let result = analyze_parsed(
+                &file.prepared,
+                &file.declaration.parsed,
+                AnalysisPolicy {
+                    const_limits: self.const_limits,
+                    max_semantic_diagnostics: self.max_semantic_diagnostics,
+                },
+                environment,
+                cancel,
+            )?;
+            let analysis = Arc::new(FileAnalysis {
+                shared_valid,
+                source: file.prepared.lowered.source.clone(),
+                parsed: file.declaration.parsed.clone(),
+                result,
+            });
+            files.insert(*id, analysis);
+        }
+        Ok(files)
+    }
+}
+
+/// Immutable, fully prepared analysis results from one source snapshot.
+///
+/// ```text
+/// AnalysisSnapshot
+///   signatures --shared results--> SignatureSnapshot --> DeclarationSnapshot
+///   graph      --Arc-------------> ModuleGraph
+///   files      --Arc<HashMap>----> FileId -> Arc<FileAnalysis>
+///                                            parse + HIR + semantic side tables
+/// ```
+///
+/// Created eagerly by [`AnalysisDatabase::snapshot`] without editor indexes.
+/// Analyzer views select logical modules and derive cursor queries from these facts.
+/// Analysis does not execute scripts. [`Self::check_program`] validates a root's reachable
+/// closure for compiler handoff. Keeping a snapshot keeps its source and facts alive
+/// across later database edits.
+#[derive(Debug, Clone)]
+pub struct AnalysisSnapshot {
+    inputs: Arc<AnalysisInputs>,
+    source: SourceSnapshot,
+    signatures: SignatureSnapshot,
+    /// Returns the revision of the input source snapshot.
+    revision: Revision,
+    graph: Arc<ModuleGraph>,
+    files: Arc<HashMap<FileId, Arc<FileAnalysis>>>,
+}
+
+impl AnalysisSnapshot {
+    /// Analysis settings captured when these facts were checked.
+    pub fn inputs(&self) -> &Arc<AnalysisInputs> {
+        &self.inputs
+    }
+
+    /// Exact supplied documents and package bindings, excluding derived inline views.
+    pub fn physical_sources(&self) -> &SourceSnapshot {
+        &self.source
+    }
+
+    /// The declaration query consumed by this complete analysis.
+    pub fn declaration_snapshot(&self) -> &DeclarationSnapshot {
+        self.signatures.declaration_snapshot()
+    }
+
+    /// Borrows the signature snapshot used to prepare all file bodies.
+    pub fn signature_snapshot(&self) -> &SignatureSnapshot {
+        &self.signatures
+    }
+
+    /// Borrows the import graph built for this source snapshot.
+    pub fn module_graph(&self) -> &ModuleGraph {
+        &self.graph
+    }
+
+    /// Returns the revision of the input source snapshot.
+    pub fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    /// Finds a physical or synthetic file analysis by its exact file ID.
+    pub fn file(&self, id: FileId) -> Option<&Arc<FileAnalysis>> {
+        self.files.get(&id)
+    }
+
+    /// Enumerates the exact logical module results retained by this snapshot.
+    pub fn files(&self) -> impl Iterator<Item = &Arc<FileAnalysis>> {
+        self.files.values()
+    }
+
+    /// Finds a declaration in this snapshot; foreign or absent IDs return `None`.
+    pub fn declaration(&self, id: &DeclarationId) -> Option<&Declaration> {
+        self.files
+            .values()
+            .find_map(|file| file.result.facts().declarations.get(id))
+    }
+
+    /// Reads a physical or derived source owned by this analysis.
+    pub fn source(&self, file: FileId) -> Option<&SourceFile> {
+        self.declaration_snapshot().source(file)
+    }
+}
+
+impl FileAnalysis {
+    /// Clones recoverable facts without producing executable evidence.
+    pub fn to_unverified(&self) -> AnalysisResult<AnalyzedModule> {
+        self.result.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests;

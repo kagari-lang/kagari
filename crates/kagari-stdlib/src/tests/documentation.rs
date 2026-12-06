@@ -1,6 +1,6 @@
 use crate::{authored_standard, source};
 use kagari_analyzer::AnalyzerQueries;
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use std::collections::BTreeSet;
 
 #[test]

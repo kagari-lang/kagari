@@ -33,7 +33,7 @@ use kagari_exec::{
 };
 use kagari_types::{
     callable::Signature,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -390,7 +390,9 @@ pub(super) fn extract(
                         .slots
                         .get(&value.index())
                         .ok_or(UpdateError::InvalidEvidence)?;
-                    let Some(Ty::Trait(interface)) = semantic.slots.get(&dst.index()) else {
+                    let Some(TyKind::Trait(interface)) =
+                        (semantic.slots.get(&dst.index())).map(Ty::kind)
+                    else {
                         return Err(UpdateError::InvalidEvidence);
                     };
                     ConstructionWitness {
@@ -421,7 +423,7 @@ pub(super) fn extract(
                 structure,
                 arguments,
                 ..
-            } => Some(Ty::Struct(NominalTy {
+            } => Some(Ty::structure(NominalTy {
                 declaration: module
                     .structures
                     .get(structure.index())
@@ -445,7 +447,7 @@ pub(super) fn extract(
                 enumeration,
                 arguments,
                 ..
-            } => Some(Ty::Enum(NominalTy {
+            } => Some(Ty::enumeration(NominalTy {
                 declaration: module
                     .enumerations
                     .get(enumeration.index())
@@ -457,7 +459,7 @@ pub(super) fn extract(
             })),
             BytecodeInstruction::ReadAggregateField { field, .. }
             | BytecodeInstruction::WriteAggregateField { field, .. } => {
-                Some(Ty::Struct(NominalTy {
+                Some(Ty::structure(NominalTy {
                     declaration: module
                         .structures
                         .get(field.structure.index())

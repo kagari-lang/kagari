@@ -441,7 +441,7 @@ fn run(
         let rooted = runtime
             .alloc_array(
                 &selected,
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 &initial
                     .iter()
                     .copied()

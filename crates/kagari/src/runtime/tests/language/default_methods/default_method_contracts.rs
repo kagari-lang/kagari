@@ -8,7 +8,10 @@ use kagari_exec::{
 };
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::source::SourceFile;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{GenericParam, Ty, TyKind},
+};
 
 const SHARED_TUPLE_COMPARISON: &str = include_str!(
     "../../../../../tests/fixtures/language/default_methods/tuple_operations/source_free_tuple_contracts.kgr"
@@ -36,11 +39,11 @@ fn shared_tuple_protocol_metadata_is_verified_without_source() {
             0 => semantic.generic.as_mut().unwrap().bounds.clear(),
             1 => semantic.generic.as_mut().unwrap().parameters[0].position += 1,
             2 => {
-                semantic.protocol_adapter.as_mut().unwrap().receiver = Ty::Builtin(BuiltinType::I32)
+                semantic.protocol_adapter.as_mut().unwrap().receiver = Ty::builtin(BuiltinType::I32)
             }
             3 => semantic
                 .params
-                .insert(0, Ty::Builtin(BuiltinType::I32))
+                .insert(0, Ty::builtin(BuiltinType::I32))
                 .map(|_| ())
                 .unwrap(),
             _ => unreachable!(),
@@ -113,17 +116,19 @@ fn composed_tuple_operation_witnesses_are_verified_without_source() {
                 .call
                 .operations
                 .push(adapter.call.operations[0].clone()),
-            2 => adapter.call.arguments[0] = Ty::Builtin(BuiltinType::Bool),
+            2 => adapter.call.arguments[0] = Ty::builtin(BuiltinType::Bool),
             3 => {
                 let OperationWitness::Forward(required) = &mut adapter.call.operations[0] else {
                     panic!("forwarded component");
                 };
-                let Ty::Parameter { position, .. } = &mut required.receiver else {
+                let mut kind = required.receiver.kind().clone();
+                let TyKind::Parameter(GenericParam { position, .. }) = &mut kind else {
                     panic!("component binder");
                 };
                 *position += 10;
+                required.receiver = Ty::new(kind);
             }
-            4 => adapter.call.signature.result = Ty::Builtin(BuiltinType::I32),
+            4 => adapter.call.signature.result = Ty::builtin(BuiltinType::I32),
             _ => unreachable!(),
         }
         assert!(
@@ -170,10 +175,12 @@ fn composed_tuple_operation_witnesses_are_verified_without_source() {
                 let OperationWitness::Forward(required) = &mut adapter.call.operations[0] else {
                     panic!("forwarded element");
                 };
-                let Ty::Parameter { position, .. } = &mut required.receiver else {
+                let mut kind = required.receiver.kind().clone();
+                let TyKind::Parameter(GenericParam { position, .. }) = &mut kind else {
                     panic!("element binder");
                 };
                 *position += 10;
+                required.receiver = Ty::new(kind);
             }
             _ => unreachable!(),
         }
@@ -213,10 +220,12 @@ fn shared_tuple_construction_capabilities_are_verified_without_source() {
             match mutation {
                 0 => table.bounds.clear(),
                 1 => {
-                    let Ty::Tuple(items) = &mut table.for_type else {
+                    let mut kind = table.for_type.kind().clone();
+                    let TyKind::Tuple(items) = &mut kind else {
                         panic!("tuple receiver");
                     };
                     items.swap(0, 1);
+                    table.for_type = Ty::new(kind);
                 }
                 _ => unreachable!(),
             }
@@ -235,7 +244,7 @@ fn shared_tuple_construction_capabilities_are_verified_without_source() {
                         return None;
                     };
                     contract.constructions.iter_mut().find(|witness| {
-                        matches!(&witness.requirement.receiver, Ty::Tuple(_))
+                        matches!((witness.requirement.receiver).kind(), TyKind::Tuple(_))
                             && !witness.requirement.receiver.is_concrete()
                     })
                 })

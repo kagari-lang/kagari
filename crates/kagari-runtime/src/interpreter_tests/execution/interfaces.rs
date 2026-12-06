@@ -1,6 +1,7 @@
 use crate::native::interfaces::Interface;
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 use super::*;
 use crate::{
@@ -27,7 +28,6 @@ use crate::{
 };
 use kagari_base::identity::DefinitionKind;
 use kagari_exec::{exec_types::PublicItem, ids::FunctionRef};
-use kagari_types::ty::{NominalTy, Ty};
 use std::{collections::HashSet, slice};
 
 #[test]
@@ -60,7 +60,7 @@ fn concrete_interface_object_resolves_a_linked_method_slot() {
     runtime.collect_garbage().unwrap();
     assert_eq!(
         runtime.interface_description(&boxed).unwrap().concrete_type,
-        Ty::Builtin(BuiltinType::I32)
+        Ty::builtin(BuiltinType::I32)
     );
     assert!(
         runtime
@@ -102,7 +102,7 @@ fn interface_method_slots_follow_trait_order_even_when_impl_order_differs() {
             _ => None,
         })
         .unwrap();
-    let Ty::Trait(interface) = &table.trait_type else {
+    let TyKind::Trait(interface) = table.trait_type.kind() else {
         panic!("expected trait interface")
     };
     let boxed = runtime
@@ -667,7 +667,7 @@ fn linked_interface_instruction_executes_and_rejects_invalid_slots() {
         .return_value;
     assert_eq!(
         vm.interface_description(&value).unwrap().concrete_type,
-        Ty::Builtin(BuiltinType::I32)
+        Ty::builtin(BuiltinType::I32)
     );
 }
 
@@ -713,7 +713,7 @@ fn interface_instruction_uses_a_reachable_dependency_table() {
         .metadata
         .semantic
         .slots
-        .insert(0, Ty::Builtin(BuiltinType::I32));
+        .insert(0, Ty::builtin(BuiltinType::I32));
     consumer.functions[0].metadata.semantic.result = Some(result.clone());
     consumer.functions[0]
         .metadata
@@ -740,7 +740,7 @@ fn interface_instruction_uses_a_reachable_dependency_table() {
         .return_value;
     assert_eq!(
         vm.interface_description(&value).unwrap().concrete_type,
-        Ty::Builtin(BuiltinType::I32)
+        Ty::builtin(BuiltinType::I32)
     );
     vm.collect_garbage().unwrap();
     assert!(vm.modules().loaded(dependency_key).is_some());
@@ -823,7 +823,7 @@ fn check_type_provenance_installations(source: &str, item_constructions: usize) 
             .alloc_struct(item_layout(&old), &[RootedValue::from(1i32)])
             .unwrap();
         let current_layout = item_layout(&second);
-        let item_type = Ty::Struct(NominalTy {
+        let item_type = Ty::structure(NominalTy {
             declaration: current_layout.layout().declaration.clone(),
             arguments: vec![],
             associated_types: Default::default(),
@@ -836,8 +836,8 @@ fn check_type_provenance_installations(source: &str, item_constructions: usize) 
             .public_items
             .iter()
             .find_map(|item| match item {
-                PublicItem::InterfaceTable(table) => match &table.trait_type {
-                    Ty::Trait(ty) => Some(ty),
+                PublicItem::InterfaceTable(table) => match table.trait_type.kind() {
+                    TyKind::Trait(ty) => Some(ty),
                     _ => None,
                 },
                 _ => None,
@@ -994,7 +994,7 @@ fn shared_closure_signatures_distinguish_nominal_generations() {
         .iter()
         .find(|layout| layout.declaration.name() == Some("Item"))
         .unwrap();
-    let ty = Ty::Struct(NominalTy {
+    let ty = Ty::structure(NominalTy {
         declaration: item.declaration.clone(),
         arguments: vec![],
         associated_types: Default::default(),
@@ -1004,8 +1004,8 @@ fn shared_closure_signatures_distinguish_nominal_generations() {
         .public_items
         .iter()
         .find_map(|item| match item {
-            PublicItem::InterfaceTable(table) => match &table.trait_type {
-                Ty::Trait(ty) => Some(ty),
+            PublicItem::InterfaceTable(table) => match table.trait_type.kind() {
+                TyKind::Trait(ty) => Some(ty),
                 _ => None,
             },
             _ => None,

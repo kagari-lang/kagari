@@ -16,7 +16,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::ty::{
-    GenericBound, GenericParam, Ty,
+    GenericBound, GenericParam, Ty, TyKind,
     inheritance::interface_upcast_targets,
     substitution::{TypeSubstitution, TypeTransformError},
 };
@@ -110,10 +110,12 @@ impl ProofCatalog<'_> {
         {
             return Ok(None);
         }
-        let Ty::Trait(interface) = self.normalize(
-            &Ty::Trait(substitution.apply_nominal(interface, cancel)?),
-            cancel,
-        )?
+        let TyKind::Trait(interface) = self
+            .normalize(
+                &Ty::interface(substitution.apply_nominal(interface, cancel)?),
+                cancel,
+            )?
+            .into_kind()
         else {
             return Ok(None);
         };

@@ -17,6 +17,7 @@ members = [
     "crates/kagari-package",
     "crates/kagari",
     "crates/kagari-hir",
+    "crates/kagari-sema",
     "crates/kagari-mir",
     "crates/kagari-bytecode",
     "crates/kagari-core-image",
@@ -51,6 +52,7 @@ kagari-source = { path = "crates/kagari-source" }
 kagari-package = { path = "crates/kagari-package" }
 kagari = { path = "crates/kagari", default-features = false }
 kagari-hir = { path = "crates/kagari-hir" }
+kagari-sema = { path = "crates/kagari-sema" }
 kagari-mir = { path = "crates/kagari-mir" }
 kagari-bytecode = { path = "crates/kagari-bytecode" }
 kagari-compiler = { path = "crates/kagari-compiler", default-features = false }

@@ -35,13 +35,13 @@ use kagari_exec::{
     exec_types::{PublicItem, TraitContract, type_contract},
     exports::{ExportNamespace, TypeExport},
 };
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     language::{Protocol, binding, constructors::NativeTypeConstructor},
     names::NameNamespace,
     range::RangeKind,
-    ty::Ty,
+    ty::TyKind,
 };
 use std::{slice, sync::Arc};
 
@@ -102,7 +102,7 @@ fn verified_public_owners_support_pre_engine_authoring_and_importer_scoped_admis
     set.add(ModuleDefinition::new(facade.clone(), move |module| {
         let record = module.reference_type(envelope.module(), "Envelope")?;
         let applied = record.apply([Type::i32()])?;
-        assert!(matches!(applied.abi(), Ty::Struct(ty)
+        assert!(matches!((applied.abi()).kind(), TyKind::Struct(ty)
             if ty.declaration == envelope
                 && ty.arguments.as_slice() == slice::from_ref(Type::i32().abi())));
         module.export_declaration(
@@ -603,7 +603,7 @@ fn packaged_range_impl_proves_a_native_result_without_installing_source_as_nativ
         .unwrap();
     let value = range.apply([Type::i32()]).unwrap();
     assert!(
-        matches!(value.abi(), Ty::Range(element, RangeKind::Inclusive) if **element == *Type::i32().abi())
+        matches!((value.abi()).kind(), TyKind::Range(element, RangeKind::Inclusive) if **element == *Type::i32().abi())
     );
     factory.function(&create, |f| f.produces(value)).unwrap();
     factory

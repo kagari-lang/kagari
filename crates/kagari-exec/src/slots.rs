@@ -12,7 +12,7 @@ use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_types::{
     language::{Protocol, adapter::adapter_contract, operation::NativeCallableRequirement},
     scalar::BuiltinType,
-    ty::{Ty, validation::types_in_scope},
+    ty::{Ty, TyKind, validation::types_in_scope},
 };
 use std::collections::BTreeMap;
 
@@ -116,9 +116,12 @@ fn matches_callable_adapter(adapter: &CallableAdapterKey, facts: &impl FunctionT
     {
         return false;
     }
-    let arguments = match interface.arguments.as_slice() {
-        [Ty::Tuple(arguments)] => arguments.as_slice(),
-        [Ty::Builtin(BuiltinType::Unit)] => &[],
+    let [argument] = interface.arguments.as_slice() else {
+        return false;
+    };
+    let arguments = match argument.kind() {
+        TyKind::Tuple(arguments) => arguments.as_slice(),
+        TyKind::Builtin(BuiltinType::Unit) => &[],
         _ => return false,
     };
     let mut outputs = interface.associated_types.iter();
@@ -156,7 +159,7 @@ pub fn protocol_adapter_valid(
         // Direct derived equality does not require a registered callable contract.
         return matches!(helper, ProtocolHelper::Closed { protocol: Protocol::PartialEq, receiver, interface: None }
             if generic.is_none() && params.len() == 2 && params.get(&0) == Some(receiver)
-                && params.get(&1) == Some(receiver) && result == Some(&Ty::Builtin(BuiltinType::Bool)));
+                && params.get(&1) == Some(receiver) && result == Some(&Ty::builtin(BuiltinType::Bool)));
     };
     let Some(identity) = identity else {
         return false;
@@ -170,7 +173,7 @@ pub fn protocol_adapter_valid(
             tuple_helper_binder(identity, kind, body.parameters.len())
                 .is_some_and(|owner| tuple_parameters_match(&body.parameters, &owner))
                 && required.receiver
-                    == Ty::Tuple(
+                    == Ty::tuple(
                         body.parameters
                             .iter()
                             .map(|parameter| parameter.as_type())

@@ -140,7 +140,7 @@ fn retired_instruction_tag_is_rejected_without_renumbering_make_range() {
             ty: ValueType::I32,
         }),
         end: None,
-        ty: Ty::Range(Box::new(Ty::Builtin(BuiltinType::I32)), RangeKind::From),
+        ty: Ty::range(Box::new(Ty::builtin(BuiltinType::I32)), RangeKind::From),
     };
     let cancel = Default::default();
     let record = InstructionRecord::encode(&instruction, &encoding, &cancel).unwrap();
@@ -153,8 +153,7 @@ fn retired_instruction_tag_is_rejected_without_renumbering_make_range() {
         Instruction::MakeRange { dst, start: Some(start), end: None, ty }
             if dst.temp == TempId::new(0) && dst.ty == ValueType::HeapObject
                 && start.temp == TempId::new(1) && start.ty == ValueType::I32
-                && ty == Ty::Range(Box::new(Ty::Builtin(BuiltinType::I32)), RangeKind::From)
-    ));
+                && ty == Ty::range(Box::new(Ty::builtin(BuiltinType::I32)), RangeKind::From)));
 
     let retired: InstructionRecord = options().deserialize(&13u32.to_le_bytes()).unwrap();
     assert!(options().serialize(&retired).is_err());
@@ -267,15 +266,15 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
         match corruption {
             0 => {
                 invalid.abi.private_types[0].definition.variants[0].payload[0] =
-                    Ty::Builtin(BuiltinType::Bool)
+                    Ty::builtin(BuiltinType::Bool)
             }
             1 => invalid.abi.private_types[0].definition.variants[0].reports_failure = true,
             2 => invalid.abi.private_types[0].definition.variants[0].name = "Other".into(),
             3 => {
-                invalid.enumerations[0].arguments[0] = Ty::Parameter {
+                invalid.enumerations[0].arguments[0] = Ty::parameter(GenericParam {
                     owner: (&root).into(),
                     position: 0,
-                }
+                })
             }
             // Consistency between the layout and its template is not origin authority.
             4 => {
@@ -298,11 +297,11 @@ fn char_codec_roundtrips_scalar_endpoints_and_rejects_invalid_payloads() {
     let mut module = module("char");
     let function = &mut module.functions[0];
     function.return_type = ValueType::Char;
-    function.semantic.result = Some(Ty::Builtin(BuiltinType::Char));
+    function.semantic.result = Some(Ty::builtin(BuiltinType::Char));
     function
         .semantic
         .registers
-        .insert(0, Ty::Builtin(BuiltinType::Char));
+        .insert(0, Ty::builtin(BuiltinType::Char));
     function.temps.push(MirTemp {
         ty: ValueType::Char,
     });
@@ -409,7 +408,7 @@ fn codec_preserves_static_identity_supplier_and_hidden_initializer_contract() {
         declaration: root.child(DefinitionKind::Static, "state", 0).unwrap(),
         supplier: owner.identity.clone(),
         name: "state".into(),
-        ty: Ty::Builtin(BuiltinType::Unit),
+        ty: Ty::builtin(BuiltinType::Unit),
         mutable: false,
         visibility: Visibility::Public,
     };
@@ -517,7 +516,7 @@ fn source_free_array_elements_require_exact_host_identity_in_consumer_closure() 
             temp: TempId::new(0),
             ty: ValueType::HeapObject,
         },
-        element: Ty::Host(declaration),
+        element: Ty::host(declaration),
         elements: Default::default(),
     };
     let function = &mut consumer.functions[0];

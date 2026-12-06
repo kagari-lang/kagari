@@ -20,11 +20,11 @@ use kagari_exec::declarations::{
         NativePathOperationKind,
     },
 };
-use kagari_hir::{
+use kagari_mir::codec::{decode_program, encode_program};
+use kagari_sema::{
     analysis::AnalysisDatabase,
     compile_input::{native::checked_native_signature, program::SourceInputError},
 };
-use kagari_mir::codec::{decode_program, encode_program};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     language::operation::NativeCallableRequirement,
@@ -60,7 +60,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
         parent.child(kind, name, occurrence).unwrap()
     };
     let read = child(&root, DefinitionKind::Trait, "Read", 0);
-    let override_type = Ty::Struct(NominalTy {
+    let override_type = Ty::structure(NominalTy {
         declaration: child(&root, DefinitionKind::Struct, "Override", 0),
         arguments: vec![],
         associated_types: Default::default(),
@@ -79,8 +79,8 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     let read_hp = child(&root, DefinitionKind::Function, "read_hp", 0);
     let player = child(&root, DefinitionKind::HostType, "Player", 0);
     let field = child(&player, DefinitionKind::Field, "hp", 0);
-    let i32_ty = Ty::Builtin(BuiltinType::I32);
-    let bool_ty = Ty::Builtin(BuiltinType::Bool);
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    let bool_ty = Ty::builtin(BuiltinType::Bool);
     let path = HostPathDeclaration {
         root: player.clone(),
         segments: vec![HostPathSegmentDeclaration::Field(field)],
@@ -189,7 +189,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     let mut unrelated_self = records.clone();
     let unrelated = child(&root, DefinitionKind::Trait, "Unrelated", 0);
     let selected = &mut unrelated_self.native_declarations[0].callable_requirements[0];
-    selected.receiver = Ty::SelfType(read);
+    selected.receiver = Ty::self_type(read);
     selected.interface.declaration = unrelated.clone();
     selected.member = child(&unrelated, DefinitionKind::Method, "baseline", 0);
     let mut policy_free = records.clone();

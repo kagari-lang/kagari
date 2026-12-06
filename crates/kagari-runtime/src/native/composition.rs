@@ -13,7 +13,7 @@ use crate::{
     value_check,
 };
 use kagari_exec::declarations::{TypeDefKind, native::NativeStorageLayout};
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::{fmt::Debug, sync::Arc};
 
 /// Trusted native-library policy. Implementations retain declaration handles only,
@@ -96,7 +96,7 @@ pub(crate) fn future_output(
     owner: &ExecutableModule,
     ty: &TypeArgument,
 ) -> NativeResult<TypeArgument> {
-    let Ty::NativeObject(nominal) = ty.ty() else {
+    let TyKind::NativeObject(nominal) = ty.ty().kind() else {
         return Err(invalid());
     };
     if nominal.arguments.len() != 1

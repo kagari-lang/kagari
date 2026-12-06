@@ -1,4 +1,4 @@
-//! Unchecked source type references, distinct from semantic `crate::types` facts.
+//! Unchecked source type references, distinct from checked semantic types.
 
 use std::borrow::Cow;
 
@@ -126,7 +126,7 @@ impl<'a> TypeArguments<'a> {
         })
     }
 
-    pub(crate) fn positional_after_binding(self) -> bool {
+    pub fn positional_after_binding(self) -> bool {
         self.entries
             .iter()
             .skip_while(|entry| entry.binding.is_none())
@@ -180,7 +180,7 @@ impl<'a> TypeKind<'a> {
         }
     }
 
-    pub(crate) fn push_children(self, pending: &mut Vec<TypeRefId>) {
+    pub fn push_children(self, pending: &mut Vec<TypeRefId>) {
         match self {
             Self::Named(_) => {}
             Self::Generic { arguments, .. } => {

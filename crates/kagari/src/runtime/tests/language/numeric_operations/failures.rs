@@ -107,7 +107,7 @@ fn failed_shift_keeps_target_and_completed_rhs_effects() {
     let memory = runtime
         .alloc_array(
             &_selected_loaded,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[
                 RootedValue::from(7_i32),
                 RootedValue::from(0_i32),

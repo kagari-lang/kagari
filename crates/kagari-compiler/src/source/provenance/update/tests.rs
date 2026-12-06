@@ -1,7 +1,7 @@
 use super::{FactKind, SourceBodyKind, SourceBudget, SourceEvidence, collect};
 use crate::tests::common::program_ok;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_hir::{CheckedAnalysis, analysis::AnalysisDatabase};
+use kagari_sema::{CheckedAnalysis, analysis::AnalysisDatabase};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 fn evidence(module: &CheckedAnalysis) -> SourceEvidence {

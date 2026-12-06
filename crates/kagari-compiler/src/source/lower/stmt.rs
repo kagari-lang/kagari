@@ -6,18 +6,17 @@ use crate::source::{
     },
     types,
 };
+use kagari_types::{
+    language::{Protocol, binding},
+    ty::{NominalTy, Ty, TyKind},
+};
 
-use kagari_hir::{
-    hir::{
-        expr::Condition,
-        ids::{BlockId, ExprId, PatternId, StmtId},
-    },
-    typeck::table::ResolvedIteration,
-    types::NominalType,
-    types::TypeId,
+use kagari_hir::hir::{
+    expr::Condition,
+    ids::{BlockId, ExprId, PatternId, StmtId},
 };
 use kagari_mir::instruction::{Instruction, MirValue, Terminator};
-use kagari_types::language::{Protocol, binding};
+use kagari_sema::typeck::table::ResolvedIteration;
 
 impl FunctionLowerer<'_, '_> {
     pub(crate) fn lower_block(
@@ -109,13 +108,15 @@ impl FunctionLowerer<'_, '_> {
                 }
                 let numeric = match (
                     op,
-                    self.source_body()
+                    (self
+                        .source_body()
                         .places
                         .get(&target)
-                        .map(|place| place.ty.clone()),
-                    self.expression_type(value),
+                        .map(|place| place.ty.clone()))
+                    .map(Ty::into_kind),
+                    (self.expression_type(value)).map(Ty::into_kind),
                 ) {
-                    (Some(op), Some(TypeId::Builtin(input)), Some(TypeId::Builtin(rhs))) => {
+                    (Some(op), Some(TyKind::Builtin(input)), Some(TyKind::Builtin(rhs))) => {
                         types::lower_numeric_operation(op, input, rhs)
                     }
                     _ => None,
@@ -312,7 +313,7 @@ impl FunctionLowerer<'_, '_> {
             .catalog
             .enumeration(&binding::option_declaration())
             .ok_or(MirLoweringError::MissingBinding("Option declaration"))?;
-        let optional = TypeId::Enum(NominalType {
+        let optional = Ty::enumeration(NominalTy {
             declaration: option.id.clone(),
             arguments: vec![fact.item.clone()],
             associated_types: Default::default(),

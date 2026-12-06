@@ -34,7 +34,7 @@ use kagari_exec::{
     },
     exec_types::PublicItem,
 };
-use kagari_hir::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
+use kagari_sema::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase},
@@ -57,7 +57,7 @@ fn checked_source_storage_fields_are_visible_until_sealing() {
     let owner = ModuleIdentity::new("example", ["storage"]).unwrap();
     let root = DefinitionId::root(owner.clone()).unwrap();
     let function = root.child(DefinitionKind::Function, "read", 0).unwrap();
-    let i32_type = Ty::Builtin(BuiltinType::I32);
+    let i32_type = Ty::builtin(BuiltinType::I32);
     let header = TypeDef {
         name: "Local".into(),
         kind: TypeKind::NativeStorage,

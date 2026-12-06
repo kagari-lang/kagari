@@ -126,7 +126,7 @@ fn successful_removal_accounts_prepared_result_and_preserves_live_occupancy() {
     assert_eq!(runtime.resources().counters().current_heap_units, 0);
 
     let _ = runtime
-        .alloc_array(&fixture.loaded, Ty::Builtin(BuiltinType::I32), &[])
+        .alloc_array(&fixture.loaded, Ty::builtin(BuiltinType::I32), &[])
         .unwrap();
     assert_eq!(runtime.resources().counters().current_heap_units, 1);
 }

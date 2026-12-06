@@ -274,7 +274,7 @@ fn generic_fixture() -> (Runtime, InstalledProgram, ExecutableModule, usize) {
         .bytecode
         .interface_tables
         .iter()
-        .position(|table| loaded.bytecode.public_items.iter().any(|item| matches!(item, PublicItem::InterfaceTable(template) if template.key == table.key && template.for_type == Ty::Builtin(BuiltinType::I32))))
+        .position(|table| loaded.bytecode.public_items.iter().any(|item| matches!(item, PublicItem::InterfaceTable(template) if template.key == table.key && template.for_type == Ty::builtin(BuiltinType::I32))))
         .unwrap();
     (runtime, loaded_program, loaded, table)
 }
@@ -305,11 +305,11 @@ fn protected_applications_reuse_facts_across_receivers_and_distinguish_types_and
         &mut runtime,
         &loaded,
         &first_value,
-        Ty::Builtin(BuiltinType::I32),
+        Ty::builtin(BuiltinType::I32),
     );
     let second = {
         let arguments = runtime
-            .resolve_type_arguments(&loaded, &[Ty::Builtin(BuiltinType::I32)])
+            .resolve_type_arguments(&loaded, &[Ty::builtin(BuiltinType::I32)])
             .unwrap();
         runtime
             .prepare_interface_method_slot(
@@ -330,18 +330,18 @@ fn protected_applications_reuse_facts_across_receivers_and_distinguish_types_and
         &mut runtime,
         &loaded,
         &second_value,
-        Ty::Builtin(BuiltinType::I64),
+        Ty::builtin(BuiltinType::I64),
     );
     assert_ne!(application_id(&first), application_id(&wide));
     assert_eq!(
         wide.return_type(&mut runtime).unwrap(),
-        Ty::Builtin(BuiltinType::I64)
+        Ty::builtin(BuiltinType::I64)
     );
     let other_table = loaded
         .bytecode
         .interface_tables
         .iter()
-        .position(|table| loaded.bytecode.public_items.iter().any(|item| matches!(item, PublicItem::InterfaceTable(template) if template.key == table.key && template.for_type == Ty::Builtin(BuiltinType::I64))))
+        .position(|table| loaded.bytecode.public_items.iter().any(|item| matches!(item, PublicItem::InterfaceTable(template) if template.key == table.key && template.for_type == Ty::builtin(BuiltinType::I64))))
         .unwrap();
     let other_value = runtime
         .make_interface(&loaded, other_table, &RootedValue::from(3i64))
@@ -350,7 +350,7 @@ fn protected_applications_reuse_facts_across_receivers_and_distinguish_types_and
         &mut runtime,
         &loaded,
         &other_value,
-        Ty::Builtin(BuiltinType::I32),
+        Ty::builtin(BuiltinType::I32),
     );
     assert_ne!(application_id(&first), application_id(&other));
     let candidate = runtime
@@ -366,10 +366,10 @@ fn protected_applications_reuse_facts_across_receivers_and_distinguish_types_and
         &mut runtime,
         &latest,
         &fresh_value,
-        Ty::Builtin(BuiltinType::I32),
+        Ty::builtin(BuiltinType::I32),
     );
     assert_ne!(application_id(&first), application_id(&fresh));
-    let nominal = Ty::Struct(NominalTy {
+    let nominal = Ty::structure(NominalTy {
         declaration: loaded.bytecode.structures[0].declaration.clone(),
         arguments: vec![],
         associated_types: Default::default(),
@@ -378,10 +378,10 @@ fn protected_applications_reuse_facts_across_receivers_and_distinguish_types_and
         &mut runtime,
         &loaded,
         &first_value,
-        Ty::Tuple(vec![nominal.clone()]),
+        Ty::tuple(vec![nominal.clone()]),
     );
     let new_arguments = runtime
-        .resolve_type_arguments(&latest, &[Ty::Tuple(vec![nominal])])
+        .resolve_type_arguments(&latest, &[Ty::tuple(vec![nominal])])
         .unwrap();
     let new_type = runtime
         .resolve_interface_method_slot(&first_value, first.interface_type(), 0, &new_arguments)
@@ -417,7 +417,7 @@ fn retained_method_transports_binders_witnesses_and_constructions_after_impl_reo
                 matches!(item,
             PublicItem::InterfaceTable(template)
             if template.key == table.key
-                && template.for_type == Ty::Builtin(BuiltinType::I32)
+                && template.for_type == Ty::builtin(BuiltinType::I32)
                 && template.methods.iter().any(|method| method.signature.name == "forward"))
             })
         })
@@ -496,7 +496,7 @@ fn retained_method_transports_binders_witnesses_and_constructions_after_impl_reo
             .transported(&runtime, &foreign_selection)
             .is_err()
     );
-    let interface_type = Ty::Trait(interface.clone());
+    let interface_type = Ty::interface(interface.clone());
     assert!(
         !TypeView::new(&interface_type, &old, None)
             .identity()
@@ -530,7 +530,7 @@ fn retained_method_transports_binders_witnesses_and_constructions_after_impl_reo
         .iter()
         .find(|record| record.declaration.name() == Some("LaterType"))
         .expect("the replacement really declares LaterType");
-    let later_type = Ty::Tuple(vec![Ty::Struct(NominalTy {
+    let later_type = Ty::tuple(vec![Ty::structure(NominalTy {
         declaration: declaration.declaration.clone(),
         arguments: vec![],
         associated_types: Default::default(),
@@ -724,11 +724,11 @@ fn bounded_application_indexes_do_not_retain_nodes_and_active_frames_keep_their_
     let value = runtime
         .make_interface(&loaded, table, &RootedValue::from(1i32))
         .unwrap();
-    let retained = apply_generic(&mut runtime, &loaded, &value, Ty::Builtin(BuiltinType::I32));
+    let retained = apply_generic(&mut runtime, &loaded, &value, Ty::builtin(BuiltinType::I32));
     let application = application_id(&retained);
     let expired = Arc::downgrade(retained.invocation.application.as_ref().unwrap().record());
     let arguments = runtime
-        .resolve_type_arguments(&loaded, &[Ty::Builtin(BuiltinType::I32)])
+        .resolve_type_arguments(&loaded, &[Ty::builtin(BuiltinType::I32)])
         .unwrap();
     let key = ApplicationKey::new(
         retained.view(&mut runtime).unwrap().identity(),
@@ -765,7 +765,7 @@ fn bounded_application_indexes_do_not_retain_nodes_and_active_frames_keep_their_
                     runtime,
                     &loaded,
                     &value,
-                    Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); length]),
+                    Ty::tuple(vec![Ty::builtin(BuiltinType::I32); length]),
                 );
                 unrooted.push(Arc::downgrade(
                     method.invocation.application.as_ref().unwrap().record(),
@@ -849,7 +849,7 @@ fn retained_environments_reject_abandoned_transitive_witness_providers(#[case] p
     let mut operations = OperationBindings::default();
     operations.receiver(group.record()).unwrap();
     let arguments = runtime
-        .resolve_type_arguments(&loaded, &[Ty::Builtin(BuiltinType::I32)])
+        .resolve_type_arguments(&loaded, &[Ty::builtin(BuiltinType::I32)])
         .unwrap();
     let interface = runtime
         .interface_description(&value)
@@ -1011,7 +1011,7 @@ fn witness_preparation_reuses_checked_selections_and_retires_with_its_program() 
             .unwrap()
     );
     let arguments = runtime
-        .resolve_type_arguments(&loaded, &[Ty::Builtin(BuiltinType::I32)])
+        .resolve_type_arguments(&loaded, &[Ty::builtin(BuiltinType::I32)])
         .unwrap();
     let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
     let mut record =

@@ -16,7 +16,7 @@ use crate::{
 };
 use kagari_bytecode::module::BytecodeFunction;
 use kagari_gc::error::GcError;
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 
 /// Admit an owned entry's original roots against the selected verified body's
 /// lexical parameter facts. These views never escape this closed read, so no
@@ -48,8 +48,10 @@ pub(crate) fn entry_arguments(
         return Ok(());
     }
     if arguments.iter().enumerate().all(|(index, argument)| {
-        matches!(function.metadata.semantic.params[&index], Ty::Builtin(_))
-            && argument.scalar_payload().is_some()
+        matches!(
+            (function.metadata.semantic.params[&index]).kind(),
+            TyKind::Builtin(_)
+        ) && argument.scalar_payload().is_some()
     }) {
         // Pure bits need neither a heap brand nor a source loan. Keep terminal
         // state admission and the matcher's per-argument cancellation checkpoint.
@@ -62,10 +64,10 @@ pub(crate) fn entry_arguments(
                 .resources
                 .poll_closed()
                 .map_err(|error| runtime.resources.admit_execution_error(error))?;
-            let Ty::Builtin(ty) = function.metadata.semantic.params[&index] else {
+            let TyKind::Builtin(ty) = function.metadata.semantic.params[&index].kind() else {
                 unreachable!("checked scalar parameter pack")
             };
-            if !scalar::matches_builtin_payload(ty, argument.scalar_payload().unwrap()) {
+            if !scalar::matches_builtin_payload(*ty, argument.scalar_payload().unwrap()) {
                 return Err(invalid());
             }
         }
@@ -280,7 +282,7 @@ pub(crate) fn matches_protected(
     value: &ValueView<'_>,
 ) -> Result<bool, RuntimeError> {
     expected.validate(runtime)?;
-    if let (Ty::Builtin(ty), Some(payload)) = (expected.ty(), value.scalar_payload()) {
+    if let (TyKind::Builtin(ty), Some(payload)) = (expected.ty().kind(), value.scalar_payload()) {
         // Neither operand can contain a GC/source capability. Keep exact type
         // provenance, terminal-heap rejection and the shared domain predicate;
         // managed or lexical matching still uses paired physical access below.

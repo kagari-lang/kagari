@@ -5,10 +5,11 @@ use crate::{
     sites::SourceSites,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_hir::{
+use kagari_hir::imports::{ResolvedTarget, SourceItem};
+use kagari_sema::{
     analysis::{AnalysisSnapshot, FileAnalysis},
     declarations::{Declaration, DeclarationId},
-    imports::{ResolvedTarget, SourceItem},
+    resolver::resolved::ResolvedName,
     typeck::table::ResolvedTypeTarget,
 };
 use kagari_source::identity::FileId;
@@ -86,6 +87,6 @@ impl<'a> SnapshotQueries<'a> {
         file.result()
             .facts()
             .declarations
-            .target(target.item.local()?)
+            .target(ResolvedName::from_source_item(target.item)?)
     }
 }

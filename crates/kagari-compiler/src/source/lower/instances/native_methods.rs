@@ -8,35 +8,31 @@ use crate::source::lower::{
 };
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::{exec_types::ConcreteFunctionIdentity, native_import::NativeImport};
-use kagari_hir::{
+use kagari_mir::instruction::CallTarget;
+use kagari_sema::{
     aggregates::traits::MethodDefault,
     callable::AppliedCallSignature,
-    types::{NominalType, TypeId, TypeSubstitution as HirSubstitution, semantic::raise_type},
+    types::{TyExt, TypeSubstitution as HirSubstitution},
 };
-use kagari_mir::instruction::CallTarget;
-use kagari_types::callable::Signature;
+use kagari_types::{
+    callable::Signature,
+    ty::{NominalTy, Ty},
+};
 
 impl InstancePlanner<'_> {
     fn native_method_call(
         &mut self,
         mut import: NativeImport,
-        result: &TypeId,
+        result: &Ty,
         span: Span,
     ) -> Result<MethodPlan, MirLoweringError> {
         let target = if import.instance.arguments.iter().any(|ty| !ty.is_concrete()) {
-            CallTarget::Shared(Box::new(
-                self.shared_call(
-                    &import.instance.declaration,
-                    &import
-                        .instance
-                        .arguments
-                        .iter()
-                        .map(raise_type)
-                        .collect::<Vec<_>>(),
-                    import.signature,
-                    span,
-                )?,
-            ))
+            CallTarget::Shared(Box::new(self.shared_call(
+                &import.instance.declaration,
+                &import.instance.arguments.to_vec(),
+                import.signature,
+                span,
+            )?))
         } else {
             import.callables = self.native_callables(&mut import, span)?;
             if !import.structurally_valid() {
@@ -55,8 +51,8 @@ impl InstancePlanner<'_> {
     pub(super) fn native_implementation_plan(
         &mut self,
         declaration: &DefinitionId,
-        arguments: &[TypeId],
-        receiver: &TypeId,
+        arguments: &[Ty],
+        receiver: &Ty,
         signature: &AppliedCallSignature,
         span: Span,
     ) -> Result<MethodPlan, MirLoweringError> {
@@ -88,10 +84,10 @@ impl InstancePlanner<'_> {
 
     pub(super) fn native_default_plan(
         &mut self,
-        receiver: &TypeId,
-        interface: &NominalType,
+        receiver: &Ty,
+        interface: &NominalTy,
         method: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         span: Span,
     ) -> Result<MethodPlan, MirLoweringError> {
         let signature = self
@@ -119,9 +115,9 @@ impl InstancePlanner<'_> {
             .zip(arguments.iter().cloned())
             .collect();
         substitution.insert_receiver(signature.owner, receiver.clone());
-        let instantiate = |ty: &TypeId| {
+        let instantiate = |ty: &Ty| {
             self.catalog.normalize_type(
-                &ty.instantiate(&substitution)
+                &ty.substitute(&substitution)
                     .with_associated_types(interface, receiver),
             )
         };

@@ -7,7 +7,7 @@ use kagari_source::source::SourceFile;
 use kagari_types::{
     declaration::{AssociatedTypeDef, AssociatedTypeFamily},
     scalar::BuiltinType,
-    ty::{GenericBound, GenericParam, NominalTy, Ty},
+    ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind},
 };
 
 #[test]
@@ -51,12 +51,12 @@ fn unused_family_metadata_is_verified_before_loading() {
                 }
                 1 => record.associated_types[0].generic_params[0].position = 1,
                 _ => {
-                    let Ty::Projection { arguments, .. } =
-                        &mut record.methods[0].signature.return_type
-                    else {
+                    let mut kind = record.methods[0].signature.return_type.kind().clone();
+                    let TyKind::Projection { arguments, .. } = &mut kind else {
                         panic!("projection")
                     };
                     arguments.clear();
+                    record.methods[0].signature.return_type = Ty::new(kind);
                 }
             }
         } else {
@@ -76,12 +76,12 @@ fn unused_family_metadata_is_verified_before_loading() {
                 3 => family.generic_params[0].owner = table.key.authored().unwrap().into(),
                 4 => family.generic_params[0].position = 1,
                 5 => family.generic_params.clear(),
-                6 => family.value = Ty::Builtin(BuiltinType::Unit),
+                6 => family.value = Ty::builtin(BuiltinType::Unit),
                 7 => family.bounds.push(GenericBound {
-                    ty: Ty::Parameter {
+                    ty: Ty::parameter(GenericParam {
                         owner: family.generic_params[0].owner.clone(),
                         position: 0,
-                    },
+                    }),
                     constraints: vec![stronger.clone()],
                 }),
                 8 => {
@@ -92,18 +92,18 @@ fn unused_family_metadata_is_verified_before_loading() {
                         .unwrap();
                 }
                 _ => {
-                    family.value = Ty::Projection {
+                    family.value = Ty::new(TyKind::Projection {
                         receiver: Box::new(table.for_type.clone()),
-                        interface: Box::new(match &table.trait_type {
-                            Ty::Trait(v) => v.clone(),
+                        interface: Box::new(match table.trait_type.kind() {
+                            TyKind::Trait(v) => v.clone(),
                             _ => unreachable!(),
                         }),
                         member: family.declaration.clone(),
-                        arguments: vec![Ty::Parameter {
+                        arguments: vec![Ty::parameter(GenericParam {
                             owner: family.generic_params[0].owner.clone(),
                             position: 0,
-                        }],
-                    }
+                        })],
+                    })
                 }
             }
         }
@@ -130,7 +130,7 @@ fn complete_family_metadata_cannot_make_a_dynamic_interface() {
             let PublicItem::InterfaceTable(table) = item else {
                 return None;
             };
-            let Ty::Trait(interface) = &table.trait_type else {
+            let TyKind::Trait(interface) = table.trait_type.kind() else {
                 return None;
             };
             Some((
@@ -164,10 +164,10 @@ fn complete_family_metadata_cannot_make_a_dynamic_interface() {
                         position: 0,
                     }],
                     bounds: Vec::new(),
-                    value: Ty::Parameter {
+                    value: Ty::parameter(GenericParam {
                         owner: (&binder).into(),
                         position: 0,
-                    },
+                    }),
                 })
             }
             _ => {}

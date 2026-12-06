@@ -538,6 +538,7 @@ dependencies = [
  "kagari-mir",
  "kagari-package",
  "kagari-runtime",
+ "kagari-sema",
  "kagari-source",
  "kagari-std-source",
  "kagari-stdlib",
@@ -555,10 +556,12 @@ dependencies = [
 name = "kagari-analyzer"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "kagari-base",
  "kagari-core-source",
  "kagari-hir",
  "kagari-package",
+ "kagari-sema",
  "kagari-source",
  "kagari-std-source",
  "kagari-syntax",
@@ -645,9 +648,9 @@ dependencies = [
  "kagari-codegen",
  "kagari-compiler",
  "kagari-exec",
- "kagari-hir",
  "kagari-mir",
  "kagari-runtime",
+ "kagari-sema",
  "kagari-source",
  "rstest",
  "thiserror",
@@ -666,6 +669,7 @@ dependencies = [
  "kagari-hir",
  "kagari-mir",
  "kagari-runtime",
+ "kagari-sema",
  "kagari-source",
  "kagari-std-source",
  "kagari-stdlib",
@@ -737,14 +741,10 @@ name = "kagari-hir"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "kagari-analyzer",
  "kagari-base",
- "kagari-core-source",
  "kagari-source",
- "kagari-std-source",
  "kagari-syntax",
  "kagari-types",
- "rstest",
  "rustc-hash",
  "serde",
  "serde_json",
@@ -758,6 +758,7 @@ version = "0.1.0"
 dependencies = [
  "kagari-base",
  "kagari-hir",
+ "kagari-sema",
  "kagari-source",
  "kagari-syntax",
  "rstest",
@@ -798,7 +799,7 @@ dependencies = [
  "blake3",
  "glob",
  "kagari-base",
- "kagari-hir",
+ "kagari-sema",
  "kagari-source",
  "kagari-syntax",
  "rstest",
@@ -823,6 +824,7 @@ dependencies = [
  "kagari-gc",
  "kagari-hir",
  "kagari-mir",
+ "kagari-sema",
  "kagari-source",
  "kagari-syntax",
  "kagari-types",
@@ -831,6 +833,25 @@ dependencies = [
  "stacker",
  "thiserror",
  "web-time",
+]
+
+[[package]]
+name = "kagari-sema"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "kagari-base",
+ "kagari-core-source",
+ "kagari-hir",
+ "kagari-source",
+ "kagari-std-source",
+ "kagari-syntax",
+ "kagari-types",
+ "rstest",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror",
 ]
 
 [[package]]
@@ -863,9 +884,9 @@ dependencies = [
  "kagari-derive",
  "kagari-exec",
  "kagari-gc",
- "kagari-hir",
  "kagari-mir",
  "kagari-runtime",
+ "kagari-sema",
  "kagari-source",
  "kagari-std-source",
  "kagari-types",

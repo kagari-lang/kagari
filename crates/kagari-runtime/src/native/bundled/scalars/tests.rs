@@ -77,7 +77,7 @@ fn import(
         for (slot, import) in owner.bytecode.native_imports.iter().enumerate() {
             let path = &import.instance.declaration;
             if path.name() == Some(method)
-                && import.signature.params.first() == Some(&Ty::Builtin(parameter))
+                && import.signature.params.first() == Some(&Ty::builtin(parameter))
             {
                 assert_eq!(path.module().package().as_str(), "kagari-core");
                 assert!(path.module().path_eq(&["num"]));

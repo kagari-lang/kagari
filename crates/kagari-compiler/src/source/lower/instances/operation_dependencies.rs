@@ -4,9 +4,8 @@ use crate::source::lower::{
     instances::{InstancePlanner, constructions::BoundEvidence},
 };
 use kagari_base::{identity::definition::DefinitionId, span::Span};
-use kagari_hir::types::{TypeId, semantic::raise_type};
 use kagari_types::ty::{
-    GenericParam, NominalTy, Ty,
+    GenericParam, NominalTy, Ty, TyKind,
     matching::{ImplementationPattern, match_pattern},
 };
 
@@ -18,10 +17,10 @@ impl InstancePlanner<'_> {
         &self,
         receiver: &Ty,
         interface: &NominalTy,
-    ) -> Result<Option<(DefinitionId, Vec<TypeId>)>, MirLoweringError> {
+    ) -> Result<Option<(DefinitionId, Vec<Ty>)>, MirLoweringError> {
         if !matches!(
-            receiver,
-            Ty::Struct(_) | Ty::NativeObject(_) | Ty::Enum(_) | Ty::Array(_)
+            (receiver).kind(),
+            TyKind::Struct(_) | TyKind::NativeObject(_) | TyKind::Enum(_) | TyKind::Array(_)
         ) {
             return Ok(None);
         }
@@ -63,7 +62,7 @@ impl InstancePlanner<'_> {
                 .map(|parameter| {
                     bindings
                         .parameter(&parameter.owner, parameter.position)
-                        .map(raise_type)
+                        .cloned()
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(invalid)?;
@@ -75,7 +74,7 @@ impl InstancePlanner<'_> {
     pub(in crate::source::lower) fn implementation_evidence(
         &mut self,
         declaration: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         span: Span,
     ) -> Result<BoundEvidence, MirLoweringError> {
         let implementation = self.catalog.implementation_signature(declaration).ok_or(

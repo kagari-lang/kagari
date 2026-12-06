@@ -14,7 +14,7 @@ use kagari_exec::{
     },
     exec_types::{InterfaceTableApplication, PublicItem, trait_contract},
 };
-use kagari_types::ty::{NominalTy, Ty, substitution::TypeSubstitution};
+use kagari_types::ty::{NominalTy, Ty, TyKind, substitution::TypeSubstitution};
 
 use std::{fmt, sync::Arc};
 
@@ -177,7 +177,7 @@ pub(super) fn verify(
             for (parameter, argument) in template.generic_params.iter().zip(&linked.arguments) {
                 bindings.bind(&parameter.owner, parameter.position, argument);
             }
-            let Ty::Trait(interface) = &table.trait_type else {
+            let TyKind::Trait(interface) = table.trait_type.kind() else {
                 continue;
             };
             let Some(contract) = program.modules.iter().find_map(|module| {
@@ -279,7 +279,7 @@ pub(super) fn verify(
                 .check()
                 .map_err(|_| BytecodeVerificationError::Cancelled)?;
             if layout.arguments.iter().all(Ty::is_concrete) {
-                layouts.push(Ty::Struct(NominalTy {
+                layouts.push(Ty::structure(NominalTy {
                     declaration: layout.declaration.clone(),
                     arguments: layout.arguments.clone(),
                     associated_types: Default::default(),
@@ -291,7 +291,7 @@ pub(super) fn verify(
                 .check()
                 .map_err(|_| BytecodeVerificationError::Cancelled)?;
             if layout.arguments.iter().all(Ty::is_concrete) {
-                layouts.push(Ty::Enum(NominalTy {
+                layouts.push(Ty::enumeration(NominalTy {
                     declaration: layout.declaration.clone(),
                     arguments: layout.arguments.clone(),
                     associated_types: Default::default(),

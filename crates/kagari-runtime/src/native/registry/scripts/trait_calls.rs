@@ -19,7 +19,7 @@ use kagari_types::{
     callable::Signature,
     language::{Protocol, operation::NativeCallableRequirement},
     ty::{
-        NominalTy, Ty,
+        NominalTy, Ty, TyKind,
         substitution::{TypeSubstitution, resolve_associated_outputs},
     },
 };
@@ -133,7 +133,7 @@ impl QualifiedMethod {
                 receiver: call
                     .receiver
                     .clone()
-                    .unwrap_or_else(|| Ty::Trait(interface.clone())),
+                    .unwrap_or_else(|| Ty::interface(interface.clone())),
             },
             Signature {
                 params: signature.params,
@@ -218,7 +218,10 @@ impl Expression<'_, '_> {
         interface: &NominalTy,
         member: DefinitionId,
     ) -> NativeResult<QualifiedMethod> {
-        let Ty::Trait(interface) = self.apply_type(&Ty::Trait(interface.clone()))? else {
+        let TyKind::Trait(interface) = self
+            .apply_type(&Ty::interface(interface.clone()))?
+            .into_kind()
+        else {
             return Err(invalid());
         };
         Ok(QualifiedMethod {

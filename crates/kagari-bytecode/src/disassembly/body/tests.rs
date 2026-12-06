@@ -130,11 +130,11 @@ fn no_debug_body_preserves_stored_order_unreachable_code_and_execution_facts() {
     body.metadata
         .semantic
         .slots
-        .insert(1, Ty::Builtin(BuiltinType::I32));
+        .insert(1, Ty::builtin(BuiltinType::I32));
     body.metadata
         .semantic
         .slots
-        .insert(0, Ty::Builtin(BuiltinType::I32));
+        .insert(0, Ty::builtin(BuiltinType::I32));
     let prepared = prepare(body);
     let output = render(&prepared);
     assert_eq!(
@@ -422,7 +422,7 @@ fn physical_gc_roots_are_not_derived_from_debug_layouts() {
     body.metadata.params = vec![ValueType::HeapObject];
     body.metadata.slots = vec![ValueType::HeapObject; 3];
     body.metadata.return_type = ValueType::HeapObject;
-    let heap_type = Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32)]);
+    let heap_type = Ty::tuple(vec![Ty::builtin(BuiltinType::I32)]);
     body.metadata.semantic.params.insert(0, heap_type.clone());
     body.metadata.semantic.result = Some(heap_type);
     body.metadata.roots = RootSlotLayout::from_types(&body.metadata.slots);

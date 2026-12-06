@@ -5,7 +5,7 @@ use crate::{
     frame::types::arguments::TypeArgument,
     native::{binding::NativeResult, methods::InherentMember},
 };
-use kagari_types::ty::{Ty, substitution::MAX_TYPE_NODES};
+use kagari_types::ty::{GenericParam, Ty, TyKind, substitution::MAX_TYPE_NODES};
 
 impl InherentMember {
     pub(crate) fn arguments(
@@ -32,10 +32,10 @@ impl InherentMember {
                 return Err(invalid());
             }
             remaining -= 1;
-            if let Ty::Parameter {
+            if let TyKind::Parameter(GenericParam {
                 owner: binder,
                 position,
-            } = template
+            }) = template.kind()
                 && let Some(index) = self.parameters.iter().position(|parameter| {
                     &parameter.owner == binder && parameter.position == *position
                 })
@@ -72,15 +72,15 @@ impl InherentMember {
 }
 
 fn children(ty: &Ty) -> Vec<&Ty> {
-    match ty {
-        Ty::Struct(ty) | Ty::Enum(ty) | Ty::NativeObject(ty) | Ty::Trait(ty) => ty
+    match ty.kind() {
+        TyKind::Struct(ty) | TyKind::Enum(ty) | TyKind::NativeObject(ty) | TyKind::Trait(ty) => ty
             .arguments
             .iter()
             .chain(ty.associated_types.values())
             .collect(),
-        Ty::Tuple(items) => items.iter().collect(),
-        Ty::Function { params, result } => params.iter().chain([result.as_ref()]).collect(),
-        Ty::Array(item) | Ty::Range(item, _) => vec![item],
+        TyKind::Tuple(items) => items.iter().collect(),
+        TyKind::Function { params, result } => params.iter().chain([result.as_ref()]).collect(),
+        TyKind::Array(item) | TyKind::Range(item, _) => vec![item],
 
         _ => Vec::new(),
     }

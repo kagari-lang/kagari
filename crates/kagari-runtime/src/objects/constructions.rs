@@ -16,7 +16,7 @@ use kagari_exec::call_contracts::{
     construction::evidence::{ConstructionSelection, ConstructionWitness},
     witness::OperationWitness,
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 use std::collections::BTreeMap;
 
 pub(crate) struct ConstructionEvidence<'evidence> {
@@ -51,7 +51,7 @@ impl Runtime {
                 types,
                 &[
                     witness.requirement.receiver.clone(),
-                    Ty::Trait(witness.requirement.interface.clone()),
+                    Ty::interface(witness.requirement.interface.clone()),
                 ],
             )?;
             let interface = arguments.pop().ok_or_else(invalid)?;
@@ -105,7 +105,8 @@ impl Runtime {
                 Some(environment) => environment.types.resolve(ty),
                 None => Ok(ty.clone()),
             };
-            let Ty::Trait(applied) = resolve(&Ty::Trait(witness.requirement.interface.clone()))?
+            let TyKind::Trait(applied) =
+                resolve(&Ty::interface(witness.requirement.interface.clone()))?.into_kind()
             else {
                 return Err(invalid());
             };
@@ -114,7 +115,7 @@ impl Runtime {
                 outputs.insert(
                     member.clone(),
                     interface.derive(self, owner, |ty| {
-                        let Ty::Trait(interface) = ty else {
+                        let TyKind::Trait(interface) = ty.kind() else {
                             return None;
                         };
                         interface.associated_types.get(member).cloned()

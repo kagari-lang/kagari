@@ -9,7 +9,7 @@ use kagari_base::{
 };
 use kagari_types::{
     language::binding,
-    ty::{Ty, substitution::TypeSubstitution},
+    ty::{Ty, TyKind, substitution::TypeSubstitution},
     variant::VariantShape,
     visibility::Visibility,
 };
@@ -270,30 +270,33 @@ pub fn validate_enum_layouts(
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
 
-        match ty {
-            Ty::Projection { .. } | Ty::SelfType(_) => {
+        match ty.kind() {
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                return Err(LayoutValidationError::Invalid);
+            }
+            TyKind::Projection { .. } | TyKind::SelfType(_) => {
                 return Err(LayoutValidationError::Invalid);
             }
 
-            Ty::Builtin(_) | Ty::Host(_) | Ty::Parameter { .. } => {}
-            Ty::Tuple(types) => pending.extend(types),
-            Ty::Function { params, result } => {
+            TyKind::Builtin(_) | TyKind::Host(_) | TyKind::Parameter(_) => {}
+            TyKind::Tuple(types) => pending.extend(types),
+            TyKind::Function { params, result } => {
                 pending.extend(params);
                 pending.push(result);
             }
-            Ty::Array(ty) | Ty::Range(ty, _) => pending.push(ty),
+            TyKind::Array(ty) | TyKind::Range(ty, _) => pending.push(ty),
 
-            Ty::Struct(instance)
-            | Ty::NativeObject(instance)
-            | Ty::Enum(instance)
-            | Ty::Trait(instance) => {
+            TyKind::Struct(instance)
+            | TyKind::NativeObject(instance)
+            | TyKind::Enum(instance)
+            | TyKind::Trait(instance) => {
                 pending.extend(&instance.arguments);
                 pending.extend(instance.associated_types.values());
                 let id = &instance.declaration;
-                let kind = match ty {
-                    Ty::Struct(_) => DefinitionKind::Struct,
-                    Ty::NativeObject(_) => DefinitionKind::NativeType,
-                    Ty::Enum(_) => DefinitionKind::Enum,
+                let kind = match ty.kind() {
+                    TyKind::Struct(_) => DefinitionKind::Struct,
+                    TyKind::NativeObject(_) => DefinitionKind::NativeType,
+                    TyKind::Enum(_) => DefinitionKind::Enum,
                     _ => DefinitionKind::Trait,
                 };
                 if !top_level(id.clone(), kind, None) {

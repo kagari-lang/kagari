@@ -665,9 +665,9 @@ expansion remain separate.
 
 ## HIR ownership and compiler handoff
 
-HIR separates temporary checker state, immutable declaration/body facts and the
-fixed `CheckedCompilation` input. The compiler consumes owner-checked body views,
-expands short-lived semantic operations, plans instantiated calls and constructs
+Sema separates temporary checker state, immutable declaration/body facts and
+owner-checked source views. The compiler pairs those views with executable evidence
+in `CheckedCompilation`, expands short-lived semantic operations, plans instantiated calls and constructs
 MIR through one production path. SourceEvidence retains authored/static provenance;
 unused whole-record identity conversion is removed. Private tests are grouped
 under their owning modules, with source-to-data examples and navigable rustdoc.
@@ -1471,10 +1471,10 @@ locally; full workspace tests and exhaustive matrices remain CI-only.
 - [Package discovery](../crates/kagari-package/src/modules.rs) retains only
   physical module bindings. It still walks into `mod a { mod b; }` to locate `b`
   and counts inline paths toward the same budgets and duplicate checks. SDK and
-  editor capture consume the physical bindings; HIR owns inline views and their
-  source positions.
-- [HIR source preparation](../crates/kagari-hir/src/analysis/source_preparation.rs)
-  emits `PreparedSource` per physical file without an intermediate whole-snapshot
+  editor capture consume the physical bindings; Sema discovers inline views before
+  HIR lowering.
+- [Sema source preparation](../crates/kagari-sema/src/analysis/source_preparation.rs)
+  emits one `PreparedSource` per logical module without an intermediate whole-snapshot
   `PreparedSyntax` batch. `ParsedModule` retains the shared physical parse, exact
   logical location and diagnostic ownership.
 - The [SDK source query example](../crates/kagari/examples/source_queries.rs)
@@ -2174,8 +2174,12 @@ passed local acceptance; the full test and platform/feature matrices remain in C
 HIR/compiler boundary and typed executable identity cutover with local acceptance.
 [FA03](frontend-and-identity-architecture-plan.md#fa03b--crate-consolidation-renames--boundary-enforcement)
 completed the shared-crate split and dependency gates. [FA04](frontend-and-identity-architecture-plan.md#fa04-completion--compact-body-storage-and-scoped-local-acceptance)
-completed compact per-body HIR with scoped local acceptance. FA05 and FA06
-remain queued; the full matrices remain CI-only.
+completed compact per-body HIR with scoped local acceptance. [FA05a–c](frontend-and-identity-architecture-plan.md#6-phase-fa05--unified-ty-typeflags-split-semantic-tables--kagari-sema-extraction)
+is implemented: shared `Ty`, per-body semantic facts and the `kagari-sema` crate.
+The active plan owns [FA05's scoped checks](frontend-and-identity-architecture-plan.md#validation-fa05).
+[FA06](frontend-and-identity-architecture-plan.md#7-phase-fa06--unified-semanticdb--projectview-api-3-tier-cache--downstream-cleanup)
+remains open: no unified `SemanticDb`/`ProjectView` or three-tier cache landed in
+FA05. Full matrices remain CI-only.
 
 The 2026-11-09 post-migration repair resolves the 24 reported SDK language
 failures. Executable recipes retain product-local IDs; operation/associated-output

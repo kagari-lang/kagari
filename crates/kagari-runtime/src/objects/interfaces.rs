@@ -26,7 +26,7 @@ use crate::{
 use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::module::CallableTarget;
 use kagari_exec::exec_types::{self as abi, PublicItem};
-use kagari_types::ty::{Ty, substitution::TypeSubstitution};
+use kagari_types::ty::{Ty, TyKind, substitution::TypeSubstitution};
 use std::sync::Arc;
 
 /// Checked table application facts. The enclosing source supplies all actual
@@ -170,7 +170,7 @@ impl Runtime {
         if !concrete_type.is_concrete() {
             return Err(invalid());
         }
-        let Ty::Trait(interface_type) = &table.trait_type else {
+        let TyKind::Trait(interface_type) = table.trait_type.kind() else {
             return Err(invalid());
         };
         if !table.trait_type.is_concrete() {
@@ -295,7 +295,7 @@ impl Runtime {
                 .collect(),
             environment: environment.clone(),
         };
-        let interface_type = Ty::Trait(interface_type.clone());
+        let interface_type = Ty::interface(interface_type.clone());
         if !interface_type.is_concrete() {
             return Err(invalid());
         }
@@ -326,9 +326,9 @@ impl Runtime {
             concrete_expression: template.for_type.clone(),
             interface_type,
             interface_expression: match view {
-                Some(view) => Ty::Trait(view.interface.clone()),
-                None => match &template.trait_type {
-                    Ty::Trait(_) => template.trait_type.clone(),
+                Some(view) => Ty::interface(view.interface.clone()),
+                None => match template.trait_type.kind() {
+                    TyKind::Trait(_) => template.trait_type.clone(),
                     _ => return Err(invalid()),
                 },
             },

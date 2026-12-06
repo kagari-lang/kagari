@@ -9,10 +9,9 @@ use kagari_exec::{
     },
     updates::{DemandRequests, InterfaceRequest},
 };
-use kagari_hir::{
+use kagari_sema::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
     language::semantics::ProtocolSemantics,
-    types::semantic::{raise_nominal_type, raise_type},
 };
 use kagari_types::{
     language::Protocol,
@@ -30,7 +29,7 @@ impl InstancePlanner<'_> {
         let span = Span::default();
         for ty in &requests.layouts {
             self.check()?;
-            self.layout_roots.push((raise_type(ty), span));
+            self.layout_roots.push(((ty).clone(), span));
         }
         for request in &requests.functions {
             self.check()?;
@@ -40,7 +39,7 @@ impl InstancePlanner<'_> {
             if !self.owns(&request.declaration) {
                 return Err(MirLoweringError::MissingBinding("requested instance owner"));
             }
-            let arguments = request.arguments.iter().map(raise_type).collect::<Vec<_>>();
+            let arguments = request.arguments.to_vec();
             if !self.prepare_native_target(&request.declaration, &arguments, span)? {
                 self.enqueue_interface_method(&request.declaration, &arguments, span)?;
             }
@@ -65,15 +64,13 @@ impl InstancePlanner<'_> {
             let arguments = body
                 .arguments
                 .iter()
-                .map(raise_type)
+                .cloned()
                 .chain((0..application.arguments.len()).map(|position| {
-                    raise_type(
-                        &GenericParam {
-                            owner: (&body.declaration).into(),
-                            position,
-                        }
-                        .as_type(),
-                    )
+                    GenericParam {
+                        owner: (&body.declaration).into(),
+                        position,
+                    }
+                    .as_type()
                 }))
                 .collect::<Vec<_>>();
             if !self.prepare_native_target(&body.declaration, &arguments, span)? {
@@ -107,8 +104,8 @@ impl InstancePlanner<'_> {
                 interface,
             } if shared_arity.is_none() => (
                 *protocol,
-                raise_type(receiver),
-                interface.as_ref().map(raise_nominal_type),
+                (receiver).clone(),
+                interface.as_ref().cloned(),
                 false,
             ),
             ProtocolHelper::SharedTuple { protocol, arity }
@@ -120,7 +117,7 @@ impl InstancePlanner<'_> {
                     arity: arity.get(),
                     role: TupleBinderRole::Helper,
                 }));
-                let receiver = Ty::Tuple(
+                let receiver = Ty::tuple(
                     (0..arity.get() as usize)
                         .map(|position| {
                             GenericParam {
@@ -136,7 +133,7 @@ impl InstancePlanner<'_> {
                     TupleProtocol::Hash => Protocol::Hash,
                     TupleProtocol::Eq => return Err(invalid()),
                 };
-                (protocol, raise_type(&receiver), None, true)
+                (protocol, receiver.clone(), None, true)
             }
             _ => return Err(invalid()),
         };
@@ -167,11 +164,7 @@ impl InstancePlanner<'_> {
         let declaration = match &request.key {
             InterfaceTableKey::Authored(id) => id,
             InterfaceTableKey::Intrinsic(key) if request.arguments.is_empty() => {
-                let key = self.intrinsic_interface_bridge(
-                    &raise_type(&key.receiver),
-                    &raise_nominal_type(&key.interface),
-                    span,
-                )?;
+                let key = self.intrinsic_interface_bridge(&key.receiver, &key.interface, span)?;
                 return if key == request.key {
                     Ok(())
                 } else {
@@ -189,7 +182,7 @@ impl InstancePlanner<'_> {
                     TupleProtocol::Hash => Protocol::Hash,
                 };
                 let interface = protocol.nominal(self.catalog).ok_or_else(invalid)?;
-                let arguments = request.arguments.iter().map(raise_type).collect::<Vec<_>>();
+                let arguments = request.arguments.to_vec();
                 if self.tuple_interface_bridge(&arguments, &interface, span)? != *request {
                     return Err(invalid());
                 }
@@ -210,7 +203,7 @@ impl InstancePlanner<'_> {
                 "requested interface table",
             ));
         }
-        let arguments = request.arguments.iter().map(raise_type).collect::<Vec<_>>();
+        let arguments = request.arguments.to_vec();
         self.record_interface(declaration, &arguments, span)
     }
 
@@ -222,8 +215,8 @@ impl InstancePlanner<'_> {
         self.check()?;
         let invalid = || MirLoweringError::MissingBinding("retained interface method");
         let receiver = request.receiver.as_ref().ok_or_else(invalid)?;
-        let receiver = raise_type(receiver);
-        let interface = raise_nominal_type(&request.interface);
+        let receiver = (receiver).clone();
+        let interface = request.interface.clone();
         let contract = self
             .catalog
             .trait_(&interface.declaration)
@@ -264,7 +257,7 @@ impl InstancePlanner<'_> {
                     },
                 )?
                 .ok_or_else(invalid)?;
-            arguments.extend(request.arguments.iter().map(raise_type));
+            arguments.extend(request.arguments.iter().cloned());
             if !self.prepare_native_target(&method, &arguments, span)? {
                 // Receiver methods already have their canonical shared entry from
                 // record_interface. Static methods need their requested application.

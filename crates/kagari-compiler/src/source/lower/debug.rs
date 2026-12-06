@@ -46,7 +46,7 @@ mod tests {
     use super::*;
     use crate::{tests::common, tests::common::lower_root};
     use kagari_base::span::Span;
-    use kagari_hir::analysis::AnalysisDatabase;
+    use kagari_sema::analysis::AnalysisDatabase;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
     #[test]

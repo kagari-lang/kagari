@@ -186,7 +186,7 @@ pub(super) fn verify_closed_interfaces(
         for layout in &module.structures {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             if layout.arguments.iter().all(Ty::is_concrete) {
-                layouts.push(Ty::Struct(NominalTy {
+                layouts.push(Ty::structure(NominalTy {
                     declaration: layout.declaration.clone(),
                     arguments: layout.arguments.clone(),
                     associated_types: Default::default(),
@@ -196,7 +196,7 @@ pub(super) fn verify_closed_interfaces(
         for layout in &module.enumerations {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             if layout.arguments.iter().all(Ty::is_concrete) {
-                layouts.push(Ty::Enum(NominalTy {
+                layouts.push(Ty::enumeration(NominalTy {
                     declaration: layout.declaration.clone(),
                     arguments: layout.arguments.clone(),
                     associated_types: Default::default(),

@@ -13,11 +13,11 @@ use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::Definiti
 use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_exec::exec_types::PublicItem;
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 use std::{iter, slice, sync::Arc};
 
@@ -130,7 +130,7 @@ fn fixture() -> (Runtime, VerifiedProgram, DefinitionId, DefinitionId) {
 }
 
 fn trait_type(declaration: DefinitionId, arguments: Vec<Ty>) -> Ty {
-    Ty::Trait(NominalTy {
+    Ty::interface(NominalTy {
         declaration,
         arguments,
         associated_types: Default::default(),
@@ -144,7 +144,7 @@ fn interface_value(
 ) -> RootedValue {
     let (owner, table) = owner.members().find_map(|owner| {
         let implementation = owner.bytecode.public_items.iter().find_map(|item| match item {
-            PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(ty) if ty.declaration == declaration) => Some(table.key.clone()),
+            PublicItem::InterfaceTable(table) if matches!((table.trait_type).kind(), TyKind::Trait(ty) if ty.declaration == declaration) => Some(table.key.clone()),
             _ => None,
         })?;
         let table = owner.bytecode.interface_tables.iter().position(|table| table.key == implementation)?;
@@ -279,7 +279,7 @@ fn shared_native_interfaces_keep_nested_script_trait_provenance() {
     let right = runtime.select_program(&right_program).unwrap();
     assert!(left.is_shared_native_trait(&shared));
     assert!(right.is_shared_native_trait(&shared));
-    let scalar = Ty::Builtin(BuiltinType::I32);
+    let scalar = Ty::builtin(BuiltinType::I32);
     let ty = trait_type(shared.clone(), vec![scalar.clone()]);
     let left_argument = runtime
         .resolve_type_arguments(&left, slice::from_ref(&ty))
@@ -305,7 +305,7 @@ fn shared_native_interfaces_keep_nested_script_trait_provenance() {
     assert_encoded_alias(&mut runtime, &right, &right_argument, handle, &value);
 
     let script = trait_type(counter, vec![]);
-    let nested = trait_type(shared.clone(), vec![Ty::Array(Box::new(script.clone()))]);
+    let nested = trait_type(shared.clone(), vec![Ty::array(Box::new(script.clone()))]);
     let left_nested = runtime
         .resolve_type_arguments(&left, slice::from_ref(&nested))
         .unwrap()
@@ -331,7 +331,7 @@ fn shared_native_interfaces_keep_nested_script_trait_provenance() {
         .remove(0);
     let bindings =
         Arc::new(TypeBindings::new(&left, vec![parameter.clone()], vec![script_argument]).unwrap());
-    let lexical = trait_type(shared, vec![Ty::Array(Box::new(parameter.as_type()))]);
+    let lexical = trait_type(shared, vec![Ty::array(Box::new(parameter.as_type()))]);
     assert!(
         runtime
             .type_arguments(&right, Some(bindings), &[lexical])

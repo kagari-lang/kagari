@@ -1,6 +1,6 @@
 //! Shared bounded shape rules for type predicates and canonical encoding.
 use crate::ty::{
-    NominalTy, Ty,
+    GenericParam, NominalTy, Ty, TyKind,
     substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES, TypeTransformError},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -21,25 +21,28 @@ impl ShapeBudget {
         if depth > MAX_TYPE_DEPTH || self.visited >= MAX_TYPE_NODES {
             return Err(TypeTransformError::LimitExceeded);
         }
-        let children = match ty {
-            Ty::Host(_) | Ty::SelfType(_) | Ty::Builtin(_) => 0,
-            Ty::Parameter { owner, position } => {
+        let children = match ty.kind() {
+            TyKind::Host(_) | TyKind::SelfType(_) | TyKind::Builtin(_) => 0,
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                return Err(TypeTransformError::InvalidContract);
+            }
+            TyKind::Parameter(GenericParam { owner, position }) => {
                 owner.validate()?;
                 owner.validate_position(*position)?;
                 0
             }
-            Ty::Range(..) | Ty::Array(_) => 1,
+            TyKind::Range(..) | TyKind::Array(_) => 1,
 
-            Ty::Tuple(elements) => elements.len(),
-            Ty::Function { params, .. } => params.len().saturating_add(1),
-            Ty::Struct(nominal) | Ty::NativeObject(nominal) | Ty::Enum(nominal) => {
+            TyKind::Tuple(elements) => elements.len(),
+            TyKind::Function { params, .. } => params.len().saturating_add(1),
+            TyKind::Struct(nominal) | TyKind::NativeObject(nominal) | TyKind::Enum(nominal) => {
                 if !nominal.associated_types.is_empty() {
                     return Err(TypeTransformError::InvalidContract);
                 }
                 nominal.arguments.len()
             }
-            Ty::Trait(nominal) => nominal_children(nominal),
-            Ty::Projection {
+            TyKind::Trait(nominal) => nominal_children(nominal),
+            TyKind::Projection {
                 interface,
                 arguments,
                 ..
@@ -71,26 +74,31 @@ impl ShapeBudget {
         self.enter(ty, depth)?;
         // enter rejects depth > 64 before descending. No child vectors or wire
         // records are constructed, and the Rust call stack is bounded by depth.
-        match ty {
-            Ty::Host(_) | Ty::SelfType(_) | Ty::Parameter { .. } | Ty::Builtin(_) => {}
-            Ty::Range(target, _) | Ty::Array(target) => self.visit(target, depth + 1, cancel)?,
+        match ty.kind() {
+            TyKind::Host(_) | TyKind::SelfType(_) | TyKind::Parameter(_) | TyKind::Builtin(_) => {}
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                return Err(TypeTransformError::InvalidContract);
+            }
+            TyKind::Range(target, _) | TyKind::Array(target) => {
+                self.visit(target, depth + 1, cancel)?
+            }
 
-            Ty::Tuple(elements) => {
+            TyKind::Tuple(elements) => {
                 for element in elements {
                     self.visit(element, depth + 1, cancel)?;
                 }
             }
-            Ty::Function { params, result } => {
+            TyKind::Function { params, result } => {
                 for parameter in params {
                     self.visit(parameter, depth + 1, cancel)?;
                 }
                 self.visit(result, depth + 1, cancel)?;
             }
-            Ty::Struct(nominal)
-            | Ty::NativeObject(nominal)
-            | Ty::Enum(nominal)
-            | Ty::Trait(nominal) => self.nominal_children(nominal, depth + 1, cancel)?,
-            Ty::Projection {
+            TyKind::Struct(nominal)
+            | TyKind::NativeObject(nominal)
+            | TyKind::Enum(nominal)
+            | TyKind::Trait(nominal) => self.nominal_children(nominal, depth + 1, cancel)?,
+            TyKind::Projection {
                 receiver,
                 interface,
                 arguments,

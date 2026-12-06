@@ -8,6 +8,7 @@ use crate::{
     module::{StructLayoutRef, retention::RetentionOrigin},
 };
 use kagari_bytecode::instruction::StructId;
+use kagari_types::ty::{Ty, TyKind};
 use std::slice;
 
 #[derive(Clone, Copy, Debug)]
@@ -60,7 +61,7 @@ fn provenance_lifecycle(
                 Retain::None => Holder::None,
                 Retain::Layout => Holder::Layout(current.struct_layout(StructId::new(0)).unwrap()),
                 Retain::Type => {
-                    let nominal = Ty::Struct(NominalTy {
+                    let nominal = Ty::structure(NominalTy {
                         declaration: current.bytecode.structures[0].declaration.clone(),
                         arguments: vec![],
                         associated_types: Default::default(),
@@ -126,7 +127,7 @@ fn provenance_lifecycle(
                     assert!(runtime.validate_executable_module(layout.module()).is_err());
                 }
                 Holder::Type(argument) => {
-                    let Ty::Struct(nominal) = argument.ty() else {
+                    let TyKind::Struct(nominal) = argument.ty().kind() else {
                         panic!("nominal argument")
                     };
                     assert_eq!(nominal.declaration.name(), Some("Record"));

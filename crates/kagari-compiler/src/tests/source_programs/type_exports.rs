@@ -10,10 +10,13 @@ use crate::{
     },
 };
 use kagari_exec::{declarations::TypeDefKind, exports::TypeExport};
-use kagari_hir::{analysis::AnalysisDatabase, program::ProgramCheckError};
 use kagari_mir::codec::{decode_program, encode_program};
+use kagari_sema::{analysis::AnalysisDatabase, program::ProgramCheckError};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use rstest::rstest;
 
 const BOUNDED_PRIVATE_APPLICATION: &str =
@@ -133,15 +136,18 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
         bytes,
         encode_program(&decoded, &Default::default()).unwrap()
     );
-    let TypeExport::Closed(Ty::Enum(wrapper)) =
+    let TypeExport::Closed(wrapper) =
         &decoded.exports().namespaces[decoded.root()].types["Exported"]
     else {
         panic!("export remains a non-object enum application")
     };
-    let Ty::Enum(option) = &wrapper.arguments[0] else {
+    let TyKind::Enum(wrapper) = wrapper.kind() else {
+        panic!("export remains a non-object enum application")
+    };
+    let TyKind::Enum(option) = wrapper.arguments[0].kind() else {
         panic!("structural Eq proof requires the concrete Option payload layout")
     };
-    assert_eq!(option.arguments, [Ty::Builtin(BuiltinType::I32)]);
+    assert_eq!(option.arguments, [Ty::builtin(BuiltinType::I32)]);
     for application in [wrapper, option] {
         let identity = &application.declaration.clone();
         let owner = decoded
@@ -219,7 +225,10 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         6,
         "two object aliases, one nested struct application and their private field layouts"
     );
-    let TypeExport::Closed(Ty::Tuple(wrapped)) = &exports.types["Wrapped"] else {
+    let TypeExport::Closed(wrapped) = &exports.types["Wrapped"] else {
+        panic!("non-object alias retains its checked type")
+    };
+    let TyKind::Tuple(wrapped) = wrapped.kind() else {
         panic!("non-object alias retains its checked type")
     };
     let TypeExport::Closed(int) = &exports.types["Int"] else {
@@ -229,7 +238,7 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         panic!("closed alias")
     };
     for ty in [int, boolean, &wrapped[0]] {
-        let Ty::Struct(ty) = ty else {
+        let TyKind::Struct(ty) = ty.kind() else {
             panic!("closed script struct export")
         };
         let layout = owner
@@ -237,7 +246,7 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
             .iter()
             .find(|layout| layout.declaration == ty.declaration && layout.arguments == ty.arguments)
             .unwrap();
-        let Ty::Struct(inner) = &layout.fields[0].ty else {
+        let TyKind::Struct(inner) = layout.fields[0].ty.kind() else {
             panic!("transitive private field")
         };
         let inner = owner
@@ -254,7 +263,7 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         owner
             .structures
             .iter()
-            .all(|layout| layout.arguments != [Ty::Builtin(BuiltinType::U32)])
+            .all(|layout| layout.arguments != [Ty::builtin(BuiltinType::U32)])
     );
     assert!(
         program

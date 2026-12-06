@@ -3,18 +3,19 @@
 use super::{BodyBuilder, FactKind, SourceBudget, definition};
 use kagari_base::{identity::references::DefinitionReferenceError, span::Span};
 use kagari_hir::{
-    CheckedAnalysis,
     collections::HashMap,
-    declarations::DeclarationId,
     hir::{
         expr::ExprKind,
         ids::{ExprId, HirOwner},
     },
+};
+use kagari_sema::{
+    CheckedAnalysis,
+    declarations::DeclarationId,
     resolver::resolved::ResolvedName,
     typeck::table::{
         CallTarget, ResolvedCall, ResolvedInterfaceImplementation, ResolvedTypeTarget,
     },
-    types::semantic::{lower_nominal_type, lower_type},
 };
 use kagari_types::ty::{GenericParam, Ty};
 use std::iter::once;
@@ -93,7 +94,7 @@ impl BodyBuilder {
             span,
             FactKind::Binding,
             vec![],
-            ty.as_ref().map(lower_type).into_iter().collect(),
+            ty.as_ref().cloned().into_iter().collect(),
             budget,
         )?;
         let related = self.site(binding);
@@ -114,7 +115,7 @@ impl BodyBuilder {
         value: bool,
         budget: &mut SourceBudget<'_>,
     ) -> Result<(), DefinitionReferenceError> {
-        let mut types: Vec<_> = call.type_arguments.iter().map(lower_type).collect();
+        let mut types: Vec<_> = call.type_arguments.to_vec();
         let (kind, targets) = match &call.target {
             CallTarget::SourceFunction(id) => (
                 if value {
@@ -136,9 +137,9 @@ impl BodyBuilder {
                 let receiver = call
                     .receiver
                     .and_then(|id| module.typed.type_table().expr_type(id));
-                types.insert(0, Ty::Trait(lower_nominal_type(interface)));
+                types.insert(0, Ty::interface((interface).clone()));
                 if let Some(receiver) = receiver {
-                    types.insert(0, lower_type(&receiver));
+                    types.insert(0, receiver.clone());
                 }
 
                 (FactKind::TraitCall, vec![method.clone()])
@@ -155,8 +156,8 @@ impl BodyBuilder {
                 signature
                     .params
                     .iter()
-                    .map(lower_type)
-                    .chain([lower_type(&signature.return_type)])
+                    .cloned()
+                    .chain([signature.return_type.clone()])
                     .collect(),
                 budget,
             )?;
@@ -174,7 +175,7 @@ impl BodyBuilder {
         let table = module.typed.type_table();
         let span = module.lowered.module.expr_span(id);
         if let Some(ty) = table.expr_type(id) {
-            self.fact(span, FactKind::Type, vec![], vec![lower_type(&ty)], budget)?;
+            self.fact(span, FactKind::Type, vec![], vec![ty.clone()], budget)?;
         }
         if let Some(name) = module.names.expr_resolution(id) {
             self.reference(module, span, name, budget)?;
@@ -193,7 +194,7 @@ impl BodyBuilder {
                 span,
                 FactKind::Protocol,
                 vec![],
-                vec![lower_type(receiver)],
+                vec![receiver.clone()],
                 budget,
             )?;
         }
@@ -202,12 +203,12 @@ impl BodyBuilder {
                 span,
                 FactKind::AssociatedConstant,
                 vec![constant.member.clone()],
-                once(lower_type(&constant.receiver))
+                once(constant.receiver.clone())
                     .chain(
                         constant
                             .interface
                             .iter()
-                            .map(|ty| Ty::Trait(lower_nominal_type(ty))),
+                            .map(|ty| Ty::interface((ty).clone())),
                     )
                     .collect(),
                 budget,
@@ -247,10 +248,10 @@ impl BodyBuilder {
                 FactKind::Protocol,
                 vec![],
                 vec![
-                    Ty::Trait(lower_nominal_type(&iteration.into_interface)),
-                    lower_type(&iteration.iterator),
-                    Ty::Trait(lower_nominal_type(&iteration.next_interface)),
-                    lower_type(&iteration.item),
+                    Ty::interface(iteration.into_interface.clone()),
+                    iteration.iterator.clone(),
+                    Ty::interface(iteration.next_interface.clone()),
+                    iteration.item.clone(),
                 ],
                 budget,
             )?;
@@ -265,7 +266,7 @@ impl BodyBuilder {
                     propagation.break_variant.clone(),
                     propagation.continue_variant.clone(),
                 ],
-                vec![lower_type(&propagation.return_type)],
+                vec![propagation.return_type.clone()],
                 budget,
             )?;
         }
@@ -274,28 +275,25 @@ impl BodyBuilder {
                 span,
                 FactKind::Protocol,
                 vec![],
-                vec![
-                    lower_type(receiver),
-                    Ty::Trait(lower_nominal_type(interface)),
-                ],
+                vec![receiver.clone(), Ty::interface(interface.clone())],
                 budget,
             )?;
         }
         if let Some(coercion) = table.interface_coercion(id) {
             let mut types = vec![
-                lower_type(&coercion.concrete_type),
-                Ty::Trait(lower_nominal_type(&coercion.interface_type)),
+                coercion.concrete_type.clone(),
+                Ty::interface(coercion.interface_type.clone()),
             ];
             let targets = match &coercion.implementation {
                 ResolvedInterfaceImplementation::Declared {
                     declaration,
                     arguments,
                 } => {
-                    types.extend(arguments.iter().map(lower_type));
+                    types.extend(arguments.iter().cloned());
                     vec![declaration.clone()]
                 }
                 ResolvedInterfaceImplementation::Bound { interface } => {
-                    types.push(Ty::Trait(lower_nominal_type(interface)));
+                    types.push(Ty::interface((interface).clone()));
                     vec![]
                 }
                 ResolvedInterfaceImplementation::Intrinsic
@@ -314,7 +312,7 @@ impl BodyBuilder {
                 let types = table
                     .expr_type(*expr)
                     .as_ref()
-                    .map(lower_type)
+                    .cloned()
                     .into_iter()
                     .collect();
                 self.fact(span, FactKind::Await, vec![], types, budget)?;
@@ -367,7 +365,7 @@ pub(super) fn collect(
             body.reference(module, span, name, budget)?;
         }
         if let Some(ty) = table.place_type(id) {
-            body.fact(span, FactKind::Type, vec![], vec![lower_type(&ty)], budget)?;
+            body.fact(span, FactKind::Type, vec![], vec![ty.clone()], budget)?;
         }
         if let Some(field) = table.place_field(id) {
             body.fact(span, FactKind::Member, vec![field.clone()], vec![], budget)?;
@@ -377,7 +375,7 @@ pub(super) fn collect(
                 span,
                 FactKind::Protocol,
                 vec![],
-                vec![Ty::Trait(lower_nominal_type(interface))],
+                vec![Ty::interface(interface.clone())],
                 budget,
             )?;
         }
@@ -386,7 +384,7 @@ pub(super) fn collect(
                 span,
                 FactKind::Protocol,
                 vec![method.clone()],
-                vec![Ty::Trait(lower_nominal_type(interface))],
+                vec![Ty::interface(interface.clone())],
                 budget,
             )?;
         }
@@ -405,25 +403,13 @@ pub(super) fn collect(
                 Some(ResolvedTypeTarget::Source(id) | ResolvedTypeTarget::AssociatedType(id)) => {
                     Some(id.clone())
                 }
-                Some(ResolvedTypeTarget::Struct(id)) => {
-                    Some(definition(module, ResolvedName::Struct(*id))?)
-                }
-                Some(ResolvedTypeTarget::Enum(id)) => {
-                    Some(definition(module, ResolvedName::Enum(*id))?)
-                }
-                Some(ResolvedTypeTarget::Trait(id)) => {
-                    Some(definition(module, ResolvedName::Trait(*id))?)
-                }
-                Some(ResolvedTypeTarget::NativeType(id)) => {
-                    Some(definition(module, ResolvedName::NativeType(*id))?)
-                }
                 _ => None,
             };
             builders[*body].fact(
                 span,
                 FactKind::Type,
                 target.into_iter().collect(),
-                vec![lower_type(&fact.ty)],
+                vec![fact.ty.clone()],
                 budget,
             )?;
         }
@@ -432,7 +418,7 @@ pub(super) fn collect(
                 span,
                 FactKind::Protocol,
                 vec![],
-                vec![Ty::Trait(lower_nominal_type(&interface))],
+                vec![Ty::interface(interface.clone())],
                 budget,
             )?;
         }

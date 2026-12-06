@@ -43,7 +43,7 @@ fn explicit_roots_trace_script_objects_without_crossing_host_boundaries() {
         "Record",
         &[(
             "leaf",
-            Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))),
+            Ty::array(Box::new(Ty::builtin(BuiltinType::I32))),
             true,
         )],
     );
@@ -52,7 +52,7 @@ fn explicit_roots_trace_script_objects_without_crossing_host_boundaries() {
     let leaf = runtime
         .alloc_array(
             record_layout.module(),
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[1i32.into()],
         )
         .unwrap();
@@ -194,7 +194,7 @@ fn host_objects_are_not_gc_payloads_or_trace_targets() {
         "HostBacked",
         &[(
             "path",
-            Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))),
+            Ty::array(Box::new(Ty::builtin(BuiltinType::I32))),
             true,
         )],
     );
@@ -205,7 +205,7 @@ fn host_objects_are_not_gc_payloads_or_trace_targets() {
         runtime
             .alloc_array(
                 record_layout.module(),
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 slice::from_ref(&host),
             )
             .unwrap_err(),

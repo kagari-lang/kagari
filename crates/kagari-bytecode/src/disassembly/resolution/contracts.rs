@@ -117,7 +117,7 @@ fn requirement(
         writer,
         "{{receiver={}, interface={}, member={}, arguments=",
         context.ty(receiver),
-        context.ty(&Ty::Trait(interface.clone())),
+        context.ty(&Ty::interface(interface.clone())),
         context.definition(member)
     )?;
     types(writer, context, arguments)?;
@@ -178,7 +178,7 @@ pub(in crate::disassembly) fn interface(
     write!(
         writer,
         "{{interface={}, declaration={declaration}, method_slot={method_slot}, member={}, arguments=",
-        context.ty(&Ty::Trait(interface.clone())),
+        context.ty(&Ty::interface(interface.clone())),
         context.definition(&member)
     )?;
     types(writer, context, arguments)?;
@@ -328,7 +328,7 @@ fn constructions(
             writer,
             "{{receiver={}, interface={}, selection=",
             context.ty(&witness.requirement.receiver),
-            context.ty(&Ty::Trait(witness.requirement.interface.clone()))
+            context.ty(&Ty::interface(witness.requirement.interface.clone()))
         )?;
         match &witness.selection {
             ConstructionSelection::Declared {

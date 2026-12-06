@@ -11,7 +11,7 @@ use crate::native::{
     types::Type,
 };
 use kagari_base::identity::definition::DefinitionId;
-use kagari_types::ty::{GenericBound, GenericParam, Ty};
+use kagari_types::ty::{GenericBound, GenericParam, TyKind};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -139,7 +139,7 @@ impl MethodDraft {
     /// and selected-call proofs. A forward trait application is checked at sealing.
     pub fn bound(&mut self, ty: Type, interface: Type) -> NativeResult<()> {
         let ty = ty.abi().clone();
-        let Ty::Trait(interface) = interface.abi().clone() else {
+        let TyKind::Trait(interface) = interface.abi().clone().into_kind() else {
             return Err(conflict("inherent bound requires a trait application"));
         };
         self.bounds.push(GenericBound {

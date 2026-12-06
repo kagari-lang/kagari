@@ -3,7 +3,7 @@ use crate::runtime::tests::language::library_namespaces::standard_engine;
 use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::instruction::{BinaryOp, BytecodeInstruction, CallTarget};
 
-use kagari_hir::compile_input::provider::project_provider_modules;
+use kagari_sema::compile_input::provider::project_provider_modules;
 use kagari_source::source::SourceFile;
 use kagari_stdlib::{identity as library, namespaces};
 use kagari_types::{callable::CallableKind, scalar::BuiltinType, ty::Ty};
@@ -92,9 +92,9 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
             let Some(interface) = &implementation.trait_type else {
                 return false;
             };
-            implementation.for_type == Ty::Array(Box::new(parameter.as_type()))
+            implementation.for_type == Ty::array(Box::new(parameter.as_type()))
                 && interface.declaration == library::trait_id("Index")
-                && interface.arguments == [Ty::Builtin(BuiltinType::U64)]
+                && interface.arguments == [Ty::builtin(BuiltinType::U64)]
         })
         .collect::<Vec<_>>();
     assert_eq!(

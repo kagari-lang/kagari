@@ -557,9 +557,9 @@ fn path_linking_checks_dynamic_arguments_for_every_path_operation() {
             segments: vec![HostPathSegmentDeclaration::Index(
                 HostIndexSegmentDeclaration {
                     slot: 0,
-                    collection: Ty::Host(field.declaration.root),
-                    index: Ty::Builtin(BuiltinType::I32),
-                    result: Ty::Builtin(BuiltinType::I32),
+                    collection: Ty::host(field.declaration.root),
+                    index: Ty::builtin(BuiltinType::I32),
+                    result: Ty::builtin(BuiltinType::I32),
                     access: PathAccess::ReadWrite,
                 },
             )],

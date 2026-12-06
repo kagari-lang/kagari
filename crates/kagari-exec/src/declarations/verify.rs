@@ -15,7 +15,7 @@ use kagari_types::{
     language::{Protocol, constructors::NativeTypeConstructor, schema::CoreEnum},
     scalar::BuiltinType,
     ty::{
-        Ty,
+        Ty, TyKind,
         validation::{
             Parameters, bounds_valid, bounds_valid_in, bounds_with, constraints_valid, parameters,
             type_valid,
@@ -35,8 +35,8 @@ pub enum DeclarationValidationError {
 
 fn scalar_const_type(ty: &Ty) -> bool {
     matches!(
-        ty,
-        Ty::Builtin(
+        (ty).kind(),
+        TyKind::Builtin(
             BuiltinType::Unit
                 | BuiltinType::Bool
                 | BuiltinType::I32
@@ -47,12 +47,12 @@ fn scalar_const_type(ty: &Ty) -> bool {
 }
 
 pub fn scalar_const_valid(ty: &Ty, value: &str) -> bool {
-    match ty {
-        Ty::Builtin(BuiltinType::Unit) => value == "const-v1:unit",
-        Ty::Builtin(BuiltinType::Bool) => {
+    match ty.kind() {
+        TyKind::Builtin(BuiltinType::Unit) => value == "const-v1:unit",
+        TyKind::Builtin(BuiltinType::Bool) => {
             matches!(value, "const-v1:bool:0" | "const-v1:bool:1")
         }
-        Ty::Builtin(BuiltinType::Char) => value
+        TyKind::Builtin(BuiltinType::Char) => value
             .strip_prefix("const-v1:char:")
             .and_then(|value| {
                 u32::from_str_radix(value, 16).ok().map(|scalar| {
@@ -60,11 +60,11 @@ pub fn scalar_const_valid(ty: &Ty, value: &str) -> bool {
                 })
             })
             .unwrap_or(false),
-        Ty::Builtin(BuiltinType::I32) => value
+        TyKind::Builtin(BuiltinType::I32) => value
             .strip_prefix("const-v1:i32:")
             .and_then(|value| value.parse::<i32>().ok().map(|n| n.to_string() == value))
             .unwrap_or(false),
-        Ty::Builtin(BuiltinType::F32) => value
+        TyKind::Builtin(BuiltinType::F32) => value
             .strip_prefix("const-v1:f32:")
             .and_then(|value| {
                 u32::from_str_radix(value, 16)
@@ -129,16 +129,11 @@ pub fn validate_native_declarations(
             left.canonical_cmp(right, cancel)
                 .is_ok_and(|order| order.is_lt())
         };
-        if declaration
-            .path_operation
-            .as_ref()
-            .is_some_and(|op| !op.template_valid(declaration))
-            || !receiver_access_valid(function, parent_kind)
+        if !receiver_access_valid(function, parent_kind)
             || !parameter_names_valid(function)
-            || !function_policy_valid(function)
             || !bounds_with(&function.signature.bounds, &valid, &before, cancel)
             || declaration.concrete_result.as_ref().is_some_and(|ty| {
-                !matches!(function.signature.return_type, Ty::Trait(_)) || !valid(ty)
+                !matches!((function.signature.return_type).kind(), TyKind::Trait(_)) || !valid(ty)
             })
             || !function
                 .signature
@@ -147,6 +142,11 @@ pub fn validate_native_declarations(
                 .map(|param| &param.ty)
                 .chain(iter::once(&function.signature.return_type))
                 .all(&valid)
+            || !function_policy_valid(function)
+            || declaration
+                .path_operation
+                .as_ref()
+                .is_some_and(|op| !op.template_valid(declaration))
             || declaration.callable_requirements.len() > 4096
         {
             return Err(DeclarationValidationError::Invalid);
@@ -158,7 +158,7 @@ pub fn validate_native_declarations(
                 DefinitionKind::Method,
             ) || required.arguments.len() > 4096
                 || !valid(&required.receiver)
-                || !valid(&Ty::Trait(required.interface.clone()))
+                || !valid(&Ty::interface(required.interface.clone()))
                 || required.arguments.iter().any(|ty| !valid(ty))
             {
                 return Err(DeclarationValidationError::Invalid);
@@ -226,7 +226,7 @@ pub fn trait_valid(ty: &TraitDef, owner: &DefinitionId, cancel: &CancellationTok
         && parameters(&ty.generic_params, owner, &Parameters::new()).is_some_and(|params| {
             bounds_valid(&ty.bounds, &params, cancel)
                 && ty.supertraits.iter().all(|parent| {
-                    type_valid(&Ty::Trait(parent.clone()), &params, Some(owner), cancel)
+                    type_valid(&Ty::interface(parent.clone()), &params, Some(owner), cancel)
                 })
                 && ty.associated_types.iter().all(|member| {
                     parameters(&member.generic_params, &member.declaration, &params).is_some_and(
@@ -321,7 +321,6 @@ pub fn function_valid(
     };
     if !receiver_access_valid(function, parent_kind)
         || !parameter_names_valid(function)
-        || !function_policy_valid(function)
         || function.signature.name.is_empty()
         || !implementation_valid
     {
@@ -336,7 +335,7 @@ pub fn function_valid(
                 .map(|param| &param.ty)
                 .chain(iter::once(&function.signature.return_type))
                 .all(|ty| type_valid(ty, &params, self_owner, cancel))
-    })
+    }) && function_policy_valid(function)
 }
 
 fn parameter_names_valid(function: &FnDecl) -> bool {

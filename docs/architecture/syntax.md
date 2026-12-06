@@ -451,7 +451,7 @@ path treats successful parsing as semantic acceptance.
 | Lexical backing and trivia | [Lexical table](../../crates/kagari-syntax/src/lexical.rs) |
 | Grammar and field layout | [AST](../../crates/kagari-syntax/src/ast.rs), [grammar](../../crates/kagari-syntax/src/parser/grammar.rs) |
 | Borrowed sites and visits | [Borrows](../../crates/kagari-syntax/src/ast/borrow.rs), [visitor](../../crates/kagari-syntax/src/ast/visit.rs) |
-| Request-local physical parsing and diagnostic projection | [Source preparation](../../crates/kagari-hir/src/analysis/source_preparation.rs) |
+| Request-local physical parsing and diagnostic projection | [Source preparation](../../crates/kagari-sema/src/analysis/source_preparation.rs) |
 | Recovered roles and lifetimes | [Typed contracts](../../crates/kagari-syntax/tests/typed_fields.rs) |
 | Resource limits | [Limit tests](../../crates/kagari-syntax/src/tests/limits.rs) |
 | Declaration provenance | [Declaration tests](../../crates/kagari-syntax/src/tests/declarations.rs) |

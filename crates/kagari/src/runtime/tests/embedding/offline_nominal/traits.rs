@@ -424,7 +424,7 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
     let mut wrong_result = table.clone();
     wrong_result.implementations[0].methods[0]
         .signature
-        .return_type = Ty::Builtin(BuiltinType::Bool);
+        .return_type = Ty::builtin(BuiltinType::Bool);
     assert!(
         validate(wrong_result)
             .unwrap_err()
@@ -443,7 +443,7 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
     wrong_argument.implementations[0].methods[0]
         .signature
         .params[1]
-        .ty = Ty::Builtin(BuiltinType::Bool);
+        .ty = Ty::builtin(BuiltinType::Bool);
     assert!(
         validate(wrong_argument)
             .unwrap_err()

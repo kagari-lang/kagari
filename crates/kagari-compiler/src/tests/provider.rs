@@ -1,11 +1,11 @@
 use kagari_base::identity::ModuleIdentity;
-use kagari_hir::{
-    analysis::signatures::SignatureSnapshot, compile_input::provider::project_provider_modules,
-};
 use kagari_runtime::{
     host::{DynamicPathArgument, HostError, HostObjectId, HostPathAdapter, PreparedHostPathWrite},
     native::catalog::{DeclarationCatalog, source::CheckedSourceModule},
     value::view::ValueView,
+};
+use kagari_sema::{
+    analysis::signatures::SignatureSnapshot, compile_input::provider::project_provider_modules,
 };
 use kagari_source::{
     identity::FileId,

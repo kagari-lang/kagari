@@ -5,6 +5,11 @@ use crate::value::{
     kind::ObjectKind,
     scalar,
 };
+use kagari_types::{
+    range::RangeKind,
+    scalar::{BuiltinType, error::ScalarError},
+    ty::{Ty, TyKind},
+};
 
 use kagari_exec::operations;
 use kagari_gc::{
@@ -12,11 +17,6 @@ use kagari_gc::{
     error::GcError,
     object::{Gc, GcObject},
     scan::{EdgeVisitor, ScanBudget, ScanKind, ScanStatus},
-};
-use kagari_types::{
-    range::RangeKind,
-    scalar::{BuiltinType, error::ScalarError},
-    ty::Ty,
 };
 use std::ops::Bound;
 
@@ -43,10 +43,10 @@ impl RangeValue {
         start: Option<ScopedValue<'_>>,
         end: Option<ScopedValue<'_>>,
     ) -> Result<Self, RangeError> {
-        let Ty::Range(element, kind) = ty else {
+        let TyKind::Range(element, kind) = ty.kind() else {
             return Err(RangeError::InvalidShape);
         };
-        let Ty::Builtin(item) = element.as_ref() else {
+        let TyKind::Builtin(item) = element.as_ref().kind() else {
             return Err(RangeError::InvalidShape);
         };
         if kind.has_start() != start.is_some()
@@ -93,7 +93,7 @@ impl RangeValue {
     }
 
     pub(crate) fn matches(&self, ty: &Ty) -> bool {
-        matches!(ty, Ty::Range(item, kind) if *kind == self.kind && **item == Ty::Builtin(self.item))
+        matches!((ty).kind(), TyKind::Range(item, kind) if *kind == self.kind && **item == Ty::builtin(self.item))
     }
 
     fn endpoint(&self, bits: u64) -> i128 {
@@ -157,7 +157,7 @@ mod tests {
     };
     use kagari_core_source::include_foundation;
     use kagari_exec::native_import::foundation::FoundationNative;
-    use kagari_hir::analysis::AnalysisDatabase;
+    use kagari_sema::analysis::AnalysisDatabase;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
     #[test]
@@ -230,7 +230,7 @@ mod tests {
                 vec![ScopedValue::from(u64::MAX - 1), ScopedValue::from(u64::MAX)],
             ),
         ] {
-            let ty = Ty::Range(Box::new(Ty::Builtin(item)), RangeKind::Inclusive);
+            let ty = Ty::range(Box::new(Ty::builtin(item)), RangeKind::Inclusive);
             let range = RangeValue::new(&ty, Some(start), Some(end)).unwrap();
             assert!(range.matches(&ty));
             assert_eq!(
@@ -246,8 +246,8 @@ mod tests {
                 Err(RangeError::InvalidShape)
             );
         }
-        let ty = Ty::Range(
-            Box::new(Ty::Builtin(BuiltinType::I64)),
+        let ty = Ty::range(
+            Box::new(Ty::builtin(BuiltinType::I64)),
             RangeKind::Inclusive,
         );
         let range = RangeValue::new(
@@ -258,7 +258,7 @@ mod tests {
         .unwrap();
         assert_eq!(range.endpoint(range.start), i64::MIN as i128);
         assert_eq!(range.endpoint(range.end), i64::MAX as i128);
-        let ty = Ty::Range(Box::new(Ty::Builtin(BuiltinType::U8)), RangeKind::From);
+        let ty = Ty::range(Box::new(Ty::builtin(BuiltinType::U8)), RangeKind::From);
         let range = RangeValue::new(&ty, Some(ScopedValue::from(255i64)), None).unwrap();
         assert_eq!(range.endpoint(range.start), 255);
         assert_eq!(

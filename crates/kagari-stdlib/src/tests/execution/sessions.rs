@@ -341,7 +341,7 @@ fn reentry_rejects_foreign_sources_and_retired_code() {
     .unwrap();
     let foreign_module = foreign.select_program(&foreign_program).unwrap();
     let foreign_value = foreign
-        .alloc_array(&foreign_module, Ty::Builtin(BuiltinType::I32), &[])
+        .alloc_array(&foreign_module, Ty::builtin(BuiltinType::I32), &[])
         .unwrap();
     let retained_foreign_value = foreign_value.clone();
     let retained_foreign_module = foreign_module.clone();
@@ -384,7 +384,7 @@ fn reentry_rejects_foreign_sources_and_retired_code() {
             .runtime_mut()
             .alloc_array(
                 &root,
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 &[RootedValue::from(11i32)],
             )
             .unwrap();

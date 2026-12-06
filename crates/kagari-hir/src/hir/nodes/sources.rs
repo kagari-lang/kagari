@@ -2,16 +2,7 @@
 
 use kagari_base::span::Span;
 
-#[derive(Clone, Copy)]
-pub(super) enum SpanKind {
-    Expr,
-    Stmt,
-    Block,
-    Place,
-    Pattern,
-    Type,
-    Local,
-}
+use crate::hir::nodes::BodySourceKind;
 
 /// Category-local slots parallel the payload rows. The directory, not the
 /// payload, selects this map for a given lowering and owner.
@@ -38,7 +29,7 @@ impl BodySourceMap {
         }
     }
 
-    pub(super) fn rows(&self, kind: SpanKind) -> &[Span] {
+    pub(super) fn rows(&self, kind: BodySourceKind) -> &[Span] {
         let index = kind as usize;
         let start = if index == 0 {
             0
@@ -52,7 +43,7 @@ impl BodySourceMap {
         &self.spans[start..end]
     }
 
-    pub(super) fn span(&self, kind: SpanKind, index: usize) -> Option<Span> {
+    pub(super) fn span(&self, kind: BodySourceKind, index: usize) -> Option<Span> {
         self.rows(kind).get(index).copied()
     }
 }

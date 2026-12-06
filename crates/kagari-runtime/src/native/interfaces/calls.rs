@@ -19,7 +19,7 @@ use crate::{
     session::{ExecutionEntry, ExecutionOptions, ExecutionPhase, ExecutionSession},
     value_check,
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 
 impl<S> Interface<S> {
     pub fn call<A: IntoKagariArguments, R: FromKagari>(
@@ -85,7 +85,7 @@ impl<S> Interface<S> {
                 "interface binding belongs to another applied view or installation",
             ));
         }
-        let Ty::Trait(interface) = member.interface.ty() else {
+        let TyKind::Trait(interface) = member.interface.ty().kind() else {
             unreachable!("checked interface binding")
         };
         let arguments_types = binding

@@ -66,8 +66,8 @@ mod tests {
         let constructor = NativeTypeConstructor::Range(RangeKind::Exclusive);
         let id = constructor.declaration();
         let owner = id.module().clone();
-        let receiver = Ty::Range(
-            Box::new(Ty::Builtin(BuiltinType::I32)),
+        let receiver = Ty::range(
+            Box::new(Ty::builtin(BuiltinType::I32)),
             RangeKind::Exclusive,
         );
         let mut definition = TypeDef {
@@ -122,13 +122,13 @@ mod tests {
         let id = root.child(DefinitionKind::Struct, "Value", 0).unwrap();
         let host = root.child(DefinitionKind::HostType, "Value", 0).unwrap();
         let owners = ReceiverOwners::default();
-        let receiver = Ty::Struct(NominalTy {
+        let receiver = Ty::structure(NominalTy {
             declaration: id.clone(),
             arguments: vec![],
             associated_types: BTreeMap::new(),
         });
         assert_eq!(owners.owner(&receiver), Some(module.clone()));
-        assert_eq!(owners.owner(&Ty::Host(id)), None);
-        assert_eq!(owners.owner(&Ty::Host(host)), Some(module));
+        assert_eq!(owners.owner(&Ty::host(id)), None);
+        assert_eq!(owners.owner(&Ty::host(host)), Some(module));
     }
 }

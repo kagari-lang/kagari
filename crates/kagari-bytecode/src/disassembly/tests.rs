@@ -117,13 +117,13 @@ fn fixture() -> KbcArtifact {
         body.identity = Some(ConcreteFunctionIdentity {
             generated: None,
             declaration: declaration.clone(),
-            arguments: vec![Ty::Builtin(argument)],
+            arguments: vec![Ty::builtin(argument)],
         });
         body.metadata
             .semantic
             .params
-            .insert(0, Ty::Builtin(BuiltinType::I32));
-        body.metadata.semantic.result = Some(Ty::Builtin(BuiltinType::I32));
+            .insert(0, Ty::builtin(BuiltinType::I32));
+        body.metadata.semantic.result = Some(Ty::builtin(BuiltinType::I32));
         body.metadata.effects.may_suspend = true;
         push_function(&mut root, body);
     }
@@ -133,8 +133,8 @@ fn fixture() -> KbcArtifact {
         .metadata
         .semantic
         .params
-        .insert(0, Ty::Builtin(BuiltinType::I32));
-    occurrence.metadata.semantic.result = Some(Ty::Builtin(BuiltinType::I32));
+        .insert(0, Ty::builtin(BuiltinType::I32));
+    occurrence.metadata.semantic.result = Some(Ty::builtin(BuiltinType::I32));
     occurrence.identity = Some(ConcreteFunctionIdentity {
         generated: None,
         declaration: declaration
@@ -258,7 +258,7 @@ fn decoded_static_descriptors_link_supplier_body_and_debug_without_runtime_state
             declaration: owner.child(DefinitionKind::Static, "STATE", 0).unwrap(),
             supplier: supplier.identity.clone(),
             name: "STATE".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
+            ty: Ty::builtin(BuiltinType::I32),
             mutable: true,
             visibility: Visibility::PublicCrate,
         },
@@ -275,12 +275,12 @@ fn decoded_static_descriptors_link_supplier_body_and_debug_without_runtime_state
     initializer.metadata.params.clear();
     initializer.metadata.parameter_slots.clear();
     initializer.metadata.slots = vec![ValueType::I32];
-    initializer.metadata.semantic.result = Some(Ty::Builtin(BuiltinType::I32));
+    initializer.metadata.semantic.result = Some(Ty::builtin(BuiltinType::I32));
     initializer
         .metadata
         .semantic
         .slots
-        .insert(0, Ty::Builtin(BuiltinType::I32));
+        .insert(0, Ty::builtin(BuiltinType::I32));
     initializer.metadata.debug.source_uri = Some("nonexistent/static.kgr".into());
     initializer.metadata.debug.source_module = Some(ModuleRef::new(0));
     initializer.metadata.debug.function_span = Span::new(10, 42);
@@ -584,7 +584,7 @@ fn custom_native_calls_render_verified_offline_contracts_without_providers() {
             generic_params: vec![],
             bounds: vec![],
             params: vec![],
-            return_type: Ty::Builtin(BuiltinType::I32),
+            return_type: Ty::builtin(BuiltinType::I32),
         },
     });
     let required = declarations.native_declarations().unwrap();
@@ -600,7 +600,7 @@ fn custom_native_calls_render_verified_offline_contracts_without_providers() {
         binding,
         signature: Signature {
             params: vec![],
-            result: Ty::Builtin(BuiltinType::I32),
+            result: Ty::builtin(BuiltinType::I32),
         },
         requirements: vec![],
         callables: vec![],
@@ -658,12 +658,12 @@ fn custom_native_calls_render_verified_offline_contracts_without_providers() {
             ..Default::default()
         }
     };
-    caller.metadata.semantic.result = Some(Ty::Builtin(BuiltinType::I32));
+    caller.metadata.semantic.result = Some(Ty::builtin(BuiltinType::I32));
     caller
         .metadata
         .semantic
         .slots
-        .insert(0, Ty::Builtin(BuiltinType::I32));
+        .insert(0, Ty::builtin(BuiltinType::I32));
     caller.metadata.effects.calls = true;
     push_function(&mut module, caller);
     push_function(&mut module, function("echo"));

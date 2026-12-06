@@ -7,10 +7,10 @@ use kagari_exec::{
     call_contracts::witness::OperationWitness,
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
 };
-use kagari_hir::types::{NominalType, TypeId, TypeSubstitution, semantic::raise_type};
 use kagari_mir::function::MirFunction;
+use kagari_sema::types::TypeSubstitution;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::ty::{GenericParam, validation::types_in_scope};
+use kagari_types::ty::{GenericParam, NominalTy, Ty, TyKind, validation::types_in_scope};
 use std::{
     collections::{HashSet, VecDeque},
     mem, slice,
@@ -20,7 +20,7 @@ use std::{
 pub(super) struct Layouts {
     pub structures: Vec<StructLayout>,
     pub enumerations: Vec<EnumLayout>,
-    seen: HashSet<TypeId>,
+    seen: HashSet<Ty>,
     scope: Vec<GenericParam>,
     seeded: bool,
     functions: usize,
@@ -50,7 +50,7 @@ impl Layouts {
             structures.sort_by(|left, right| left.id.cmp(&right.id));
             for structure in structures {
                 pending.push_back((
-                    TypeId::Struct(NominalType {
+                    Ty::structure(NominalTy {
                         associated_types: Default::default(),
                         declaration: structure.id.clone(),
                         arguments: Vec::new(),
@@ -74,14 +74,13 @@ impl Layouts {
             enumerations.sort_by(|left, right| left.id.cmp(&right.id));
             for enumeration in enumerations {
                 pending.push_back((
-                    TypeId::Enum(NominalType {
+                    Ty::enumeration(NominalTy {
                         associated_types: Default::default(),
                         declaration: enumeration.id.clone(),
                         arguments: enumeration
                             .generic_params
                             .iter()
-                            .cloned()
-                            .map(TypeId::Generic)
+                            .map(|param| param.as_type())
                             .collect(),
                     }),
                     enumeration
@@ -136,7 +135,7 @@ impl Layouts {
                 .values()
                 .chain(function.semantic.result.iter())
             {
-                pending.push_back((raise_type(ty), function.debug.source_span));
+                pending.push_back(((ty).clone(), function.debug.source_span));
             }
         }
         // A shared native adapter can mention the caller's private nominal types
@@ -150,16 +149,16 @@ impl Layouts {
                     .iter()
                     .chain(&import.signature.params)
                     .chain(slice::from_ref(&import.signature.result))
-                    .map(|ty| (raise_type(ty), Default::default())),
+                    .map(|ty| ((ty).clone(), Default::default())),
             );
             for operation in import.callables.iter().flat_map(OperationWitness::walk) {
                 let required = operation.requirement();
-                pending.push_back((raise_type(&required.receiver), Default::default()));
+                pending.push_back((required.receiver.clone(), Default::default()));
                 pending.extend(
                     required
                         .arguments
                         .iter()
-                        .map(|ty| (raise_type(ty), Default::default())),
+                        .map(|ty| ((ty).clone(), Default::default())),
                 );
                 if let OperationWitness::Selected(call) = operation {
                     pending.extend(
@@ -167,7 +166,7 @@ impl Layouts {
                             .params
                             .iter()
                             .chain(slice::from_ref(&call.signature.result))
-                            .map(|ty| (raise_type(ty), Default::default())),
+                            .map(|ty| ((ty).clone(), Default::default())),
                     );
                 }
             }
@@ -188,7 +187,7 @@ impl Layouts {
                     .arguments
                     .iter()
                     .filter(|ty| ty.is_concrete())
-                    .map(|ty| (raise_type(ty), Default::default())),
+                    .map(|ty| ((ty).clone(), Default::default())),
             );
         }
         // Expression roots are recorded only when lowering visits reachable code.
@@ -214,20 +213,22 @@ impl Layouts {
                     .with_span(span),
                 ));
             }
-            let parameters = match &ty {
-                TypeId::Struct(nominal) if !ty.is_concrete() => planner
+            let parameters = match ty.kind() {
+                TyKind::Struct(nominal) if !ty.is_concrete() => planner
                     .aggregate_catalog(&nominal.declaration)
                     .structure(&nominal.declaration)
                     .map(|template| template.generic_params.clone()),
-                TypeId::Enum(nominal) if !ty.is_concrete() => planner
+                TyKind::Enum(nominal) if !ty.is_concrete() => planner
                     .aggregate_catalog(&nominal.declaration)
                     .enumeration(&nominal.declaration)
                     .map(|template| template.generic_params.clone()),
                 _ => None,
             };
             if let Some(parameters) = parameters {
-                let (TypeId::Struct(nominal) | TypeId::Enum(nominal)) = &mut ty else {
-                    unreachable!()
+                let (mut nominal, complete) = match ty.into_kind() {
+                    TyKind::Struct(nominal) => (nominal, Ty::structure as fn(NominalTy) -> Ty),
+                    TyKind::Enum(nominal) => (nominal, Ty::enumeration as fn(NominalTy) -> Ty),
+                    _ => unreachable!("aggregate parameters"),
                 };
                 if parameters.len() != nominal.arguments.len() {
                     return Err(MirLoweringError::MissingBinding(
@@ -244,17 +245,18 @@ impl Layouts {
                         owner: parameter.owner.clone(),
                         position: parameter.position,
                     });
-                    nominal.arguments.push(TypeId::Generic(parameter));
+                    nominal.arguments.push(parameter.as_type());
                 }
+                ty = complete(nominal);
             }
             if !self.seen.insert(ty.clone()) {
                 continue;
             }
-            match ty {
-                TypeId::Host(id) => {
+            match ty.into_kind() {
+                TyKind::Host(id) => {
                     planner.host_types.insert(id);
                 }
-                TypeId::Struct(nominal) => {
+                TyKind::Struct(nominal) => {
                     let template = planner
                         .aggregate_catalog(&nominal.declaration)
                         .structure(&nominal.declaration)
@@ -296,7 +298,7 @@ impl Layouts {
                     });
                     pending.extend(nominal.arguments.into_iter().map(|ty| (ty, span)));
                 }
-                TypeId::Enum(nominal) => {
+                TyKind::Enum(nominal) => {
                     let template = planner
                         .aggregate_catalog(&nominal.declaration)
                         .enumeration(&nominal.declaration)
@@ -338,14 +340,14 @@ impl Layouts {
                     });
                     pending.extend(nominal.arguments.into_iter().map(|ty| (ty, span)));
                 }
-                TypeId::Tuple(types) => pending.extend(types.into_iter().map(|ty| (ty, span))),
-                TypeId::Function { params, result } => {
+                TyKind::Tuple(types) => pending.extend(types.into_iter().map(|ty| (ty, span))),
+                TyKind::Function { params, result } => {
                     pending.extend(params.into_iter().map(|ty| (ty, span)));
                     pending.push_back((*result, span));
                 }
-                TypeId::Array(ty) | TypeId::Range(ty, _) => pending.push_back((*ty, span)),
+                TyKind::Array(ty) | TyKind::Range(ty, _) => pending.push_back((*ty, span)),
 
-                TypeId::NativeObject(nominal) | TypeId::Trait(nominal) => {
+                TyKind::NativeObject(nominal) | TyKind::Trait(nominal) => {
                     pending.extend(nominal.arguments.into_iter().map(|ty| (ty, span)));
                     let mut associated: Vec<_> = nominal.associated_types.into_iter().collect();
                     associated.sort_by(|(left, _), (right, _)| left.cmp(right));

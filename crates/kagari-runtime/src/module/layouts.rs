@@ -13,7 +13,7 @@ use crate::{
 use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::instruction::{EnumId, StructId};
 use kagari_exec::layout::{EnumLayout, StructLayout};
-use kagari_types::ty::{NominalTy, Ty};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 use std::{num::NonZeroUsize, sync::Arc};
 
 type LayoutApplications<Id, Layout> =
@@ -334,7 +334,7 @@ impl StructLayoutRef {
     }
 
     pub(crate) fn type_expression(&self) -> Ty {
-        Ty::Struct(NominalTy {
+        Ty::structure(NominalTy {
             declaration: self.layout().declaration.clone(),
             arguments: if self.scope.is_some() {
                 self.template().arguments.clone()
@@ -380,13 +380,14 @@ impl EnumVariantRef {
     /// Value equality and hashing use accepted identities, independently of the
     /// lexical IDs retained by compiled layouts and applied payload scopes.
     pub(crate) fn value_identity(&self) -> Option<(NominalTy, DefinitionId)> {
-        let Ty::Enum(nominal) = TypeView::new(
+        let TyKind::Enum(nominal) = TypeView::new(
             &self.type_expression(),
             &self.module,
             self.type_bindings().map(Arc::as_ref),
         )
         .closed()?
-        .into_owned() else {
+        .into_owned()
+        .into_kind() else {
             return None;
         };
         Some((nominal, self.variant().declaration.clone()))
@@ -422,7 +423,7 @@ impl EnumVariantRef {
     }
 
     fn type_expression(&self) -> Ty {
-        Ty::Enum(NominalTy {
+        Ty::enumeration(NominalTy {
             declaration: self.layout().declaration.clone(),
             arguments: self.argument_expressions().to_vec(),
             associated_types: Default::default(),

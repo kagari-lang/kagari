@@ -10,7 +10,8 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::ty::{
-    GenericBound, GenericParam, Ty, inheritance::trait_closure, substitution::TypeTransformError,
+    GenericBound, GenericParam, Ty, TyKind, inheritance::trait_closure,
+    substitution::TypeTransformError,
 };
 use std::cmp::Ordering;
 
@@ -43,11 +44,13 @@ pub fn required_constructions(
                         interface
                             .associated_types
                             .entry(member.declaration.clone())
-                            .or_insert_with(|| Ty::Projection {
-                                receiver: Box::new(bound.ty.clone()),
-                                interface: Box::new(declared.clone()),
-                                member: member.declaration.clone(),
-                                arguments: vec![],
+                            .or_insert_with(|| {
+                                Ty::new(TyKind::Projection {
+                                    receiver: Box::new(bound.ty.clone()),
+                                    interface: Box::new(declared.clone()),
+                                    member: member.declaration.clone(),
+                                    arguments: vec![],
+                                })
                             });
                     }
                 }
@@ -77,8 +80,8 @@ pub fn required_constructions(
             .canonical_cmp(&right.receiver, cancel)
             .and_then(|order| {
                 if order.is_eq() {
-                    Ty::Trait(left.interface.clone())
-                        .canonical_cmp(&Ty::Trait(right.interface.clone()), cancel)
+                    Ty::interface(left.interface.clone())
+                        .canonical_cmp(&Ty::interface(right.interface.clone()), cancel)
                 } else {
                     Ok(order)
                 }

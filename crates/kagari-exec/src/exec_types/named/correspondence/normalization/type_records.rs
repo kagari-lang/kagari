@@ -11,13 +11,12 @@ use crate::declarations::{
     script::ScriptExpr,
 };
 use kagari_base::identity::{definition::DefinitionId, references::DefinitionReferenceError};
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
     callable::Signature,
-    declaration::{AssociatedTypeDef, AssociatedTypeFamily, Param, VariantDef},
+    declaration::{AssociatedTypeDef, AssociatedTypeFamily, FnSignatureCore, Param, VariantDef},
     language::{conversion::ConversionAdapter, operation::NativeCallableRequirement},
     ty::{
-        GenericBound, GenericParam, NominalTy, Ty,
+        GenericBound, GenericParam, NominalTy, Ty, TyKind,
         binder::{BinderOwner, TupleBinder, TupleBinderRole},
         substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
     },
@@ -568,38 +567,41 @@ impl Types<'_, '_> {
             return Err(DefinitionReferenceError::LimitExceeded);
         }
         self.remaining -= 1;
-        Ok(match ty {
-            Ty::Host(id) => Ty::Host(self.normalization.reference(id)?),
-            Ty::SelfType(id) => Ty::SelfType(self.normalization.reference(id)?),
-            Ty::Parameter { owner, position } => Ty::Parameter {
+        Ok(match ty.kind() {
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                return Err(DefinitionReferenceError::InvalidContract);
+            }
+            TyKind::Host(id) => Ty::host(self.normalization.reference(id)?),
+            TyKind::SelfType(id) => Ty::self_type(self.normalization.reference(id)?),
+            TyKind::Parameter(GenericParam { owner, position }) => Ty::parameter(GenericParam {
                 owner: owner.normalize_definitions(self.normalization)?,
                 position: *position,
-            },
-            Ty::Builtin(value) => Ty::Builtin(*value),
-            Ty::Tuple(types) => Ty::Tuple(self.many(types, depth + 1)?),
-            Ty::Function { params, result } => Ty::Function {
+            }),
+            TyKind::Builtin(value) => Ty::builtin(*value),
+            TyKind::Tuple(types) => Ty::tuple(self.many(types, depth + 1)?),
+            TyKind::Function { params, result } => Ty::new(TyKind::Function {
                 params: self.many(params, depth + 1)?,
                 result: Box::new(self.ty(result, depth + 1)?),
-            },
-            Ty::Array(ty) => Ty::Array(Box::new(self.ty(ty, depth + 1)?)),
+            }),
+            TyKind::Array(ty) => Ty::array(Box::new(self.ty(ty, depth + 1)?)),
 
-            Ty::Range(ty, kind) => Ty::Range(Box::new(self.ty(ty, depth + 1)?), *kind),
-            Ty::Struct(ty) => Ty::Struct(self.nominal(ty, depth)?),
-            Ty::NativeObject(ty) => Ty::NativeObject(self.nominal(ty, depth)?),
-            Ty::Enum(ty) => Ty::Enum(self.nominal(ty, depth)?),
-            Ty::Trait(ty) => Ty::Trait(self.nominal(ty, depth)?),
+            TyKind::Range(ty, kind) => Ty::range(Box::new(self.ty(ty, depth + 1)?), *kind),
+            TyKind::Struct(ty) => Ty::structure(self.nominal(ty, depth)?),
+            TyKind::NativeObject(ty) => Ty::native_object(self.nominal(ty, depth)?),
+            TyKind::Enum(ty) => Ty::enumeration(self.nominal(ty, depth)?),
+            TyKind::Trait(ty) => Ty::interface(self.nominal(ty, depth)?),
 
-            Ty::Projection {
+            TyKind::Projection {
                 arguments,
                 receiver,
                 interface,
                 member,
-            } => Ty::Projection {
+            } => Ty::new(TyKind::Projection {
                 arguments: self.many(arguments, depth + 1)?,
                 receiver: Box::new(self.ty(receiver, depth + 1)?),
                 interface: Box::new(self.nominal(interface, depth)?),
                 member: self.normalization.reference(member)?,
-            },
+            }),
         })
     }
 

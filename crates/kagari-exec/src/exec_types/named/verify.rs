@@ -20,7 +20,7 @@ use kagari_types::{
     language::conversion::{is_library_forwarding_trait, library_forwarding_header_valid},
     ownership::trait_impl_orphan_error,
     ty::{
-        GenericParam, Ty,
+        GenericParam, Ty, TyKind,
         matching::impl_headers_overlap,
         substitution::TypeSubstitution,
         validation::{Parameters, bounds_valid, parameters, type_valid},
@@ -167,7 +167,7 @@ pub fn validate(
                         bounds_valid(&value.bounds, &params, cancel)
                             && type_valid(&value.receiver, &params, None, cancel)
                             && value.trait_type.as_ref().is_none_or(|ty| {
-                                let Ty::Trait(interface) = ty else {
+                                let TyKind::Trait(interface) = ty.kind() else {
                                     return false;
                                 };
                                 type_valid(ty, &params, None, cancel)
@@ -311,7 +311,7 @@ pub(super) fn validate_impl_coherence(
         let NamedContract::Implementation(header) = &record.contract else {
             continue;
         };
-        let Some(Ty::Trait(interface)) = &header.trait_type else {
+        let Some(TyKind::Trait(interface)) = (header.trait_type).as_ref().map(Ty::kind) else {
             continue;
         };
         let prior = by_trait.entry(interface.declaration.clone()).or_default();

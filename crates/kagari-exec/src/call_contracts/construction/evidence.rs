@@ -11,7 +11,7 @@ use kagari_base::{
     cancellation::CancellationToken, identity::references::DefinitionReferenceError,
 };
 use kagari_types::ty::{
-    GenericBound, GenericParam, NominalTy, Ty,
+    GenericBound, GenericParam, NominalTy, Ty, TyKind,
     inheritance::interface_upcast_targets,
     substitution::{TypeSubstitution, TypeTransformError},
     validation::types_in_scope,
@@ -62,7 +62,9 @@ impl ConstructionRequirement {
         catalog: &ProofCatalog<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, TypeTransformError> {
-        let Ty::Trait(interface) = catalog.normalize(&Ty::Trait(self.interface.clone()), cancel)?
+        let TyKind::Trait(interface) = catalog
+            .normalize(&Ty::interface(self.interface.clone()), cancel)?
+            .into_kind()
         else {
             return Err(TypeTransformError::InvalidContract);
         };
@@ -94,8 +96,12 @@ impl ConstructionRequirement {
             return false;
         };
         self.receiver.within_wire_limits()
-            && Ty::Trait(interface.clone()).within_wire_limits()
-            && types_in_scope([&self.receiver, &Ty::Trait(interface)], parameters, cancel)
+            && Ty::interface(interface.clone()).within_wire_limits()
+            && types_in_scope(
+                [&self.receiver, &Ty::interface(interface)],
+                parameters,
+                cancel,
+            )
     }
 }
 
@@ -169,7 +175,7 @@ impl ConstructionWitness {
                     pending.extend(constructions.iter().map(|child| (child, depth + 1)));
                 }
                 ConstructionSelection::Interface => {
-                    if !matches!(witness.requirement.receiver, Ty::Trait(_)) {
+                    if !matches!((witness.requirement.receiver).kind(), TyKind::Trait(_)) {
                         return false;
                     }
                 }
@@ -207,7 +213,7 @@ impl ConstructionWitness {
                 catalog.construction_matches(self, parameters, assumptions, cancel)
             }
             ConstructionSelection::Interface => {
-                let Ty::Trait(source) = &self.requirement.receiver else {
+                let TyKind::Trait(source) = self.requirement.receiver.kind() else {
                     return Ok(false);
                 };
                 Ok(

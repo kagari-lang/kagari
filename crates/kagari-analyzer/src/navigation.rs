@@ -6,14 +6,15 @@ use kagari_base::{
     span::Span,
 };
 use kagari_hir::{
-    AnalyzedModule,
-    analysis::FileAnalysis,
     hir::expr::{ExprKind, ExprPath},
     imports::{
-        BindingOrigin, DirectiveResolution, ImportKind, ResolvedTarget, SourceItem,
+        BindingOrigin, DirectiveResolution, ImportKind, ResolvedTarget,
         bindings::LookupOutcome,
         catalog::{LookupContext, LookupHit, LookupResult},
     },
+};
+use kagari_sema::{
+    AnalyzedModule, analysis::FileAnalysis, resolver::resolved::project_name,
     typeck::table::ResolvedTypeTarget,
 };
 use kagari_types::names::NameNamespace;
@@ -48,22 +49,6 @@ fn type_hits(
         let admitted = match (target, &hit.target) {
             (ResolvedTypeTarget::Source(expected), ResolvedTarget::Source(source)) => {
                 facts.names.catalog.source_definition(source) == Some(expected)
-            }
-            (ResolvedTypeTarget::Struct(expected), ResolvedTarget::Source(source)) => {
-                matches!(source.item, SourceItem::Struct(actual) if actual == *expected)
-                    && source.unit.matches(&facts.lowered, &facts.names.catalog)
-            }
-            (ResolvedTypeTarget::Enum(expected), ResolvedTarget::Source(source)) => {
-                matches!(source.item, SourceItem::Enum(actual) if actual == *expected)
-                    && source.unit.matches(&facts.lowered, &facts.names.catalog)
-            }
-            (ResolvedTypeTarget::Trait(expected), ResolvedTarget::Source(source)) => {
-                matches!(source.item, SourceItem::Trait(actual) if actual == *expected)
-                    && source.unit.matches(&facts.lowered, &facts.names.catalog)
-            }
-            (ResolvedTypeTarget::NativeType(expected), ResolvedTarget::Source(source)) => {
-                matches!(source.item, SourceItem::NativeType(actual) if actual == *expected)
-                    && source.unit.matches(&facts.lowered, &facts.names.catalog)
             }
             _ => false,
         };
@@ -118,10 +103,7 @@ fn expression_hits(
             .resolve_path(&names.items, path, NameNamespace::Value, cancel)
             .filter(|hit| {
                 selected.as_ref().is_some_and(|selected| {
-                    names
-                        .catalog
-                        .resolved_name(&hit.target, names.items.source_unit())
-                        .as_ref()
+                    project_name(&names.catalog, &hit.target, names.items.source_unit()).as_ref()
                         == Some(selected)
                 })
             });
@@ -133,9 +115,7 @@ fn expression_hits(
         if let Some(member) = names.qualified_member(id)
             && !qualify(path.qualifier())
                 .and_then(|hit| {
-                    names
-                        .catalog
-                        .resolved_name(&hit.target, names.items.source_unit())
+                    project_name(&names.catalog, &hit.target, names.items.source_unit())
                 })
                 .is_some_and(|owner| owner == member.owner)
         {

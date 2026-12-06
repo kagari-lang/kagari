@@ -59,7 +59,7 @@ impl PreparedTarget {
         let template = root
             .child(DefinitionKind::Function, &name, 0)
             .map_err(conflict)?;
-        let arguments = [Ty::SelfType(trait_owner.clone())]
+        let arguments = [Ty::self_type(trait_owner.clone())]
             .into_iter()
             .chain(
                 authored

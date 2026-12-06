@@ -17,7 +17,7 @@ use kagari_exec::{
         named::verify::{SignatureScope, signature_matches},
     },
 };
-use kagari_types::ty::{GenericParam, Ty};
+use kagari_types::ty::{GenericParam, Ty, TyKind};
 use std::{
     collections::{HashMap, HashSet},
     ops::Deref,
@@ -407,14 +407,14 @@ fn interface_arguments_valid(
                     .iter()
                     .zip(&instance.arguments)
                     .all(|(parameter, ty)| {
-                        matches!(ty, Ty::Parameter { owner, position }
+                        matches!((ty).kind(), TyKind::Parameter(GenericParam { owner, position })
                         if owner == &parameter.owner && *position == parameter.position)
                     }));
     }
 
     instance.arguments.iter().enumerate().all(|(position, ty)| {
         ty.is_concrete()
-            || matches!(ty, Ty::Parameter { owner, position: index }
+            || matches!((ty).kind(), TyKind::Parameter(GenericParam { owner, position: index })
                 if owner.authored().is_some_and(|id| Some(id) == instance.key.authored()) && *index == position)
     })
 }

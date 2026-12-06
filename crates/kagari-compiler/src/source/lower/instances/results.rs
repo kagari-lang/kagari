@@ -5,12 +5,8 @@ use kagari_exec::{
     exec_types::InterfaceTableApplication,
     native_import::{NativeImport, result::NativeResultAdapter},
 };
-use kagari_hir::{
-    aggregates::implementations::ImplementationSearchLimits,
-    typeck::GenericBounds,
-    types::semantic::{raise_nominal_type, raise_type},
-};
-use kagari_types::ty::{Ty, substitution::TypeSubstitution};
+use kagari_sema::{aggregates::implementations::ImplementationSearchLimits, typeck::GenericBounds};
+use kagari_types::ty::{TyKind, substitution::TypeSubstitution};
 
 impl InstancePlanner<'_> {
     pub(crate) fn native_result_adapter(
@@ -27,7 +23,7 @@ impl InstancePlanner<'_> {
             return Ok(None);
         };
         let invalid = || MirLoweringError::MissingBinding("native result interface application");
-        let Ty::Trait(interface) = &import.signature.result else {
+        let TyKind::Trait(interface) = import.signature.result.kind() else {
             return Err(invalid());
         };
         let mut substitution = TypeSubstitution::default();
@@ -40,25 +36,20 @@ impl InstancePlanner<'_> {
         {
             substitution.bind(&parameter.owner, parameter.position, argument);
         }
-        let receiver = self.catalog.normalize_type(&raise_type(
+        let receiver = self.catalog.normalize_type(
             &substitution
                 .apply(receiver, &self.options.cancel)
                 .map_err(|_| invalid())?,
-        ));
+        );
         let assumptions: GenericBounds = import
             .requirements
             .iter()
-            .map(|bound| {
-                (
-                    raise_type(&bound.ty),
-                    bound.constraints.iter().map(raise_nominal_type).collect(),
-                )
-            })
+            .map(|bound| (bound.ty.clone(), bound.constraints.to_vec()))
             .collect();
         let (implementation, arguments) = self
             .catalog
             .concrete_interface_implementation(
-                &raise_nominal_type(interface),
+                interface,
                 &receiver,
                 &assumptions,
                 ImplementationSearchLimits {
@@ -70,12 +61,7 @@ impl InstancePlanner<'_> {
             .map_err(|_| invalid())?
             .ok_or_else(invalid)?;
         self.record_interface(&implementation, &arguments, span)?;
-        self.require_parent_interfaces(
-            &receiver,
-            &raise_nominal_type(interface),
-            &assumptions,
-            span,
-        )?;
+        self.require_parent_interfaces(&receiver, interface, &assumptions, span)?;
         self.record_layout_root(&receiver, &Default::default(), span)?;
         Ok(Some(NativeResultAdapter {
             receiver: self.encode_type(&receiver),

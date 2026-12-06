@@ -37,8 +37,10 @@ use kagari_runtime::{
     session::TraceValue,
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_types::declaration::FnSignatureCore;
-use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{
+    callable::Signature, declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty,
+    visibility::Visibility,
+};
 use std::{collections::BTreeMap, error::Error};
 
 fn cold_declarations() -> Result<ModuleDecl, Box<dyn Error>> {
@@ -61,7 +63,7 @@ fn cold_declarations() -> Result<ModuleDecl, Box<dyn Error>> {
             generic_params: vec![],
             bounds: vec![],
             params: vec![],
-            return_type: Ty::Builtin(BuiltinType::I32),
+            return_type: Ty::builtin(BuiltinType::I32),
         },
     });
     declarations

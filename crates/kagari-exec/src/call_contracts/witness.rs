@@ -102,7 +102,7 @@ impl OperationWitness {
                     && types_in_scope(
                         selected.implementation.arguments.iter().chain([
                             &selected.requirement.receiver,
-                            &Ty::Trait(selected.requirement.interface.clone()),
+                            &Ty::interface(selected.requirement.interface.clone()),
                         ]),
                         parameters,
                         &Default::default(),
@@ -113,10 +113,10 @@ impl OperationWitness {
                     && !(required.member).is_root()
                     && required.arguments.len() <= 4096
                     && types_in_scope(
-                        required
-                            .arguments
-                            .iter()
-                            .chain([&required.receiver, &Ty::Trait(required.interface.clone())]),
+                        required.arguments.iter().chain([
+                            &required.receiver,
+                            &Ty::interface(required.interface.clone()),
+                        ]),
                         parameters,
                         &Default::default(),
                     )
@@ -148,7 +148,7 @@ impl OperationWitness {
                     && call.requirement.arguments.len() <= 4096
                     && call.requirement.arguments.iter().all(valid)
                     && valid(&call.requirement.receiver)
-                    && valid(&Ty::Trait(call.requirement.interface.clone()))
+                    && valid(&Ty::interface(call.requirement.interface.clone()))
                     && call.signature.params.len() <= 4096
                     && call.signature.params.iter().all(valid)
                     && valid(&call.signature.result)

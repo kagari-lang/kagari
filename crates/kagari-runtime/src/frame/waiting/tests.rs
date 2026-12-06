@@ -114,7 +114,7 @@ fn waiting_commit_rechecks_graph_after_poll_mutation() {
                 .map_err(|error| runtime.managed_memory_error(error))?;
             assert!(stack.can_park(runtime)?);
             let output = runtime
-                .resolve_type_arguments(&module, &[Ty::Builtin(BuiltinType::Unit)])?
+                .resolve_type_arguments(&module, &[Ty::builtin(BuiltinType::Unit)])?
                 .remove(0);
             *stack.session_state(runtime).pending.borrow_mut() = Some(PendingWait {
                 destination: None,

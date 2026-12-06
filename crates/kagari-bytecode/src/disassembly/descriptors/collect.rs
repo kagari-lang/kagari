@@ -13,7 +13,7 @@ use crate::{
 use kagari_exec::{
     call_contracts::witness::OperationWitness, exec_types::InterfaceTableApplication,
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 
 impl References {
     pub(super) fn instruction(
@@ -233,11 +233,13 @@ impl References {
     ) {
         let mut types = vec![ty];
         while let Some(ty) = types.pop() {
-            match ty {
-                Ty::Struct(nominal) | Ty::Enum(nominal) => {
-                    let (category, found) = match ty {
-                        Ty::Struct(_) => (Category::Struct, resolution.structure(owner, nominal)),
-                        Ty::Enum(_) => (Category::Enum, resolution.enumeration(owner, nominal)),
+            match ty.kind() {
+                TyKind::Struct(nominal) | TyKind::Enum(nominal) => {
+                    let (category, found) = match ty.kind() {
+                        TyKind::Struct(_) => {
+                            (Category::Struct, resolution.structure(owner, nominal))
+                        }
+                        TyKind::Enum(_) => (Category::Enum, resolution.enumeration(owner, nominal)),
                         _ => unreachable!("nominal aggregate"),
                     };
                     // A semantic type need not have a materialized executable layout.
@@ -247,11 +249,11 @@ impl References {
                     types.extend(&nominal.arguments);
                     types.extend(nominal.associated_types.values());
                 }
-                Ty::NativeObject(nominal) | Ty::Trait(nominal) => {
+                TyKind::NativeObject(nominal) | TyKind::Trait(nominal) => {
                     types.extend(&nominal.arguments);
                     types.extend(nominal.associated_types.values());
                 }
-                Ty::Projection {
+                TyKind::Projection {
                     receiver,
                     interface,
                     arguments,
@@ -262,13 +264,19 @@ impl References {
                     types.extend(interface.associated_types.values());
                     types.extend(arguments);
                 }
-                Ty::Tuple(items) => types.extend(items),
-                Ty::Function { params, result } => {
+                TyKind::Tuple(items) => types.extend(items),
+                TyKind::Function { params, result } => {
                     types.extend(params);
                     types.push(result);
                 }
-                Ty::Range(item, _) | Ty::Array(item) => types.push(item),
-                Ty::Host(_) | Ty::SelfType(_) | Ty::Parameter { .. } | Ty::Builtin(_) => {}
+                TyKind::Range(item, _) | TyKind::Array(item) => types.push(item),
+                TyKind::Host(_)
+                | TyKind::SelfType(_)
+                | TyKind::Parameter(_)
+                | TyKind::Builtin(_)
+                | TyKind::Infer(_)
+                | TyKind::Unknown
+                | TyKind::Error => {}
             }
         }
     }

@@ -653,7 +653,7 @@ impl Walker<'_> {
             .map(|ty| bindings.apply(ty, budget.cancel))
             .transpose()?;
         let arguments = apply(&call.arguments, bindings, budget)?;
-        let concrete = Ty::Trait(interface.clone()).is_concrete()
+        let concrete = Ty::interface(interface.clone()).is_concrete()
             && receiver.as_ref().is_none_or(Ty::is_concrete)
             && arguments.iter().all(Ty::is_concrete);
         if !concrete && symbolic_scope.is_none() {

@@ -17,9 +17,8 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, references::DefinitionReferenceError},
 };
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::Param,
+    declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
     visibility::Visibility,
@@ -48,7 +47,7 @@ fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
             generic_params,
             bounds,
             receiver,
-            trait_type: Some(Ty::Trait(interface("Convert", vec![argument]))),
+            trait_type: Some(Ty::interface(interface("Convert", vec![argument]))),
         }),
     };
     let t = GenericParam {
@@ -65,9 +64,9 @@ fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
         t.as_type(),
         t.as_type(),
     );
-    let int = Ty::Builtin(BuiltinType::I32);
+    let int = Ty::builtin(BuiltinType::I32);
     let concrete = |argument| header(other.clone(), vec![], vec![], int.clone(), argument);
-    let disjoint = concrete(Ty::Builtin(BuiltinType::U32));
+    let disjoint = concrete(Ty::builtin(BuiltinType::U32));
     let conflicting = concrete(int.clone());
     let cancel = CancellationToken::default();
     // No dispatch slots or proof queries. Each provider is valid in isolation.
@@ -121,7 +120,7 @@ fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
                     ty: parameter.as_type(),
                     mutable: false,
                 }],
-                return_type: Ty::Builtin(BuiltinType::I32),
+                return_type: Ty::builtin(BuiltinType::I32),
             },
         }),
     };
@@ -136,7 +135,7 @@ fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
             bounds: vec![],
         }),
         params: [(0, parameter.as_type())].into(),
-        result: Some(Ty::Builtin(BuiltinType::I32)),
+        result: Some(Ty::builtin(BuiltinType::I32)),
         ..Default::default()
     };
     assert!(signature_matches(
@@ -177,7 +176,7 @@ fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
         .unwrap();
     function.signature.bounds[0].constraints[0]
         .associated_types
-        .insert(output.clone(), Ty::Builtin(BuiltinType::I32));
+        .insert(output.clone(), Ty::builtin(BuiltinType::I32));
     let matches = |semantic: &SemanticSlots| {
         signature_matches(
             SignatureScope::Local,
@@ -194,7 +193,7 @@ fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
     assert!(matches(&semantic));
     semantic.generic.as_mut().unwrap().bounds[0].constraints[0]
         .associated_types
-        .insert(output, Ty::Builtin(BuiltinType::Bool));
+        .insert(output, Ty::builtin(BuiltinType::Bool));
     assert!(!matches(&semantic));
     semantic.generic.as_mut().unwrap().bounds.clear();
     assert!(matches(&semantic));
@@ -228,7 +227,7 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
         position: 1,
     };
     let receiver = |ty| {
-        Ty::Struct(NominalTy {
+        Ty::structure(NominalTy {
             declaration: structure.clone(),
             arguments: vec![ty],
             associated_types: Default::default(),
@@ -263,7 +262,7 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
                         mutable: false,
                     },
                 ],
-                return_type: Ty::Tuple(vec![
+                return_type: Ty::tuple(vec![
                     receiver_parameter.as_type(),
                     first.as_type(),
                     second.as_type(),
@@ -273,9 +272,9 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
     };
     for specialized in [0, 1, 3] {
         let concrete = [
-            Ty::Builtin(BuiltinType::I32),
-            Ty::Builtin(BuiltinType::I64),
-            Ty::Builtin(BuiltinType::Bool),
+            Ty::builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I64),
+            Ty::builtin(BuiltinType::Bool),
         ];
         let binders = (0..3 - specialized)
             .map(|position| GenericParam {
@@ -305,7 +304,7 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
                 (2, arguments[2].clone()),
             ]
             .into(),
-            result: Some(Ty::Tuple(arguments.clone())),
+            result: Some(Ty::tuple(arguments.clone())),
             ..Default::default()
         };
         let matches = |semantic: &SemanticSlots| {
@@ -323,10 +322,10 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
         let mut wrong_receiver = semantic.clone();
         wrong_receiver
             .params
-            .insert(0, receiver(Ty::Builtin(BuiltinType::U32)));
+            .insert(0, receiver(Ty::builtin(BuiltinType::U32)));
         assert!(!matches(&wrong_receiver));
         let mut wrong_result = semantic.clone();
-        wrong_result.result = Some(Ty::Builtin(BuiltinType::Unit));
+        wrong_result.result = Some(Ty::builtin(BuiltinType::Unit));
         assert!(!matches(&wrong_result));
         let mut missing_slot = semantic.clone();
         missing_slot.params.remove(&1);
@@ -336,7 +335,7 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
         let mut extra_identity_argument = identity.clone();
         extra_identity_argument
             .arguments
-            .push(Ty::Builtin(BuiltinType::Bool));
+            .push(Ty::builtin(BuiltinType::Bool));
         assert!(!signature_matches(
             SignatureScope::Local,
             slice::from_ref(&record),
@@ -355,10 +354,10 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
         let mut wrong_position = semantic.clone();
         wrong_position.params.insert(
             1,
-            Ty::Parameter {
+            Ty::parameter(GenericParam {
                 owner: (&method).into(),
                 position: 9,
-            },
+            }),
         );
         assert!(!matches(&wrong_position));
         let mut missing_binder = semantic.clone();

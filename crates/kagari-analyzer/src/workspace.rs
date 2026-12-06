@@ -4,8 +4,8 @@ use self::disk_project::DiskProject;
 use crate::AnalyzerQueries;
 use kagari_base::cancellation::CancellationToken;
 use kagari_core_source::include_foundation;
-use kagari_hir::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_package::identity::PackageSelection;
+use kagari_sema::analysis::{AnalysisDatabase, AnalysisSnapshot};
 use kagari_source::{
     diagnostic::Diagnostic,
     identity::{FileId, FileSpan},

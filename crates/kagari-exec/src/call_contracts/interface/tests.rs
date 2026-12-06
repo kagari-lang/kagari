@@ -7,10 +7,10 @@ use crate::declarations::{
     callable::{CallableImplementation, MethodPolicy},
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::{AssociatedTypeDef, Param},
+    declaration::{AssociatedTypeDef, FnSignatureCore, Param},
     scalar::BuiltinType,
+    ty::{Ty, TyKind},
 };
 use std::{collections::BTreeMap, slice};
 
@@ -51,19 +51,19 @@ fn fixture() -> (InterfaceCallContract, TraitDef) {
                 params: vec![
                     Param {
                         name: "self".into(),
-                        ty: Ty::SelfType(owner.clone()),
+                        ty: Ty::self_type(owner.clone()),
                         mutable: false,
                     },
                     Param {
                         name: "f".into(),
-                        ty: Ty::Function {
+                        ty: Ty::new(TyKind::Function {
                             params: vec![item.as_type()],
                             result: Box::new(key.as_type()),
-                        },
+                        }),
                         mutable: false,
                     },
                 ],
-                return_type: Ty::Tuple(vec![item.as_type(), key.as_type()]),
+                return_type: Ty::tuple(vec![item.as_type(), key.as_type()]),
             },
         }],
     };
@@ -74,11 +74,11 @@ fn fixture() -> (InterfaceCallContract, TraitDef) {
         operations: vec![],
         interface: NominalTy {
             declaration: owner,
-            arguments: vec![Ty::Builtin(BuiltinType::I32)],
+            arguments: vec![Ty::builtin(BuiltinType::I32)],
             associated_types: BTreeMap::new(),
         },
         method_slot: 0,
-        arguments: vec![Ty::Builtin(BuiltinType::String)],
+        arguments: vec![Ty::builtin(BuiltinType::String)],
     };
     (call, contract)
 }
@@ -89,22 +89,22 @@ fn interface_application_substitutes_both_binders_inside_callbacks_and_results()
     let cancel = CancellationToken::default();
     let catalog = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     for key in [
-        Ty::Builtin(BuiltinType::I32),
-        Ty::Tuple(vec![Ty::Builtin(BuiltinType::String)]),
+        Ty::builtin(BuiltinType::I32),
+        Ty::tuple(vec![Ty::builtin(BuiltinType::String)]),
     ] {
         call.arguments = vec![key.clone()];
         let signature = call.signature(&contract, &cancel).unwrap();
         assert!(signature.has_receiver);
         assert_eq!(
             signature.params[1],
-            Ty::Function {
-                params: vec![Ty::Builtin(BuiltinType::I32)],
+            Ty::new(TyKind::Function {
+                params: vec![Ty::builtin(BuiltinType::I32)],
                 result: Box::new(key.clone()),
-            }
+            })
         );
         assert_eq!(
             signature.result,
-            Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32), key])
+            Ty::tuple(vec![Ty::builtin(BuiltinType::I32), key])
         );
         assert!(call.check(&contract, &catalog, &[], &[], &cancel).unwrap());
     }
@@ -227,7 +227,7 @@ fn malformed_applications_and_erased_self_positions_are_rejected() {
         assert!(bad.signature(&contract, &cancel).is_err());
     }
     let mut bad = contract.clone();
-    bad.methods[0].signature.return_type = Ty::SelfType(call.interface.declaration.clone());
+    bad.methods[0].signature.return_type = Ty::self_type(call.interface.declaration.clone());
     let catalog = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     assert!(!call.check(&bad, &catalog, &[], &[], &cancel).unwrap());
 }
@@ -247,12 +247,12 @@ fn partial_associated_outputs_require_scoped_receiver_evidence() {
         parameter_bounds: vec![],
         bounds: vec![],
     });
-    contract.methods[0].signature.return_type = Ty::Projection {
-        receiver: Box::new(Ty::SelfType(call.interface.declaration.clone())),
+    contract.methods[0].signature.return_type = Ty::new(TyKind::Projection {
+        receiver: Box::new(Ty::self_type(call.interface.declaration.clone())),
         interface: Box::new(call.interface.clone()),
         member: residual.clone(),
         arguments: vec![],
-    };
+    });
     assert!(call.signature(&contract, &cancel).is_err());
     let parameter = GenericParam {
         owner: id("caller.kgr", DefinitionKind::Function, "forward").into(),
@@ -262,12 +262,12 @@ fn partial_associated_outputs_require_scoped_receiver_evidence() {
     let signature = call.signature(&contract, &cancel).unwrap();
     assert_eq!(
         signature.result,
-        Ty::Projection {
+        Ty::new(TyKind::Projection {
             receiver: Box::new(parameter.as_type()),
             interface: Box::new(call.interface.clone()),
             member: residual,
             arguments: vec![],
-        }
+        })
     );
     let evidence = GenericBound {
         ty: parameter.as_type(),
@@ -315,7 +315,7 @@ fn partial_associated_outputs_require_scoped_receiver_evidence() {
     );
     call.interface.associated_types.insert(
         id("forged.kgr", DefinitionKind::AssociatedType, "Residual"),
-        Ty::Builtin(BuiltinType::I32),
+        Ty::builtin(BuiltinType::I32),
     );
     assert!(call.signature(&contract, &cancel).is_err());
 }
@@ -325,7 +325,7 @@ fn static_constraint_calls_do_not_invent_a_receiver_argument() {
     let (mut call, mut contract) = fixture();
     let cancel = CancellationToken::default();
     contract.methods[0].signature.params.remove(0);
-    contract.methods[0].signature.return_type = Ty::SelfType(call.interface.declaration.clone());
+    contract.methods[0].signature.return_type = Ty::self_type(call.interface.declaration.clone());
     assert!(call.signature(&contract, &cancel).is_err());
     let parameter = GenericParam {
         owner: id("caller.kgr", DefinitionKind::Function, "forward").into(),
@@ -343,7 +343,7 @@ fn static_constraint_calls_do_not_invent_a_receiver_argument() {
     assert_eq!(signature.result, parameter.as_type());
     contract.methods[0].signature.params.push(Param {
         name: "value".into(),
-        ty: Ty::SelfType(call.interface.declaration.clone()),
+        ty: Ty::self_type(call.interface.declaration.clone()),
         mutable: false,
     });
     let signature = call.signature(&contract, &cancel).unwrap();
@@ -385,7 +385,7 @@ fn static_constraint_calls_do_not_invent_a_receiver_argument() {
     // Even when Self is absent from all value slots, its operation owner must
     // belong to the caller's checked type scope.
     contract.methods[0].signature.params.clear();
-    contract.methods[0].signature.return_type = Ty::Builtin(BuiltinType::I32);
+    contract.methods[0].signature.return_type = Ty::builtin(BuiltinType::I32);
     let catalog = ProofCatalog::new(
         vec![],
         [],
@@ -416,9 +416,9 @@ fn supplied_normalization_cannot_override_a_declared_signature() {
     let (mut call, contract) = fixture();
     let cancel = CancellationToken::default();
     let source = call.signature(&contract, &cancel).unwrap().result;
-    let forged = Ty::Tuple(vec![
-        Ty::Builtin(BuiltinType::Bool),
-        Ty::Builtin(BuiltinType::String),
+    let forged = Ty::tuple(vec![
+        Ty::builtin(BuiltinType::Bool),
+        Ty::builtin(BuiltinType::String),
     ]);
     call.normalizations.push(TypeNormalization {
         source,
@@ -429,6 +429,20 @@ fn supplied_normalization_cannot_override_a_declared_signature() {
     assert_eq!(call.signature(&contract, &cancel).unwrap().result, forged);
     let catalog = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     assert!(!call.check(&contract, &catalog, &[], &[], &cancel).unwrap());
+
+    let oversized = || {
+        (0..26).fold(Ty::builtin(BuiltinType::I32), |ty, _| {
+            Ty::tuple(vec![ty.clone(), ty])
+        })
+    };
+    call.normalizations[0] = TypeNormalization {
+        source: oversized(),
+        result: oversized(),
+    };
+    assert!(matches!(
+        call.signature(&contract, &cancel),
+        Err(TypeTransformError::InvalidContract)
+    ));
 }
 
 #[test]
@@ -438,10 +452,10 @@ fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
     for mutation in 0..7 {
         let mut call = call.clone();
         let mut changed = contract.clone();
-        let self_type = Ty::SelfType(call.interface.declaration.clone());
+        let self_type = Ty::self_type(call.interface.declaration.clone());
         let key = changed.methods[0].signature.generic_params[0].as_type();
         match mutation {
-            0 => changed.methods[0].signature.params[1].ty = Ty::Array(Box::new(self_type)),
+            0 => changed.methods[0].signature.params[1].ty = Ty::array(Box::new(self_type)),
             1 => changed.methods[0].signature.bounds.push(GenericBound {
                 ty: key,
                 constraints: vec![NominalTy {
@@ -455,7 +469,7 @@ fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
                 other.signature.name = "static_member".into();
                 other.signature.generic_params.clear();
                 other.signature.params.clear();
-                other.signature.return_type = Ty::Builtin(BuiltinType::I32);
+                other.signature.return_type = Ty::builtin(BuiltinType::I32);
                 call.interface
                     .declaration
                     .child(DefinitionKind::Method, &other.signature.name, 0)
@@ -485,7 +499,7 @@ fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
                     .unwrap();
                 call.interface
                     .associated_types
-                    .insert(member.clone(), Ty::Builtin(BuiltinType::I32));
+                    .insert(member.clone(), Ty::builtin(BuiltinType::I32));
                 changed.associated_types.push(AssociatedTypeDef {
                     declaration: member,
                     generic_params: vec![],
@@ -495,7 +509,7 @@ fn dynamic_admission_checks_uncalled_members_and_call_constraints() {
                         arguments: vec![if mutation == 5 {
                             self_type
                         } else {
-                            Ty::Builtin(BuiltinType::I32)
+                            Ty::builtin(BuiltinType::I32)
                         }],
                         associated_types: BTreeMap::new(),
                     }],

@@ -46,7 +46,7 @@ impl DisplayContext {
                 "{}::intrinsic_table<{}, {}>",
                 self.module(&key.module),
                 self.ty(&key.receiver),
-                self.ty(&Ty::Trait(key.interface.clone()))
+                self.ty(&Ty::interface(key.interface.clone()))
             ),
             InterfaceTableKey::SharedTuple {
                 module,
@@ -96,7 +96,7 @@ impl DisplayContext {
                 match interface {
                     Some(interface) => format!(
                         "{module}::protocol_helper<{receiver}, {}>",
-                        self.ty(&Ty::Trait(interface.clone()))
+                        self.ty(&Ty::interface(interface.clone()))
                     ),
                     None => format!("{module}::protocol_helper<{receiver}, {}>", protocol.name()),
                 }

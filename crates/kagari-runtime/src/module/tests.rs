@@ -23,8 +23,7 @@ use crate::{
 };
 use std::sync::atomic::AtomicBool;
 
-use kagari_types::visibility::Visibility;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use kagari_bytecode::instruction::{ConstantId, ConstantOperand, ModuleSlot};
 use kagari_bytecode::program::ModuleRef;
@@ -146,7 +145,7 @@ fn shared_verification_rejects_in_memory_resource_exhaustion() {
 
 #[test]
 fn verified_code_is_shared_but_runtime_linkage_and_instances_are_private() {
-    let mut program = static_program(Ty::Builtin(BuiltinType::I32), true);
+    let mut program = static_program(Ty::builtin(BuiltinType::I32), true);
     program.modules[0].constants = vec![
         ConstantOperand::Str("shared".into()),
         ConstantOperand::Str("pool-only".into()),
@@ -383,7 +382,7 @@ fn staged_programs_keep_instances_alive_without_activating_them() {
         add_static(
             &mut dependency,
             "state",
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             true,
             Visibility::Private,
         );
@@ -393,7 +392,7 @@ fn staged_programs_keep_instances_alive_without_activating_them() {
         add_static(
             &mut root,
             "state",
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             true,
             Visibility::Private,
         );
@@ -403,7 +402,7 @@ fn staged_programs_keep_instances_alive_without_activating_them() {
             add_static(
                 &mut root,
                 "unpublished",
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 true,
                 Visibility::Private,
             );

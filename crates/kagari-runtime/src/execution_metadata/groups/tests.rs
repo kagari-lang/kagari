@@ -32,9 +32,9 @@ use kagari_exec::{
     effects::EffectSet,
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
 };
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 use rstest::rstest;
 use std::sync::Arc;
 
@@ -607,12 +607,12 @@ fn associated_type_snapshots_survive_selection_collection_without_owning_environ
         .unwrap();
     assert_eq!(actual.closed().unwrap().as_ref(), &expected);
     assert_eq!(actual.owner.key(), loaded.key());
-    let projection = Ty::Projection {
+    let projection = Ty::new(TyKind::Projection {
         receiver: Box::new(receiver),
         interface: Box::new(interface),
         member,
         arguments: vec![],
-    };
+    });
     assert_eq!(retained.resolve(&projection).unwrap(), expected);
     assert_eq!(
         TypeView::new(&projection, &loaded, Some(&retained))

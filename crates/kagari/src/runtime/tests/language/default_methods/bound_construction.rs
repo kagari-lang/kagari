@@ -4,7 +4,10 @@ use crate::BytecodeArtifact;
 use crate::runtime::tests::language::library_namespaces::standard_session;
 use kagari_bytecode::instruction::{BytecodeInstruction, ConstructionTarget};
 use kagari_source::source::SourceFile;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{GenericParam, Ty, TyKind},
+};
 
 #[test]
 fn bound_construction_requires_the_declared_capability_and_actual_input_type() {
@@ -69,17 +72,19 @@ fn main() -> i32 { val eraser: Erase = 0; eraser.erase(42, true).read() }
                 .unwrap();
             match mutation {
                 1 => *input = other,
-                2 => required.receiver = Ty::Builtin(BuiltinType::Bool),
+                2 => required.receiver = Ty::builtin(BuiltinType::Bool),
                 3 => {
-                    let Ty::Parameter { position, .. } = &mut required.receiver else {
+                    let mut kind = required.receiver.kind().clone();
+                    let TyKind::Parameter(GenericParam { position, .. }) = &mut kind else {
                         panic!("generic receiver")
                     };
                     *position += 20;
+                    required.receiver = Ty::new(kind);
                 }
                 4 => required
                     .interface
                     .arguments
-                    .push(Ty::Builtin(BuiltinType::Bool)),
+                    .push(Ty::builtin(BuiltinType::Bool)),
                 _ => unreachable!(),
             }
         }

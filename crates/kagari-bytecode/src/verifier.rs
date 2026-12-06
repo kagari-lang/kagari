@@ -38,7 +38,7 @@ use kagari_exec::{
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     ty::{
-        GenericParam, Ty,
+        GenericParam, Ty, TyKind,
         binder::{BinderOwner, TupleBinderRole},
         validation::concrete_type_valid,
     },
@@ -534,7 +534,7 @@ fn verify_interface_tables(
         {
             return Err(BytecodeVerificationError::InvalidInterfaceTable);
         }
-        let Ty::Trait(trait_type) = &abi.trait_type else {
+        let TyKind::Trait(trait_type) = abi.trait_type.kind() else {
             return Err(BytecodeVerificationError::InvalidInterfaceTable);
         };
         let mut used = HashSet::new();
@@ -721,7 +721,7 @@ fn bridge_method_matches(
             .and_then(|target| target.metadata.semantic.protocol_adapter.as_ref())
             .is_some_and(|required| {
                 required.receiver == table.for_type
-                    && Ty::Trait(required.interface.clone()) == table.trait_type
+                    && Ty::interface(required.interface.clone()) == table.trait_type
                     && required.member == slot.method
                     && required.arguments.is_empty()
             }),
@@ -749,7 +749,7 @@ fn bridge_method_matches(
             let Some(applied) = table.instantiate(&arguments, &body.parameters) else {
                 return false;
             };
-            let Ty::Trait(interface) = applied.trait_type else {
+            let TyKind::Trait(interface) = applied.trait_type.into_kind() else {
                 return false;
             };
             let witness = SharedAdapterWitness {

@@ -88,7 +88,7 @@ impl<'call> ValueHandle<'call> {
     }
 
     pub fn scalar<S: NativeScalar>(&self, cx: &mut NativeCall<'_>) -> NativeResult<S> {
-        if self.ty != &Ty::Builtin(S::abi_type()) {
+        if self.ty != &Ty::builtin(S::abi_type()) {
             return Err(RuntimeError::module_validation(
                 "native scalar differs from its argument type",
             ));

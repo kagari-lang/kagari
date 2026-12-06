@@ -2,8 +2,10 @@ use crate::source::elaborate::model::{HostFields, IndexRead};
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::abi::representation::ValueType;
-use kagari_hir::{hir::ids::ExprId, types::TypeId};
+use kagari_hir::hir::ids::ExprId;
 use kagari_mir::instruction::{Instruction, MirValue, PathRef, StructFieldInit};
+use kagari_sema::types::TyExt;
+use kagari_types::ty::TyKind;
 use smallvec::SmallVec;
 use std::ops::ControlFlow;
 
@@ -120,7 +122,7 @@ impl FunctionLowerer<'_, '_> {
                     self.expression_span(base_id),
                 )?
                 .remove(0);
-            let TypeId::Struct(owner) = &receiver else {
+            let TyKind::Struct(owner) = receiver.kind() else {
                 return Err(MirLoweringError::MissingBinding(
                     "checked struct update base",
                 ));
@@ -139,7 +141,7 @@ impl FunctionLowerer<'_, '_> {
                 let signature = self.environment.aggregates().field(&declaration).ok_or(
                     MirLoweringError::MissingBinding("checked struct update field"),
                 )?;
-                let ty = signature.ty.instantiate(&substitution);
+                let ty = signature.ty.substitute(&substitution);
                 let value = self.alloc_temp(self.value_type(&ty)?);
                 let semantic = self.semantic_type(&ty)?;
                 self.function

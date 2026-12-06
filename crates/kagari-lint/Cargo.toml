@@ -9,6 +9,7 @@ kagari-base.workspace = true
 kagari-source.workspace = true
 kagari-syntax.workspace = true
 kagari-hir.workspace = true
+kagari-sema.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

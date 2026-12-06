@@ -52,7 +52,7 @@ fn fixture() -> ModuleDecl {
             }),
             visibility: Visibility::Public,
             name: "hp".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
+            ty: Ty::builtin(BuiltinType::I32),
             mutable: true,
         }],
     });
@@ -77,16 +77,16 @@ fn fixture() -> ModuleDecl {
             params: vec![
                 Param {
                     name: "player".into(),
-                    ty: Ty::Host(player.clone()),
+                    ty: Ty::host(player.clone()),
                     mutable: false,
                 },
                 Param {
                     name: "amount".into(),
-                    ty: Ty::Builtin(BuiltinType::I32),
+                    ty: Ty::builtin(BuiltinType::I32),
                     mutable: false,
                 },
             ],
-            return_type: Ty::Builtin(BuiltinType::I32),
+            return_type: Ty::builtin(BuiltinType::I32),
         },
     });
     module
@@ -162,9 +162,9 @@ fn explicit_call_contract_uses_segment_order_and_checks_the_writable_leaf() {
     let index = |slot, ty| {
         HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
             slot,
-            collection: Ty::Host(player.clone()),
-            result: Ty::Host(player.clone()),
-            index: Ty::Builtin(ty),
+            collection: Ty::host(player.clone()),
+            result: Ty::host(player.clone()),
+            index: Ty::builtin(ty),
             access: PathAccess::ReadWrite,
         })
     };
@@ -183,7 +183,7 @@ fn explicit_call_contract_uses_segment_order_and_checks_the_writable_leaf() {
         1..1,
         [("key", BuiltinType::String), ("position", BuiltinType::U64)].map(|(name, ty)| Param {
             name: name.into(),
-            ty: Ty::Builtin(ty),
+            ty: Ty::builtin(ty),
             mutable: false,
         }),
     );
@@ -239,7 +239,7 @@ fn explicit_call_contract_uses_segment_order_and_checks_the_writable_leaf() {
     wrong.function.host_policy.as_mut().unwrap().passing[0] = HostPassingStyle::UniqueBorrow;
     assert_eq!(check(&wrong), invalid);
     let mut wrong = declaration.clone();
-    wrong.function.signature.return_type = Ty::Builtin(BuiltinType::I64);
+    wrong.function.signature.return_type = Ty::builtin(BuiltinType::I64);
     wrong.function.signature.params[3].ty = wrong.function.signature.return_type.clone();
     assert_eq!(check(&wrong), invalid);
     let mut wrong = declaration.clone();
@@ -248,13 +248,13 @@ fn explicit_call_contract_uses_segment_order_and_checks_the_writable_leaf() {
     let mut set = declaration.clone();
     set.path_operation.as_mut().unwrap().kind = NativePathOperationKind::Set;
     assert_eq!(check(&set), invalid);
-    set.function.signature.return_type = Ty::Builtin(BuiltinType::Unit);
+    set.function.signature.return_type = Ty::builtin(BuiltinType::Unit);
     check(&set).unwrap();
     let mut string_leaf = schemas;
-    string_leaf[0].definition.fields[0].ty = Ty::Builtin(BuiltinType::String);
+    string_leaf[0].definition.fields[0].ty = Ty::builtin(BuiltinType::String);
     let mut concat = declaration;
-    concat.function.signature.params[3].ty = Ty::Builtin(BuiltinType::String);
-    concat.function.signature.return_type = Ty::Builtin(BuiltinType::String);
+    concat.function.signature.params[3].ty = Ty::builtin(BuiltinType::String);
+    concat.function.signature.return_type = Ty::builtin(BuiltinType::String);
     assert_eq!(concat.validate_path_operation(&string_leaf), invalid);
 }
 
@@ -273,8 +273,8 @@ fn whole_path_write_traverses_only_a_readable_object_val() {
     let baseline = HostPathSegmentDeclaration::Field(
         player.child(DefinitionKind::Field, "baseline", 0).unwrap(),
     );
-    let object = Ty::Host(player.clone());
-    let scalar = Ty::Builtin(BuiltinType::I32);
+    let object = Ty::host(player.clone());
+    let scalar = Ty::builtin(BuiltinType::I32);
     schema.definition.fields.push(FieldDef {
         name: "baseline".into(),
         ty: object.clone(),
@@ -396,7 +396,7 @@ fn host_policy_rejects_invalid_borrow_access_and_immutable_configuration_shapes(
     let mut function = original.clone();
     function.host_policy = None;
     assert!(!checked(&function));
-    function.signature.params[0].ty = Ty::Tuple(vec![function.signature.params[0].ty.clone()]);
+    function.signature.params[0].ty = Ty::tuple(vec![function.signature.params[0].ty.clone()]);
     assert!(!checked(&function));
     function = original.clone();
     function.signature.params[1].name = function.signature.params[0].name.clone();
@@ -407,7 +407,7 @@ fn host_policy_rejects_invalid_borrow_access_and_immutable_configuration_shapes(
     function = original.clone();
     function.host_policy.as_mut().unwrap().passing[1] = HostPassingStyle::UniqueBorrow;
     assert!(!checked(&function));
-    function.signature.params[1].ty = Ty::Builtin(BuiltinType::String);
+    function.signature.params[1].ty = Ty::builtin(BuiltinType::String);
     function.host_policy.as_mut().unwrap().passing[1] = HostPassingStyle::SharedBorrow;
     assert!(checked(&function));
     function
@@ -423,14 +423,14 @@ fn host_policy_rejects_invalid_borrow_access_and_immutable_configuration_shapes(
         .unwrap()
         .passing
         .fill(HostPassingStyle::Owned);
-    function.signature.params[0].ty = Ty::Builtin(BuiltinType::I32);
+    function.signature.params[0].ty = Ty::builtin(BuiltinType::I32);
     assert!(checked(&function));
-    function.signature.params[0].ty = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
+    function.signature.params[0].ty = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
     assert!(!checked(&function));
     let option = binding::option_declaration();
-    function.signature.params[0].ty = Ty::Enum(NominalTy {
+    function.signature.params[0].ty = Ty::enumeration(NominalTy {
         declaration: option,
-        arguments: vec![Ty::Builtin(BuiltinType::I32)],
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     });
     assert!(checked(&function));

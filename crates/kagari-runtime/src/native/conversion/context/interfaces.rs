@@ -16,11 +16,11 @@ use crate::{
     },
     value_check::scoped::{self, CheckError},
 };
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 use kagari_bytecode::instruction::ConstructionTarget;
 use kagari_exec::call_contracts::construction::evidence::ConstructionRequirement;
 use kagari_gc::{error::GcError, object::Gc};
-use kagari_types::ty::{NominalTy, Ty};
 
 impl<'call> ConversionContext<'call> {
     /// Prepare a checked table application and publish the receiver with all
@@ -125,7 +125,7 @@ impl<'call> ConversionContext<'call> {
             Some(environment.types.clone()),
             &[
                 required.receiver.clone(),
-                Ty::Trait(required.interface.clone()),
+                Ty::interface(required.interface.clone()),
             ],
         )?;
         let receiver = types[0].identity(self.owner).ok_or_else(invalid)?;
@@ -139,7 +139,7 @@ impl<'call> ConversionContext<'call> {
             .selected(&receiver, &target)
             .ok_or_else(invalid)?
             .clone();
-        let Ty::Trait(target) = binding.interface.ty() else {
+        let TyKind::Trait(target) = binding.interface.ty().kind() else {
             return Err(invalid());
         };
         if let Some(selection) = &binding.selection {
@@ -164,7 +164,7 @@ impl<'call> ConversionContext<'call> {
             let value = self.publish_interface(prepared, data, &sources)?;
             self.upcast_interface(&value, &source, target)
         } else {
-            let Ty::Trait(source) = types[0].ty() else {
+            let TyKind::Trait(source) = types[0].ty().kind() else {
                 return Err(invalid());
             };
             self.upcast_interface(data, source, target)

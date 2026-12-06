@@ -14,7 +14,7 @@ use kagari_exec::declarations::{TraitDef, module::ModuleDecl};
 use kagari_types::{
     declaration::AssociatedTypeDef,
     language::operation::NativeCallableRequirement,
-    ty::{GenericParam, NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
@@ -103,7 +103,7 @@ impl<'module> TraitBuilder<'module> {
     }
 
     pub fn receiver(&self) -> NativeResult<Type> {
-        Ok(Type::from_semantic(Ty::SelfType(self.id.clone())))
+        Ok(Type::from_semantic(Ty::self_type(self.id.clone())))
     }
 
     /// Refer to an operation on this default body's actual receiver. The final
@@ -119,7 +119,7 @@ impl<'module> TraitBuilder<'module> {
         }
         Ok(CallableRequirement {
             requirement: NativeCallableRequirement {
-                receiver: Ty::SelfType(self.id.clone()),
+                receiver: Ty::self_type(self.id.clone()),
                 interface: NominalTy {
                     declaration: self.id.clone(),
                     arguments: self
@@ -137,7 +137,7 @@ impl<'module> TraitBuilder<'module> {
     }
 
     pub fn parent(&mut self, parent: AppliedTrait) -> NativeResult<()> {
-        let Ty::Trait(parent) = parent.ty().abi().clone() else {
+        let TyKind::Trait(parent) = parent.ty().abi().clone().into_kind() else {
             unreachable!("trait input")
         };
         self.declaration.supertraits.push(parent);
@@ -170,7 +170,7 @@ impl<'module> TraitBuilder<'module> {
             bounds: bounds
                 .into_iter()
                 .map(|bound| {
-                    let Ty::Trait(bound) = bound.ty().abi().clone() else {
+                    let TyKind::Trait(bound) = bound.ty().abi().clone().into_kind() else {
                         unreachable!("trait input")
                     };
                     Ok(bound)
@@ -183,8 +183,8 @@ impl<'module> TraitBuilder<'module> {
             .iter()
             .map(GenericParam::as_type)
             .collect();
-        Ok(Type::from_semantic(Ty::Projection {
-            receiver: Box::new(Ty::SelfType(self.id.clone())),
+        Ok(Type::from_semantic(Ty::new(TyKind::Projection {
+            receiver: Box::new(Ty::self_type(self.id.clone())),
             interface: Box::new(NominalTy {
                 declaration: self.id.clone(),
                 arguments: interface,
@@ -192,7 +192,7 @@ impl<'module> TraitBuilder<'module> {
             }),
             member: id,
             arguments: vec![],
-        }))
+        })))
     }
 
     pub fn define_method(&mut self, mut declaration: MethodDecl) -> NativeResult<FunctionRef> {

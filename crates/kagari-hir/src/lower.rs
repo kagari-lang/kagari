@@ -43,8 +43,7 @@ pub struct LoweredModule {
 /// Parses and lowers a source file using a fresh lowering identity and default cancellation.
 ///
 /// This convenience entrypoint returns structural HIR, not parse diagnostics or
-/// checked analysis. Use [`crate::analysis::AnalysisDatabase`] for the diagnostic
-/// and semantic pipeline. Missing syntax can produce placeholder nodes.
+/// checked analysis. Missing syntax can produce placeholder nodes.
 ///
 /// # Examples
 ///
@@ -80,7 +79,7 @@ pub fn lower_module(source: &SourceFile) -> LoweredModule {
 
 /// Selects the syntax of a supplied source. Discovered children already have a module view.
 /// An inline extent must match a module body's exact range in the retained parse.
-pub(crate) fn supplied_module_syntax(parsed: &Parse) -> Option<ModuleSyntax> {
+pub fn supplied_module_syntax(parsed: &Parse) -> Option<ModuleSyntax> {
     match parsed.source().extent() {
         SourceExtent::Whole => Some(parsed.module()),
         SourceExtent::Inline { range, .. } => ModuleSyntax::at_content_range(parsed, range),
@@ -92,7 +91,7 @@ pub(crate) fn supplied_module_syntax(parsed: &Parse) -> Option<ModuleSyntax> {
 /// The caller must pair the view with its retained source revision and keep parse
 /// diagnostics separately. Cancellation may leave partial structural HIR; callers
 /// must check the shared token before accepting or publishing the returned module.
-pub(crate) fn lower_module_controlled(
+pub fn lower_module_controlled(
     source: Arc<SourceFile>,
     module: &ModuleSyntax,
     cancel: &CancellationToken,

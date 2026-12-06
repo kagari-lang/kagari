@@ -27,7 +27,7 @@ use kagari_gc::{
     error::GcError,
     object::{AnyObject, Gc, GcObject},
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::{any::Any, fmt::Debug, panic::resume_unwind};
 
 /// Borrow prepared facts; ordinary access adds no descriptor/lease clone.
@@ -49,7 +49,7 @@ impl<'runtime> ConversionContext<'runtime> {
         self.poll()?;
         self.runtime.validate_executable_module(contract.owner)?;
         contract.applied.validate(self.runtime)?;
-        let Ty::NativeObject(nominal) = contract.applied.ty() else {
+        let TyKind::NativeObject(nominal) = contract.applied.ty().kind() else {
             return Err(RuntimeError::module_validation("native construction type"));
         };
         if !self

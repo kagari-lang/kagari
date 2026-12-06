@@ -21,7 +21,7 @@ use kagari_types::{
     callable::Signature,
     language::{Protocol, adapter::adapter_contract, operation::NativeCallableRequirement},
     ty::{
-        GenericBound, GenericParam, Ty,
+        GenericBound, GenericParam, Ty, TyKind,
         binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
         substitution::TypeTransformError,
     },
@@ -38,7 +38,7 @@ pub struct SharedAdapterWitness {
 impl SharedAdapterWitness {
     /// Recover the exact generic adapter contract, without selecting implementations.
     pub fn template(&self) -> Option<(GenericBody, NativeCallableRequirement, Signature)> {
-        let Ty::Tuple(items) = &self.requirement.receiver else {
+        let TyKind::Tuple(items) = self.requirement.receiver.kind() else {
             return None;
         };
         let (kind, signature) = adapter_contract(&self.requirement)?;
@@ -63,7 +63,7 @@ impl SharedAdapterWitness {
             })
             .collect();
         let required = NativeCallableRequirement {
-            receiver: Ty::Tuple(parameters.iter().map(GenericParam::as_type).collect()),
+            receiver: Ty::tuple(parameters.iter().map(GenericParam::as_type).collect()),
             ..self.requirement.clone()
         };
         let (_, signature) = adapter_contract(&required)?;
@@ -161,7 +161,7 @@ mod tests {
         let placement = DefinitionId::root(module.clone()).unwrap();
         let hash = Protocol::Hash.definition();
         let member = hash.child(DefinitionKind::Method, "hash", 0).unwrap();
-        let receiver = Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32)]);
+        let receiver = Ty::tuple(vec![Ty::builtin(BuiltinType::I32)]);
         let required = NativeCallableRequirement {
             receiver: receiver.clone(),
             interface: NominalTy {
@@ -189,10 +189,10 @@ mod tests {
                     arguments: vec![],
                 },
                 implementation: CallableImplementation::Script,
-                arguments: vec![Ty::Builtin(BuiltinType::I32)],
+                arguments: vec![Ty::builtin(BuiltinType::I32)],
                 signature: Signature {
                     params: vec![receiver],
-                    result: Ty::Builtin(BuiltinType::I64),
+                    result: Ty::builtin(BuiltinType::I64),
                 },
                 operations: vec![],
             },
@@ -236,7 +236,7 @@ mod tests {
             parameters: vec![parameter.clone()],
         };
         let forged_template = NativeCallableRequirement {
-            receiver: Ty::Tuple(vec![parameter.as_type()]),
+            receiver: Ty::tuple(vec![parameter.as_type()]),
             ..template
         };
         let (_, forged_signature) = adapter_contract(&forged_template).unwrap();

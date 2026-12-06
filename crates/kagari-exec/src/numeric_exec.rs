@@ -35,9 +35,9 @@ impl NumericOperation {
             }
         }
         Some(NumericSignature {
-            left: Ty::Builtin(self.input),
-            right: self.rhs.map(Ty::Builtin),
-            output: Ty::Builtin(self.input),
+            left: Ty::builtin(self.input),
+            right: self.rhs.map(Ty::builtin),
+            output: Ty::builtin(self.input),
         })
     }
 }
@@ -52,6 +52,6 @@ impl NumericConversion {
     pub fn contract(self) -> Option<(Ty, Ty)> {
         self.source
             .can_cast_to(self.target)
-            .then_some((Ty::Builtin(self.source), Ty::Builtin(self.target)))
+            .then_some((Ty::builtin(self.source), Ty::builtin(self.target)))
     }
 }

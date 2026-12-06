@@ -98,12 +98,12 @@ impl NominalSchema {
         };
         let related_field = field(
             "related",
-            Ty::Host(related.clone()),
+            Ty::host(related.clone()),
             count_access.unwrap_or(PathAccess::None),
         );
         let count_field = field(
             "count",
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             count_access.unwrap_or(PathAccess::None),
         );
         let types = [

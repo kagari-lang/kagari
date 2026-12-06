@@ -1,9 +1,10 @@
 //! Query source dependencies, then encode, load and execute their shared program.
 
 use kagari_analyzer::AnalyzerQueries;
+use kagari_types::ty::TyKind;
 
+use kagari_exec::exec_types::PublicItem;
 use kagari_runtime::module::entry::ProgramEntry;
-use {kagari_exec::exec_types::PublicItem, kagari_types::ty::Ty};
 
 use kagari::{
     context::ExecutionContext,
@@ -118,7 +119,7 @@ fn main() {
     else {
         panic!("public make signature")
     };
-    let Ty::Struct(result) = &make.signature.return_type else {
+    let TyKind::Struct(result) = make.signature.return_type.kind() else {
         panic!("nominal return type")
     };
     let result_owner = result.declaration.module();

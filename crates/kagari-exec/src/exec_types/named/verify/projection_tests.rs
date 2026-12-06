@@ -12,10 +12,10 @@ use crate::{
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_base::identity::{DefinitionKind, ModuleIdentity};
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
+    declaration::FnSignatureCore,
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
 use std::slice;
@@ -51,27 +51,27 @@ fn applied_named_projection_requires_the_callers_linked_proof() {
                 generic_params: vec![parameter.clone()],
                 bounds: vec![],
                 params: vec![],
-                return_type: Ty::Projection {
+                return_type: Ty::new(TyKind::Projection {
                     receiver: Box::new(parameter.as_type()),
                     interface: Box::new(nominal.clone()),
                     member: output.clone(),
                     arguments: vec![],
-                },
+                }),
             },
         }),
     };
     let mut applied = nominal;
     applied
         .associated_types
-        .insert(output, Ty::Builtin(BuiltinType::I32));
+        .insert(output, Ty::builtin(BuiltinType::I32));
     let implementation = InterfaceTable {
         method_origins: Vec::new(),
         key: selected.into(),
         name: "Read for i32".into(),
         generic_params: vec![],
         bounds: vec![],
-        trait_type: Ty::Trait(applied),
-        for_type: Ty::Builtin(BuiltinType::I32),
+        trait_type: Ty::interface(applied),
+        for_type: Ty::builtin(BuiltinType::I32),
         methods: vec![],
         associated_consts: vec![],
         associated_type_families: vec![],
@@ -79,13 +79,13 @@ fn applied_named_projection_requires_the_callers_linked_proof() {
     let identity = ConcreteFunctionIdentity {
         generated: None,
         declaration: function,
-        arguments: vec![Ty::Builtin(BuiltinType::I32)],
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
     };
     let cancel = Default::default();
     let catalog = ProofCatalog::new(vec![(&implementation).into()], [], [], [], &cancel).unwrap();
     let unavailable = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     let mut semantic = SemanticSlots {
-        result: Some(Ty::Builtin(BuiltinType::I32)),
+        result: Some(Ty::builtin(BuiltinType::I32)),
         ..Default::default()
     };
     let matches = |scope, semantic: &SemanticSlots| {
@@ -100,7 +100,7 @@ fn applied_named_projection_requires_the_callers_linked_proof() {
     assert!(matches(SignatureScope::Local, &semantic));
     assert!(matches(SignatureScope::Linked(&catalog), &semantic));
     assert!(!matches(SignatureScope::Linked(&unavailable), &semantic));
-    semantic.result = Some(Ty::Builtin(BuiltinType::Bool));
+    semantic.result = Some(Ty::builtin(BuiltinType::Bool));
     assert!(matches(SignatureScope::Local, &semantic));
     assert!(!matches(SignatureScope::Linked(&catalog), &semantic));
 }

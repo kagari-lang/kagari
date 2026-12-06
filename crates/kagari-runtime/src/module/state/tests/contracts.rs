@@ -136,14 +136,14 @@ fn source_free_verification_rejects_forged_static_contracts_and_initializer_auth
         VerifiedBytecodeProgram::new(code.clone(), &Default::default()).unwrap();
         match mutation {
             0 => code.modules[1].dependencies.clear(),
-            1 => code.modules[1].module_slots[0].contract.ty = Ty::Builtin(BuiltinType::I8),
+            1 => code.modules[1].module_slots[0].contract.ty = Ty::builtin(BuiltinType::I8),
             2 => code.modules[1].module_slots[0].initializer = FunctionRef::new(99),
             3 => code.modules[0].functions[0].metadata.semantic.result = None,
             4 => code.modules[1].functions[0]
                 .metadata
                 .semantic
                 .slots
-                .insert(0, Ty::Builtin(BuiltinType::I8))
+                .insert(0, Ty::builtin(BuiltinType::I8))
                 .map(|_| ())
                 .unwrap_or(()),
             5 => {
@@ -298,7 +298,7 @@ fn empty_variant_does_not_hide_changed_private_payload_schema() {
     add_static(
         &mut module,
         "choice",
-        Ty::Enum(NominalTy {
+        Ty::enumeration(NominalTy {
             declaration,
             arguments: vec![],
             associated_types: Default::default(),
@@ -326,7 +326,7 @@ fn empty_variant_does_not_hide_changed_private_payload_schema() {
         .unwrap();
     let current = compatible.module().clone();
     runtime.publish_staged_reload(compatible).unwrap();
-    let payload = vec![Ty::Array(Box::new(Ty::Builtin(BuiltinType::Bool)))];
+    let payload = vec![Ty::array(Box::new(Ty::builtin(BuiltinType::Bool)))];
     code.modules[0].enumerations[0].variants[1].payload = payload.clone();
     code.modules[0].private_types[0].definition.variants[1].payload = payload;
     let verified = VerifiedProgram::new(code, &Default::default()).unwrap();

@@ -1,8 +1,7 @@
 use crate::AnalyzerQueries;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::types::*;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::*;
-use kagari_types::scalar::*;
+use kagari_types::{scalar::*, ty::Ty};
 
 #[test]
 fn explicit_constructor_type_queries_follow_each_snapshot_after_neighbor_edits() {
@@ -33,7 +32,7 @@ fn explicit_constructor_type_queries_follow_each_snapshot_after_neighbor_edits()
         for (offset, _) in source.match_indices("bool") {
             assert_eq!(
                 snapshot.file(root).unwrap().queries().type_at(offset),
-                Some(TypeId::Builtin(BuiltinType::Bool))
+                Some(Ty::builtin(BuiltinType::Bool))
             );
         }
     }

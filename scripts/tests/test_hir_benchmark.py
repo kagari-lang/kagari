@@ -229,7 +229,7 @@ class HirBenchmarkTests(unittest.TestCase):
                 runner.positive_seconds(invalid)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            messages = [{"reason": "compiler-artifact", "package_id": "kagari-hir",
+            messages = [{"reason": "compiler-artifact", "package_id": "kagari-analyzer",
                          "target": {"name": name, "kind": ["bench"]}, "features": [],
                          "profile": {"opt_level": "3"}, "executable": str(root / f"{name}.exe")}
                         for name in runner.BENCHES.values()]
@@ -267,7 +267,7 @@ class HirBenchmarkTests(unittest.TestCase):
     def test_frozen_archive_roundtrip_and_raw_consistency(self):
         run = campaign(paired=False)
         files = {"Cargo.lock": "a" * 64,
-                 "crates/kagari-hir/benches/hir_baseline/timing.rs": "b" * 64,
+                 f"{runner.HARNESS_PREFIX}timing.rs": "b" * 64,
                  "scripts/benchmark_hir.py": "c" * 64}
         state = {"files": files, "source_sha256": runner.object_sha(files), "lock_sha256": files["Cargo.lock"],
                  "harness_sha256": runner.object_sha({k: v for k, v in files.items() if k.startswith("crates/")}),
@@ -295,9 +295,9 @@ class HirBenchmarkTests(unittest.TestCase):
     def test_dirty_content_fingerprint_not_status_names(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            harness = root / "crates/kagari-hir/benches/hir_baseline"
+            harness = root / runner.HARNESS_PREFIX
             harness.mkdir(parents=True)
-            names = ["Cargo.lock", "src.rs"] + [f"crates/kagari-hir/benches/hir_baseline/{name}.rs"
+            names = ["Cargo.lock", "src.rs"] + [f"{runner.HARNESS_PREFIX}{name}.rs"
                                                   for name in ("main", "memory", "report", "scenarios", "timing", "workloads", "allocation")]
             for name in names:
                 (root / name).write_text("original", encoding="utf-8")

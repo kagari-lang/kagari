@@ -16,7 +16,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity},
 };
 use kagari_exec::declarations::{TypeDefKind, native::NativeStorageLayout};
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 use std::{cell::Cell, rc::Rc};
 
 fn contracts() -> (NativeModule, TraitRef, TraitRef) {
@@ -281,7 +281,7 @@ fn ordinary_builder_rebinds_reused_receiver_parameters_through_the_same_lowerer(
     let module = module.finish().unwrap();
     let group = &module.declaration().implementations[1];
     let project = &group.methods[0];
-    let Ty::NativeObject(receiver) = &group.for_type else {
+    let TyKind::NativeObject(receiver) = group.for_type.kind() else {
         panic!("native receiver")
     };
     assert_eq!(receiver.arguments, [group.generic_params[0].as_type()]);
@@ -399,7 +399,7 @@ fn structural_receiver_keeps_generic_binder_through_seal_and_preparation() {
             module.inherent_with(
                 1,
                 |arguments| {
-                    Ok(Type::from_semantic(Ty::Array(Box::new(
+                    Ok(Type::from_semantic(Ty::array(Box::new(
                         arguments[0].abi().clone(),
                     ))))
                 },
@@ -426,7 +426,7 @@ fn structural_receiver_keeps_generic_binder_through_seal_and_preparation() {
     let parameter = implementation.generic_params[0].as_type();
     assert_eq!(
         implementation.for_type,
-        Ty::Array(Box::new(parameter.clone()))
+        Ty::array(Box::new(parameter.clone()))
     );
     assert_eq!(implementation.methods[0].signature.return_type, parameter);
     let before = declaration

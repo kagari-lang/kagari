@@ -9,7 +9,11 @@ use kagari_exec::{
     },
     exec_types::{named::NamedContract, verify},
 };
-use kagari_types::{language::constructors::NativeTypeConstructor, scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    language::constructors::NativeTypeConstructor,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 mod fixtures;
 
@@ -74,7 +78,7 @@ fn host_imports_are_interned_and_checked_before_execution() {
             }
             1 => {
                 let function = &mut declarations[print].function;
-                function.signature.params[0].ty = Ty::Builtin(BuiltinType::Bool);
+                function.signature.params[0].ty = Ty::builtin(BuiltinType::Bool);
                 function.host_policy.as_mut().unwrap().passing[0] = HostPassingStyle::Owned;
             }
             2 => {
@@ -155,13 +159,15 @@ fn public_host_trait_tables_are_rechecked_after_artifact_decode() {
             .unwrap();
         match corrupt {
             "argument" => {
-                let Ty::Trait(trait_type) = &mut host.trait_type else {
+                let mut kind = host.trait_type.kind().clone();
+                let TyKind::Trait(trait_type) = &mut kind else {
                     panic!("trait instance")
                 };
-                trait_type.arguments = vec![Ty::Builtin(BuiltinType::Bool)];
+                trait_type.arguments = vec![Ty::builtin(BuiltinType::Bool)];
+                host.trait_type = Ty::new(kind);
             }
             "return" => {
-                host.methods[0].signature.return_type = Ty::Builtin(BuiltinType::Bool);
+                host.methods[0].signature.return_type = Ty::builtin(BuiltinType::Bool);
             }
             "method" => host.methods.clear(),
             _ => unreachable!(),
@@ -205,7 +211,7 @@ fn public_host_trait_tables_are_rechecked_after_artifact_decode() {
     verify_program(&imported(importer.clone()), &Default::default()).unwrap();
     importer.trait_references[0].abi.methods[0]
         .signature
-        .return_type = Ty::Builtin(BuiltinType::Bool);
+        .return_type = Ty::builtin(BuiltinType::Bool);
     assert!(matches!(
         verify_program(&imported(importer), &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)
@@ -261,7 +267,7 @@ fn private_host_trait_contracts_survive_encoding_and_reject_tampering() {
             "signature" => {
                 module.trait_contracts[0].abi.methods[0]
                     .signature
-                    .return_type = Ty::Builtin(BuiltinType::Bool)
+                    .return_type = Ty::builtin(BuiltinType::Bool)
             }
             _ => unreachable!(),
         }
@@ -329,7 +335,7 @@ fn host_trait_standard_bounds_are_rechecked_after_decode() {
         KbcArtifact::from_program(module, ArtifactBuildOptions::default(), &Default::default())
             .unwrap();
     let mut forged = valid.clone();
-    fixtures::replace_readable_result(&mut forged.program, Ty::Builtin(BuiltinType::F32));
+    fixtures::replace_readable_result(&mut forged.program, Ty::builtin(BuiltinType::F32));
     let decoded = KbcArtifact::from_bytes(&forged.to_bytes().unwrap()).unwrap();
     assert!(matches!(
         decoded.validate_for_loader(&ArtifactCompatibility::default(), &Default::default()),
@@ -383,7 +389,7 @@ fn host_trait_script_bounds_are_rechecked_after_decode() {
         KbcArtifact::from_program(module, ArtifactBuildOptions::default(), &Default::default())
             .unwrap();
     let mut forged = valid.clone();
-    fixtures::replace_readable_result(&mut forged.program, Ty::Builtin(BuiltinType::Bool));
+    fixtures::replace_readable_result(&mut forged.program, Ty::builtin(BuiltinType::Bool));
     let decoded = KbcArtifact::from_bytes(&forged.to_bytes().unwrap()).unwrap();
     assert!(matches!(
         decoded.validate_for_loader(&ArtifactCompatibility::default(), &Default::default()),
@@ -417,7 +423,7 @@ fn host_trait_bounds_use_imported_script_implementations() {
             .any(|reference| reference.abi.name == "Marker")
     );
     let mut forged = program.clone();
-    fixtures::replace_readable_result(&mut forged, Ty::Builtin(BuiltinType::Bool));
+    fixtures::replace_readable_result(&mut forged, Ty::builtin(BuiltinType::Bool));
     assert!(matches!(
         verify_program(&forged, &Default::default()),
         Err(BytecodeVerificationError::InvalidInterfaceTable)

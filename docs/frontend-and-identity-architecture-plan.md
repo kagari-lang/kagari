@@ -499,9 +499,9 @@ Invariants that MUST NOT be weakened when removing placeholders:
 
 Placeholders and workarounds removed by this split:
 
-- [crates/kagari-hir/src/compile_input/native.rs](../crates/kagari-hir/src/compile_input/native.rs),
-  [provider.rs](../crates/kagari-hir/src/compile_input/provider.rs), and
-  [language/items/projection.rs](../crates/kagari-hir/src/language/items/projection.rs):
+- [compile_input/native.rs](../crates/kagari-sema/src/compile_input/native.rs),
+  [provider.rs](../crates/kagari-sema/src/compile_input/provider.rs), and
+  [language/items/projection.rs](../crates/kagari-sema/src/language/items/projection.rs):
   emit policy-free semantic headers with `CallableKind::Native` and no
   placeholder binding IDs or fake `HostTypePolicy`.
 - [crates/kagari-compiler/src/source/admission/source_registration.rs](../crates/kagari-compiler/src/source/admission/source_registration.rs):
@@ -1160,10 +1160,10 @@ CI-only. No FA05 or FA06 implementation was started.
 ### Objective
 
 Unify `kagari_hir::types::TypeId` and `kagari_types::ty::Ty` into one compact
-`Ty` with `TypeFlags`, split the 26-field `TypeTable` into signature contracts +
-one shared zero-copy `AggregateCatalog` + dense per-body `BodyCheckResult`,
-establish a strict DAG between name resolution and semantic checking, and
-extract **`kagari-sema`**.
+`Ty` with `TypeFlags`, split the 26-field `TypeTable` into clean signature and
+per-body fact owners, define which facts are lowering-local versus reusable by
+`DefinitionId` across revisions, and extract **`kagari-sema`** in three
+buildable checkpoints.
 
 ### Target Data Structures
 
@@ -1172,57 +1172,83 @@ extract **`kagari-sema`**.
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct TypeFlags(u16);
-// Bits: HAS_INFER, HAS_ERROR, HAS_PARAM, HAS_SELF, HAS_PROJECTION
+// Bits: HAS_INFER, HAS_UNKNOWN, HAS_ERROR, HAS_PARAM, HAS_SELF, HAS_PROJECTION
 
 #[derive(Clone)]
 pub struct Ty(Arc<TyData>);
 
 struct TyData {
     hash: u64,        // process-local RandomState; O(1) Hash & fast Eq rejection
-    flags: TypeFlags, // O(1) is_concrete(), has_infer(), has_error(), has_projection()
-    kind: TyKind,     // single canonical enum (includes Infer(u32) and Error; rejected at CheckedProgram/wire boundary via flags)
+    flags: TypeFlags, // O(1) per-Ty check: is_concrete(), has_infer(), has_unknown(), has_error(), has_projection()
+    kind: TyKind,     // single canonical enum (includes Infer(u32), Unknown, and Error)
 }
 ```
-- `size_of::<Ty>() == 8`, `size_of::<Option<Ty>>() == 8`.
-- `ty.is_concrete()` is O(1) (`!flags.intersects(HAS_INFER | HAS_ERROR | HAS_PARAM | HAS_SELF | HAS_PROJECTION)`).
-- Wire serialization (`kagari-exec::type_wire`) rejects `HAS_INFER | HAS_ERROR`
-  in O(1) before encoding.
+- **Pointer-width handles (portable across 64-bit and 32-bit WASM):**
+  `size_of::<Ty>() == size_of::<usize>()` and
+  `size_of::<Option<Ty>>() == size_of::<usize>()` (8 bytes on 64-bit targets,
+  4 bytes on 32-bit targets such as `kagari-web` / `wasm32`). Do not hardcode
+  `== 8` in compile-time assertions.
+- **First-use singleton reuse for hot leaf types:** `BuiltinType` variants,
+  `Unknown`, `Error`, and the empty tuple `()` reuse static `OnceLock<Ty>`
+  singletons (allocated once on first use, reused thereafter). Smaller handle
+  size does not automatically imply lower total heap memory; verify actual
+  allocation counts and retained bytes on the FA04 workloads.
+- **Preserved unresolved/error distinction and validation limits:** `TyKind`
+  retains `Infer(u32)` (body-local constraint variable), `Unknown` (uninferred
+  hole), and `Error` (error-recovery sentinel). `TypeFlags` lets a caller check
+  one `Ty` tree for unresolved/recovery flags in O(1), but it does **not**
+  validate an entire `CheckedProgram` in O(1) and never replaces `kagari-exec`
+  wire shape, identity, or cancellation validation.
+- **Allocation-order-independent `Ord`:** `Eq` may use `Arc::ptr_eq` and `hash`
+  as fast paths and `Hash` writes the precomputed `hash: u64`, but `Ord` MUST
+  compare `TyKind` structurally (never by pointer address or `RandomState`
+  hash) to preserve canonical ordering in `BTreeMap` and wire codecs.
+- **Diagnostic binder names:** removing `GenericParameterType.name: String` from
+  `Ty` keeps binder identity purely `(owner, position)`. Provide a lightweight
+  binder-name display context from declaration headers at diagnostic formatting
+  sites so errors still render authored names (e.g. `T`) rather than raw
+  parameter indices.
 
-#### 2. Split Semantic Tables (`crates/kagari-sema/src/`)
+#### 2. Split Semantic Tables & Reuse Boundaries (`crates/kagari-sema/src/`)
 
 ```rust
 /// Item-relative diagnostic anchor projected to `Span` via `ModuleSourceMap` at presentation time.
-/// Prevents blank-line edits from leaving stale diagnostic spans inside cached `ModuleSignatures`.
+/// Retains member-level precision (fields, variants, methods, associated items) so signature
+/// diagnostics never coarsen to whole declarations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemAnchor {
     Function(FunctionId),
     Const(ConstId),
     Static(StaticId),
     Struct(StructId),
+    Field(FieldId),
     Enum(EnumId),
+    Variant(VariantId),
     Trait(TraitId),
+    Method(FunctionId),
     Impl(ImplId),
     TypeAlias(TypeAliasId),
     SigTypeRef(TypeRefId),
     ModuleRoot,
 }
 
-/// Module-level checked declaration signatures (zero body maps, span-free diagnostics).
+/// Module-level checked declaration signatures for the owning lowering.
+/// Dense positional tables serve ONLY the current lowering: inserting a local
+/// `fn helper() {}` inside `a()` can shift later `FunctionId` slots even when
+/// `items_fingerprint` (which excludes local functions) is unchanged.
+/// Cross-revision reuse MUST key and bind by `DefinitionId`, not file-order slots.
 pub struct ModuleSignatures {
-    pub functions: Vec<FnSignature>,                // dense indexed by FunctionId
-    pub statics: Vec<Ty>,                           // dense indexed by StaticId
-    pub consts: Vec<ConstSignature>,                // dense indexed by ConstId
-    pub sig_type_refs: Vec<ResolvedTypeRef>,        // dense indexed by ModuleItems::sig_types
-    pub diagnostics: SmallVec<[ItemDiagnostic; 4]>, // anchored by ItemAnchor, projected via ModuleSourceMap
+    pub functions: Vec<FnSignature>,                // current-lowering dense table
+    pub statics: Vec<Ty>,                           // current-lowering dense table
+    pub consts: Vec<ConstSignature>,                // current-lowering dense table
+    pub sig_type_refs: Vec<ResolvedTypeRef>,        // current-lowering declaration TypeRef table
+    pub diagnostics: SmallVec<[ItemDiagnostic; 4]>, // anchored by ItemAnchor, projected via current ModuleSourceMap
 }
 
-/// Workspace-wide aggregate catalog shared via Arc (NEVER cloned per module).
-/// Queries accept `&ReachableModules` to filter visible impls/traits with zero copy.
-pub struct AggregateCatalog { ... }
-
 /// Narrow read-only borrowing query boundary consumed by `typeck`/`body_check`.
-/// Borrows from the current semantic context in FA05/FA06 without forcing per-call
-/// `Arc` allocations; a future dep-graph / Salsa database plugs in underneath.
+/// Borrows contracts and candidate sets only; lexical eligibility (e.g., imported
+/// extension traits such as `std::math::FloatMath`), caller assumptions, search
+/// budgets, and cancellation tokens remain owned by existing checkers.
 pub trait SemaQueries {
     fn fn_signature(&self, id: &DefinitionId) -> Option<&FnSignature>;
     fn struct_signature(&self, id: &DefinitionId) -> Option<&StructSignature>;
@@ -1235,76 +1261,281 @@ pub trait SemaQueries {
         module: &ModuleIdentity,
         visit: &mut impl FnMut(&ImplSignature),
     );
+    /// Accepts structural receiver types (e.g., `Ty::Builtin` for Core `impl i32`,
+    /// arrays, or nominal heads) rather than nominal `&DefinitionId` only.
     fn visit_inherent_methods(
         &self,
-        type_id: &DefinitionId,
+        receiver: &Ty,
         module: &ModuleIdentity,
         visit: &mut impl FnMut(&InherentMethodSignature),
     );
+    fn visit_inherent_consts(
+        &self,
+        receiver: &Ty,
+        module: &ModuleIdentity,
+        visit: &mut impl FnMut(&InherentConstSignature),
+    );
 }
 
-/// Body-relative diagnostic anchor projected to `Span` via `BodySourceMap` at presentation time.
+/// Body-relative diagnostic anchor projected to `Span` via the active snapshot's `BodySourceMap`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyAnchor {
-    Expr(ExprId),
-    Stmt(StmtId),
-    Pat(PatId),
-    TypeRef(TypeRefId),
-    Local(LocalId),
+    Expr(LocalExprSlot),
+    Stmt(LocalStmtSlot),
+    Place(LocalPlaceSlot),
+    Pat(LocalPatternSlot),
+    TypeRef(TypeSlot),
+    Local(LocalBindingSlot),
     BodyRoot,
 }
 
 /// Per-body type checking and resolution result (replaces the body half of TypeTable + ResolvedNames).
-/// Span-free so whitespace/comment edits preserve cached results (Early Cutoff).
+/// Uses FA04's body-local 4-byte slots internally (`Vec<Option<Ty>>` preserves `None` vs `Some(Error)`
+/// at zero extra byte cost). To stay reusable across revisions in FA06, stored VALUES must also
+/// avoid lowering-bound IDs and embedded `FileSpan`s: reference cross-declaration targets by
+/// `DefinitionId`, body-internal nodes by relative `Local*Slot`, and project spans from the active
+/// snapshot on read.
 pub struct BodyCheckResult {
-    pub expr_types: Vec<Ty>,                        // dense indexed by ExprId
-    pub local_types: Vec<Ty>,                       // dense indexed by LocalId
-    pub pat_types: Vec<Ty>,                         // dense indexed by PatId
+    pub expr_types: Vec<Option<Ty>>,                         // dense indexed by LocalExprSlot
+    pub local_types: Vec<Option<Ty>>,                        // dense indexed by LocalBindingSlot
+    pub place_types: Vec<Option<Ty>>,                        // dense indexed by LocalPlaceSlot
+    pub pat_types: Vec<Option<Ty>>,                          // dense indexed by LocalPatternSlot
+    pub body_type_refs: Vec<Option<ResolvedTypeRef>>,        // dense indexed by body-local TypeSlot
+    pub body_constraints: FxHashMap<TypeSlot, Option<NominalTy>>,
     pub expr_resolutions: Vec<Option<ResolvedName>>,
-    pub selections: FxHashMap<ExprId, SelectedOp>,  // Call | Field | StructInit | EnumCtor | Iteration | Propagation | ProtocolReceiver | AssociatedConst | Scalar
-    pub coercions: FxHashMap<ExprId, Coercion>,     // Interface | Callable
-    pub pat_facts: FxHashMap<PatId, PatFact>,       // Scalar | Range | Slots | Fields | Variant
-    pub closure_captures: FxHashMap<ExprId, Box<[Capture]>>,
-    pub diagnostics: SmallVec<[BodyDiagnostic; 4]>, // anchored by BodyAnchor, not byte Span
+    pub place_resolutions: Vec<Option<ResolvedName>>,        // assignment-target binding (`x = 1`; read by compiler input, provenance, and lint)
+    // Coexisting facts stay in separate sparse maps or composite records (NEVER forced into
+    // a single mutually exclusive enum):
+    //   - ExprId can carry BOTH `calls` AND `protocol_receivers` (plus `coercions`)
+    //   - ExprId can carry BOTH `associated_consts` AND `scalars` (cross-module inherent associated const)
+    //   - PlaceId can carry BOTH `place_indexes` (read) AND `place_index_writes` (write + setter)
+    //   - PatternId can carry BOTH `pattern_variants` AND `pattern_slots`
+    pub calls: FxHashMap<LocalExprSlot, ResolvedCall>,       // uses DefinitionId / LocalExprSlot internally
+    pub protocol_receivers: FxHashMap<LocalExprSlot, Ty>,
+    pub associated_consts: FxHashMap<LocalExprSlot, ResolvedAssociatedConst>,
+    pub scalars: FxHashMap<LocalExprSlot, ScalarValue>,
+    // Keep remaining sparse expr maps separate unless mutual exclusion is verified
+    // (Field, StructInit, EnumCtor, Iteration, Propagation): do not force one catch-all ExprOp enum.
+    pub coercions: FxHashMap<LocalExprSlot, Coercion>,       // Interface | Callable
+    pub place_fields: FxHashMap<LocalPlaceSlot, DefinitionId>,
+    pub place_indexes: FxHashMap<LocalPlaceSlot, PlaceIndexAccess>, // read interface + optional write interface/setter
+    pub pat_variants: FxHashMap<LocalPatternSlot, DefinitionId>,
+    pub pat_slots: FxHashMap<LocalPatternSlot, Box<[usize]>>,
+    pub pat_fields: FxHashMap<LocalPatternSlot, Box<[DefinitionId]>>,
+    pub pat_literals: FxHashMap<LocalPatternSlot, PatLiteralFact>,  // Scalar | Range
+    pub closure_captures: FxHashMap<LocalExprSlot, Box<[Capture]>>,
+    pub diagnostics: SmallVec<[BodyDiagnostic; 4]>,          // anchored by BodyAnchor, not byte Span
     pub is_valid: bool,
 }
 ```
 
-### Execution Logic
+Key architectural boundaries locked before moving any crate:
 
-1. Upgrade `kagari_types::ty::Ty` to `Arc<TyData>` + `TypeFlags` + `Infer`/`Error`
-   variants; remove the duplicate `kagari_hir::types::TypeId` and
-   `types/semantic.rs` lowering/raising conversion layer (keep diagnostic binder
-   names in `GenericParam` metadata on declaration headers rather than duplicating
-   the entire `Ty` tree).
-2. Move `imports/{types,functions,statics,constants}.rs` and `ImportedTypes` out
-   of `imports/` and `Declarations` into the signature/semantic stage so the
-   lower layer `{hir, lower, nameres, resolver, def_map}` has **zero** imports
-   from `{signatures, aggregates, language, typeck, analysis, program}`.
-3. Replace the monolithic 26-field `TypeTable` with `ModuleSignatures` +
-   zero-copy `AggregateCatalog` (taking `&ReachableModules` instead of
-   `aggregates.for_module(...)` clones) + per-body span-free `BodyCheckResult`
-   (with `BodyAnchor`-anchored diagnostics). Route `typeck`/`body_check`
-   external lookups through `SemaQueries` keyed by `DefinitionId`.
-   Replace `body_environments` full-workspace constant re-checking with one
-   topological `CheckedConstants` pass over actual constant bodies.
-4. Create new workspace crate `crates/kagari-sema` and move the upper semantic
-   layer (`signatures`, `aggregates`, `language`, `builtin`, `typeck`, `analysis`,
-   `program`) into it.
+- **Cross-revision reuse vs lowering-local tables:** FA05 does not implement
+  caching (that belongs to FA06), but it MUST cleanly define which values are
+  lowering-local vs cross-revision reusable:
+  - Looking up a record by `DefinitionId` does **not** make the returned record
+    cross-revision reusable if its fields carry lowering-local IDs or
+    navigation sites (`TypedFunction.id: FunctionId`, `TypedParameter.id:
+    ParamId`, `AggregateCatalog` method/const `SourceDeclRef` and `Declaration`
+    sites). Keep existing within-snapshot index sharing; across revisions,
+    reuse ONLY pure semantic values, and rebuild records that still carry
+    lowering-local IDs / `SourceDeclRef` / navigation sites from the current
+    lowering (do not rewrite `AggregateCatalog` in FA05 solely for caching).
+  - Dense positional tables (`ModuleSignatures`, `ModuleSourceMap`,
+    `BodySourceMap`) belong to their owning lowering only.
+  - Inside `BodyCheckResult`, values must not retain lowering-specific
+    `FunctionId`s (`CallTarget::Function(FunctionId)`), lowering-qualified
+    `ExprId`s (`ResolvedCall.receiver`), or embedded `FileSpan` navigation
+    records; represent cross-declaration targets with `DefinitionId`,
+    body-internal links with relative `Local*Slot`, and project source spans
+    from the active snapshot.
+- **Reuse existing `AggregateCatalog`; fix only actual constant waste:**
+  `AggregateCatalog::for_module` already shares underlying `Arc` indexes (only
+  rebuilding the module's reachable set), and pairwise impl-overlap checks
+  already share an index. Keep those intact unless profiling proves rebuilding
+  the reachable set is a real hotspot. For constants, eliminate the actual
+  waste in `body_environments` (which currently prepares all modules even for a
+  single-file body request): check only the required modules' constant bodies
+  per preparation (once per owner module), preserving local constant dependency
+  resolution, cycle detection, invalid unused constants, budgets, and
+  cancellation — without inventing an unnecessary cross-module topological
+  constant scheduler.
+- **Module-level vs body-level `resolver` and `Declarations` split (required
+  before extracting `kagari-sema`):**
+  - `imports/` currently consumes `NameTable` and module-level resolution
+    records directly, and `Declarations` mixes source declaration identities,
+    `ImportedTypes`, and analysis `BindingId`s.
+  - **Stays in `kagari-hir`:** `hir`, `lower`, module namespaces (`NameTable`,
+    module-level resolution records), `imports`, and exact source declaration
+    identities/addresses (`SourceUnit`, `SourceDeclRef`).
+  - **Moves to `kagari-sema`:** body lexical resolution, analysis `BindingId`/
+    bindings, `ImportedTypes`, `signatures`, `aggregates`, `language`,
+    `builtin`, `typeck`, `analysis`, `program`, and provider projections.
+  - Break all reverse references inside `kagari-hir` while keeping the crate
+    building cleanly **before** creating `crates/kagari-sema` (no widened
+    visibility or forwarding modules).
+
+### Execution Logic (Three Buildable Checkpoints)
+
+#### FA05a — Unified `Ty` & Validation Boundaries
+
+1. Upgrade `kagari_types::ty::Ty` to `Arc<TyData>` + `TypeFlags` + `OnceLock`
+   leaf singletons + `Infer`/`Unknown`/`Error` variants + structural `Ord`.
+2. Remove the duplicate `kagari_hir::types::TypeId` and `types/semantic.rs`
+   lowering/raising layer, wiring binder-name display through declaration
+   header metadata.
+3. Preserve rejection of nested `Infer`/`Unknown`/`Error` at all existing
+   boundaries — `CheckedProgram`, provider projection from `SignatureSnapshot`
+   (`compile_input/provider.rs`), `kagari-exec` in-memory contract verification
+   (`declarations::verify` / `ty::validation`), and `kagari-exec::type_wire` —
+   without adding an extra full-program scan, while still passing valid generic
+   templates and preserving wire shape, identity, and cancellation checks.
+
+#### FA05b — Fact Ownership, Queries & On-Demand Constants (inside `kagari-hir`)
+
+4. Split `TypeTable` into lowering-local `ModuleSignatures` (with member-level
+   `ItemAnchor`s) + per-body `BodyCheckResult` (preserving coexisting facts in
+   composite/separate maps, `Vec<Option<Ty>>`, `BodyAnchor`s, and lowering-free
+   internal values using `DefinitionId` / `Local*Slot`). Keep existing
+   `AggregateCatalog` shared indexes.
+5. Introduce `SemaQueries` supporting structural receiver types (`&Ty` for
+   `impl i32`, etc.) while keeping lexical trait eligibility (e.g. `FloatMath`),
+   assumptions, budgets, and cancellation in existing checkers.
+6. Update `body_environments` to check only required modules' constant bodies
+   once per owner per preparation (preserving local constant deps, cycles,
+   invalid unused constants, budgets, and cancellation).
+7. Split `Declarations` and `resolver` along the module-level vs body-level
+   cut so the future `kagari-hir` subset (`hir`, `lower`, module namespaces,
+   `imports`, exact source identities) has **zero** reverse references to the
+   future `kagari-sema` subset (`body_resolver`, analysis bindings,
+   `ImportedTypes`, `signatures`, `aggregates`, `language`, `builtin`,
+   `typeck`, `analysis`, `program`, provider projections), keeping the
+   workspace building cleanly.
+
+#### FA05c — `kagari-sema` Crate Extraction & Workspace Wiring
+
+8. Create `crates/kagari-sema` and move the upper semantic subset into it:
    - `kagari-hir` (~10k LOC): depends ONLY on `kagari-base`, `kagari-syntax`,
      `kagari-source`, `kagari-types`.
    - `kagari-sema` (~25–30k LOC): depends on `kagari-base`, `kagari-source`,
-     `kagari-syntax`, `kagari-types`, `kagari-hir` (ZERO `kagari-exec`).
-   - Update `kagari-analyzer`, `kagari-lint`, `kagari-compiler`, `kagari` to
-     depend on `kagari-hir` + `kagari-sema`.
+     `kagari-syntax`, `kagari-types`, `kagari-hir` (ZERO `kagari-exec` or
+     `bincode`).
+9. Update `kagari-analyzer`, `kagari-lint`, `kagari-compiler`, `kagari`, and
+   `scripts/check_features.py` (`--boundaries-only`) to enforce `kagari-sema`,
+   `bincode`, and `source` feature dependency graphs.
 
 ### Validation (`FA05`)
 
-- Verify `cargo tree -p kagari-hir` has no `kagari-sema` or `kagari-exec`
-  dependency, and `cargo tree -p kagari-sema` has no `kagari-exec` dependency.
-- Local gates (`check_structure`, `fmt`, workspace `clippy`, `git diff --check`).
-- Focused tests across `kagari-types`, `kagari-hir`, `kagari-sema`,
-  `kagari-compiler`, `kagari-analyzer`, `kagari-lint`.
+- **Boundary checks:** extend and run
+  `uv run python scripts/check_features.py --boundaries-only` covering
+  `kagari-hir`, `kagari-sema`, `bincode`, and `source` feature graphs across
+  targets/features (not just default `cargo tree`).
+- **`Ty` & semantic contracts:**
+  - `size_of::<Ty>() == size_of::<usize>()` and
+    `size_of::<Option<Ty>>() == size_of::<usize>()` (portable to `wasm32`).
+  - Singleton reuse for `BuiltinType`/`Unknown`/`Error`/`()`, structural `Ord`
+    independence from construction order, and authored binder names in type
+    diagnostics.
+  - Negative tests rejecting nested `Infer`/`Unknown`/`Error` at
+    `CheckedProgram`, provider projection (`SignatureSnapshot`), `kagari-exec`
+    in-memory contract verification, and `kagari-exec::type_wire` boundaries
+    (without adding an extra full-program scan), plus positive tests confirming
+    valid generic templates pass.
+  - Regression checks for coexisting facts (`Call` + `ProtocolReceiver`,
+    `AssociatedConst` + `Scalar`, indexed assignment read + write/setter,
+    enum `Variant` + `Slots`), `place_resolutions` for assignment targets
+    (`x = 1`), member-level signature diagnostic spans (field/variant), Core
+    `impl i32` inherent lookup, and `FloatMath` lexical import boundaries.
+- **Image & source-free parity:** `cargo run -p kagari --features stdlib
+  --example generate_standard_image -- --check` passes without regenerating
+  Core/Std images, and `uv run python scripts/check_features.py --mixed-only`
+  passes in the independent source-free consumer.
+- **Performance & memory comparison:** measure cold analysis wall time,
+  allocation count, and retained bytes before and after FA05 using the FA04
+  `hir_memory` workloads (`plain` and `many_small_functions`).
+- Local gates (`check_structure`, `fmt`, workspace `clippy`, `git diff --check`)
+  and focused tests across `kagari-types`, `kagari-hir`, `kagari-sema`,
+  `kagari-compiler`, `kagari-analyzer`, and `kagari-lint`.
+
+### FA05 completion — unified type values and semantic ownership
+
+FA05a–c are implemented. The [HIR guide](architecture/hir.md) and
+[analysis handoff guide](architecture/hir-flow.md) own the current model.
+
+- **FA05a:** [`Ty`](../crates/kagari-types/src/ty.rs) shares immutable type
+  payloads, unioning child flags at construction. Equality and ordering remain
+  structural; the cached process-local hash is not artifact data. As in the
+  [FA03 rustc comparison](#prior-art-and-ownership), type vocabulary has a
+  separate owner from checking and layout. Kagari uses refcounted values rather
+  than session interning so checked types can outlive analysis and be constructed
+  by source-free consumers. The HIR type tree and conversions are gone.
+  Recovery nodes remain usable for analysis but not for checked source, provider,
+  executable contracts or wire types. Existing validation precedes unbounded
+  structural comparison or host-policy traversal; direct type and signature
+  update leaves charge flat type nodes before building shared values.
+- **FA05b:** Signature facts and per-body results have independent storage.
+  Relative body slots pair with the current lowering for public lookups; name
+  resolution retains distinct expression and write destinations, and checked
+  operations that coexist have independent storage. Borrowed semantic lookups
+  do not take over lexical eligibility or implementation search. Selected-file
+  preparation checks constants once per required owner per request. The final
+  review also verified that associated constant types retain their `Self`
+  context and synthetic initializer errors stay with their owning constant.
+- **FA05c:** [`kagari-hir`](../crates/kagari-hir/src/lib.rs) owns lowering, module
+  namespaces and authored declaration addresses. [`kagari-sema`](../crates/kagari-sema/src/lib.rs)
+  owns lexical resolution, checking, checked inputs and provider projection.
+  Analyzer owns the semantic benchmarks; HIR retains the AST benchmark. The
+  dependency checks enforce the production cut and keep Sema under `source`
+  for Compiler and SDK. Neither Exec nor the source-free execution paths
+  depend on Sema.
+
+**Local evidence.** Scoped library tests across Types, Exec, HIR, Sema, Analyzer
+and Lint passed (864 passed, one existing ignore, counting Sema's final rerun).
+Ten Compiler `host_contracts` tests, seven SDK `registration_sources` tests,
+four HIR/Sema doctests and the benchmark tool tests passed. All 168 relocated
+`.kgr` fixtures retained their original bytes, and `kg fmt --check` passed for
+the two new ordinary fixtures; the malformed initializer remains a recovery
+fixture. The local structure, format, workspace Clippy and diff gates passed,
+along with `check_features.py
+--boundaries-only`, the independent `--mixed-only` consumer and the Windows AOT
+producer/consumer check. Core/Std images and maps matched `generate_standard_image
+--check` without regeneration; wire and runtime ABI identifiers did not change.
+
+**Existing SDK failures.** An additional `cargo test --locked -p kagari
+--features stdlib --lib -- engine::tests::registration_sources
+engine::tests::source_modules` ran 40 tests: 36 passed and four failed with the
+same results on an archived FA04 `9f79426a5` checkout. The unchanged failures are
+`dependency_generic_implementation_overlap_respects_trait_arguments` (expected
+root impl diagnostic absent), `dependency_generic_implementation_checks_specialized_bounds`
+(expected successful compilation), `source_and_encoded_programs_execute_transitive_calls_and_shared_struct_layouts`
+(expected `kagari-core` artifact membership), and
+`wildcard_import_follows_a_public_standard_module_alias` (`KG_RESOLVE_UNKNOWN_NAME`
+for `pkg::facade::cmp`). These belong to SDK source-module contract coverage,
+not the FA05 migration. No assertions were weakened. Full-workspace tests and
+exhaustive feature/backend/platform matrices remain CI-only.
+
+**Measured comparison.** Windows 11 x64, Intel family 6 model 151, 24 logical
+CPUs, rustc 1.100.0 (`0ef1bc386`), default Cargo parallelism, workspace optimized
+bench profile. The input hashes matched FA04. For each workload, run
+`cargo bench --locked -p kagari-analyzer --bench hir_memory -- --workload plain --size 96`
+(or `--workload many_small_functions --size 384`), and repeat with `hir_baseline`
+for the cold `snapshot` metric. Use `-p kagari-hir` on the FA04 baseline. Each
+benchmark is a fresh process; timings exclude Cargo builds and are single-run
+observations, not a throughput claim. Memory is first-retained-snapshot growth
+above the allocation window's baseline, not RSS.
+
+| Workload | Allocation requests before → after | Retained bytes before → after | Cold snapshot before → after |
+| --- | ---: | ---: | ---: |
+| `plain`, 96 plus `main` | 27,913,672 → 24,237,743 | 44,050,948 → 30,333,651 | 1,484 → 1,504 ms |
+| `many_small_functions`, 384 plus `main` | 19,484,894 → 16,450,196 | 43,594,860 → 32,125,271 | 1,204 → 1,025 ms |
+
+**FA06 handoff.** No incremental cache was added. A diagnostic can retain a
+byte range relative to a larger source anchor to preserve current-revision
+precision. That subrange does not survive arbitrary trivia edits *inside* the
+anchor just because its structural fingerprint is equal. FA06 must either
+reproject via a more precise token/node anchor or skip reuse of affected
+subranges when their source geometry changes.
 
 ---
 
@@ -1322,23 +1553,37 @@ query adapters into 1, and close remaining surviving items in [review.md](review
 ```rust
 pub struct SemanticDb {
     limits: AnalysisLimits,
+    /// Bounded shared cache behind `Arc<Mutex<SharedCache>>` so owned `ProjectView`
+    /// snapshots remain `Send + Sync` and can publish lazily computed Tier-3 bodies
+    /// without holding a lock during analysis or invalidating retained old snapshots.
+    cache: Arc<Mutex<SharedCache>>,
+}
+
+struct SharedCache {
     /// Tier 1a: physical parse cache keyed by `(FileId, Revision, ParseLimits)` (independent of logical module binding).
     parsed: FxHashMap<(FileId, Revision, ParseLimits), Arc<Parse>>,
     /// Tier 1b: logical lowered module cache keyed by `(FileId, Revision, ModuleIdentity, ParseLimits)`.
     /// Including `ModuleIdentity` ensures `SourceSnapshot::project_modules` rebinding the same
     /// physical `(FileId, Revision)` from `pkg_a::m` to `pkg_b::m` never returns the wrong module owner.
     lowered: FxHashMap<(FileId, Revision, ModuleIdentity, ParseLimits), Arc<LoweredModule>>,
-    /// Tier 2a: workspace semantic import relations, declaration signatures & aggregates cache.
-    /// Keyed by `(all_(ModuleIdentity, items_fingerprint), package_env_fingerprint, max_semantic_diagnostics)`.
-    /// Stores span-free, revision-independent semantic facts ONLY; never serves a cached `ModuleGraph`
-    /// carrying stale `Revision`s or byte `Span`s into a new `SourceSnapshot`.
+    /// Tier 2a: workspace semantic import relations & pure semantic signature values cache.
+    /// Keyed by `(all_(ModuleIdentity, items_fingerprint, participation_fingerprint), package_env_fingerprint, max_semantic_diagnostics)`.
+    /// Reuses pure semantic values ONLY; records that still carry lowering-local IDs or
+    /// navigation sites (`TypedFunction`/`TypedParameter` `FunctionId`/`ParamId`,
+    /// `AggregateCatalog` `SourceDeclRef`/navigation sites, dense `ModuleSignatures`, and
+    /// `SourceMap` projections) are rebuilt for / bound to the active lowering. Never serves
+    /// stale `Revision`s, stale `SourceDeclRef`s, or stale byte `Span`s.
     workspace_sigs: Option<CachedWorkspaceSignatures>,
     /// Tier 2b: checked scalar constants cache, SEPARATE from Tier 2a!
-    /// Keyed by `(tier_2a_fingerprint, all_const_body_content_hashes, const_limits)` so
+    /// Keyed by `(tier_2a_fingerprint, required_const_body_content_hashes, const_limits)` so
     /// changing `const LIMIT: i32 = 10` to `20` ALWAYS invalidates constants and dependent bodies.
     constants: Option<CachedConstants>,
-    /// Tier 3: per-body typecheck cache keyed by stable
-    /// `(tier_2a_fingerprint, tier_2b_fingerprint, DefinitionId, body_content_hash, const_limits, max_semantic_diagnostics)`.
+    /// Tier 3: bounded per-body typecheck cache keyed by stable
+    /// `(tier_2a_fingerprint, tier_2b_fingerprint, DefinitionId, effective_body_content_hash, const_limits, max_semantic_diagnostics)`.
+    /// For named local functions, `effective_body_content_hash` uses the enclosing top-level
+    /// body's `body_content_hash` (which includes all nested local function signatures and bodies)
+    /// so editing a sibling local function's signature (e.g. `fn helper() -> i64`) invalidates
+    /// sibling local functions (`fn read() -> i32 { helper() }`) without a local dep graph.
     /// Prefer conservative recomputation over ever serving stale values or stale diagnostic spans.
     bodies: FxHashMap<BodyCacheKey, Arc<BodyCheckResult>>,
 }
@@ -1347,6 +1592,11 @@ impl SemanticDb {
     pub fn snapshot(&mut self, sources: SourceSnapshot) -> ProjectView;
 }
 
+/// Owned, `Send + Sync` immutable analysis snapshot.
+/// Per-snapshot lazy results live in `OnceLock` slots on the snapshot (so cache eviction
+/// in `SemanticDb` never affects an already-retained `ProjectView`); Tier-3 misses publish
+/// their `Arc<BodyCheckResult>` back to `SharedCache` in a short, non-nested critical section
+/// (never holding the mutex while running type checking or invoking callbacks; no `RefCell`).
 impl ProjectView {
     pub fn module(&self, file: FileId) -> Option<ModuleView<'_>>;
     pub fn package_modules(&self, pkg: &PackageId) -> impl Iterator<Item = ModuleView<'_>>;
@@ -1362,16 +1612,22 @@ impl ModuleView<'_> {
     pub fn body(&self, owner: &DefinitionId, cancel: &CancellationToken) -> Result<Option<BodyView<'_>>, Cancelled>;
 }
 
-/// Public body handle: accepts owner-qualified `BodyNode<ExprId>` (or provides view-bound
-/// traversal) so passing an expression handle from `a()` into `b_view` cannot silently read
-/// `b()`'s slot 0. `expr_span` always reads this snapshot's exact `BodySourceMap`.
+/// Public body handle: accepts FA04's existing qualified IDs (`ExprId`, `PlaceId`, `PatternId`,
+/// `TypeRefId`, `LocalId` carrying `{ arena, owner, index }`) so passing an ID from `a()` into
+/// `b_view` is rejected (`None`) instead of silently reading `b()`'s slot 0.
+/// `expr_span` always reads this snapshot's exact `BodySourceMap`.
 impl BodyView<'_> {
-    pub fn root(&self) -> BodyRootHandle;
-    pub fn expr(&self, id: BodyNode<ExprId>) -> Option<&Expr>;
-    pub fn expr_span(&self, id: BodyNode<ExprId>) -> Option<Span>;
-    pub fn expr_type(&self, id: BodyNode<ExprId>) -> Option<&Ty>;
-    pub fn selection(&self, id: BodyNode<ExprId>) -> Option<&SelectedOp>;
-    pub fn resolution(&self, id: BodyNode<ExprId>) -> Option<ResolvedName>;
+    pub fn root(&self) -> BodyRoot;
+    pub fn expr(&self, id: ExprId) -> Option<ExprView<'_>>;
+    pub fn expr_span(&self, id: ExprId) -> Option<Span>;
+    pub fn expr_type(&self, id: ExprId) -> Option<&Ty>;
+    pub fn call(&self, id: ExprId) -> Option<&ResolvedCall>;
+    pub fn protocol_receiver(&self, id: ExprId) -> Option<&Ty>;
+    pub fn place_type(&self, id: PlaceId) -> Option<&Ty>;
+    pub fn place_index(&self, id: PlaceId) -> Option<&PlaceIndexAccess>;
+    pub fn place_resolution(&self, id: PlaceId) -> Option<&ResolvedName>;
+    pub fn type_ref(&self, id: TypeRefId) -> Option<&ResolvedTypeRef>;
+    pub fn resolution(&self, id: ExprId) -> Option<&ResolvedName>;
 }
 ```
 
@@ -1381,15 +1637,15 @@ impl BodyView<'_> {
 SourceSnapshot
   └─► Stage 0 (Tier-1a on FileId+Revision+ParseLimits -> Arc<Parse>;
                Tier-1b on FileId+Revision+ModuleIdentity+ParseLimits -> Arc<LoweredModule>)
-        └─► Stage 1 & 2a (Tier-2a on (ModuleIdentity, items_fingerprint) + PackageEnvironment + Limits):
-              span-free/revision-free import relations + DefMap (8B DefinitionId)
-              -> ModuleSignatures (ItemAnchor diagnostics) + single Arc<AggregateCatalog>
-              -> protocol/orphan checks + shared pairwise impl-overlap cache (diagnosed per reachable set)
-              └─► Stage 2b (Tier-2b on Tier-2a + all const Body::content_hash + ConstLimits):
-                    topological CheckedConstants
-                    └─► Stage 3 (Tier-3 cache on Tier-2a + Tier-2b + DefinitionId + content_hash, via SemaQueries):
-                          Per-body lexical resolve + typecheck -> Arc<BodyCheckResult> (BodyAnchor diagnostics)
-                            ├──► Editor/LSP: ProjectView / ModuleView / BodyView (owner-checked BodyNode handles; active snapshot SourceMaps)
+        └─► Stage 1 & 2a (Tier-2a on (ModuleIdentity, items_fingerprint, participation_fingerprint) + PackageEnvironment + Limits):
+              span-free/revision-free import relations + DefMap (DefinitionId)
+              -> DefinitionId-reusable signature contracts + lowering-bound ModuleSignatures (member-level ItemAnchor)
+              -> current-snapshot Arc<AggregateCatalog> shared across modules + protocol/orphan checks + shared pairwise impl-overlap cache
+              └─► Stage 2b (Tier-2b on Tier-2a + required const Body::content_hash + ConstLimits):
+                    on-demand per-owner CheckedConstants
+                    └─► Stage 3 (Tier-3 cache on Tier-2a + Tier-2b + DefinitionId + effective_body_content_hash, via SemaQueries):
+                          Per-body lexical resolve + typecheck -> Arc<BodyCheckResult> (lowering-free values + BodyAnchor diagnostics)
+                            ├──► Editor/LSP: ProjectView / ModuleView / BodyView (FA04 qualified IDs; active snapshot SourceMaps)
                             ├──► Lint:       ProjectView::package_modules(root_pkg)
                             └──► Compiler:   ProjectView::check_program(root) -> CheckedProgram
                                                └─► kagari-compiler::admission (+ kagari-exec + executable keys)
@@ -1398,16 +1654,18 @@ SourceSnapshot
 
 ### Execution Logic
 
-1. Implement `SemanticDb`, `ProjectView`, `ModuleView`, `BodyView` (with
-   owner-qualified `BodyNode<T>` / view-bound traversal) and the tiered cache
-   (with bounded LRU/eviction so retained old snapshots stay valid without
-   unbounded cache growth). Split physical parse reuse from logical
-   `ModuleIdentity`-keyed lowering; keep Tier-2a strictly free of stale
-   `SourceFile` revisions and byte spans; explicitly include
-   `PackageEnvironment` (aliases + prelude), `AnalysisLimits`, and all `const`
-   body hashes in their owning cache keys; project `ItemAnchor` and `BodyAnchor`
-   diagnostics through the active snapshot's `ModuleSourceMap`/`BodySourceMap`
-   on presentation.
+1. Implement `SemanticDb`, `ProjectView`, `ModuleView`, `BodyView` (reusing
+   FA04's qualified IDs and `OnceLock` per-snapshot lazy slots + bounded
+   `Arc<Mutex<SharedCache>>` write-back, keeping `ProjectView: Send + Sync`
+   with zero `RefCell`s and bounded eviction so retained old snapshots stay
+   valid without unbounded cache growth). Split physical parse reuse from
+   logical `ModuleIdentity`-keyed lowering; keep Tier-2a strictly free of stale
+   `SourceFile` revisions, byte spans, and cross-revision positional slots;
+   explicitly include `items_fingerprint`, body-derived module participation
+   facts, `PackageEnvironment` (aliases + prelude), `AnalysisLimits`, and
+   required `const` body hashes in their owning cache keys; bind positional
+   tables and project `ItemAnchor`/`BodyAnchor` diagnostics through the active
+   snapshot's `ModuleSourceMap`/`BodySourceMap` on presentation.
 2. Remove superseded wrappers (`DeclaredAnalysis`, `DeclarationRecord`,
    `FileDeclarations`, `DeclarationSnapshot`, `PreparedSignatures`,
    `SignatureRecord`, `FileSignatures`, `SignatureSnapshot`, `FileAnalysis`,
@@ -1427,24 +1685,39 @@ SourceSnapshot
 
 ### Validation (`FA06`)
 
-- Unit tests verifying cache invalidation soundness, projection safety and Early Cutoff invariants:
+- Unit tests verifying cache invalidation soundness, projection safety, thread
+  safety (`ProjectView: Send + Sync`), and Early Cutoff invariants:
   - **Same physical `(FileId, Revision)` rebound from `pkg_a::m` to `pkg_b::m`**
     via `SourceSnapshot::project_modules` reuses physical parse safely while
     producing distinct logical `LoweredModule`, `ModuleIdentity`, `DefinitionId`
     and import resolution (never leaking `pkg_a::m` into `pkg_b::m`).
-  - Passing a `BodyNode<ExprId>` from `a()` into `b_view` is rejected (`None`),
+  - Passing a qualified `ExprId` from `a()` into `b_view` is rejected (`None`),
     never silently reading `b()`'s slot 0.
-  - Editing inside a non-`const` function body hits Tier 2a & 2b and recomputes
-    only the edited `DefinitionId`.
+  - Editing inside a non-`const` function body **without changing module
+    participation** hits Tier 2a & 2b and recomputes only the edited
+    `DefinitionId`; conversely, adding an `async` block or new cross-module
+    path inside a body invalidates Tier 2a participation facts.
+  - **Inserting a local `fn helper() {}` inside `a()`** shifts `b()`'s
+    `FunctionId` while leaving `items_fingerprint` unchanged; verify `b()`'s
+    signature lookup, `ItemAnchor` diagnostics, and calls still bind cleanly by
+    `DefinitionId` and never misalign positional slots.
+  - **Editing a named local function's signature** (e.g. changing
+    `fn helper() -> i32 { 1 }` to `-> i64` inside `outer`) invalidates sibling
+    local functions (`fn read() -> i32 { helper() }`) along with `outer`'s
+    top-level body so `read()` re-checks and reports the type mismatch.
   - Editing `const LIMIT: i32 = 10` to `20` hits Tier 2a (`WorkspaceSignatures`),
     invalidates Tier 2b (`CheckedConstants`), and recomputes dependent bodies
     with the new value.
   - Changing `PackageEnvironment` (alias/prelude) or `AnalysisLimits`
     invalidates the affected cache tiers.
   - Adding a blank line at the top of a file preserves `Body::content_hash`,
-    hits Tier 2a/2b/3, and projects BOTH signature (`ItemAnchor`) and body
-    (`BodyAnchor`) diagnostics to the active snapshot's shifted spans (never
-    reusing old `BodySourceMap` via `Arc::ptr_eq(&body)`).
+    hits Tier 2a/2b/3, and projects BOTH signature (`ItemAnchor`, including
+    field/variant spans) and body (`BodyAnchor`) diagnostics to the active
+    snapshot's shifted spans (never reusing old `BodySourceMap` via
+    `Arc::ptr_eq(&body)`).
+  - **Swapping two sibling functions' declaration order** invalidates Tier 2a
+    and projects signature diagnostics (`ItemAnchor`) onto the moved function's
+    actual span rather than the previous function's slot.
   - Adding a new identifier in function A does not change function B's hermetic
     `Body` or `Body::content_hash`.
   - Inserting an unrelated function at the top of a file preserves existing
@@ -1453,7 +1726,7 @@ SourceSnapshot
     declarations change, since new declarations can legitimately affect name
     resolution).
   - Editing a signature invalidates Tier 2a/2b and affected bodies while old
-    retained snapshots remain valid.
+    retained snapshots remain valid and unaffected by cache eviction.
 - **End-to-end performance & memory comparison** on the same multi-module
   project workload measuring: (a) cold full analysis wall time, (b) single-function
   body edit query time, and (c) retained memory with an old snapshot kept alive

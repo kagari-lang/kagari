@@ -2,6 +2,7 @@
 use crate::{
     collections::{HashMap, HashSet},
     hir::item::module::ImportLeaf,
+    imports::scope::NameTable,
     imports::{
         BindingCandidate, BindingOrigin, DirectiveId, DirectiveResolution, LocalName,
         ModuleImportFacts, NamespaceId, SourceUnit,
@@ -11,7 +12,6 @@ use crate::{
         resolve::{ResolutionInputs, resolve_imports},
     },
     lower::LoweredModule,
-    resolver::table::NameTable,
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},

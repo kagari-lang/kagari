@@ -1,10 +1,14 @@
 use crate::AnalyzerQueries;
 use kagari_base::cancellation::*;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::{hir::ids::*, resolver::resolved::*, types::*};
+use kagari_hir::hir::ids::*;
+use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::resolver::resolved::*;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty},
+};
 
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::scalar::BuiltinType;
 
 #[test]
 fn broken_body_preserves_neighbor_and_member_receiver() {
@@ -22,7 +26,7 @@ fn broken_body_preserves_neighbor_and_member_receiver() {
         facts
             .queries()
             .member_receiver_type(text.find("p. }").unwrap() + 2),
-        Some(TypeId::Struct(kagari_hir::types::NominalType {
+        Some(Ty::structure(NominalTy {
             associated_types: Default::default(),
             declaration: facts
                 .result()
@@ -37,7 +41,7 @@ fn broken_body_preserves_neighbor_and_member_receiver() {
     let offset = text.rfind("answer").unwrap();
     assert_eq!(
         facts.queries().type_at(offset),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     assert_eq!(
         facts
@@ -100,7 +104,7 @@ fn local_function_signature_edits_refresh_facts_and_retain_old_navigation() {
     );
     assert_eq!(
         first.file(file).unwrap().queries().type_at(call),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
 }
 

@@ -98,7 +98,7 @@ impl Runtime {
             declared.generic_params.clone(),
             arguments.to_vec(),
         )?);
-        let expression = Ty::Enum(NominalTy {
+        let expression = Ty::enumeration(NominalTy {
             declaration: id,
             arguments: declared
                 .generic_params

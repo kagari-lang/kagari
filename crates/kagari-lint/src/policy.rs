@@ -6,10 +6,8 @@ use kagari_base::{
     identity::ModuleIdentity,
     span::Span,
 };
-use kagari_hir::{
-    analysis::FileAnalysis,
-    hir::attribute::{AttributeFact, AttributeForm, AttributeTarget, AttributeValue},
-};
+use kagari_hir::hir::attribute::{AttributeFact, AttributeForm, AttributeTarget, AttributeValue};
+use kagari_sema::analysis::FileAnalysis;
 use kagari_source::{
     diagnostic::Severity, identity::FileSpan, literal::decode_string_literal,
     presentation::DiagnosticRecord,

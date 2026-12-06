@@ -178,7 +178,7 @@ impl ExecutionModule {
 /// dependence only; it never selects another implementation or infers a type.
 fn closed_interface_contract(contract: &InterfaceCallContract) -> bool {
     contract.receiver.is_none()
-        && Ty::Trait(contract.interface.clone()).is_concrete()
+        && Ty::interface(contract.interface.clone()).is_concrete()
         && contract.arguments.iter().all(Ty::is_concrete)
         && contract
             .operations
@@ -197,7 +197,7 @@ fn closed_interface_contract(contract: &InterfaceCallContract) -> bool {
                         .iter()
                         .all(Ty::is_concrete)
                         && selected.requirement.receiver.is_concrete()
-                        && Ty::Trait(selected.requirement.interface.clone()).is_concrete()
+                        && Ty::interface(selected.requirement.interface.clone()).is_concrete()
                         && selected.requirement.arguments.iter().all(Ty::is_concrete)
                 }
             })

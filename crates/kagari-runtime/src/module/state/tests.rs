@@ -37,8 +37,7 @@ use kagari_exec::{
     exec_types::PublicItem,
     statics::{StaticContract, StaticDescriptor},
 };
-use kagari_types::visibility::Visibility;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::{slice, sync::Arc};
 
 pub(crate) fn add_static(
@@ -114,7 +113,7 @@ pub(crate) fn program(ty: Ty, mutable: bool) -> BytecodeProgram {
         }],
         ..Default::default()
     };
-    metadata.semantic.result = Some(Ty::Builtin(BuiltinType::Unit));
+    metadata.semantic.result = Some(Ty::builtin(BuiltinType::Unit));
     module.functions.push(BytecodeFunction {
         id: FunctionRef::new(0),
         name: "main".into(),
@@ -141,11 +140,11 @@ pub(crate) fn program(ty: Ty, mutable: bool) -> BytecodeProgram {
 }
 
 fn scalar() -> Ty {
-    Ty::Builtin(BuiltinType::I32)
+    Ty::builtin(BuiltinType::I32)
 }
 
 fn array_type() -> Ty {
-    Ty::Array(Box::new(scalar()))
+    Ty::array(Box::new(scalar()))
 }
 
 fn cell(store: &ModuleStore, module: &ExecutableModule, slot: usize) -> CellId {
@@ -235,7 +234,7 @@ fn checked_writes_preserve_cells_on_semantic_access_bounds_and_owner_errors() {
     let readonly_program = load_bytecode(
         &mut runtime,
         "readonly",
-        program(Ty::Builtin(BuiltinType::Unit), false),
+        program(Ty::builtin(BuiltinType::Unit), false),
     )
     .unwrap();
     let readonly = runtime.select_program(&readonly_program).unwrap();
@@ -598,9 +597,9 @@ fn private_contract_changes_remain_rejected(#[case] mutation: StaticContractChan
             candidate.modules[0].module_slots[0].contract.visibility = Visibility::PublicCrate
         }
         StaticContractChange::SemanticType => {
-            candidate.modules[0].module_slots[0].contract.ty = Ty::Builtin(BuiltinType::I64);
+            candidate.modules[0].module_slots[0].contract.ty = Ty::builtin(BuiltinType::I64);
             candidate.modules[0].functions[1].metadata.semantic.result =
-                Some(Ty::Builtin(BuiltinType::I64));
+                Some(Ty::builtin(BuiltinType::I64));
             candidate.modules[0].functions[1].metadata.return_type = ValueType::I64;
             candidate.modules[0].function_table[1].return_type = ValueType::I64;
             candidate.modules[0].types.push(ValueType::I64);

@@ -53,7 +53,7 @@ impl SplitHeaders {
                 owner: (&owner).into(),
                 position: 0,
             };
-            let receiver = Ty::Tuple(vec![parameter.as_type()]);
+            let receiver = Ty::tuple(vec![parameter.as_type()]);
             headers.push(NamedDeclaration {
                 declaration: owner.clone(),
                 visibility: Visibility::Private,
@@ -372,7 +372,7 @@ fn only_distinct_original_authored_inherent_headers_can_coalesce() {
         let NamedContract::Implementation(header) = &mut record.contract else {
             panic!()
         };
-        header.trait_type = Some(Ty::Trait(NominalTy {
+        header.trait_type = Some(Ty::interface(NominalTy {
             declaration: trait_id.clone(),
             arguments: vec![],
             associated_types: Default::default(),

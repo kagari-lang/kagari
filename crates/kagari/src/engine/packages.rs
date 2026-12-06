@@ -2,8 +2,8 @@
 
 use crate::{CompileResult, engine::KagariEngine, error::EmbeddingError};
 use kagari_base::cancellation::CancellationToken;
-use kagari_hir::analysis::inputs::AnalysisInputs;
 use kagari_package::{identity::PackageFamily, project::ProjectInputs, snapshot::ProgramInputs};
+use kagari_sema::analysis::inputs::AnalysisInputs;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

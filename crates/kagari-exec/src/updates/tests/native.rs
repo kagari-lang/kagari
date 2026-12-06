@@ -20,8 +20,8 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
     let f = Fixture::new();
     let hash = Protocol::Hash.definition();
     let member = hash.child(DefinitionKind::Method, "hash", 0).unwrap();
-    let receiver = Ty::Builtin(BuiltinType::U64);
-    let result = Ty::Builtin(BuiltinType::I64);
+    let receiver = Ty::builtin(BuiltinType::U64);
+    let result = Ty::builtin(BuiltinType::I64);
     let required = NativeCallableRequirement {
         receiver: receiver.clone(),
         interface: NominalTy {
@@ -50,7 +50,7 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
                 bounds: vec![],
                 params: vec![Param {
                     name: "self".into(),
-                    ty: Ty::SelfType(hash.clone()),
+                    ty: Ty::self_type(hash.clone()),
                     mutable: false,
                 }],
                 return_type: result.clone(),
@@ -72,7 +72,7 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
                 generic_params: vec![],
                 bounds: vec![],
                 params: vec![],
-                return_type: Ty::Builtin(BuiltinType::I32),
+                return_type: Ty::builtin(BuiltinType::I32),
             },
         },
         callable_requirements: vec![required.clone()],
@@ -212,7 +212,7 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
     call.instance.generated = Some(
         GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
             protocol: Protocol::Hash,
-            receiver: Ty::Builtin(BuiltinType::I32),
+            receiver: Ty::builtin(BuiltinType::I32),
             interface: None,
         })
         .into(),

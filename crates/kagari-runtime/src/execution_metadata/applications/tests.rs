@@ -12,7 +12,7 @@ fn application(environment: Option<TypeEnvironment>) -> ApplicationRecord {
     ApplicationRecord::Semantic(MethodApplication {
         signature: Signature {
             params: vec![],
-            result: Ty::Tuple(vec![]),
+            result: Ty::tuple(vec![]),
         },
         scoped_signature: None,
         environment,
@@ -72,7 +72,7 @@ fn rooted_application_keeps_its_actual_environment_edges_until_last_lease() {
         panic!("semantic application")
     };
     assert!(facts.signature.params.is_empty());
-    assert_eq!(facts.signature.result, Ty::Tuple(vec![]));
+    assert_eq!(facts.signature.result, Ty::tuple(vec![]));
     assert_eq!(
         facts.environment.as_ref().unwrap().id,
         environment.facts().id

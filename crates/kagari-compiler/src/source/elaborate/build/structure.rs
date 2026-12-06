@@ -1,5 +1,6 @@
 //! Structural control flow and mutation targets, with spelling-free member selections.
 
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::iter;
 
 use crate::source::elaborate::{
@@ -18,8 +19,6 @@ use kagari_hir::hir::{
     place::PlaceKind,
     stmt::StmtKind,
 };
-use kagari_hir::types::TypeId;
-use kagari_types::scalar::BuiltinType;
 
 impl Builder<'_, '_> {
     pub(super) fn block(&mut self, id: BlockId) -> Result<(), ElaborationError> {
@@ -334,7 +333,7 @@ impl Builder<'_, '_> {
             self.body.places.insert(
                 id,
                 CheckedPlace {
-                    ty: TypeId::Builtin(BuiltinType::Never),
+                    ty: Ty::builtin(BuiltinType::Never),
                     kind: CheckedPlaceKind::Diverging {
                         base,
                         read_base: facts.index_read.is_some() && facts.index_write.is_none(),

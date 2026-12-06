@@ -35,11 +35,11 @@ use kagari_exec::{
     statics::{StaticContract, StaticDescriptor},
     updates::{BodyClassification, SourceRecord},
 };
-use kagari_types::declaration::FnSignatureCore;
-use kagari_types::visibility::Visibility;
 use kagari_types::{
+    declaration::FnSignatureCore,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
+    visibility::Visibility,
 };
 use std::collections::HashMap;
 
@@ -158,19 +158,19 @@ fn module_with_mutable_slot(value: i32) -> BytecodeModule {
             declaration: (root).child(DefinitionKind::Static, "private", 0).unwrap(),
             supplier: module.identity.clone(),
             name: "private".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
+            ty: Ty::builtin(BuiltinType::I32),
             mutable: true,
             visibility: Visibility::Private,
         },
         initializer: FunctionRef::new(0),
     }];
     for function in &mut module.functions {
-        function.metadata.semantic.result = Some(Ty::Builtin(BuiltinType::I32));
+        function.metadata.semantic.result = Some(Ty::builtin(BuiltinType::I32));
         function
             .metadata
             .semantic
             .slots
-            .insert(0, Ty::Builtin(BuiltinType::I32));
+            .insert(0, Ty::builtin(BuiltinType::I32));
     }
     module
 }
@@ -240,7 +240,7 @@ fn interface_instruction_module() -> BytecodeModule {
         vec![ConstantOperand::I32(7)],
     );
     module.identity = identity;
-    let result = Ty::Trait(NominalTy {
+    let result = Ty::interface(NominalTy {
         associated_types: Default::default(),
         declaration: trait_id.clone(),
         arguments: vec![],
@@ -249,7 +249,7 @@ fn interface_instruction_module() -> BytecodeModule {
         .metadata
         .semantic
         .slots
-        .insert(0, Ty::Builtin(BuiltinType::I32));
+        .insert(0, Ty::builtin(BuiltinType::I32));
     module.functions[0].metadata.semantic.result = Some(result.clone());
     module.functions[0]
         .metadata
@@ -275,12 +275,12 @@ fn interface_instruction_module() -> BytecodeModule {
             name: String::new(),
             generic_params: vec![],
             bounds: vec![],
-            trait_type: Ty::Trait(NominalTy {
+            trait_type: Ty::interface(NominalTy {
                 associated_types: Default::default(),
                 declaration: trait_id,
                 arguments: vec![],
             }),
-            for_type: Ty::Builtin(BuiltinType::I32),
+            for_type: Ty::builtin(BuiltinType::I32),
             methods: vec![],
         })),
     ];
@@ -291,7 +291,7 @@ fn interface_instruction_module() -> BytecodeModule {
         contract: NamedContract::Implementation(ImplementationContract {
             generic_params: vec![],
             bounds: vec![],
-            receiver: Ty::Builtin(BuiltinType::I32),
+            receiver: Ty::builtin(BuiltinType::I32),
             trait_type: module.functions[0].metadata.semantic.result.clone(),
         }),
     });

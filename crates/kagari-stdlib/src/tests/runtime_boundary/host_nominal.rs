@@ -1,6 +1,11 @@
 //! Nominal host identity and path validation retain one shared declaration owner.
 use crate::tests::{runtime_boundary::support::compile_program, support::bytecode::load_bytecode};
 use crate::{authored_standard, test_library};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+    visibility::Visibility,
+};
 
 use crate::tests::support::native::{invoke::invoke, program::free_function_program};
 use kagari_base::identity::DefinitionKind;
@@ -32,7 +37,6 @@ use kagari_runtime::{
     },
     value::{carriers::RootedValue, view::ValueView},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -152,8 +156,8 @@ fn path(
 
 fn with_path(module: &NativeModule, path: HostPathDeclaration) -> NativeModule {
     let host_result = matches!(
-        path.contract(&[schema(module)]).unwrap().result,
-        Ty::Host(_)
+        (path.contract(&[schema(module)]).unwrap().result).kind(),
+        TyKind::Host(_)
     );
     let mut builder = ModuleBuilder::from_declaration(
         module.to_declaration(),
@@ -192,7 +196,7 @@ fn declaration_conflicts_and_invalid_identities_do_not_partially_register_metada
         "game",
         vec![field(
             "hp",
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             PathAccess::ReadOnly,
             Visibility::Public,
         )],
@@ -561,19 +565,19 @@ fn path_fields_are_derived_from_nominal_declarations() {
         vec![
             field(
                 "hp",
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 PathAccess::ReadOnly,
                 Visibility::Public,
             ),
             field(
                 "hidden",
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 PathAccess::ReadOnly,
                 Visibility::Private,
             ),
             field(
                 "disabled",
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 PathAccess::None,
                 Visibility::Public,
             ),
@@ -646,7 +650,7 @@ fn path_fields_are_derived_from_nominal_declarations() {
         "other",
         vec![field(
             "hp",
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             PathAccess::ReadOnly,
             Visibility::Public,
         )],
@@ -685,7 +689,7 @@ fn path_fingerprints_ignore_runtime_slots_and_track_contract_changes() {
             "game",
             vec![field(
                 "hp",
-                Ty::Builtin(ty),
+                Ty::builtin(ty),
                 if writable {
                     PathAccess::ReadWrite
                 } else {
@@ -704,7 +708,7 @@ fn path_fingerprints_ignore_runtime_slots_and_track_contract_changes() {
                 HostPathSegmentDeclaration::Field(field.clone()),
                 HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
                     name: "生命".into(),
-                    result: Ty::Builtin(ty),
+                    result: Ty::builtin(ty),
                     access: PathAccess::ReadOnly,
                 }),
             ],
@@ -765,7 +769,7 @@ fn paths_reject_types_without_portable_contracts_before_publication() {
         segments: vec![HostPathSegmentDeclaration::Virtual(
             HostVirtualSegmentDeclaration {
                 name: "value".into(),
-                result: Ty::Host(missing.clone()),
+                result: Ty::host(missing.clone()),
                 access: PathAccess::ReadOnly,
             },
         )],
@@ -797,7 +801,7 @@ fn paths_reject_types_without_portable_contracts_before_publication() {
                 segments: vec![HostPathSegmentDeclaration::Virtual(
                     HostVirtualSegmentDeclaration {
                         name: "value".into(),
-                        result: Ty::Host(missing.clone()),
+                        result: Ty::host(missing.clone()),
                         access: PathAccess::ReadOnly
                     }
                 )],

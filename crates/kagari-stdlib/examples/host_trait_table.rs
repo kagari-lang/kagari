@@ -15,10 +15,6 @@ use kagari_exec::{
     },
     exec_types::PublicItem,
 };
-use kagari_hir::{
-    analysis::{AnalysisDatabase, signatures::SignatureSnapshot},
-    compile_input::provider::project_provider_modules,
-};
 use kagari_runtime::{
     module::VerifiedProgram,
     native::{
@@ -34,12 +30,16 @@ use kagari_runtime::{
         types::TypeRef,
     },
 };
+use kagari_sema::{
+    analysis::{AnalysisDatabase, signatures::SignatureSnapshot},
+    compile_input::provider::project_provider_modules,
+};
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase},
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::error::Error;
 
 kagari_runtime::native_data! { struct Counter { value: i32 } }
@@ -214,7 +214,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let PublicItem::InterfaceTable(table) = item else {
                         return false;
                     };
-                    let Ty::Trait(interface) = &table.trait_type else {
+                    let TyKind::Trait(interface) = table.trait_type.kind() else {
                         return false;
                     };
                     let trait_id = &interface.declaration;

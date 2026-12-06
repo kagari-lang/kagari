@@ -7,7 +7,7 @@ use crate::{
         requirements::HASH_METHOD,
     },
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 use kagari_base::identity::DefinitionKind;
 
@@ -20,7 +20,7 @@ pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protoco
             .ok()
     };
     let enum_type = |id, arguments| {
-        Ty::Enum(NominalTy {
+        Ty::enumeration(NominalTy {
             declaration: id,
             arguments,
             associated_types: Default::default(),
@@ -32,7 +32,7 @@ pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protoco
             return None;
         };
         let eligible = input == &required.receiver
-            || matches!((input, &required.receiver), (Ty::Builtin(source), Ty::Builtin(target))
+            || matches!(((input).kind(), (required.receiver).kind()), (TyKind::Builtin(source), TyKind::Builtin(target))
                 if lossless_from(*source, *target));
         return (eligible
             && Some(&required.member)
@@ -55,13 +55,13 @@ pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protoco
         });
     }
     if kind == Protocol::Fn {
-        let Ty::Function { params, result } = &required.receiver else {
+        let TyKind::Function { params, result } = required.receiver.kind() else {
             return None;
         };
         let packed = if params.is_empty() {
-            Ty::Builtin(BuiltinType::Unit)
+            Ty::builtin(BuiltinType::Unit)
         } else {
-            Ty::Tuple(params.clone())
+            Ty::tuple(params.clone())
         };
         return (Some(&required.member)
             == required
@@ -101,7 +101,7 @@ pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protoco
         // Selection and source-free verification must also prove the application.
         let operands = if kind == Protocol::Neg { 0 } else { 1 };
         let output = member_id("Output")?;
-        return (matches!(required.receiver, Ty::Builtin(_))
+        return (matches!((required.receiver).kind(), TyKind::Builtin(_))
             && Some(&required.member)
                 == required
                     .interface
@@ -142,7 +142,7 @@ pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protoco
                 .unwrap_or_else(|| required.receiver.clone()),
             1,
         ),
-        Protocol::Iterator if matches!(required.receiver, Ty::Trait(_)) => (
+        Protocol::Iterator if matches!((required.receiver).kind(), TyKind::Trait(_)) => (
             "next",
             enum_type(
                 binding::option_declaration(),
@@ -160,9 +160,9 @@ pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protoco
             let (name, result) = comparison::operation(kind)?;
             (name, result, 2)
         }
-        Protocol::Hash => (HASH_METHOD, Ty::Builtin(BuiltinType::I64), 1),
-        Protocol::Debug => ("debug", Ty::Builtin(BuiltinType::String), 1),
-        Protocol::Display => ("display", Ty::Builtin(BuiltinType::String), 1),
+        Protocol::Hash => (HASH_METHOD, Ty::builtin(BuiltinType::I64), 1),
+        Protocol::Debug => ("debug", Ty::builtin(BuiltinType::String), 1),
+        Protocol::Display => ("display", Ty::builtin(BuiltinType::String), 1),
 
         _ => return None,
     };
@@ -180,7 +180,7 @@ pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protoco
                 .any(|(member, ty)| {
                     Some(member) != member_id("Item").as_ref()
                         && (Some(member) != member_id("Iter").as_ref()
-                            || (!matches!(required.receiver, Ty::Trait(_))
+                            || (!matches!((required.receiver).kind(), TyKind::Trait(_))
                                 && *ty != required.receiver))
                 })
         } else {

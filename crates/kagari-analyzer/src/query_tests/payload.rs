@@ -1,9 +1,13 @@
 use crate::AnalyzerQueries;
 use kagari_base::span::Span;
-use kagari_hir::{analysis::*, types::*};
-use kagari_hir::{declarations::DeclarationId, hir::ids::HirOwner};
+use kagari_hir::hir::ids::HirOwner;
+use kagari_sema::analysis::*;
+use kagari_sema::declarations::DeclarationId;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
     db.snapshot(sources.snapshot(), &Default::default())
@@ -34,18 +38,20 @@ fn payload_errors_preserve_later_types_and_neighbor_queries() {
     }));
     let point_offset = text.find("Point)").unwrap();
     assert!(matches!(
-        signature.queries().type_at(point_offset),
-        Some(TypeId::Struct(_))
+        (signature.queries().type_at(point_offset))
+            .as_ref()
+            .map(|ty| ty.kind()),
+        Some(TyKind::Struct(_))
     ));
     assert_eq!(
         signature.queries().type_at(text.find("Missing").unwrap()),
-        Some(TypeId::Error)
+        Some(Ty::error())
     );
     assert_eq!(
         signature
             .queries()
             .type_at(text.find("i32), Hole").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     let snapshot = analyze(&mut db, &sources);
     let analysis = snapshot.file(file).unwrap();
@@ -69,15 +75,15 @@ fn payload_errors_preserve_later_types_and_neighbor_queries() {
         panic!("variant identity")
     };
     let hole = facts.aggregates.variant(id).unwrap();
-    assert_eq!(hole.payload[0], TypeId::Error);
-    assert!(matches!(hole.payload[1], TypeId::Struct(_)));
+    assert_eq!(hole.payload[0], Ty::error());
+    assert!(matches!((hole.payload[1]).kind(), TyKind::Struct(_)));
     assert_eq!(
         analysis.queries().definition_at(point_offset).unwrap().name,
         "Point"
     );
     assert_eq!(
         analysis.queries().type_at(text.rfind("p.x").unwrap() + 2),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     assert!(analysis.result().clone().into_codegen().is_err());
 }

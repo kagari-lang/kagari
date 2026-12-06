@@ -8,7 +8,8 @@ use kagari_exec::{
     declarations::ConstDef,
     exec_types::named::{AliasContract, ImplementationContract, NamedContract, NamedDeclaration},
 };
-use kagari_hir::{hir::item::Item, resolver::resolved::ResolvedName};
+use kagari_hir::hir::item::Item;
+use kagari_sema::resolver::resolved::ResolvedName;
 use kagari_types::{ty::Ty, visibility::Visibility};
 
 pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
@@ -95,7 +96,7 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
                 receiver: abi_type(module, implementation.receiver),
                 trait_type: implementation
                     .interface
-                    .map(|interface| Ty::Trait(constraint_abi(catalog, interface.clone()))),
+                    .map(|interface| Ty::interface(constraint_abi(catalog, interface.clone()))),
             }),
         });
     }

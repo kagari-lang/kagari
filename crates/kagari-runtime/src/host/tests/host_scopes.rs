@@ -115,7 +115,7 @@ fn unwinding_host_scopes_releases_roots_borrows_and_session_retention() {
         let value = runtime
             .alloc_array(
                 &loaded,
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 &[RootedValue::from(7i32)],
             )
             .unwrap();
@@ -246,14 +246,14 @@ fn host_scopes_keep_root_cancellation_until_all_resources_are_released() {
     let a = runtime
         .alloc_array(
             &loaded,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(1i32)],
         )
         .unwrap();
     let b = runtime
         .alloc_array(
             &loaded,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(2i32)],
         )
         .unwrap();
@@ -421,7 +421,7 @@ fn declared_borrows_conflict_during_callbacks_and_release_after_failure() {
             }),
         )
         .unwrap();
-    let host_type = Ty::Host(object.id());
+    let host_type = Ty::host(object.id());
     let module = module.finish().unwrap();
     let supplier = ModuleRef::new(0);
     let sibling = ModuleRef::new(2);
@@ -524,7 +524,7 @@ fn quarantine_does_not_block_host_scope_cleanup() {
         .runtime_mut()
         .alloc_array(
             &loaded,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(3i32)],
         )
         .unwrap();

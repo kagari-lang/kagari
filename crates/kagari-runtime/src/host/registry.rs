@@ -10,12 +10,15 @@ use crate::{
     value::carriers::RootedValue,
 };
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_types::{
+    ty::{Ty, TyKind},
+    visibility::Visibility,
+};
 
 use kagari_exec::declarations::{
     host::HostTypeOwnership,
     path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
-use kagari_types::{ty::Ty, visibility::Visibility};
 
 impl Default for HostRegistry {
     fn default() -> Self {
@@ -102,9 +105,9 @@ impl HostRegistry {
         declaration: &Ty,
         types: &TypeRegistry,
     ) -> Result<TypeId, RuntimeError> {
-        let resolved = match declaration {
-            Ty::Host(id) => self.type_declarations.get(id).copied(),
-            ty => types.path_type(ty),
+        let resolved = match declaration.kind() {
+            TyKind::Host(id) => self.type_declarations.get(id).copied(),
+            _ => types.path_type(declaration),
         };
         resolved.ok_or_else(|| {
             RuntimeError::typed_path_validation("path segment type has no registered declaration")

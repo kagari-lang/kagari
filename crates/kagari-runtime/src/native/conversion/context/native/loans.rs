@@ -11,7 +11,7 @@ use crate::{
 };
 use kagari_exec::declarations::reference::ReferenceAccess;
 use kagari_gc::error::GcError;
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::panic::resume_unwind;
 
 /// The invocation owns this immutable source prefix and the prepared type fact.
@@ -64,7 +64,7 @@ impl ConversionContext<'_> {
         // scratch execution. Source admission checks heap/owner/generation;
         // this context allocates and retires only its own local suffix.
         self.execution_id()?;
-        let Ty::NativeObject(nominal) = receiver.applied.ty() else {
+        let TyKind::NativeObject(nominal) = receiver.applied.ty().kind() else {
             return Err(RuntimeError::module_validation("Native argument type"));
         };
         let owner = self.owner;

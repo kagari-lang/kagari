@@ -16,6 +16,7 @@ use crate::{
     value::{carriers::RootedValue, place::ResultPlace},
     value_check,
 };
+use kagari_types::ty::{Ty, TyKind};
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "execution-diagnostics")]
@@ -24,7 +25,6 @@ use crate::diagnostics::{self, Event};
 use kagari_bytecode::{instruction::Slot, module::CallableTarget};
 use kagari_exec::declarations::{TypeDefKind, native::NativeStorageLayout};
 use kagari_gc::root::Root;
-use kagari_types::ty::Ty;
 use std::{slice, task::Poll};
 
 #[derive(Debug)]
@@ -185,7 +185,7 @@ impl FrameStack {
         if !value_check::matches_protected(runtime, &owner, &applied, &value)? {
             return Err(RuntimeError::module_validation("awaitable type mismatch"));
         }
-        let Ty::NativeObject(nominal) = applied.ty() else {
+        let TyKind::NativeObject(nominal) = applied.ty().kind() else {
             return Err(RuntimeError::module_validation("awaitable storage type"));
         };
         let role = owner

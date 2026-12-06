@@ -425,7 +425,7 @@ pub(super) fn associated_type_limit(members: &[AssociatedTypeDef]) -> bool {
             && member
                 .bounds
                 .iter()
-                .all(|ty| Ty::Trait(ty.clone()).within_wire_limits())
+                .all(|ty| Ty::interface(ty.clone()).within_wire_limits())
     })
 }
 
@@ -517,7 +517,7 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
                 && declaration.concrete_result.as_ref().is_none_or(valid)
                 && declaration.callable_requirements.iter().all(|required| {
                     valid(&required.receiver)
-                        && valid(&Ty::Trait(required.interface.clone()))
+                        && valid(&Ty::interface(required.interface.clone()))
                         && required.arguments.iter().all(&valid)
                 })
         })
@@ -525,12 +525,12 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
             table
                 .view
                 .as_ref()
-                .is_none_or(|view| valid(&Ty::Trait(view.interface.clone())))
+                .is_none_or(|view| valid(&Ty::interface(view.interface.clone())))
                 && table.arguments.iter().all(&valid)
                 && table
                     .parents
                     .iter()
-                    .all(|parent| valid(&Ty::Trait(parent.interface.clone())))
+                    .all(|parent| valid(&Ty::interface(parent.interface.clone())))
                 && table
                     .methods
                     .iter()

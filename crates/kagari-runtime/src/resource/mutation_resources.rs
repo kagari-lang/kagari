@@ -37,7 +37,7 @@ fn rejected_allocations_preserve_managed_state_counters_and_existing_values() {
     let first = runtime
         .alloc_array(
             &owner,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(1i32)],
         )
         .unwrap();
@@ -46,7 +46,7 @@ fn rejected_allocations_preserve_managed_state_counters_and_existing_values() {
     let error = runtime
         .alloc_array(
             &owner,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(true)],
         )
         .unwrap_err();

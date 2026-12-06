@@ -1,13 +1,17 @@
 use crate::AnalyzerQueries;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::types::*;
-use kagari_hir::{
+use kagari_hir::imports::scope::NameResolution;
+use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
     declarations::DeclarationId,
-    resolver::{resolved::ResolvedName, table::NameResolution},
+    resolver::resolved::ResolvedName,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{names::NameNamespace, scalar::BuiltinType};
+use kagari_types::{
+    names::NameNamespace,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty},
+};
 
 #[test]
 fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
@@ -47,10 +51,7 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
                 .unwrap();
             let header = headers.file(file).unwrap();
             assert_eq!(
-                header
-                    .names()
-                    .items
-                    .lookup(&header.names().catalog, "Clash", namespace),
+                header.names().items.lookup("Clash", namespace),
                 Some(NameResolution::Ambiguous)
             );
             let duplicates = header
@@ -73,7 +74,7 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
                 .unwrap();
             let analysis = snapshot.file(file).unwrap();
             let annotation = text.find("x: Clash").unwrap() + 3;
-            assert_eq!(analysis.queries().type_at(annotation), Some(TypeId::Error));
+            assert_eq!(analysis.queries().type_at(annotation), Some(Ty::error()));
             assert!(analysis.queries().definition_at(annotation).is_none());
             assert!(
                 analysis
@@ -111,7 +112,7 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
                     facts
                         .aggregates
                         .implementation_count_bounded(
-                            &kagari_hir::types::NominalType {
+                            &NominalTy {
                                 associated_types: Default::default(),
                                 declaration: facts
                                     .declarations
@@ -120,7 +121,7 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
                                     .clone(),
                                 arguments: Vec::new(),
                             },
-                            &TypeId::Struct(kagari_hir::types::NominalType {
+                            &Ty::structure(NominalTy {
                                 associated_types: Default::default(),
                                 declaration: valid.id.clone(),
                                 arguments: Vec::new()
@@ -153,7 +154,7 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
             let good_use = text.rfind(" x }").unwrap() + 1;
             assert_eq!(
                 analysis.queries().type_at(good_use),
-                Some(TypeId::Builtin(BuiltinType::I32))
+                Some(Ty::builtin(BuiltinType::I32))
             );
             assert!(analysis.queries().definition_at(good_use).is_some());
             assert!(analysis.result().clone().into_codegen().is_err());
@@ -202,7 +203,7 @@ fn introducing_and_removing_a_type_collision_updates_selected_body_types() {
         .unwrap();
     assert_eq!(
         broken.queries().type_at(text.find("-> Event").unwrap() + 3),
-        Some(TypeId::Error)
+        Some(Ty::error())
     );
     assert!(
         db.declarations(sources.snapshot(), &Default::default())

@@ -46,8 +46,8 @@ impl Fixture {
             .unwrap();
         let table = root.child(DefinitionKind::Impl, "table", 0).unwrap();
         let signature = Signature {
-            params: vec![Ty::Builtin(BuiltinType::U16)],
-            result: Ty::Builtin(BuiltinType::Bool),
+            params: vec![Ty::builtin(BuiltinType::U16)],
+            result: Ty::builtin(BuiltinType::Bool),
         };
         let declared_method = FnDecl {
             host_policy: None,
@@ -59,7 +59,7 @@ impl Fixture {
                 bounds: vec![],
                 params: vec![Param {
                     name: "self".into(),
-                    ty: Ty::SelfType(interface.clone()),
+                    ty: Ty::self_type(interface.clone()),
                     mutable: false,
                 }],
                 return_type: signature.result.clone(),
@@ -105,7 +105,7 @@ impl Fixture {
                         name: "table".into(),
                         generic_params: vec![],
                         bounds: vec![],
-                        trait_type: Ty::Trait(NominalTy {
+                        trait_type: Ty::interface(NominalTy {
                             declaration: interface.clone(),
                             arguments: vec![t()],
                             associated_types: Default::default(),
@@ -204,7 +204,7 @@ fn r(index: usize) -> Slot {
 }
 
 fn t() -> Ty {
-    Ty::Builtin(BuiltinType::I32)
+    Ty::builtin(BuiltinType::I32)
 }
 
 fn field() -> FieldRef {
@@ -600,7 +600,7 @@ fn output_is_append_only_and_stops_at_each_possible_write_failure() {
     let instruction = BytecodeInstruction::MakeStruct {
         dst: r(0),
         structure: StructId::new(3),
-        arguments: vec![t(), Ty::Array(Box::new(t()))],
+        arguments: vec![t(), Ty::array(Box::new(t()))],
         fields: vec![r(2), r(1)],
     };
     assert_streaming_failures(&fixture, &instruction);

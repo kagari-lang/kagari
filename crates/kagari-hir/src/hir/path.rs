@@ -196,7 +196,8 @@ pub struct PathNames<'a> {
 }
 
 impl<'a> PathNames<'a> {
-    pub(crate) fn single(name: &'a str) -> Self {
+    /// Creates a one-segment lookup path without allocating syntax.
+    pub fn single(name: &'a str) -> Self {
         Self {
             suffix: Some(name),
             ..Self::default()
@@ -255,7 +256,7 @@ impl<'a> PathNames<'a> {
         if self.len() == 1 { self.get(0) } else { None }
     }
 
-    pub(crate) fn owner_and_member(self) -> Option<(Self, &'a str)> {
+    pub fn owner_and_member(self) -> Option<(Self, &'a str)> {
         (self.len() > 1).then_some((self.qualifier(), self.terminal()?))
     }
 }

@@ -15,7 +15,7 @@ use kagari_runtime::{
         declarations::MethodDecl,
     },
 };
-use kagari_types::ty::{GenericBound, Ty};
+use kagari_types::ty::{GenericBound, TyKind};
 
 fn local_trait(module: &mut ModuleDraft<'_>, name: &str) -> NativeResult<DraftReference> {
     let id = module.definition(DefinitionKind::Trait, name)?;
@@ -55,7 +55,7 @@ fn forwarding(module: &mut ModuleDraft<'_>, callee: &str) -> NativeResult<()> {
         let source = &params[0];
         let destination = params[1].clone();
         let constraint = forward.apply([source.clone()])?;
-        let Ty::Trait(interface) = constraint.abi() else {
+        let TyKind::Trait(interface) = constraint.abi().kind() else {
             unreachable!("Forward is a trait")
         };
         let implementation = TraitImplementation {

@@ -4,9 +4,8 @@ use crate::exec_types::{
     inherent::{InherentTable, native_signatures_match},
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::Param,
+    declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
@@ -17,10 +16,10 @@ fn owner(name: &str) -> DefinitionId {
 }
 
 fn parameter(owner: &DefinitionId, position: usize) -> Ty {
-    Ty::Parameter {
+    Ty::parameter(GenericParam {
         owner: owner.into(),
         position,
-    }
+    })
 }
 
 #[test]
@@ -51,12 +50,12 @@ fn impl_instantiation_preserves_method_generics_and_substitutes_their_bounds() {
         name: "Impl".into(),
         generic_params: vec![outer.clone()],
         bounds: vec![],
-        trait_type: Ty::Trait(NominalTy {
+        trait_type: Ty::interface(NominalTy {
             declaration: interface.clone(),
             arguments: vec![],
             associated_types: BTreeMap::new(),
         }),
-        for_type: Ty::Tuple(vec![input.clone()]),
+        for_type: Ty::tuple(vec![input.clone()]),
         methods: vec![FnDecl {
             host_policy: None,
             method_policy: Default::default(),
@@ -77,22 +76,22 @@ fn impl_instantiation_preserves_method_generics_and_substitutes_their_bounds() {
                     mutable: false,
                     ty: source.clone(),
                 }],
-                return_type: Ty::Tuple(vec![input]),
+                return_type: Ty::tuple(vec![input]),
             },
         }],
     };
-    let number = Ty::Builtin(BuiltinType::I32);
+    let number = Ty::builtin(BuiltinType::I32);
     let applied = table
         .instantiate(std::slice::from_ref(&number), &[])
         .unwrap();
-    assert_eq!(applied.for_type, Ty::Tuple(vec![number.clone()]));
+    assert_eq!(applied.for_type, Ty::tuple(vec![number.clone()]));
     assert!(applied.generic_params.is_empty());
     let method = &applied.methods[0];
     assert_eq!(method.signature.generic_params, [local]);
     assert_eq!(method.signature.params[0].ty, source);
     assert_eq!(
         method.signature.return_type,
-        Ty::Tuple(vec![number.clone()])
+        Ty::tuple(vec![number.clone()])
     );
     assert_eq!(method.signature.bounds[0].ty, source);
     let bound = &method.signature.bounds[0].constraints[0];
@@ -130,7 +129,7 @@ fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_cont
         arguments: vec![local.as_type()],
         associated_types: BTreeMap::from([(output.clone(), outer.as_type())]),
     };
-    let receiver = Ty::Array(Box::new(outer.as_type()));
+    let receiver = Ty::array(Box::new(outer.as_type()));
     let function = FnDecl {
         host_policy: None,
         method_policy: Default::default(),
@@ -183,7 +182,7 @@ fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_cont
             3 => {
                 changed.function.signature.bounds[0].constraints[0]
                     .associated_types
-                    .insert(output.clone(), Ty::Builtin(BuiltinType::Bool));
+                    .insert(output.clone(), Ty::builtin(BuiltinType::Bool));
             }
             4 => {
                 changed.function.signature.bounds[0].constraints[0].declaration =
@@ -191,7 +190,7 @@ fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_cont
             }
             5 => changed.function.signature.generic_params.reverse(),
             6 => changed.function.signature.params[0].mutable = true,
-            7 => changed.function.signature.return_type = Ty::Builtin(BuiltinType::Bool),
+            7 => changed.function.signature.return_type = Ty::builtin(BuiltinType::Bool),
             _ => unreachable!(),
         }
         assert!(!matches(changed), "mutation {mutation}");

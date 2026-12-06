@@ -26,17 +26,17 @@ fn bulk_failure_preserves_slots_and_releases_preparation_resources() -> Result<(
     let owner = allocation_owner(&mut runtime);
     let array = runtime.alloc_array(
         &owner,
-        Ty::Builtin(BuiltinType::I32),
+        Ty::builtin(BuiltinType::I32),
         &[RootedValue::from(1i32), RootedValue::from(2i32)],
     )?;
     let short = runtime.alloc_array(
         &owner,
-        Ty::Builtin(BuiltinType::I32),
+        Ty::builtin(BuiltinType::I32),
         &[RootedValue::from(0i32)],
     )?;
     let mut foreign = Runtime::default();
     let foreign_owner = allocation_owner(&mut foreign);
-    let foreign_array = foreign.alloc_array(&foreign_owner, Ty::Builtin(BuiltinType::I32), &[])?;
+    let foreign_array = foreign.alloc_array(&foreign_owner, Ty::builtin(BuiltinType::I32), &[])?;
     let mut foreign_cx = ConversionContext::new(&mut foreign, &foreign_owner)?;
     let foreign_value = foreign_cx.import(&foreign_array)?;
     let mut cx = ConversionContext::new(&mut runtime, &owner)?;
@@ -94,7 +94,7 @@ fn copy_within_validates_before_commit_and_accounts_temporary_storage() -> Resul
     let owner = allocation_owner(&mut runtime);
     let original = [1, 2, 3, 4];
     let inputs = original.map(RootedValue::from);
-    let target = runtime.alloc_array(&owner, Ty::Builtin(BuiltinType::I32), &inputs)?;
+    let target = runtime.alloc_array(&owner, Ty::builtin(BuiltinType::I32), &inputs)?;
     let options = runtime.execution_options();
     let mut session = runtime.begin_execution(&owner, options)?;
     let mut cx = ConversionContext::new(session.runtime_mut(), &owner)?;
@@ -153,7 +153,7 @@ fn repeat_allocation_rejects_length_and_byte_capacity_without_publication()
         ),
     ] {
         let error = runtime
-            .alloc_array_repeat(&owner, Ty::Builtin(element), &value, count)
+            .alloc_array_repeat(&owner, Ty::builtin(element), &value, count)
             .unwrap_err();
         assert_eq!(error.kind(), kind);
         let after = runtime.gc_stats();
@@ -162,7 +162,7 @@ fn repeat_allocation_rejects_length_and_byte_capacity_without_publication()
         assert_eq!(after.root_registrations, before.root_registrations);
     }
     let value = RootedValue::from(1u64 << 32);
-    let root = runtime.alloc_array_repeat(&owner, Ty::Builtin(BuiltinType::U64), &value, 1)?;
+    let root = runtime.alloc_array_repeat(&owner, Ty::builtin(BuiltinType::U64), &value, 1)?;
     let mut cx = ConversionContext::new(&mut runtime, &owner)?;
     let array = cx.import(&root)?;
     assert_eq!(
@@ -182,7 +182,7 @@ fn candidate_heap_mutations_cannot_modify_preexisting_arrays() {
     let retained = runtime
         .alloc_array(
             &baseline,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(7i32)],
         )
         .unwrap();
@@ -232,7 +232,7 @@ fn candidate_heap_mutations_cannot_modify_preexisting_arrays() {
             .runtime_mut()
             .alloc_array(
                 candidate.module(),
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 &[RootedValue::from(1i32)],
             )
             .unwrap();

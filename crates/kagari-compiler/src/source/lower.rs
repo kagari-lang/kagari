@@ -21,15 +21,13 @@ use kagari_exec::{
     native_import::NativeImport,
     updates::{BodyClassification, limits::UpdateError},
 };
-use kagari_hir::{
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchError},
-    hir::ids::{ExprId, FunctionId, LocalId, PlaceId},
-};
+use kagari_hir::hir::ids::{ExprId, FunctionId, LocalId, PlaceId};
 use kagari_mir::{
     function::{MirFunction, MirModule},
     passes::optimize,
     verify::{MirVerificationError, MirVerificationErrorKind, VerifiedMirModule},
 };
+use kagari_sema::aggregates::{AggregateCatalog, implementations::ImplementationSearchError};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use std::collections::HashMap;
 

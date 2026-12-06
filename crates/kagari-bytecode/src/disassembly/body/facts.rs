@@ -89,7 +89,7 @@ fn contracts(
                 if index != 0 {
                     write!(writer, ", ")?;
                 }
-                write!(writer, "{}", context.ty(&Ty::Trait(constraint.clone())))?;
+                write!(writer, "{}", context.ty(&Ty::interface(constraint.clone())))?;
             }
             writeln!(writer, "]")?;
         }
@@ -99,7 +99,7 @@ fn contracts(
             writer,
             "  protocol_adapter: receiver={} interface={} member={} arguments=[",
             context.ty(&adapter.receiver),
-            context.ty(&Ty::Trait(adapter.interface.clone())),
+            context.ty(&Ty::interface(adapter.interface.clone())),
             context.definition(&adapter.member)
         )?;
         for (index, argument) in adapter.arguments.iter().enumerate() {

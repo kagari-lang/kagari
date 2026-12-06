@@ -3,7 +3,10 @@ use crate::{BytecodeArtifact, test_support::execution};
 use kagari_bytecode::program::verify_program;
 use kagari_exec::exec_types::PublicItem;
 use kagari_source::source::SourceFile;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 #[test]
 fn tampered_associated_schemas_and_bounds_are_rejected() {
@@ -17,19 +20,21 @@ fn tampered_associated_schemas_and_bounds_are_rejected() {
         for item in &mut module.public_items {
             match item {
                 PublicItem::InterfaceTable(table) => {
-                    let Ty::Trait(instance) = &mut table.trait_type else {
+                    let mut kind = table.trait_type.kind().clone();
+                    let TyKind::Trait(instance) = &mut kind else {
                         panic!("trait instance");
                     };
                     match mutation {
                         0 => {
                             *instance.associated_types.values_mut().next().unwrap() =
-                                Ty::Builtin(BuiltinType::F32);
+                                Ty::builtin(BuiltinType::F32);
                         }
                         1 => {
                             instance.associated_types.clear();
                         }
                         _ => {}
                     }
+                    table.trait_type = Ty::new(kind);
                 }
                 PublicItem::Trait(contract) if mutation == 2 => {
                     let bounds = &mut contract.associated_types[0].bounds;
@@ -98,7 +103,7 @@ fn interface_instance_bounds_are_checked_without_method_slots() {
         .find(|table| !table.arguments.is_empty())
         .unwrap();
     assert!(table.methods.is_empty());
-    table.arguments[0] = Ty::Builtin(BuiltinType::F32);
+    table.arguments[0] = Ty::builtin(BuiltinType::F32);
     assert!(verify_program(&program, &Default::default()).is_err());
     execution::assert_artifact_returns_i32(&engine, artifact, 42);
 }
@@ -117,14 +122,14 @@ fn malformed_generic_interface_instances_are_rejected_before_execution() {
             .position(|table| !table.arguments.is_empty())
             .unwrap();
         match mutation {
-            0 => tables[index].arguments.push(Ty::Builtin(BuiltinType::I32)),
+            0 => tables[index].arguments.push(Ty::builtin(BuiltinType::I32)),
             1 => tables[index].methods.clear(),
             2 => {
                 let duplicate = tables[index].clone();
                 tables.push(duplicate);
             }
             3 => tables[index].methods = tables[index + 1].methods.clone(),
-            4 => tables[index].arguments[0] = Ty::Builtin(BuiltinType::F32),
+            4 => tables[index].arguments[0] = Ty::builtin(BuiltinType::F32),
             5 => {
                 tables.remove(index);
             }

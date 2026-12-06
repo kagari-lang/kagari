@@ -1,5 +1,5 @@
 //! Canonical native bound merging over semantic types.
-use crate::ty::{GenericBound, NominalTy, Ty, substitution::TypeTransformError};
+use crate::ty::{GenericBound, NominalTy, Ty, TyKind, substitution::TypeTransformError};
 use kagari_base::cancellation::CancellationToken;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,7 +17,7 @@ impl GenericBound {
             let constraints = merged.entry(bound.ty.clone()).or_default();
             for mut constraint in bound.constraints {
                 cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-                let original = Ty::Trait(constraint.clone());
+                let original = Ty::interface(constraint.clone());
                 original.canonical_cmp(&original, cancel)?;
                 constraint.remove_identity_outputs(&bound.ty);
                 constraints.insert(constraint);
@@ -45,12 +45,12 @@ impl NominalTy {
             .associated_types
             .iter()
             .filter_map(|(member, ty)| {
-                let Ty::Projection {
+                let TyKind::Projection {
                     receiver: owner,
                     interface,
                     member: output,
                     arguments: own,
-                } = ty
+                } = ty.kind()
                 else {
                     return None;
                 };
@@ -78,7 +78,7 @@ impl NominalTy {
         let mut unique = BTreeSet::new();
         for constraint in constraints {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-            let ty = Ty::Trait(constraint.clone());
+            let ty = Ty::interface(constraint.clone());
             ty.canonical_cmp(&ty, cancel)?;
             unique.insert(constraint);
         }

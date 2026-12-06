@@ -27,7 +27,7 @@ use kagari_types::{
     language::{Protocol, conversion::is_library_forwarding_trait},
     scalar::BuiltinType,
     ty::{
-        GenericBound, GenericParam, NominalTy, Ty,
+        GenericBound, GenericParam, NominalTy, Ty, TyKind,
         matching::{ImplementationPattern, match_receiver, projection_output},
         substitution::{TypeSubstitution, normalize_projections, resolve_associated_outputs},
     },
@@ -121,7 +121,7 @@ impl NativeRegistry {
         {
             for item in &owner.public_items {
                 if let PublicItem::InterfaceTable(table) = item
-                    && let Ty::Trait(interface) = &table.trait_type
+                    && let TyKind::Trait(interface) = table.trait_type.kind()
                     && is_library_forwarding_trait(&interface.declaration)
                 {
                     blankets.insert(source_member(table).ok_or_else(invalid)?, table);
@@ -199,7 +199,7 @@ impl NativeRegistry {
                 for (parameter, argument) in table.generic_params.iter().zip(&arguments) {
                     bindings.bind(&parameter.owner, parameter.position, argument);
                 }
-                let Ty::Trait(interface) = &table.trait_type else {
+                let TyKind::Trait(interface) = table.trait_type.kind() else {
                     return Err(invalid());
                 };
                 applied_interface = Some(
@@ -522,12 +522,13 @@ impl Trace {
                         }
                         CallTarget::Slot(slot)
                         | CallTarget::ClosureRegister { register: slot, .. } => {
-                            let Ty::Function { params, result } = function
+                            let TyKind::Function { params, result } = function
                                 .metadata
                                 .semantic
                                 .slots
                                 .get(&slot.index())
                                 .ok_or_else(invalid)?
+                                .kind()
                             else {
                                 return Err(invalid());
                             };
@@ -624,7 +625,7 @@ impl Expression<'_, '_> {
         let Some(applied) = &self.interface else {
             return Ok(ty.clone());
         };
-        let Ty::Trait(template) = &applied.table.trait_type else {
+        let TyKind::Trait(template) = applied.table.trait_type.kind() else {
             return Err(invalid());
         };
         let cancel = CancellationToken::default();
@@ -701,7 +702,7 @@ impl Expression<'_, '_> {
             )?,
             Value::Definition(id) => {
                 let function = self.callable(id.clone())?;
-                self.normalize_type(&Ty::Function {
+                self.normalize_type(&Ty::new(TyKind::Function {
                     params: function
                         .signature
                         .params
@@ -709,7 +710,7 @@ impl Expression<'_, '_> {
                         .map(|parameter| parameter.ty.clone())
                         .collect(),
                     result: Box::new(function.signature.return_type.clone()),
-                })?
+                }))?
             }
             Value::Result(index) => self.normalize_type(
                 &self
@@ -721,7 +722,7 @@ impl Expression<'_, '_> {
                     .result,
             )?,
             Value::TraitMethod(_) | Value::Convert => return Err(invalid()),
-            Value::Unit => Ty::Builtin(BuiltinType::Unit),
+            Value::Unit => Ty::builtin(BuiltinType::Unit),
         })
     }
 
@@ -746,8 +747,8 @@ impl Expression<'_, '_> {
             template.push(apply(&function.signature.return_type)?);
             actual.push(self.normalize_type(expected)?);
         }
-        let template = Ty::Tuple(template);
-        let actual = Ty::Tuple(actual);
+        let template = Ty::tuple(template);
+        let actual = Ty::tuple(actual);
         // Authenticate an already checked application by structural signature
         // matching, not trait search or Runtime type inference. Every omitted
         // argument must be determined by ordinary inputs or the result context.

@@ -8,7 +8,10 @@ use crate::declarations::{
 use kagari_base::identity::{
     DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError,
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::collections::BTreeSet;
 
 impl NativeDeclaration {
@@ -38,7 +41,7 @@ impl NativePathOperation {
         match self.kind {
             NativePathOperationKind::Read => function.signature.return_type == *leaf,
             NativePathOperationKind::Set => {
-                function.signature.return_type == Ty::Builtin(BuiltinType::Unit)
+                function.signature.return_type == Ty::builtin(BuiltinType::Unit)
                     && function
                         .signature
                         .params
@@ -47,7 +50,7 @@ impl NativePathOperation {
             }
             NativePathOperationKind::Add => {
                 function.signature.return_type == *leaf
-                    && matches!(leaf, Ty::Builtin(builtin) if builtin.number_type().is_some())
+                    && matches!((leaf).kind(), TyKind::Builtin(builtin) if builtin.number_type().is_some())
                     && function
                         .signature
                         .params
@@ -113,10 +116,9 @@ impl NativePathOperation {
 
     fn parameters_valid(&self, function: &FnDecl) -> bool {
         let mut params = function.signature.params.iter();
-        if !params
-            .next()
-            .is_some_and(|param| matches!(&param.ty, Ty::Host(id) if id == &self.path.root))
-        {
+        if !params.next().is_some_and(
+            |param| matches!((param.ty).kind(), TyKind::Host(id) if id == &self.path.root),
+        ) {
             return false;
         }
         let mut slots = BTreeSet::new();

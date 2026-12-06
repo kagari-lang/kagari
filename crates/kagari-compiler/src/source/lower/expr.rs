@@ -13,16 +13,14 @@ use kagari_exec::{
     exec_types::ClosureKind,
     operations::UnaryOp,
 };
-use kagari_hir::{
-    compile_input::body::BodyKey,
-    hir::{
-        expr::{Condition, ops::BinaryOp as HirBinaryOp},
-        ids::{BlockId, ExprId},
-    },
+use kagari_hir::hir::{
+    expr::{Condition, ops::BinaryOp as HirBinaryOp},
+    ids::{BlockId, ExprId},
 };
 use kagari_mir::instruction::{
     CallTarget, Constant, Instruction, MirValue, Terminator, ValueBuffer,
 };
+use kagari_sema::compile_input::body::BodyKey;
 use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 use std::ops::ControlFlow;
 
@@ -392,7 +390,7 @@ impl FunctionLowerer<'_, '_> {
                 };
                 let array = self.alloc_temp(ValueType::HeapObject);
                 self.emit(Instruction::MakeArray {
-                    element: Ty::Builtin(BuiltinType::String),
+                    element: Ty::builtin(BuiltinType::String),
                     dst: array,
                     elements,
                 });

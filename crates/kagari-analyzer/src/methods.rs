@@ -1,13 +1,14 @@
 use crate::file::FileQueries;
-
-use kagari_base::cancellation::CancellationToken;
-use kagari_hir::{
+use kagari_hir::hir::item::Item;
+use kagari_sema::{
     aggregates::implementations::ImplementationSearchLimits,
     declarations::DeclarationId,
-    hir::item::Item,
     typeck::{GenericBounds, members},
-    types::{TypeId, TypeSubstitution},
+    types::{TyExt, TypeSubstitution},
 };
+use kagari_types::ty::Ty;
+
+use kagari_base::cancellation::CancellationToken;
 use std::collections::HashSet;
 
 #[cfg(test)]
@@ -75,12 +76,12 @@ impl FileQueries<'_> {
             inherent_names.insert(function.name.clone());
             for parameter in &function.generic_params {
                 substitution
-                    .entry(parameter.clone())
-                    .or_insert(TypeId::Unknown);
+                    .entry(parameter.identity())
+                    .or_insert(Ty::unknown());
             }
             let expected = facts
                 .aggregates
-                .normalize_type(&parameter.ty.instantiate(&substitution));
+                .normalize_type(&parameter.ty.substitute(&substitution));
             if expected.conflicts_with(&receiver)
                 || !query.bounds_allow(&function.bounds, &substitution, None, true)
             {
@@ -129,8 +130,8 @@ impl FileQueries<'_> {
                 substitution.insert_receiver(contract.id.clone(), receiver.clone());
                 for parameter in &method.generic_params {
                     substitution
-                        .entry(parameter.clone())
-                        .or_insert(TypeId::Unknown);
+                        .entry(parameter.identity())
+                        .or_insert(Ty::unknown());
                 }
                 if !query.bounds_allow(&method.bounds, &substitution, Some(&interface), true) {
                     continue;

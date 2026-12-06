@@ -2,7 +2,7 @@
 
 mod references;
 
-use crate::ty::Ty;
+use crate::ty::{Ty, TyKind};
 
 /// Distinguishes requirements and the two body kinds without selecting an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -16,8 +16,8 @@ pub enum CallableKind {
 /// Executable call validation separately checks the installed storage form.
 pub fn receiver_type_valid(ty: &Ty) -> bool {
     matches!(
-        ty,
-        Ty::Struct(_) | Ty::NativeObject(_) | Ty::Parameter { .. } | Ty::SelfType(_)
+        (ty).kind(),
+        TyKind::Struct(_) | TyKind::NativeObject(_) | TyKind::Parameter(_) | TyKind::SelfType(_)
     )
 }
 

@@ -12,6 +12,7 @@ use crate::{
         objects::{ObjectType, TypeRecord, fields::FieldRecord},
     },
 };
+use kagari_types::ty::TyKind;
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::instruction::StructId;
@@ -23,7 +24,6 @@ use kagari_exec::{
         path::{PublicPathKind, PublicPathTarget},
     },
 };
-use kagari_types::ty::Ty;
 use std::{
     slice,
     sync::{Arc, Weak},
@@ -63,7 +63,7 @@ impl Runtime {
                 }
                 self.prepare_object_application(owner, declaration.clone(), arguments)
             }
-            TypeExport::Closed(ty @ Ty::Struct(_)) => {
+            TypeExport::Closed(ty) if matches!(ty.kind(), TyKind::Struct(_)) => {
                 if !arguments.is_empty() {
                     return Err(object_path_error(path, "type argument count mismatch"));
                 }
@@ -242,9 +242,9 @@ mod tests {
         bytecode::lower_program_to_bytecode,
         source::{admission::CheckedCompilation, program::lower_program_to_mir},
     };
-    use kagari_hir::analysis::AnalysisDatabase;
+    use kagari_sema::analysis::AnalysisDatabase;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
-    use kagari_types::ty::Ty;
+    use kagari_types::ty::TyKind;
 
     #[test]
     fn closed_object_alias_preserves_private_fields_and_advanced_declaration_identity() {
@@ -283,7 +283,7 @@ mod tests {
         assert!(player.field("visible").is_ok());
         assert!(player.field("secret").is_err());
         assert!(player.builder().is_err());
-        let Ty::Struct(nominal) = player.type_argument().ty() else {
+        let TyKind::Struct(nominal) = player.type_argument().ty().kind() else {
             panic!("object binding must retain its nominal struct type");
         };
         let declaration = nominal.declaration.clone();

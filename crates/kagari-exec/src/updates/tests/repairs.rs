@@ -17,8 +17,7 @@ use crate::{
     },
     updates::admission::validate_semantics,
 };
-use kagari_types::declaration::FnSignatureCore;
-use kagari_types::{ty::GenericBound, visibility::Visibility};
+use kagari_types::{declaration::FnSignatureCore, ty::GenericBound, visibility::Visibility};
 use std::slice;
 
 #[test]
@@ -126,14 +125,14 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
             .child(DefinitionKind::Impl, "implementation", 0)
             .unwrap())
         .into(),
-        arguments: vec![Ty::Builtin(BuiltinType::I32)],
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
     };
     let interface = NominalTy {
         declaration: f.root.child(DefinitionKind::Trait, "Marker", 0).unwrap(),
         arguments: vec![],
         associated_types: Default::default(),
     };
-    let ty = Ty::Builtin(BuiltinType::I32);
+    let ty = Ty::builtin(BuiltinType::I32);
     let call = SharedCall {
         constructions: vec![],
         receiver_access: None,
@@ -217,7 +216,7 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
             receiver: parameter.as_type(),
             generic_params: vec![parameter],
             bounds: vec![],
-            trait_type: Some(Ty::Trait(interface.clone())),
+            trait_type: Some(Ty::interface(interface.clone())),
         }),
     };
     let imported = DeclarationCorrespondence::new()
@@ -346,7 +345,7 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
     };
     let signature = Signature {
         params: vec![],
-        result: Ty::Builtin(BuiltinType::I32),
+        result: Ty::builtin(BuiltinType::I32),
     };
     let native = NativeImport {
         receiver_access: None,
@@ -392,7 +391,7 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
             receiver_access: None,
             instance: native.instance.clone(),
             implementation: CallableImplementation::Native(binding),
-            arguments: vec![Ty::Builtin(BuiltinType::I32)],
+            arguments: vec![Ty::builtin(BuiltinType::I32)],
             signature,
             operations: vec![],
         })));
@@ -466,7 +465,7 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
     // calls a different application. Supplying the request never proves coverage.
     let mut concrete = native.clone();
     concrete.generic = None;
-    concrete.instance.arguments = vec![Ty::Builtin(BuiltinType::I32)];
+    concrete.instance.arguments = vec![Ty::builtin(BuiltinType::I32)];
     let mut retained = publication_demands(&candidate, &mut f.budget()).unwrap();
     retained
         .requirements

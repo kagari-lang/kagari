@@ -11,7 +11,7 @@ use kagari_types::{
     declaration::Param,
     language::operation::NativeCallableRequirement,
     ty::{
-        GenericBound, GenericParam, Ty,
+        GenericBound, GenericParam, Ty, TyKind,
         matching::{ImplementationPattern, projection_output},
         substitution::{
             TypeSubstitution, TypeTransformError, normalize_projections, resolve_associated_outputs,
@@ -29,7 +29,7 @@ pub fn native(
     cancel: &CancellationToken,
 ) -> Result<NativeDeclaration, TypeTransformError> {
     let invalid = TypeTransformError::InvalidContract;
-    let Ty::Trait(interface) = &table.trait_type else {
+    let TyKind::Trait(interface) = table.trait_type.kind() else {
         return Err(invalid);
     };
     if source.path_operation.is_some()
@@ -84,8 +84,8 @@ pub fn native(
                     ImplementationPattern {
                         parameters: &table.generic_params,
                         receiver: &table.for_type,
-                        interface: match &table.trait_type {
-                            Ty::Trait(interface) => interface,
+                        interface: match table.trait_type.kind() {
+                            TyKind::Trait(interface) => interface,
                             _ => unreachable!(),
                         },
                     },
@@ -127,7 +127,9 @@ pub fn native(
                     .constraints
                     .iter()
                     .map(|constraint| {
-                        let Ty::Trait(value) = apply(&Ty::Trait(constraint.clone()))? else {
+                        let TyKind::Trait(value) =
+                            apply(&Ty::interface(constraint.clone()))?.into_kind()
+                        else {
                             return Err(invalid);
                         };
                         Ok(value)
@@ -142,7 +144,9 @@ pub fn native(
         .callable_requirements
         .iter()
         .map(|required| {
-            let Ty::Trait(interface) = apply(&Ty::Trait(required.interface.clone()))? else {
+            let TyKind::Trait(interface) =
+                apply(&Ty::interface(required.interface.clone()))?.into_kind()
+            else {
                 return Err(invalid);
             };
             Ok(NativeCallableRequirement {

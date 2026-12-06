@@ -48,7 +48,7 @@ mod tests {
     #[test]
     fn comparison_policy_cannot_hide_in_semantic_projection() {
         let owner = Protocol::PartialEq.definition();
-        let this = Ty::SelfType(owner.clone());
+        let this = Ty::self_type(owner.clone());
         let mut actual = TraitDef {
             name: "PartialEq".into(),
             supertraits: vec![],
@@ -70,7 +70,7 @@ mod tests {
                             mutable: false,
                         })
                         .collect(),
-                    return_type: Ty::Builtin(BuiltinType::Bool),
+                    return_type: Ty::builtin(BuiltinType::Bool),
                 },
             }],
             associated_types: vec![],

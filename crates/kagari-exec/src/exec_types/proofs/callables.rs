@@ -61,7 +61,7 @@ impl ProofCatalog<'_> {
         if self.normalize(&substitution.apply(table.receiver(), cancel)?, cancel)?
             != selected.receiver
             || self.normalize(
-                &Ty::Trait(substitution.apply_nominal(interface, cancel)?),
+                &Ty::interface(substitution.apply_nominal(interface, cancel)?),
                 cancel,
             )? != *result
         {

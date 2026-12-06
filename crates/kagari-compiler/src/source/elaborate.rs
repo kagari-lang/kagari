@@ -9,7 +9,7 @@ pub mod model;
 
 use crate::source::elaborate::{build::Builder, model::CheckedBody};
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_hir::compile_input::body::CheckedBodyInput;
+use kagari_sema::compile_input::body::CheckedBodyInput;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ElaborationError {

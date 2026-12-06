@@ -9,12 +9,11 @@ use kagari_exec::{
     },
     exec_types::TraitContract,
 };
-use kagari_hir::{
+use kagari_hir::hir::item::behavior::TraitDef as HirTraitDef;
+use kagari_sema::{
     aggregates::traits::{MethodDefault, MethodSignature},
     declarations::DeclarationId,
-    hir::item::behavior::TraitDef as HirTraitDef,
     resolver::resolved::ResolvedName,
-    types::semantic::lower_type,
 };
 use kagari_types::{
     declaration::{AssociatedTypeDef, FnSignatureCore, Param},
@@ -29,7 +28,7 @@ pub(super) fn declared_method(module: &CheckedModule<'_>, method: &MethodSignatu
     }
     let environment = module.environment();
     let catalog = environment.aggregates();
-    let value_type = |ty| lower_type(&catalog.canonical_value_type(ty));
+    let value_type = |ty| catalog.canonical_value_type(ty);
     let implementation = match &method.default {
         None => CallableImplementation::Required,
         Some(MethodDefault::Script) => CallableImplementation::Script,
@@ -83,7 +82,7 @@ pub(super) fn lower(module: &CheckedModule<'_>, header: &HirTraitDef) -> TraitCo
                 let constant = &signature.associated_consts[declaration];
                 AssociatedConstDef {
                     declaration: declaration.clone(),
-                    ty: lower_type(&constant.ty),
+                    ty: constant.ty.clone(),
                     default_value: member.initializer.map(|id| {
                         const_abi_value(
                             environment

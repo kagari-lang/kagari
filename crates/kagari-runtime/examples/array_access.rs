@@ -39,7 +39,7 @@ fn main() {
     let owner = runtime.select_program(&owner_program).unwrap();
 
     let root = runtime
-        .alloc_array(&owner, Ty::Builtin(BuiltinType::I32), &[1i32.into()])
+        .alloc_array(&owner, Ty::builtin(BuiltinType::I32), &[1i32.into()])
         .unwrap();
     {
         let mut conversion = ConversionContext::new(&mut runtime, &owner).unwrap();

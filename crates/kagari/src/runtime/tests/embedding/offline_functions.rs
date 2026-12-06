@@ -138,9 +138,9 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
                     .contains(&PublicItem::Function(function.clone()))
             );
             let signature = &function.signature;
-            assert_eq!(signature.return_type, Ty::Builtin(BuiltinType::I32));
+            assert_eq!(signature.return_type, Ty::builtin(BuiltinType::I32));
             assert_eq!(signature.params.len(), 1);
-            assert_eq!(signature.params[0].ty, Ty::Builtin(BuiltinType::I32));
+            assert_eq!(signature.params[0].ty, Ty::builtin(BuiltinType::I32));
             let policy = function.host_policy.as_ref().unwrap();
             assert_eq!(policy.passing, [HostPassingStyle::Owned]);
             assert_eq!(policy.effects, Default::default());

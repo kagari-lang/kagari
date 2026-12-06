@@ -12,12 +12,12 @@ use kagari_base::identity::{
     definition::{DefinitionId, DefinitionSegment},
 };
 use kagari_bytecode::program::{BytecodeProgram, updates as bytecode_updates};
-use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
 use kagari_mir::{
     function::MirModule,
     program::{VerifiedMirProgram, updates as mir_updates, verify_program},
     verify::{MirVerificationError, VerifiedMirModule, verify_mir},
 };
+use kagari_sema::{analysis::AnalysisDatabase, program::CheckedProgram};
 use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
 
 pub fn program_ok(text: &str) -> CheckedProgram {

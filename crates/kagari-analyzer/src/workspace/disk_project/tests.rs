@@ -5,12 +5,13 @@ use kagari_base::{
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, include_foundation, packaged_modules};
-use kagari_hir::{analysis::AnalysisSnapshot, types::TypeId};
 use kagari_package::{filesystem::FilesystemSources, project::ProjectInputs};
+use kagari_sema::analysis::AnalysisSnapshot;
 use kagari_source::{
     declaration_tree::publish, diagnostic::DiagnosticKind, source_database::SourceDatabase,
 };
 use kagari_std_source::{LIBRARY, OUTPUT, STD_PACKAGE_ID};
+use kagari_types::ty::TyKind;
 use std::{
     env, fs,
     io::ErrorKind,
@@ -574,7 +575,7 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     let trait_declaration = &signature.trait_type.declaration;
     assert_eq!(trait_declaration.module(), &health);
     assert_eq!(trait_declaration.name(), Some("Health"));
-    assert!(matches!(signature.for_type, TypeId::Host(_)));
+    assert!(matches!((signature.for_type).kind(), TyKind::Host(_)));
 
     assert_eq!(workspace.declaration_directory(), Some(directory.as_path()));
     fs::remove_dir_all(&directory).unwrap();

@@ -1,6 +1,7 @@
 //! Lexical call facts belong to a linked member and an exact environment identity.
 #[cfg(feature = "execution-diagnostics")]
 use crate::diagnostics::{self, Event};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 use crate::{
     Runtime,
@@ -17,7 +18,6 @@ use crate::{
     module::{ExecutableModule, linked_execution::calls::LinkedCall},
 };
 use kagari_exec::{call_contracts::interface::InterfaceCallContract, ids::FunctionRef};
-use kagari_types::ty::{NominalTy, Ty};
 use std::{slice, sync::Arc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,7 +39,7 @@ pub(crate) struct ScopedInterfaceCall {
 
 impl ScopedInterfaceCall {
     pub(crate) fn interface_type(&self) -> &NominalTy {
-        let Ty::Trait(interface) = self.interface.ty() else {
+        let TyKind::Trait(interface) = self.interface.ty().kind() else {
             unreachable!("prepared interface type");
         };
         interface
@@ -107,11 +107,11 @@ impl Runtime {
             .type_arguments(
                 owner,
                 types.clone(),
-                slice::from_ref(&Ty::Trait(contract.interface.clone())),
+                slice::from_ref(&Ty::interface(contract.interface.clone())),
             )?
             .pop()
             .ok_or_else(invalid)?;
-        let Ty::Trait(interface_type) = interface.ty() else {
+        let TyKind::Trait(interface_type) = interface.ty().kind() else {
             return Err(invalid());
         };
         let operation = if let Some(receiver) = &contract.receiver {

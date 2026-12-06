@@ -22,29 +22,26 @@ use kagari_exec::{
     statics::StaticDescriptor,
     updates::BodyClassification,
 };
-use kagari_hir::{
+use kagari_hir::hir::{
+    ids::{BodyOwner, ExprId, FunctionId, StaticId},
+    item::Item,
+};
+use kagari_mir::{ids::InstanceId, passes::PassOptions};
+use kagari_sema::{
     aggregates::{
         AggregateCatalog, implementations::ImplementationSearchLimits, traits::MethodDefault,
     },
     declarations::DeclarationId,
-    hir::{
-        ids::{BodyOwner, ExprId, FunctionId, StaticId},
-        item::Item,
-    },
     resolver::resolved::ResolvedName,
     semantic::signatures::{FunctionImplementation, TypedFunction},
     typeck::GenericBounds,
-    types::{
-        GenericParameterType, NominalType, TypeId, TypeSubstitution,
-        semantic::{lower_nominal_type, lower_type},
-    },
+    types::{NominalTyExt, TyExt, TypeSubstitution},
 };
-use kagari_mir::{ids::InstanceId, passes::PassOptions};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     language::Protocol,
     ty::{
-        GenericParam, NominalTy, Ty,
+        GenericParam, NominalTy, Ty, TyKind,
         binder::{BinderOwner, TupleBinder, TupleBinderRole},
     },
 };
@@ -116,7 +113,7 @@ pub(super) struct Instance {
     pub key: InstanceKey,
     pub substitution: TypeSubstitution,
     pub closure: Option<ExprId>,
-    pub protocol: Option<(Protocol, TypeId)>,
+    pub protocol: Option<(Protocol, Ty)>,
 }
 
 /// Chosen at source/planner creation, never from capture count or generated spelling.
@@ -184,8 +181,8 @@ impl InstanceBody {
 
 #[derive(Debug, Clone)]
 pub(super) struct CallableInstance {
-    pub receiver: TypeId,
-    pub interface: NominalType,
+    pub receiver: Ty,
+    pub interface: NominalTy,
     pub span: Span,
 }
 
@@ -194,8 +191,8 @@ pub(super) struct InterfaceBridgeRequest {
     pub origin: ModuleIdentity,
     pub key: InterfaceTableKey,
     pub parameters: Vec<GenericParam>,
-    pub receiver: TypeId,
-    pub interface: NominalType,
+    pub receiver: Ty,
+    pub interface: NominalTy,
     pub span: Span,
 }
 
@@ -209,7 +206,7 @@ pub(super) struct InstancePlanner<'a> {
     pub options: &'a MirLoweringOptions,
     pub instances: Vec<Instance>,
     pub static_slots: Vec<StaticDescriptor<InstanceId>>,
-    pub layout_roots: Vec<(TypeId, Span)>,
+    pub layout_roots: Vec<(Ty, Span)>,
     pub host_types: BTreeSet<DefinitionId>,
     pub interface_bridges: Vec<InterfaceBridgeRequest>,
     pub native_targets: Vec<NativeImport>,
@@ -222,20 +219,20 @@ pub(super) struct InstancePlanner<'a> {
     lexical_sites: LexicalSites,
     generic_count: usize,
     operation_depth: usize,
-    interfaces: HashSet<(DefinitionId, Vec<TypeId>)>,
+    interfaces: HashSet<(DefinitionId, Vec<Ty>)>,
     instruction_count: usize,
     failure: Option<Diagnostic>,
 }
 
 impl<'a> InstancePlanner<'a> {
     /// Encode value types after source substitution and implementation selection.
-    pub fn encode_type(&self, ty: &TypeId) -> Ty {
-        lower_type(&self.catalog.canonical_value_type(ty))
+    pub fn encode_type(&self, ty: &Ty) -> Ty {
+        self.catalog.canonical_value_type(ty)
     }
 
     /// Encode an applied declaration without turning its constraints into a value view.
-    pub fn encode_nominal(&self, nominal: &NominalType) -> NominalTy {
-        lower_nominal_type(&self.catalog.canonical_interface_application(nominal))
+    pub fn encode_nominal(&self, nominal: &NominalTy) -> NominalTy {
+        self.catalog.canonical_interface_application(nominal)
     }
 
     fn declaration_module(&self, id: &DefinitionId) -> Option<&'a CheckedModule<'a>> {
@@ -362,7 +359,7 @@ impl<'a> InstancePlanner<'a> {
         &mut self,
         parent: &Instance,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
         self.enqueue_protocol_body(parent.origin.clone(), protocol, ty, span, None, false)
@@ -371,8 +368,8 @@ impl<'a> InstancePlanner<'a> {
     pub(super) fn enqueue_selected_protocol(
         &mut self,
         protocol: Protocol,
-        ty: &TypeId,
-        interface: &NominalType,
+        ty: &Ty,
+        interface: &NominalTy,
         span: Span,
         shared_tuple: bool,
     ) -> Result<InstanceId, MirLoweringError> {
@@ -390,15 +387,15 @@ impl<'a> InstancePlanner<'a> {
         &mut self,
         origin: ModuleIdentity,
         protocol: Protocol,
-        ty: &TypeId,
+        ty: &Ty,
         span: Span,
-        interface: Option<&NominalType>,
+        interface: Option<&NominalTy>,
         shared_tuple: bool,
     ) -> Result<InstanceId, MirLoweringError> {
         self.check()?;
         let root = self.output_root();
-        let template = match (ty, protocol) {
-            (TypeId::Tuple(items), Protocol::PartialEq | Protocol::Hash)
+        let template = match (ty.kind(), protocol) {
+            (TyKind::Tuple(items), Protocol::PartialEq | Protocol::Hash)
                 if !items.is_empty() && (shared_tuple || !ty.is_concrete()) =>
             {
                 let tuple_protocol =
@@ -445,22 +442,21 @@ impl<'a> InstancePlanner<'a> {
         };
         let template = template.map(|binder| BinderOwner::Tuple(Box::new(binder)));
         let shared_arguments = template.as_ref().map(|owner| {
-            let TypeId::Tuple(items) = ty else {
+            let TyKind::Tuple(items) = ty.kind() else {
                 unreachable!("a shared tuple helper has a tuple receiver");
             };
             (0..items.len())
                 .map(|position| {
-                    TypeId::Generic(GenericParameterType {
+                    Ty::parameter(GenericParam {
                         owner: owner.clone(),
                         position,
-                        name: format!("T{position}"),
                     })
                 })
                 .collect::<Vec<_>>()
         });
         let receiver = shared_arguments
             .as_ref()
-            .map(|arguments| TypeId::Tuple(arguments.clone()))
+            .map(|arguments| Ty::tuple(arguments.clone()))
             .unwrap_or_else(|| ty.clone());
         // A shared adapter owns its binders even when first requested by a
         // concrete call. Its body must not depend on the requester's binders.
@@ -470,7 +466,7 @@ impl<'a> InstancePlanner<'a> {
                 arguments
                     .iter()
                     .map(|argument| {
-                        let TypeId::Generic(parameter) = argument else {
+                        let TyKind::Parameter(parameter) = argument.kind() else {
                             unreachable!("canonical tuple adapter parameter");
                         };
                         (parameter.clone(), argument.clone())
@@ -534,7 +530,7 @@ impl<'a> InstancePlanner<'a> {
     pub fn enqueue_declaration(
         &mut self,
         declaration: &DefinitionId,
-        arguments: Vec<TypeId>,
+        arguments: Vec<Ty>,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
         if let Some(ResolvedName::Function(function)) = self
@@ -565,7 +561,7 @@ impl<'a> InstancePlanner<'a> {
         if arguments.len() != count + method_params.len()
             || arguments.iter().any(|ty| {
                 !ty.is_concrete()
-                    && !matches!(ty, TypeId::Generic(parameter) if parameter.owner.authored() == Some(declaration))
+                    && !matches!((ty).kind(), TyKind::Parameter(parameter) if parameter.owner.authored() == Some(declaration))
             })
         {
             return Err(MirLoweringError::MissingBinding("default method arguments"));
@@ -584,8 +580,8 @@ impl<'a> InstancePlanner<'a> {
             .cloned()
             .zip(key.arguments[..count].iter().cloned())
             .collect();
-        let receiver = implementation.for_type.instantiate(&impl_substitution);
-        let applied = implementation.trait_type.instantiate(&impl_substitution);
+        let receiver = implementation.for_type.substitute(&impl_substitution);
+        let applied = implementation.trait_type.substitute(&impl_substitution);
         let mut substitution: TypeSubstitution = contract
             .generic_params
             .iter()
@@ -646,8 +642,8 @@ impl<'a> InstancePlanner<'a> {
 
     pub fn intrinsic_interface_bridge(
         &mut self,
-        receiver: &TypeId,
-        interface: &NominalType,
+        receiver: &Ty,
+        interface: &NominalTy,
         span: Span,
     ) -> Result<InterfaceTableKey, MirLoweringError> {
         self.check()?;
@@ -708,11 +704,11 @@ impl<'a> InstancePlanner<'a> {
     pub(super) fn record_interface(
         &mut self,
         declaration: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         span: Span,
     ) -> Result<(), MirLoweringError> {
         let canonical;
-        let arguments = if arguments.iter().all(TypeId::is_concrete) {
+        let arguments = if arguments.iter().all(Ty::is_concrete) {
             arguments
         } else {
             let contract = self.catalog.implementation_signature(declaration).ok_or(
@@ -721,8 +717,7 @@ impl<'a> InstancePlanner<'a> {
             canonical = contract
                 .generic_params
                 .iter()
-                .cloned()
-                .map(TypeId::Generic)
+                .map(|param| param.as_type())
                 .collect::<Vec<_>>();
             canonical.as_slice()
         };
@@ -745,17 +740,17 @@ impl<'a> InstancePlanner<'a> {
                     .cloned()
                     .zip(arguments.iter().cloned())
                     .collect();
-                let receiver = contract.for_type.instantiate(&substitution);
-                let interface = contract.trait_type.instantiate(&substitution);
+                let receiver = contract.for_type.substitute(&substitution);
+                let interface = contract.trait_type.substitute(&substitution);
                 let assumptions = contract
                     .bounds
                     .iter()
                     .map(|(ty, constraints)| {
                         (
-                            ty.instantiate(&substitution),
+                            ty.substitute(&substitution),
                             constraints
                                 .iter()
-                                .map(|parent| parent.instantiate(&substitution))
+                                .map(|parent| parent.substitute(&substitution))
                                 .collect(),
                         )
                     })
@@ -775,8 +770,8 @@ impl<'a> InstancePlanner<'a> {
 
     pub fn require_parent_interfaces(
         &mut self,
-        receiver: &TypeId,
-        interface: &NominalType,
+        receiver: &Ty,
+        interface: &NominalTy,
         assumptions: &GenericBounds,
         span: Span,
     ) -> Result<(), MirLoweringError> {
@@ -837,7 +832,7 @@ impl<'a> InstancePlanner<'a> {
 
     pub(super) fn record_layout_root(
         &mut self,
-        ty: &TypeId,
+        ty: &Ty,
         substitution: &TypeSubstitution,
         span: Span,
     ) -> Result<(), MirLoweringError> {
@@ -851,7 +846,7 @@ impl<'a> InstancePlanner<'a> {
     pub fn enqueue(
         &mut self,
         function: FunctionId,
-        arguments: Vec<TypeId>,
+        arguments: Vec<Ty>,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
         self.enqueue_script(self.module, function, arguments, span)
@@ -862,7 +857,7 @@ impl<'a> InstancePlanner<'a> {
         &mut self,
         module: &'a CheckedModule<'a>,
         function: FunctionId,
-        arguments: Vec<TypeId>,
+        arguments: Vec<Ty>,
 
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
@@ -892,7 +887,7 @@ impl<'a> InstancePlanner<'a> {
         }
         for argument in &arguments {
             if !argument.is_concrete()
-                && !matches!(argument, TypeId::Generic(parameter) if parameter.owner.authored() == Some(declaration))
+                && !matches!((argument).kind(), TyKind::Parameter(parameter) if parameter.owner.authored() == Some(declaration))
             {
                 return Err(unresolved_type(argument, span));
             }
@@ -1007,7 +1002,7 @@ impl<'a> InstancePlanner<'a> {
     fn generated_key(
         &self,
         entry: GeneratedEntry,
-        arguments: Vec<TypeId>,
+        arguments: Vec<Ty>,
         span: Span,
     ) -> Result<InstanceKey, MirLoweringError> {
         let mut depth = 1;
@@ -1032,10 +1027,10 @@ impl<'a> InstancePlanner<'a> {
 
     pub fn arguments(
         &self,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         substitution: &TypeSubstitution,
         span: Span,
-    ) -> Result<Vec<TypeId>, MirLoweringError> {
+    ) -> Result<Vec<Ty>, MirLoweringError> {
         let mut remaining = self.options.max_type_nodes;
         arguments
             .iter()
@@ -1055,7 +1050,7 @@ impl<'a> InstancePlanner<'a> {
 
     pub fn value_type(
         &self,
-        ty: &TypeId,
+        ty: &Ty,
         substitution: &TypeSubstitution,
         span: Span,
     ) -> Result<ValueType, MirLoweringError> {
@@ -1073,11 +1068,11 @@ impl<'a> InstancePlanner<'a> {
         if !ty.is_concrete()
             && !substitution
                 .values()
-                .any(|value| matches!(value, TypeId::Generic(_)))
+                .any(|value| matches!((value).kind(), TyKind::Parameter(_)))
         {
             return Err(unresolved_type(&ty, span));
         }
-        Ok(semantic_representation(&lower_type(&ty)))
+        Ok(semantic_representation(&ty))
     }
 }
 
@@ -1085,7 +1080,7 @@ fn limit_diagnostic(resource: &'static str, limit: usize, span: Span) -> Diagnos
     Diagnostic::error(DiagnosticKind::CompileLimitExceeded { resource, limit }).with_span(span)
 }
 
-fn unresolved_type(ty: &TypeId, span: Span) -> MirLoweringError {
+fn unresolved_type(ty: &Ty, span: Span) -> MirLoweringError {
     MirLoweringError::diagnostic(
         Diagnostic::error(DiagnosticKind::UnresolvedConcreteType {
             type_name: ty.display_name(),
@@ -1097,13 +1092,13 @@ fn unresolved_type(ty: &TypeId, span: Span) -> MirLoweringError {
 // Count while cloning, including replacement trees. Growing recursive instances
 // cannot allocate an unbounded type before discovering that the limit was crossed.
 fn instantiate(
-    ty: &TypeId,
+    ty: &Ty,
     substitution: Option<&TypeSubstitution>,
     options: &MirLoweringOptions,
     remaining: &mut usize,
     depth: usize,
     span: Span,
-) -> Result<TypeId, MirLoweringError> {
+) -> Result<Ty, MirLoweringError> {
     options
         .cancel
         .check()
@@ -1115,12 +1110,12 @@ fn instantiate(
             span,
         )));
     }
-    if let TypeId::Generic(parameter) = ty
+    if let TyKind::Parameter(parameter) = ty.kind()
         && let Some(replacement) = substitution.and_then(|substitution| substitution.get(parameter))
     {
         return instantiate(replacement, None, options, remaining, depth, span);
     }
-    if let TypeId::SelfType(owner) = ty
+    if let TyKind::SelfType(owner) = ty.kind()
         && let Some(replacement) =
             substitution.and_then(|substitution| substitution.receiver(owner))
     {
@@ -1135,23 +1130,23 @@ fn instantiate(
     }
     *remaining -= 1;
     let mut child = |ty| instantiate(ty, substitution, options, remaining, depth + 1, span);
-    Ok(match ty {
-        TypeId::Tuple(elements) => {
-            TypeId::Tuple(elements.iter().map(&mut child).collect::<Result<_, _>>()?)
+    Ok(match ty.kind() {
+        TyKind::Tuple(elements) => {
+            Ty::tuple(elements.iter().map(&mut child).collect::<Result<_, _>>()?)
         }
-        TypeId::Function { params, result } => TypeId::Function {
+        TyKind::Function { params, result } => Ty::new(TyKind::Function {
             params: params.iter().map(&mut child).collect::<Result<_, _>>()?,
             result: Box::new(child(result)?),
-        },
-        TypeId::Range(element, kind) => TypeId::Range(Box::new(child(element)?), *kind),
+        }),
+        TyKind::Range(element, kind) => Ty::range(Box::new(child(element)?), *kind),
 
-        TypeId::Array(element) => TypeId::Array(Box::new(child(element)?)),
+        TyKind::Array(element) => Ty::array(Box::new(child(element)?)),
 
-        TypeId::NativeObject(nominal)
-        | TypeId::Struct(nominal)
-        | TypeId::Enum(nominal)
-        | TypeId::Trait(nominal) => {
-            let instance = NominalType {
+        TyKind::NativeObject(nominal)
+        | TyKind::Struct(nominal)
+        | TyKind::Enum(nominal)
+        | TyKind::Trait(nominal) => {
+            let instance = NominalTy {
                 associated_types: nominal
                     .associated_types
                     .iter()
@@ -1164,22 +1159,22 @@ fn instantiate(
                     .map(&mut child)
                     .collect::<Result<_, _>>()?,
             };
-            match ty {
-                TypeId::NativeObject(_) => TypeId::NativeObject(instance),
-                TypeId::Struct(_) => TypeId::Struct(instance),
-                TypeId::Enum(_) => TypeId::Enum(instance),
-                _ => TypeId::Trait(instance),
+            match ty.kind() {
+                TyKind::NativeObject(_) => Ty::native_object(instance),
+                TyKind::Struct(_) => Ty::structure(instance),
+                TyKind::Enum(_) => Ty::enumeration(instance),
+                _ => Ty::interface(instance),
             }
         }
-        TypeId::Projection {
+        TyKind::Projection {
             receiver,
             interface,
             member,
             arguments,
-        } => TypeId::Projection {
+        } => Ty::new(TyKind::Projection {
             arguments: arguments.iter().map(&mut child).collect::<Result<_, _>>()?,
             receiver: Box::new(child(receiver)?),
-            interface: Box::new(NominalType {
+            interface: Box::new(NominalTy {
                 declaration: interface.declaration.clone(),
                 arguments: interface
                     .arguments
@@ -1193,7 +1188,7 @@ fn instantiate(
                     .collect::<Result<_, MirLoweringError>>()?,
             }),
             member: member.clone(),
-        },
+        }),
         _ => ty.clone(),
     })
 }

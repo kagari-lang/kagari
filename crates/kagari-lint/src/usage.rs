@@ -1,16 +1,16 @@
 //! Binding usage projected from resolved identities and places for lint rules.
 
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_hir::{
+use kagari_hir::hir::{
+    expr::ExprKind,
+    ids::{BodyOwner, HirOwner},
+    place::PlaceKind,
+    stmt::StmtKind,
+    writeability::Writeability,
+};
+use kagari_sema::{
     analysis::{FileAnalysis, eligibility::BodyEligibility},
     declarations::Declaration,
-    hir::{
-        expr::ExprKind,
-        ids::{BodyOwner, HirOwner},
-        place::PlaceKind,
-        stmt::StmtKind,
-        writeability::Writeability,
-    },
     resolver::resolved::ResolvedName,
 };
 use std::collections::HashMap;
@@ -95,7 +95,7 @@ pub(crate) fn binding_usage(
             }
         }
         for captured in facts.names.closure_captures(id) {
-            if let Some(binding) = usage.get_mut(captured) {
+            if let Some(binding) = usage.get_mut(&captured) {
                 binding.captured = true;
             }
         }

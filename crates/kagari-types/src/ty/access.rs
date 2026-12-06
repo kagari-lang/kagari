@@ -1,6 +1,6 @@
 //! Value-copy checks over semantic types.
 use crate::ty::{
-    NominalTy, Ty,
+    NominalTy, Ty, TyKind,
     substitution::{MAX_TYPE_NODES, TypeSubstitution},
 };
 
@@ -29,10 +29,10 @@ pub fn supports_array_repetition(
         if !seen.insert(ty.clone()) {
             continue;
         }
-        match ty {
-            Ty::Builtin(_) | Ty::Range(_, _) => {}
-            Ty::Tuple(items) => pending.extend(items),
-            Ty::Enum(instance) => {
+        match ty.into_kind() {
+            TyKind::Builtin(_) | TyKind::Range(_, _) => {}
+            TyKind::Tuple(items) => pending.extend(items),
+            TyKind::Enum(instance) => {
                 let Some(payload) = enum_payload(&instance) else {
                     return false;
                 };
@@ -62,16 +62,16 @@ mod tests {
 
     #[test]
     fn repetition_rejects_shared_payloads_and_checks_cancellation() {
-        let scalar = Ty::Builtin(BuiltinType::I32);
-        let shared = Ty::Array(Box::new(scalar.clone()));
+        let scalar = Ty::builtin(BuiltinType::I32);
+        let shared = Ty::array(Box::new(scalar.clone()));
         let cancel = CancellationToken::default();
         assert!(supports_array_repetition(
-            &Ty::Tuple(vec![scalar.clone()]),
+            &Ty::tuple(vec![scalar.clone()]),
             |_| None,
             &cancel
         ));
         assert!(!supports_array_repetition(
-            &Ty::Tuple(vec![shared]),
+            &Ty::tuple(vec![shared]),
             |_| None,
             &cancel
         ));

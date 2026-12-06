@@ -1,19 +1,21 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::{native::insert_bindings, project_packages, with_foundation};
 use kagari_base::identity::ModuleIdentity;
-use kagari_hir::{
+use kagari_sema::{
     aggregates::{
         implementations::{ImplementationSearchContext, ImplementationSearchLimits},
         traits::MethodDefault,
     },
     declarations::DeclarationId,
     typeck::table::CallTarget,
-    types::NominalType,
 };
-use kagari_hir::{analysis::*, resolver::resolved::*, types::*};
+use kagari_sema::{analysis::*, resolver::resolved::*};
 use kagari_source::identity::*;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty},
+};
 
 fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
     sources
@@ -114,7 +116,7 @@ fn native_and_script_defaults_keep_source_identity() {
         let range = method.declaration.source_location().unwrap().range;
         assert_eq!(&source.text()[range.start..range.end], name);
     }
-    let point = TypeId::Struct(NominalType {
+    let point = Ty::structure(NominalTy {
         declaration: catalog
             .structures()
             .find(|item| item.declaration.name == "Point")
@@ -124,7 +126,7 @@ fn native_and_script_defaults_keep_source_identity() {
         arguments: vec![],
         associated_types: Default::default(),
     });
-    let interface = NominalType {
+    let interface = NominalTy {
         declaration: local.id.clone(),
         arguments: vec![],
         associated_types: Default::default(),
@@ -202,13 +204,13 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
         analysis
             .queries()
             .type_at(text.find("x.read(7)").unwrap() + 2),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     assert_eq!(
         analysis
             .queries()
             .type_at(text.find("x.read(\"ok\")").unwrap() + 2),
-        Some(TypeId::Builtin(BuiltinType::String))
+        Some(Ty::builtin(BuiltinType::String))
     );
     assert_eq!(
         analysis
@@ -292,8 +294,8 @@ fn invalid_method_parameter_does_not_discard_later_parameters_or_cascade_errors(
         .unwrap()
         .methods[0];
     assert_eq!(method.params.len(), 3);
-    assert_eq!(method.params[1].ty, TypeId::Error);
-    assert_eq!(method.params[2].ty, TypeId::Builtin(BuiltinType::I32));
+    assert_eq!(method.params[1].ty, Ty::error());
+    assert_eq!(method.params[2].ty, Ty::builtin(BuiltinType::I32));
     assert_eq!(
         file.result()
             .diagnostics()
@@ -309,7 +311,7 @@ fn invalid_method_parameter_does_not_discard_later_parameters_or_cascade_errors(
     );
     assert_eq!(
         file.queries().type_at(text.rfind(" x }").unwrap() + 1),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
 }
 
@@ -419,7 +421,7 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
     assert!(refreshed.diagnostics().is_empty());
     assert_eq!(
         refreshed.queries().type_at(method),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
 
     sources
@@ -448,10 +450,10 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
     );
     assert_eq!(
         changed.queries().type_at(method),
-        Some(TypeId::Builtin(BuiltinType::String))
+        Some(Ty::builtin(BuiltinType::String))
     );
     assert_eq!(
         old.file(root).unwrap().queries().type_at(method),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
 }

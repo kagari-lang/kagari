@@ -10,7 +10,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 
 macro_rules! tuple {
     ($count:expr; $($ty:ident:$slot:tt),+) => {
@@ -26,7 +26,7 @@ macro_rules! tuple {
             }
 
             fn check_type(cx: &ConversionContext<'_>, expected: &TypeArgument) -> NativeResult<()> {
-                if !matches!(expected.ty(), Ty::Tuple(items) if items.len() == $count) {
+                if !matches!(expected.ty().kind(), TyKind::Tuple(items) if items.len() == $count) {
                     return Err(RuntimeError::module_validation("tuple conversion type"));
                 }
                 $(cx.check_type::<$ty>(&cx.parameter(expected, $slot)?)?;)+

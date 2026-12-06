@@ -19,7 +19,6 @@ use kagari_exec::{
     operations::BinaryOp,
     type_wire::identity::PortableTypes,
 };
-use kagari_hir::types::{NominalType, TypeId, semantic::lower_type};
 use kagari_mir::{
     function::{MirModule, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
@@ -30,7 +29,7 @@ use kagari_mir::{
 use kagari_types::{
     declaration::VariantDef,
     scalar::BuiltinType,
-    ty::{GenericBound, NominalTy, Ty},
+    ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind},
     visibility::Visibility,
 };
 use std::slice;
@@ -92,7 +91,8 @@ fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
         else {
             unreachable!()
         };
-        let Ty::Parameter { owner, position } = &mut template.variants[0].payload[0] else {
+        let mut kind = template.variants[0].payload[0].kind().clone();
+        let TyKind::Parameter(GenericParam { owner, position }) = &mut kind else {
             unreachable!()
         };
         if foreign_owner {
@@ -104,6 +104,7 @@ fn unused_public_enum_templates_validate_parameter_ownership_and_position() {
         } else {
             *position = 1;
         }
+        template.variants[0].payload[0] = Ty::new(kind);
         assert_eq!(
             verify_program(&bytecode, &Default::default()),
             Err(BytecodeVerificationError::InvalidPublicAbi)
@@ -122,10 +123,10 @@ fn layout_templates_require_scoped_instruction_arguments() {
             .structures
             .first_mut()
         {
-            layout.arguments[0] = kagari_types::ty::Ty::Parameter {
+            layout.arguments[0] = Ty::parameter(GenericParam {
                 owner: (&layout.declaration).into(),
                 position: 0,
-            };
+            });
         } else {
             let member = &mut bytecode.modules[bytecode.root.index()];
             let layout = member
@@ -133,10 +134,10 @@ fn layout_templates_require_scoped_instruction_arguments() {
                 .iter_mut()
                 .find(|layout| *layout.declaration.module() == member.identity)
                 .unwrap();
-            layout.arguments[0] = kagari_types::ty::Ty::Parameter {
+            layout.arguments[0] = Ty::parameter(GenericParam {
                 owner: (&layout.declaration).into(),
                 position: 0,
-            };
+            });
         }
         let member = &mut bytecode.modules[bytecode.root.index()];
         let argument = member
@@ -183,16 +184,16 @@ fn applied_nominal_abi_preserves_arguments_and_cannot_bind_to_a_bare_layout() {
         .position(|layout| *layout.declaration.module() == module.identity)
         .unwrap();
     let declaration = module.structures[0].declaration.clone();
-    let nominal = NominalType {
+    let nominal = NominalTy {
         associated_types: Default::default(),
         declaration: declaration.clone(),
-        arguments: vec![TypeId::Array(Box::new(TypeId::Builtin(BuiltinType::I32)))],
+        arguments: vec![Ty::array(Box::new(Ty::builtin(BuiltinType::I32)))],
     };
-    let encoded = lower_type(&TypeId::Struct(nominal));
-    let expected = Ty::Struct(NominalTy {
+    let encoded = Ty::structure(nominal);
+    let expected = Ty::structure(NominalTy {
         associated_types: Default::default(),
         declaration,
-        arguments: vec![Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)))],
+        arguments: vec![Ty::array(Box::new(Ty::builtin(BuiltinType::I32)))],
     });
     assert_eq!(encoded, expected);
     let portable = PortableTypes::encode(slice::from_ref(&encoded), &Default::default()).unwrap();
@@ -255,7 +256,7 @@ fn enum_layouts_and_constructor_operands_are_validated_before_execution() {
     let mut absent = module.enumerations[enumeration].declaration.clone();
     common::edit_definition(&mut absent, |_, segments| segments[0].name = "Absent");
     module.enumerations[enumeration].variants[0].payload[0] =
-        kagari_types::ty::Ty::Enum(kagari_types::ty::NominalTy {
+        Ty::enumeration(kagari_types::ty::NominalTy {
             associated_types: Default::default(),
             declaration: absent.clone(),
             arguments: Vec::new(),
@@ -353,7 +354,7 @@ fn conflicting_native_contracts_cannot_be_hidden_by_import_interning() {
     calls.next().unwrap();
     // The per-call application cannot replace its defining provider's signature.
     calls.next().unwrap().requirements.push(GenericBound {
-        ty: Ty::Builtin(BuiltinType::I32),
+        ty: Ty::builtin(BuiltinType::I32),
         constraints: vec![NominalTy {
             declaration: marker.clone(),
             arguments: vec![],
@@ -814,7 +815,7 @@ fn unused_public_aggregate_templates_reject_malformed_member_shapes() {
                     host_policy: None,
                     visibility: Visibility::Public,
                     name: "unexpected".into(),
-                    ty: Ty::Builtin(BuiltinType::I32),
+                    ty: Ty::builtin(BuiltinType::I32),
                     mutable: false,
                 }),
                 _ => {

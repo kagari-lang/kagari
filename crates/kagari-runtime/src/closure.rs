@@ -26,7 +26,7 @@ use kagari_exec::{
     ids::FunctionRef,
 };
 use kagari_gc::error::GcError;
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::{slice, sync::Arc};
 
 /// Copied exact target identity for source/debug association. This contains no
@@ -391,7 +391,7 @@ impl ClosureRecord {
         let Some(expected) = expected.normalized() else {
             return false;
         };
-        let Ty::Function { params, .. } = expected.ty else {
+        let TyKind::Function { params, .. } = expected.ty.kind() else {
             return false;
         };
         self.signature.params.len() == params.len()

@@ -2,8 +2,8 @@ use crate::AnalyzerQueries;
 use crate::query_tests::with_standard_sources;
 use kagari_base::identity::DefinitionKind;
 use kagari_core_source::add_foundation;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::declarations::DeclarationId;
+use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::declarations::DeclarationId;
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},

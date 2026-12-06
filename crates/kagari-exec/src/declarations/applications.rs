@@ -5,7 +5,7 @@
 use crate::declarations::{FnDecl, TraitDef, TypeDefKind, module::ModuleDecl, script::ScriptExpr};
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::ty::{
-    GenericBound, NominalTy, Ty,
+    GenericBound, NominalTy, Ty, TyKind,
     substitution::{MAX_TYPE_NODES, TypeTransformError},
 };
 
@@ -102,8 +102,11 @@ where
                 return Err(TypeTransformError::LimitExceeded);
             }
             remaining -= 1;
-            match ty {
-                Ty::Projection {
+            match ty.kind() {
+                TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                    return Err(TypeTransformError::InvalidContract);
+                }
+                TyKind::Projection {
                     receiver,
                     interface,
                     member,
@@ -132,20 +135,20 @@ where
                     pending.extend(interface.associated_types.values());
                     pending.extend(arguments);
                 }
-                Ty::Trait(applied) => {
+                TyKind::Trait(applied) => {
                     if !self.source_trait(applied) {
                         self.trait_application_contract(applied)?;
                     }
                     pending.extend(&applied.arguments);
                     pending.extend(applied.associated_types.values());
                 }
-                Ty::NativeObject(applied) | Ty::Struct(applied) | Ty::Enum(applied)
+                TyKind::NativeObject(applied) | TyKind::Struct(applied) | TyKind::Enum(applied)
                     if applied.associated_types.is_empty()
                         && self.matches_source(
                             &applied.declaration,
-                            match ty {
-                                Ty::Struct(_) => SourceTypeKind::Struct,
-                                Ty::Enum(_) => SourceTypeKind::Enum,
+                            match ty.kind() {
+                                TyKind::Struct(_) => SourceTypeKind::Struct,
+                                TyKind::Enum(_) => SourceTypeKind::Enum,
                                 _ => SourceTypeKind::NativeStorage,
                             },
                             applied.arguments.len(),
@@ -154,7 +157,7 @@ where
                     pending.extend(&applied.arguments);
                     pending.extend(applied.associated_types.values());
                 }
-                Ty::NativeObject(applied) => {
+                TyKind::NativeObject(applied) => {
                     let (kind, arity) = (self.nominal)(&applied.declaration)
                         .ok_or(TypeTransformError::InvalidContract)?;
                     let TypeDefKind::NativeStorage(layout) = kind else {
@@ -168,10 +171,10 @@ where
                     }
                     pending.extend(&applied.arguments);
                 }
-                Ty::Struct(applied) | Ty::Enum(applied) => {
+                TyKind::Struct(applied) | TyKind::Enum(applied) => {
                     let (kind, arity) = (self.nominal)(&applied.declaration)
                         .ok_or(TypeTransformError::InvalidContract)?;
-                    let expected = if matches!(ty, Ty::Enum(_)) {
+                    let expected = if matches!((ty).kind(), TyKind::Enum(_)) {
                         TypeDefKind::Enum
                     } else {
                         TypeDefKind::Struct
@@ -185,14 +188,14 @@ where
                     pending.extend(&applied.arguments);
                     pending.extend(applied.associated_types.values());
                 }
-                Ty::Tuple(items) => pending.extend(items),
-                Ty::Function { params, result } => {
+                TyKind::Tuple(items) => pending.extend(items),
+                TyKind::Function { params, result } => {
                     pending.extend(params);
                     pending.push(result);
                 }
-                Ty::Array(item) | Ty::Range(item, _) => pending.push(item),
+                TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
 
-                Ty::Host(id)
+                TyKind::Host(id)
                     if self.source_type.is_some()
                         && !self.matches_source(id, SourceTypeKind::Host, 0) =>
                 {
@@ -200,7 +203,10 @@ where
                         return Err(TypeTransformError::InvalidContract);
                     }
                 }
-                Ty::Builtin(_) | Ty::Host(_) | Ty::Parameter { .. } | Ty::SelfType(_) => {}
+                TyKind::Builtin(_)
+                | TyKind::Host(_)
+                | TyKind::Parameter(_)
+                | TyKind::SelfType(_) => {}
             }
             if pending.len() > remaining {
                 return Err(TypeTransformError::LimitExceeded);

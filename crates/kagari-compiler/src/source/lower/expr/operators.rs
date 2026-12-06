@@ -12,26 +12,26 @@ use kagari_exec::{
     builtin_bridges::RuntimePrimitive,
     operations::{BinaryOp, UnaryOp},
 };
-use kagari_hir::{
-    hir::expr::ops::BinaryOp as HirBinaryOp,
-    language::semantics as traits,
-    types::{NominalType, TypeId},
-};
+use kagari_hir::hir::expr::ops::BinaryOp as HirBinaryOp;
 use kagari_mir::instruction::{
     CallTarget, Constant, Instruction, MirValue, Terminator, ValueBuffer,
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_sema::language::semantics as traits;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty, TyKind},
+};
 
 impl FunctionLowerer<'_, '_> {
-    pub(super) fn check_integer_range(&mut self, value: MirValue, target: &TypeId) {
+    pub(super) fn check_integer_range(&mut self, value: MirValue, target: &Ty) {
         let representation = value.ty;
 
-        let range = match target {
-            TypeId::Builtin(BuiltinType::I8) => Some((i64::from(i8::MIN), i64::from(i8::MAX))),
-            TypeId::Builtin(BuiltinType::I16) => Some((i64::from(i16::MIN), i64::from(i16::MAX))),
-            TypeId::Builtin(BuiltinType::U8) => Some((0, i64::from(u8::MAX))),
-            TypeId::Builtin(BuiltinType::U16) => Some((0, i64::from(u16::MAX))),
-            TypeId::Builtin(BuiltinType::U32) => Some((0, i64::from(u32::MAX))),
+        let range = match target.kind() {
+            TyKind::Builtin(BuiltinType::I8) => Some((i64::from(i8::MIN), i64::from(i8::MAX))),
+            TyKind::Builtin(BuiltinType::I16) => Some((i64::from(i16::MIN), i64::from(i16::MAX))),
+            TyKind::Builtin(BuiltinType::U8) => Some((0, i64::from(u8::MAX))),
+            TyKind::Builtin(BuiltinType::U16) => Some((0, i64::from(u16::MAX))),
+            TyKind::Builtin(BuiltinType::U32) => Some((0, i64::from(u32::MAX))),
             _ => None,
         };
         if let Some((minimum, maximum)) = range {
@@ -76,8 +76,8 @@ impl FunctionLowerer<'_, '_> {
 
     pub(crate) fn lower_applied_operator(
         &mut self,
-        interface: NominalType,
-        receiver: TypeId,
+        interface: NominalTy,
+        receiver: Ty,
         method: &DefinitionId,
         args: &[MirValue],
     ) -> Result<MirValue, MirLoweringError> {
@@ -86,10 +86,10 @@ impl FunctionLowerer<'_, '_> {
 
     pub(crate) fn lower_applied_method(
         &mut self,
-        interface: NominalType,
-        receiver: TypeId,
+        interface: NominalTy,
+        receiver: Ty,
         method: &DefinitionId,
-        method_arguments: &[TypeId],
+        method_arguments: &[Ty],
         args: &[MirValue],
     ) -> Result<MirValue, MirLoweringError> {
         let plan = self.planner.method_plan(
@@ -164,7 +164,7 @@ impl FunctionLowerer<'_, '_> {
                 let zero = self.lower_constant(Constant::I32(0), dst.ty);
                 self.function.semantic.registers.insert(
                     zero.temp.index(),
-                    self.planner.encode_type(&TypeId::Builtin(operation.input)),
+                    self.planner.encode_type(&Ty::builtin(operation.input)),
                 );
                 self.emit(Instruction::Numeric {
                     dst,

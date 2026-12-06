@@ -34,9 +34,9 @@ fn executable_from_adapters_reject_forged_source_types_and_targets() {
                     .is_some_and(|required| {
                         Protocol::from_definition(&required.interface.declaration)
                             == Some(Protocol::From)
-                            && required.receiver == Ty::Builtin(BuiltinType::I64)
+                            && required.receiver == Ty::builtin(BuiltinType::I64)
                             && required.interface.arguments.as_slice()
-                                == [Ty::Builtin(BuiltinType::I32)]
+                                == [Ty::builtin(BuiltinType::I32)]
                     })
             })
             .expect("a checked numeric From adapter");
@@ -47,8 +47,8 @@ fn executable_from_adapters_reject_forged_source_types_and_targets() {
             .as_mut()
             .unwrap();
         match mutation {
-            0 => required.interface.arguments[0] = Ty::Builtin(BuiltinType::String),
-            1 => required.receiver = Ty::Builtin(BuiltinType::Bool),
+            0 => required.interface.arguments[0] = Ty::builtin(BuiltinType::String),
+            1 => required.receiver = Ty::builtin(BuiltinType::Bool),
             _ => {
                 let parent = required.member.parent().unwrap();
                 let segment = required.member.segments().pop().unwrap();

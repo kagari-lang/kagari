@@ -15,7 +15,7 @@ use kagari_runtime::{
         types::Type,
     },
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 
 kagari_runtime::native_data! { struct GameConfig { power: i32 } }
 
@@ -53,7 +53,7 @@ fn derived_mixed_dto_keeps_opaque_identity_and_checked_data_capabilities() {
     module.install(&mut runtime).unwrap();
     let owner_program = load_bytecode(&mut runtime, "mixed", program).unwrap();
     let owner = runtime.select_program(&owner_program).unwrap();
-    let Ty::NativeObject(nominal) = mapping.abi() else {
+    let TyKind::NativeObject(nominal) = mapping.abi().kind() else {
         panic!("opaque mapping")
     };
     let declaration = catalog.type_reference(&nominal.declaration).unwrap();
@@ -123,6 +123,6 @@ fn automatic_opaque_storage_identity_rejects_without_publishing_a_mapping() {
             .is_err()
     );
     let good: Type = module.register_type::<Opaque<GameConfig>>().unwrap();
-    assert!(matches!(good.abi(), Ty::NativeObject(_)));
+    assert!(matches!((good.abi()).kind(), TyKind::NativeObject(_)));
     assert_eq!(module.finish().unwrap().declaration().types.len(), 1);
 }

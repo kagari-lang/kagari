@@ -10,7 +10,7 @@ use kagari_types::{
     language::constructors::NativeTypeConstructor,
     range::RangeKind,
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -22,11 +22,11 @@ pub(super) fn constructor_type(
         return Err(conflict("constructor reference argument count"));
     }
     Ok(match constructor {
-        NativeTypeConstructor::String => Ty::Builtin(BuiltinType::String),
+        NativeTypeConstructor::String => Ty::builtin(BuiltinType::String),
         NativeTypeConstructor::Range(RangeKind::Full) => {
-            Ty::Range(Box::new(Ty::Builtin(BuiltinType::Unit)), RangeKind::Full)
+            Ty::range(Box::new(Ty::builtin(BuiltinType::Unit)), RangeKind::Full)
         }
-        NativeTypeConstructor::Range(kind) => Ty::Range(Box::new(arguments.remove(0)), kind),
+        NativeTypeConstructor::Range(kind) => Ty::range(Box::new(arguments.remove(0)), kind),
     })
 }
 
@@ -42,7 +42,7 @@ impl Type {
     }
 
     pub fn scalar(kind: BuiltinType) -> Self {
-        Self::from_semantic(Ty::Builtin(kind))
+        Self::from_semantic(Ty::builtin(kind))
     }
 
     pub fn unit() -> Self {
@@ -80,12 +80,12 @@ impl Type {
     /// A builtin fixed-length array; the element type is retained.
     pub fn array(element: Type) -> NativeResult<Self> {
         Self::assemble(vec![element], |mut types| {
-            Ok(Ty::Array(Box::new(types.pop().expect("array element"))))
+            Ok(Ty::array(Box::new(types.pop().expect("array element"))))
         })
     }
 
     pub fn tuple(items: impl IntoIterator<Item = Type>) -> NativeResult<Self> {
-        Self::assemble(items.into_iter().collect(), |types| Ok(Ty::Tuple(types)))
+        Self::assemble(items.into_iter().collect(), |types| Ok(Ty::tuple(types)))
     }
 
     pub fn function(params: impl IntoIterator<Item = Type>, result: Type) -> NativeResult<Self> {
@@ -93,10 +93,10 @@ impl Type {
         types.push(result);
         Self::assemble(types, |mut types| {
             let result = Box::new(types.pop().expect("function result"));
-            Ok(Ty::Function {
+            Ok(Ty::new(TyKind::Function {
                 params: types,
                 result,
-            })
+            }))
         })
     }
 
@@ -287,7 +287,7 @@ fn apply_nominal(
         if !arguments.is_empty() {
             return Err(conflict("external identities cannot be generic"));
         }
-        return Ok(Type::from_semantic(Ty::Host(id.clone())));
+        return Ok(Type::from_semantic(Ty::host(id.clone())));
     }
     let nominal = NominalTy {
         declaration: id.clone(),
@@ -295,9 +295,9 @@ fn apply_nominal(
         associated_types: BTreeMap::new(),
     };
     let ty = match kind {
-        TypeKind::Struct => Ty::Struct(nominal),
-        TypeKind::Enum => Ty::Enum(nominal),
-        TypeKind::NativeStorage => Ty::NativeObject(nominal),
+        TypeKind::Struct => Ty::structure(nominal),
+        TypeKind::Enum => Ty::enumeration(nominal),
+        TypeKind::NativeStorage => Ty::native_object(nominal),
         _ => return Err(conflict("unsupported authoring type kind")),
     };
     Ok(Type::from_semantic(ty))
@@ -367,7 +367,7 @@ impl TraitRef {
 
     pub fn receiver(&self) -> Type {
         Type {
-            ty: Ty::SelfType(self.id.clone()),
+            ty: Ty::self_type(self.id.clone()),
         }
     }
 
@@ -458,7 +458,7 @@ impl AppliedTrait {
 
     pub fn ty(&self) -> Type {
         Type {
-            ty: Ty::Trait(self.ty.clone()),
+            ty: Ty::interface(self.ty.clone()),
         }
     }
 }

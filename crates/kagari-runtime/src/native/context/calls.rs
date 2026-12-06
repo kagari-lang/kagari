@@ -139,7 +139,7 @@ impl<'call> NativeCall<'call> {
         let selected =
             target.select_current(preparation.runtime_mut(), caller, execution, protected)?;
         let target = &selected.target;
-        if Ty::Builtin(R::abi_type()) != target.result || !A::matches(target.params.iter()) {
+        if Ty::builtin(R::abi_type()) != target.result || !A::matches(target.params.iter()) {
             return Err(RuntimeError::module_validation(
                 "native callback conversion differs from its declared result",
             ));

@@ -1,5 +1,8 @@
 //! Physical slots and their mapping from checked semantic types.
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,10 +54,12 @@ pub fn builtin_representation(ty: BuiltinType) -> ValueType {
 
 /// Lower a semantic type to the physical slot required by checked execution.
 pub fn semantic_representation(ty: &Ty) -> ValueType {
-    match ty {
-        Ty::Host(_) => ValueType::HostHandle,
-        Ty::Builtin(ty) => builtin_representation(*ty),
-        Ty::Parameter { .. } | Ty::Projection { .. } | Ty::SelfType(_) => ValueType::Generic,
+    match ty.kind() {
+        TyKind::Host(_) => ValueType::HostHandle,
+        TyKind::Builtin(ty) => builtin_representation(*ty),
+        TyKind::Parameter(_) | TyKind::Projection { .. } | TyKind::SelfType(_) => {
+            ValueType::Generic
+        }
         _ => ValueType::HeapObject,
     }
 }

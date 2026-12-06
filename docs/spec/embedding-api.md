@@ -77,7 +77,7 @@ standalone preparation, artifact emission and detached updates; Runtime validate
 them against the executable closure before publication. See
 [Host trait contracts](host-interop.md#interaction-with-traits).
 
-[AnalysisInputs](../../crates/kagari-hir/src/analysis/inputs.rs) retains the source
+[AnalysisInputs](../../crates/kagari-sema/src/analysis/inputs.rs) retains the source
 root and query limits for independent replay. The frozen `SourceSnapshot` retains
 all authored inputs, including bundled library documents, and the effective
 `PackageEnvironment`. Replay does not rebuild the source or reselect a prelude.
@@ -189,8 +189,9 @@ describes importer scopes and rescan behavior.
 
 ## Source snapshots
 
-Semantic analysis remains in `kagari-hir`; position-based editor queries are supplied by
-the separate `kagari-analyzer` library, not the SDK. Import `kagari_analyzer::AnalyzerQueries`
+`kagari-hir` lowers source to HIR and resolves module namespaces. `kagari-sema`
+checks declarations and bodies; position-based editor queries are supplied by the
+separate `kagari-analyzer` library, not the SDK. Import `kagari_analyzer::AnalyzerQueries`
 and call `.queries()` on the retained declaration, signature, selected-body, file or snapshot
 result. For example, `file.queries().definition_at(offset)` borrows that file's facts without
 checking more source. See [query views and indexes](../architecture/hir.md#editor-query-views-and-indexes).

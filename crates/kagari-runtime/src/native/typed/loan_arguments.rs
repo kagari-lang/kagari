@@ -16,7 +16,7 @@ use crate::{
     value::{kind::ObjectKind, view::ValueView},
 };
 use kagari_exec::declarations::reference::ReferenceAccess;
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::marker::PhantomData;
 
 pub(super) struct NativeReceiver<T> {
@@ -38,7 +38,9 @@ impl<T> NativeReceiver<T> {
 pub(super) struct LoanArguments<T, A, const MUTABLE: bool>(pub NativeReceiver<T>, pub A);
 
 fn receiver<T>(expected: &TypeArgument, value: &ValueView<'_>) -> NativeResult<NativeReceiver<T>> {
-    if matches!(expected.ty(), Ty::NativeObject(_)) && value.kind() == Some(ObjectKind::Native) {
+    if matches!((expected.ty()).kind(), TyKind::NativeObject(_))
+        && value.kind() == Some(ObjectKind::Native)
+    {
         // Fixed Rust mapping and complete value admission belong to the binding.
         // Keep only a source coordinate until all owned converters have finished.
         Ok(NativeReceiver {

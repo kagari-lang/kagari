@@ -13,9 +13,9 @@ use kagari_compiler::{
     native_input::verify_native_input,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_runtime::reload::ReloadValidationError;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},

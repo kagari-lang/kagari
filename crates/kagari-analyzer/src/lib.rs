@@ -20,7 +20,7 @@ use crate::{
     snapshot::SnapshotQueries,
     staged::{FunctionQueries, SignatureQueries},
 };
-use kagari_hir::analysis::{
+use kagari_sema::analysis::{
     AnalysisSnapshot, FileAnalysis,
     body::FunctionAnalysis,
     declarations::{DeclarationSnapshot, FileDeclarations},

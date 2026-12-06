@@ -14,7 +14,7 @@ use kagari_base::identity::DefinitionKind;
 use kagari_exec::declarations::TypeDefKind;
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 use std::collections::BTreeMap;
 
@@ -40,8 +40,8 @@ fn native_enum_authoring_uses_nominal_types_without_storage_or_frontend() {
         ModuleBuilder::new("application::events", &DeclarationCatalog::default()).unwrap();
     let event = event(&mut module);
     assert!(matches!(
-        event.apply([Type::i32()]).unwrap().abi(),
-        Ty::Enum(_)
+        (event.apply([Type::i32()]).unwrap().abi()).kind(),
+        TyKind::Enum(_)
     ));
     assert!(event.apply([]).is_err());
     assert!(event.apply([Type::i32(), Type::i32()]).is_err());
@@ -60,15 +60,15 @@ fn native_enum_authoring_uses_nominal_types_without_storage_or_frontend() {
     let [data, closed, nested] = definition.variants.as_slice() else {
         panic!("three Event variants");
     };
-    let item = Ty::Parameter {
+    let item = Ty::parameter(GenericParam {
         owner: event.id().into(),
         position: 0,
-    };
-    assert_eq!(data.payload, [item.clone(), Ty::Builtin(BuiltinType::I32)]);
+    });
+    assert_eq!(data.payload, [item.clone(), Ty::builtin(BuiltinType::I32)]);
     assert!(closed.payload.is_empty());
     assert_eq!(
         nested.payload,
-        [Ty::Enum(NominalTy {
+        [Ty::enumeration(NominalTy {
             declaration: event.id(),
             arguments: vec![item],
             associated_types: BTreeMap::new(),
@@ -109,22 +109,22 @@ fn enum_payloads_reject_foreign_binders_and_undeclared_or_malformed_applications
     let mut module =
         ModuleBuilder::new("application::events", &DeclarationCatalog::default()).unwrap();
     let event = event(&mut module);
-    let foreign_parameter = Type::from_semantic(Ty::Parameter {
+    let foreign_parameter = Type::from_semantic(Ty::parameter(GenericParam {
         owner: event.id().into(),
         position: 0,
-    });
+    }));
     let mut foreign = module.define_enum("Foreign").unwrap();
     foreign.variant("Data", [foreign_parameter]).unwrap();
     assert!(foreign.finish().is_err());
 
-    for arguments in [vec![], vec![Ty::Builtin(BuiltinType::I32); 2]] {
+    for arguments in [vec![], vec![Ty::builtin(BuiltinType::I32); 2]] {
         let mut invalid =
             ModuleBuilder::new("application::invalid", &DeclarationCatalog::default()).unwrap();
         let mut holder = invalid.define_enum("Holder").unwrap();
         holder
             .variant(
                 "Data",
-                [Type::from_semantic(Ty::Enum(NominalTy {
+                [Type::from_semantic(Ty::enumeration(NominalTy {
                     declaration: event.id(),
                     arguments,
                     associated_types: BTreeMap::new(),
@@ -141,7 +141,7 @@ fn enum_payloads_reject_foreign_binders_and_undeclared_or_malformed_applications
     holder
         .variant(
             "Data",
-            [Type::from_semantic(Ty::Enum(NominalTy {
+            [Type::from_semantic(Ty::enumeration(NominalTy {
                 declaration: event.id(),
                 arguments: vec![],
                 associated_types: BTreeMap::new(),
@@ -181,7 +181,8 @@ fn declared_native_enum_signatures_reject_missing_provider_contracts() {
         ModuleBuilder::new("application::events", &DeclarationCatalog::default()).unwrap();
     let event = event(&mut module);
     let mut ty = event.apply([Type::i32()]).unwrap().abi().clone();
-    let Ty::Enum(nominal) = &mut ty else {
+    let mut kind = ty.kind().clone();
+    let TyKind::Enum(nominal) = &mut kind else {
         panic!("nominal enum");
     };
     let name = &nominal.declaration;
@@ -191,6 +192,7 @@ fn declared_native_enum_signatures_reject_missing_provider_contracts() {
         .child(DefinitionKind::Enum, "Missing", 0)
         .unwrap();
     nominal.declaration = missing;
+    ty = Ty::new(kind);
     let function = module
         .define_function(FunctionDecl::new("missing").parameter("value", Type::from_semantic(ty)))
         .unwrap();

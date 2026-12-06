@@ -1,9 +1,8 @@
 use super::*;
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_exec::declarations::{TraitDef, callable::CallableImplementation};
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::Param,
+    declaration::{FnSignatureCore, Param},
     scalar::BuiltinType::{self, I8, I32, I64, U8},
     ty::{GenericBound, GenericParam},
 };
@@ -38,7 +37,7 @@ fn optimized_from_requires_the_proven_conversion_not_just_a_scalar_result() {
                     ty: parameter.as_type(),
                     mutable: false,
                 }],
-                return_type: Ty::SelfType(owner.clone()),
+                return_type: Ty::self_type(owner.clone()),
             },
         }],
     };
@@ -52,11 +51,11 @@ fn optimized_from_requires_the_proven_conversion_not_just_a_scalar_result() {
     .unwrap();
     let check = |source, target, actual_source, callee, entry| {
         let method = QualifiedMethod {
-            receiver: Ty::Builtin(target),
+            receiver: Ty::builtin(target),
             member: member.clone(),
             interface: NominalTy {
                 declaration: owner.clone(),
-                arguments: vec![Ty::Builtin(source)],
+                arguments: vec![Ty::builtin(source)],
                 associated_types: Default::default(),
             },
         };
@@ -70,8 +69,8 @@ fn optimized_from_requires_the_proven_conversion_not_just_a_scalar_result() {
                 types: vec![],
                 result: Value::Result(0),
                 signature: Signature {
-                    params: vec![Ty::Builtin(actual_source)],
-                    result: Ty::Builtin(target),
+                    params: vec![Ty::builtin(actual_source)],
+                    result: Ty::builtin(target),
                 },
             },
         )
@@ -123,7 +122,7 @@ fn checked_generic_slot_still_has_to_use_the_installed_receiver_and_method_argum
                 generic_params: parameters(member.clone()).into(),
                 bounds: vec![],
                 params: vec![],
-                return_type: Ty::Builtin(BuiltinType::I32),
+                return_type: Ty::builtin(BuiltinType::I32),
             },
         }],
         bounds: vec![],
@@ -171,7 +170,7 @@ fn checked_generic_slot_still_has_to_use_the_installed_receiver_and_method_argum
             signature,
             Signature {
                 params: vec![],
-                result: Ty::Builtin(BuiltinType::I32)
+                result: Ty::builtin(BuiltinType::I32)
             }
         );
         expected.check_target(

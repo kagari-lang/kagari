@@ -18,7 +18,7 @@ use crate::{
     },
     value::{carriers::RootedValue, kind::ObjectKind, view::ValueView},
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::marker::PhantomData;
 
 /// The installed signature supplies the precise trait application. This marker
@@ -67,7 +67,7 @@ impl KagariType for DynamicInterface {
     }
 
     fn check_type(_: &ConversionContext<'_>, expected: &TypeArgument) -> NativeResult<()> {
-        if matches!(expected.ty(), Ty::Trait(_)) {
+        if matches!((expected.ty()).kind(), TyKind::Trait(_)) {
             Ok(())
         } else {
             Err(RuntimeError::module_validation(
@@ -80,7 +80,7 @@ impl KagariType for DynamicInterface {
 impl<S: KagariType> KagariType for Interface<S> {
     fn kagari_type(catalog: &DeclarationCatalog) -> NativeResult<Type> {
         let ty = S::kagari_type(catalog)?;
-        if !matches!(ty.abi(), Ty::Trait(_)) {
+        if !matches!((ty.abi()).kind(), TyKind::Trait(_)) {
             return Err(RuntimeError::module_validation(
                 "interface schema requires a trait type",
             ));

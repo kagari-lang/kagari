@@ -15,7 +15,7 @@ use kagari_mir::{
     instruction::{Instruction, MirValue},
     program::{VerifiedMirProgram, records::MirProgram, updates, verify_program},
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 
 fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
     let program =
@@ -46,13 +46,13 @@ fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
         .iter_mut()
         .find(|function| function.name == "wait")
         .unwrap();
-    let Ty::Struct(mut nominal) = function.semantic.params[&0].clone() else {
+    let TyKind::Struct(mut nominal) = function.semantic.params[&0].clone().into_kind() else {
         panic!("Future parameter");
     };
     common::edit_definition(&mut nominal.declaration, |_, segments| {
         segments.last_mut().unwrap().kind = DefinitionKind::NativeType
     });
-    let future = Ty::NativeObject(nominal);
+    let future = Ty::native_object(nominal);
     function.semantic.params.insert(0, future.clone());
     function.semantic.locals.insert(0, future.clone());
     let declaration = module

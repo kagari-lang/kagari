@@ -558,7 +558,7 @@ fn shared_preparation_reuses_protected_environments_and_reconstructs_expired_cac
     let objects = runtime.gc_stats().objects;
     let roots = runtime.gc_stats().root_registrations;
     let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let types = vec![Ty::Builtin(BuiltinType::I32); parameters.len()];
+    let types = vec![Ty::builtin(BuiltinType::I32); parameters.len()];
     let arguments = runtime.resolve_type_arguments(&loaded, &types).unwrap();
     let mut record = EnvironmentRecord::new(&loaded, parameters, arguments).unwrap();
     record.set_constructions(ConstructionScope::new(&loaded));
@@ -600,7 +600,7 @@ fn shared_preparation_reuses_protected_environments_and_reconstructs_expired_cac
         .unwrap();
     assert_eq!(
         prepared.facts().types.resolve(result).unwrap(),
-        Ty::Builtin(BuiltinType::I32)
+        Ty::builtin(BuiltinType::I32)
     );
     assert!(prepared.facts().types.matches(selected.generic().unwrap()));
     let before = runtime.gc_stats().objects;
@@ -666,7 +666,7 @@ fn shared_preparation_reuses_protected_environments_and_reconstructs_expired_cac
     );
     assert_eq!(
         replacement.facts().types.resolve(result).unwrap(),
-        Ty::Builtin(BuiltinType::I32)
+        Ty::builtin(BuiltinType::I32)
     );
     assert_eq!(runtime.gc_stats().root_registrations, roots);
     runtime

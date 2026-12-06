@@ -127,7 +127,7 @@ fn active_native_application_outlives_its_original_execution_without_host_roots(
         owner: CallableOwner::Resolved(owner.clone()),
         target: CallableTarget::Native(NativeImportId::new(0)),
         params: Box::new([]),
-        result: Ty::Builtin(BuiltinType::I64),
+        result: Ty::builtin(BuiltinType::I64),
         primitive: None,
         environment: Some(selected.facts().clone()),
         scoped_signature: OnceLock::new(),

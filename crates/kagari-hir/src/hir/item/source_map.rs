@@ -110,7 +110,7 @@ impl Module {
         self.get_item_site(item).expect("declaration source slot")
     }
 
-    pub(crate) fn get_item_site(&self, item: Item) -> Option<DeclarationSite> {
+    pub fn get_item_site(&self, item: Item) -> Option<DeclarationSite> {
         macro_rules! matches_slot {
             ($rows:ident, $id:ident) => {
                 self.headers.$rows.get($id.index())?.id == $id

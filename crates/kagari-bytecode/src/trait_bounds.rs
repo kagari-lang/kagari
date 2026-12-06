@@ -36,7 +36,7 @@ use kagari_exec::{
 use kagari_types::{
     language::Protocol,
     ty::{
-        GenericBound, GenericParam, NominalTy, Ty, inheritance as trait_inheritance,
+        GenericBound, GenericParam, NominalTy, Ty, TyKind, inheritance as trait_inheritance,
         substitution::TypeTransformError,
     },
 };
@@ -248,7 +248,7 @@ fn linked_bounds_match(
                                 .numeric_payload(ty)?;
                             Some((
                                 builtin_representation(ty),
-                                Some(Cow::Owned(Ty::Builtin(ty))),
+                                Some(Cow::Owned(Ty::builtin(ty))),
                             ))
                         }
                     })
@@ -442,13 +442,13 @@ fn linked_bounds_match(
                 .collect(),
             associated_types: Default::default(),
         };
-        catalog.ancestry(&applied, &Ty::SelfType(id.clone()), cancel)?;
+        catalog.ancestry(&applied, &Ty::self_type(id.clone()), cancel)?;
     }
     for table in tables {
         cancel
             .check()
             .map_err(|_| LinkedValidationError::Cancelled)?;
-        let Ty::Trait(applied) = &table.trait_type else {
+        let TyKind::Trait(applied) = table.trait_type.kind() else {
             return Ok(false);
         };
         if !parents_proven(
@@ -470,7 +470,7 @@ fn linked_bounds_match(
         let PublicItem::InterfaceTable(table) = item else {
             continue;
         };
-        let Ty::Trait(interface) = &table.trait_type else {
+        let TyKind::Trait(interface) = table.trait_type.kind() else {
             return Ok(false);
         };
         let Some(record) = contract(&interface.declaration, closure) else {
@@ -494,7 +494,7 @@ fn linked_bounds_match(
             return Ok(false);
         }
         if !table.key.is_bridge()
-            && matches!(table.for_type, Ty::Host(_))
+            && matches!((table.for_type).kind(), TyKind::Host(_))
             && catalog.implementation_count(interface, &table.for_type, &table.bounds, cancel)? != 1
         {
             return Ok(false);
@@ -518,7 +518,7 @@ fn linked_bounds_match(
         }) else {
             return Ok(false);
         };
-        let Ty::Trait(interface) = &table.trait_type else {
+        let TyKind::Trait(interface) = table.trait_type.kind() else {
             return Ok(false);
         };
         if catalog.implementation_count(interface, &table.for_type, &table.bounds, cancel)? != 1 {
@@ -537,7 +537,7 @@ fn parents_proven(
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
     // Offline host declarations may advertise traits outside this program.
-    if matches!(receiver, Ty::Host(_))
+    if matches!((receiver).kind(), TyKind::Host(_))
         && Protocol::from_definition(&interface.declaration).is_none()
         && contract(&interface.declaration, closure).is_none()
     {
@@ -574,7 +574,7 @@ fn instruction_contracts_match(
         if let BytecodeInstruction::UpcastInterface { source, target, .. } = instruction {
             let Ok(parents) = trait_inheritance::interface_upcast_targets(
                 source,
-                &Ty::Trait(source.clone()),
+                &Ty::interface(source.clone()),
                 cancel,
                 &|id| contract(id, closure).map(TraitDef::ancestry),
             ) else {
@@ -618,7 +618,7 @@ fn instruction_contracts_match(
             }) else {
                 return false;
             };
-            let Ty::Trait(applied) = &table.trait_type else {
+            let TyKind::Trait(applied) = table.trait_type.kind() else {
                 return false;
             };
             if !executable_interface(

@@ -27,8 +27,7 @@ use kagari_exec::declarations::{
         HostVirtualSegmentDeclaration,
     },
 };
-use kagari_types::ty::Ty;
-use kagari_types::{scalar::BuiltinType, visibility::Visibility};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
@@ -166,14 +165,14 @@ fn stats_schema(
         (
             stats.clone(),
             "Stats",
-            vec![stats_field("hp", Ty::Builtin(BuiltinType::I32), hp_access)],
+            vec![stats_field("hp", Ty::builtin(BuiltinType::I32), hp_access)],
         ),
         (
             player.clone(),
             "Player",
             vec![
-                stats_field("baseline", Ty::Host(stats.clone()), PathAccess::ReadOnly),
-                stats_field("current", Ty::Host(stats.clone()), PathAccess::ReadWrite),
+                stats_field("baseline", Ty::host(stats.clone()), PathAccess::ReadOnly),
+                stats_field("current", Ty::host(stats.clone()), PathAccess::ReadWrite),
             ],
         ),
     ]
@@ -383,7 +382,7 @@ fn source_multi_index_virtual_and_trailing_field_use_one_host_path() {
             HostReflectionPolicy::Metadata,
             vec![stats_field(
                 "score",
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 PathAccess::ReadWrite,
             )],
         ),
@@ -393,21 +392,21 @@ fn source_multi_index_virtual_and_trailing_field_use_one_host_path() {
         segments: vec![
             HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
                 slot: 1,
-                collection: Ty::Host(player.clone()),
-                index: Ty::Builtin(BuiltinType::I32),
-                result: Ty::Host(child.clone()),
+                collection: Ty::host(player.clone()),
+                index: Ty::builtin(BuiltinType::I32),
+                result: Ty::host(child.clone()),
                 access: PathAccess::ReadWrite,
             }),
             HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
                 slot: 0,
-                collection: Ty::Host(child.clone()),
-                index: Ty::Builtin(BuiltinType::I32),
-                result: Ty::Host(child.clone()),
+                collection: Ty::host(child.clone()),
+                index: Ty::builtin(BuiltinType::I32),
+                result: Ty::host(child.clone()),
                 access: PathAccess::ReadWrite,
             }),
             HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
                 name: "selected".into(),
-                result: Ty::Host(child.clone()),
+                result: Ty::host(child.clone()),
                 access: PathAccess::ReadWrite,
             }),
             HostPathSegmentDeclaration::Field(score),

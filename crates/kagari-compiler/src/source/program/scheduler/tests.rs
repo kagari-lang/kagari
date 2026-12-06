@@ -5,6 +5,14 @@ use crate::source::{
     lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{lower_program_to_mir, scheduler::Scheduler, update_requests::RequestQueue},
 };
+use kagari_types::{
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::{
+        GenericParam, NominalTy, Ty, TyKind,
+        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
+    },
+};
 
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_core_source::include_foundation;
@@ -15,20 +23,12 @@ use kagari_exec::{
     },
     updates::{BodyApplication, DemandRequests},
 };
-use kagari_hir::{analysis::AnalysisDatabase, program::CheckedProgram};
 use kagari_mir::instruction::{CallTarget, Instruction};
+use kagari_sema::{analysis::AnalysisDatabase, program::CheckedProgram};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,
     source_database::{SourceDatabase, SourceLayer},
-};
-use kagari_types::{
-    language::Protocol,
-    scalar::BuiltinType,
-    ty::{
-        GenericParam, NominalTy, Ty,
-        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
-    },
 };
 
 fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
@@ -125,7 +125,7 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
         .structures
         .iter()
         .find(|layout| {
-            layout.arguments == [Ty::Builtin(BuiltinType::I32)]
+            layout.arguments == [Ty::builtin(BuiltinType::I32)]
                 && layout.declaration.name().is_some_and(|name| name == "Key")
         })
         .expect("the caller still owns its concrete private layout");
@@ -134,8 +134,9 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
         .interface_instances
         .iter()
         .find(|instance| {
-            matches!(&instance.arguments[..], [Ty::Struct(nominal), Ty::Builtin(BuiltinType::Bool)]
-                if nominal.declaration == key.declaration && nominal.arguments == key.arguments)
+            matches!(instance.arguments.as_slice(), [ty, flag]
+                if matches!(ty.kind(), TyKind::Struct(nominal) if nominal.declaration == key.declaration && nominal.arguments == key.arguments)
+                    && *flag == Ty::builtin(BuiltinType::Bool))
         })
         .expect("the provider must retain the closed tuple table");
     let table = provider
@@ -165,7 +166,7 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
     assert_eq!(table.generic_params, parameters(TupleBinderRole::Table));
     assert_eq!(
         table.methods[0].signature.params[0].ty,
-        Ty::Tuple(
+        Ty::tuple(
             table
                 .generic_params
                 .iter()
@@ -242,7 +243,7 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
         after.deferred_generic_products,
         before.deferred_generic_products + 1
     );
-    let key = Ty::Struct(NominalTy {
+    let key = Ty::structure(NominalTy {
         declaration: key.declaration.clone(),
         arguments: key.arguments.clone(),
         associated_types: Default::default(),
@@ -288,7 +289,7 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
         generated: Some(GeneratedEntry::ProtocolHelper(helper).into()),
         arguments: vec![],
     };
-    let receiver = Ty::Builtin(BuiltinType::U64);
+    let receiver = Ty::builtin(BuiltinType::U64);
     let closed = identity(ProtocolHelper::Closed {
         protocol: Protocol::Hash,
         receiver: receiver.clone(),
@@ -337,7 +338,7 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
         BinderOwner::Tuple(binder) if binder.arity == 3 && binder.module == *placement && binder.role == TupleBinderRole::Helper)));
     assert_eq!(
         shared.semantic.params[&0],
-        Ty::Tuple(parameters.iter().map(GenericParam::as_type).collect())
+        Ty::tuple(parameters.iter().map(GenericParam::as_type).collect())
     );
 
     // No source body constructs these tables. The retained keys must recreate

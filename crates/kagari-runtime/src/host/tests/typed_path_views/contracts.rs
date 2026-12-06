@@ -34,9 +34,9 @@ fn index_and_virtual_path_fingerprints_follow_resolved_contracts() {
         segments: vec![HostPathSegmentDeclaration::Index(
             HostIndexSegmentDeclaration {
                 slot: 0,
-                collection: Ty::Host(player.clone()),
-                index: Ty::Builtin(BuiltinType::I32),
-                result: Ty::Builtin(BuiltinType::I32),
+                collection: Ty::host(player.clone()),
+                index: Ty::builtin(BuiltinType::I32),
+                result: Ty::builtin(BuiltinType::I32),
                 access,
             },
         )],
@@ -73,7 +73,7 @@ fn index_and_virtual_path_fingerprints_follow_resolved_contracts() {
         segments: vec![HostPathSegmentDeclaration::Virtual(
             HostVirtualSegmentDeclaration {
                 name: name.into(),
-                result: Ty::Builtin(BuiltinType::I32),
+                result: Ty::builtin(BuiltinType::I32),
                 access: PathAccess::ReadOnly,
             },
         )],
@@ -116,7 +116,7 @@ fn index_and_virtual_path_fingerprints_follow_resolved_contracts() {
         PathAccess::ReadWrite,
         ["hp", "secure_hp", "count"]
             .into_iter()
-            .map(|name| (name, Ty::Builtin(BuiltinType::I32)))
+            .map(|name| (name, Ty::builtin(BuiltinType::I32)))
             .collect(),
     );
     let mut builder = ModuleBuilder::from_declaration(
@@ -210,14 +210,14 @@ fn portable_path_segments_reject_unbound_types_before_publication() {
     for segment in [
         HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
             slot: 0,
-            collection: Ty::Host(player.clone()),
-            index: Ty::Host(missing.clone()),
-            result: Ty::Builtin(BuiltinType::I32),
+            collection: Ty::host(player.clone()),
+            index: Ty::host(missing.clone()),
+            result: Ty::builtin(BuiltinType::I32),
             access: PathAccess::ReadOnly,
         }),
         HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
             name: "missing".into(),
-            result: Ty::Host(missing),
+            result: Ty::host(missing),
             access: PathAccess::ReadOnly,
         }),
     ] {
@@ -244,7 +244,7 @@ fn heap_path_temporaries_survive_collection_during_write_preparation() {
     root_module(
         "game::Player",
         PathAccess::ReadWrite,
-        vec![("hp", Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))))],
+        vec![("hp", Ty::array(Box::new(Ty::builtin(BuiltinType::I32))))],
     )
     .install(&mut runtime)
     .unwrap();
@@ -375,12 +375,12 @@ fn rejects_disconnected_path_types_before_publishing_descriptors() {
         HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
             slot: 0,
             collection: if collection_type == player {
-                Ty::Host(player_declaration.clone())
+                Ty::host(player_declaration.clone())
             } else {
-                Ty::Builtin(BuiltinType::I32)
+                Ty::builtin(BuiltinType::I32)
             },
-            index: Ty::Builtin(BuiltinType::I32),
-            result: Ty::Builtin(BuiltinType::I32),
+            index: Ty::builtin(BuiltinType::I32),
+            result: Ty::builtin(BuiltinType::I32),
             access: PathAccess::ReadWrite,
         })
     };
@@ -480,9 +480,9 @@ fn validates_dynamic_index_argument_shape_for_path_views() {
             segments: vec![
                 HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
                     slot: 0,
-                    collection: Ty::Host(host_declaration(&runtime, player_id)),
-                    index: Ty::Builtin(BuiltinType::I32),
-                    result: Ty::Host(host_declaration(&runtime, item_id)),
+                    collection: Ty::host(host_declaration(&runtime, player_id)),
+                    index: Ty::builtin(BuiltinType::I32),
+                    result: Ty::host(host_declaration(&runtime, item_id)),
                     access: PathAccess::ReadWrite,
                 }),
                 HostPathSegmentDeclaration::Field(host_field(&runtime, item_id, "count")),
@@ -560,7 +560,7 @@ fn installed_host_paths_are_available() {
     let owner = root_module(
         "game::Player",
         PathAccess::ReadWrite,
-        vec![("hp", Ty::Builtin(BuiltinType::I32))],
+        vec![("hp", Ty::builtin(BuiltinType::I32))],
     );
     let declaration = owner.declaration();
     let player = declaration
@@ -623,9 +623,9 @@ fn path_execution_validates_stale_roots_and_dynamic_indexes() {
             segments: vec![HostPathSegmentDeclaration::Index(
                 HostIndexSegmentDeclaration {
                     slot: 0,
-                    collection: Ty::Host(host_declaration(&runtime, player_id)),
-                    index: Ty::Builtin(BuiltinType::I32),
-                    result: Ty::Builtin(BuiltinType::I32),
+                    collection: Ty::host(host_declaration(&runtime, player_id)),
+                    index: Ty::builtin(BuiltinType::I32),
+                    result: Ty::builtin(BuiltinType::I32),
                     access: PathAccess::ReadOnly,
                 },
             )],
@@ -698,7 +698,7 @@ fn rejects_roots_and_descriptors_that_exceed_host_path_policy() {
                 segments: vec![HostPathSegmentDeclaration::Virtual(
                     HostVirtualSegmentDeclaration {
                         name: "hp".into(),
-                        result: Ty::Builtin(BuiltinType::I32),
+                        result: Ty::builtin(BuiltinType::I32),
                         access: PathAccess::ReadWrite,
                     }
                 )],

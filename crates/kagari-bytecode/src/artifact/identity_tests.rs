@@ -55,7 +55,7 @@ fn retired_instruction_tag_is_rejected_without_renumbering_make_range() {
         dst: Slot::new(0),
         start: Some(Slot::new(1)),
         end: None,
-        ty: Ty::Range(Box::new(Ty::Builtin(BuiltinType::I32)), RangeKind::From),
+        ty: Ty::range(Box::new(Ty::builtin(BuiltinType::I32)), RangeKind::From),
     };
     let cancel = CancellationToken::default();
     let record = BytecodeInstructionRecord::encode(&instruction, &encoding, &cancel).unwrap();
@@ -67,8 +67,7 @@ fn retired_instruction_tag_is_rejected_without_renumbering_make_range() {
         decoded.decode(&decoding, &cancel).unwrap(),
         BytecodeInstruction::MakeRange { dst, start: Some(start), end: None, ty }
             if dst == Slot::new(0) && start == Slot::new(1)
-                && ty == Ty::Range(Box::new(Ty::Builtin(BuiltinType::I32)), RangeKind::From)
-    ));
+                && ty == Ty::range(Box::new(Ty::builtin(BuiltinType::I32)), RangeKind::From)));
 
     let retired: BytecodeInstructionRecord = codec().deserialize(&11u32.to_le_bytes()).unwrap();
     assert!(codec().serialize(&retired).is_err());
@@ -199,7 +198,7 @@ fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
             6 => module
                 .public_items
                 .push(PublicItem::Type(module.private_types[0].definition.clone())),
-            7 => module.private_types[0].definition.fields[0].ty = Ty::Builtin(BuiltinType::Bool),
+            7 => module.private_types[0].definition.fields[0].ty = Ty::builtin(BuiltinType::Bool),
             8 => module.private_types[0].definition.fields[0].visibility = Visibility::Public,
             9 => module.private_types[0].definition.fields[0].mutable = true,
             10 => {
@@ -211,9 +210,9 @@ fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
                     unknown.clone()
             }
             12 => {
-                let invalid_application = Ty::Struct(NominalTy {
+                let invalid_application = Ty::structure(NominalTy {
                     declaration: leaf.clone(),
-                    arguments: vec![Ty::Builtin(BuiltinType::I32)],
+                    arguments: vec![Ty::builtin(BuiltinType::I32)],
                     associated_types: Default::default(),
                 });
                 module.private_types[0].definition.fields[0].ty = invalid_application.clone();
@@ -313,7 +312,7 @@ fn source_free_array_elements_require_exact_host_identity() {
     // No element values or destination semantic facts can independently reject the operand.
     let array = |declaration| BytecodeInstruction::MakeArray {
         dst: Slot::new(0),
-        element: Ty::Host(declaration),
+        element: Ty::host(declaration),
         elements: vec![],
     };
     let id = FunctionRef::new(0);
@@ -499,7 +498,7 @@ fn artifact_preserves_portable_virtual_path_declarations() {
         segments: vec![HostPathSegmentDeclaration::Virtual(
             HostVirtualSegmentDeclaration {
                 name: "preview".into(),
-                result: Ty::Builtin(BuiltinType::I32),
+                result: Ty::builtin(BuiltinType::I32),
                 access: PathAccess::ReadOnly,
             },
         )],
@@ -543,10 +542,10 @@ fn artifact_preserves_portable_virtual_path_declarations() {
             bounds: vec![],
             params: vec![Param {
                 name: "player".into(),
-                ty: Ty::Host(root.clone()),
+                ty: Ty::host(root.clone()),
                 mutable: false,
             }],
-            return_type: Ty::Builtin(BuiltinType::I32),
+            return_type: Ty::builtin(BuiltinType::I32),
         },
     };
     module.native_imports.push(NativeImport {
@@ -557,7 +556,7 @@ fn artifact_preserves_portable_virtual_path_declarations() {
             arguments: vec![],
         },
         signature: Signature {
-            params: vec![Ty::Host(root)],
+            params: vec![Ty::host(root)],
             result: function.signature.return_type.clone(),
         },
         generic: None,

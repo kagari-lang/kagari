@@ -31,16 +31,16 @@ type_bound_list	covered	examples/syntax/where-bounds.kgr	-
 param_list	covered	examples/syntax/expressions.kgr	-
 param	covered	examples/syntax/expressions.kgr	-
 return_type	covered	examples/syntax/expressions.kgr	-
-struct_decl	covered	examples/syntax/data-model.kgr	Trailing where predicates: crates/kagari-hir/tests/fixtures/typeck/traits/header-predicates.kgr.
+struct_decl	covered	examples/syntax/data-model.kgr	Trailing where predicates: crates/kagari-sema/tests/fixtures/typeck/traits/header-predicates.kgr.
 field_list	covered	examples/syntax/data-model.kgr	-
 field	covered	examples/syntax/attributes.kgr	-
 field_binding	covered	examples/syntax/data-model.kgr	-
-enum_decl	covered	examples/syntax/data-model.kgr	Trailing where predicates: crates/kagari-hir/tests/fixtures/typeck/traits/header-predicates.kgr.
+enum_decl	covered	examples/syntax/data-model.kgr	Trailing where predicates: crates/kagari-sema/tests/fixtures/typeck/traits/header-predicates.kgr.
 variant_list	covered	examples/syntax/data-model.kgr	-
 variant	covered	examples/syntax/data-model.kgr	-
 payload_field_list	covered	examples/syntax/named-variants.kgr	-
 payload_field	covered	examples/syntax/named-variants.kgr	-
-trait_decl	covered	examples/syntax/where-bounds.kgr	Where after supertraits: crates/kagari-hir/tests/fixtures/typeck/traits/header-predicates.kgr.
+trait_decl	covered	examples/syntax/where-bounds.kgr	Where after supertraits: crates/kagari-sema/tests/fixtures/typeck/traits/header-predicates.kgr.
 supertrait_clause	covered	examples/syntax/trait-inheritance.kgr	-
 trait_member	covered	examples/syntax/attributes.kgr	-
 associated_type_decl	covered	examples/syntax/generic-associated-types.kgr	-

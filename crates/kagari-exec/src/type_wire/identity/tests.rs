@@ -5,7 +5,7 @@ use kagari_types::{
     language::{Protocol, binding},
     scalar::BuiltinType,
     ty::{
-        GenericParam, NominalTy,
+        GenericParam, NominalTy, Ty, TyKind,
         binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
     },
 };
@@ -31,8 +31,8 @@ fn fixture(reverse: bool) -> Vec<Ty> {
     }
     .as_type();
     let mut outputs = [
-        (item.clone(), Ty::Builtin(BuiltinType::I32)),
-        (iter, Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)))),
+        (item.clone(), Ty::builtin(BuiltinType::I32)),
+        (iter, Ty::array(Box::new(Ty::builtin(BuiltinType::I32)))),
     ];
     if reverse {
         outputs.reverse();
@@ -63,19 +63,19 @@ fn fixture(reverse: bool) -> Vec<Ty> {
     };
     vec![
         wrapper.as_type(),
-        Ty::Trait(nominal.clone()),
-        Ty::Projection {
-            arguments: vec![Ty::Builtin(BuiltinType::Bool)],
-            receiver: Box::new(Ty::SelfType(owner)),
+        Ty::interface(nominal.clone()),
+        Ty::new(TyKind::Projection {
+            arguments: vec![Ty::builtin(BuiltinType::Bool)],
+            receiver: Box::new(Ty::self_type(owner)),
             interface: Box::new(nominal),
             member: item,
-        },
-        Ty::Host(path(DefinitionKind::HostType, "Host")),
-        Ty::Struct(plain(DefinitionKind::Struct, "Schema")),
-        Ty::Enum(plain(DefinitionKind::Enum, "State")),
-        Ty::NativeObject(plain(DefinitionKind::NativeType, "Storage")),
-        Ty::Tuple(vec![Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)))]),
-        Ty::Function {
+        }),
+        Ty::host(path(DefinitionKind::HostType, "Host")),
+        Ty::structure(plain(DefinitionKind::Struct, "Schema")),
+        Ty::enumeration(plain(DefinitionKind::Enum, "State")),
+        Ty::native_object(plain(DefinitionKind::NativeType, "Storage")),
+        Ty::tuple(vec![Ty::array(Box::new(Ty::builtin(BuiltinType::I32)))]),
+        Ty::new(TyKind::Function {
             params: vec![
                 GenericParam {
                     owner: path(DefinitionKind::Function, "run").into(),
@@ -83,8 +83,8 @@ fn fixture(reverse: bool) -> Vec<Ty> {
                 }
                 .as_type(),
             ],
-            result: Box::new(binding::option(Ty::Builtin(BuiltinType::Bool))),
-        },
+            result: Box::new(binding::option(Ty::builtin(BuiltinType::Bool))),
+        }),
     ]
 }
 
@@ -123,9 +123,36 @@ fn portable_types_preserve_every_reference_and_use_canonical_bytes() {
 }
 
 #[test]
+fn wire_encoding_rejects_recovery_nested_in_generic_contracts() {
+    let cancel = CancellationToken::default();
+    let owner = path(DefinitionKind::Function, "apply");
+    let encoding = PortableDefinitionTable::encode([&owner]).unwrap();
+    let parameter = GenericParam {
+        owner: (&owner).into(),
+        position: 0,
+    }
+    .as_type();
+    let signature = |child| {
+        Ty::new(TyKind::Function {
+            params: vec![parameter.clone()],
+            result: Box::new(Ty::array(Box::new(Ty::tuple(vec![child])))),
+        })
+    };
+    assert!(WireType::encode(&signature(parameter.clone()), &encoding, &cancel).is_ok());
+    for recovery in [Ty::infer(17), Ty::unknown(), Ty::error()] {
+        assert!(matches!(
+            WireType::encode(&signature(recovery), &encoding, &cancel),
+            Err(IdentityTransformError::Type(
+                TypeTransformError::InvalidContract
+            ))
+        ));
+    }
+}
+
+#[test]
 fn out_of_range_wire_references_fail_before_adoption() {
     let cancel = CancellationToken::default();
-    let types = [Ty::Host(path(DefinitionKind::HostType, "Host"))];
+    let types = [Ty::host(path(DefinitionKind::HostType, "Host"))];
     let mut portable = PortableTypes::encode(&types, &cancel).unwrap();
     let mut deep = path(DefinitionKind::Struct, "Deep");
     for index in 0..20 {
@@ -134,7 +161,7 @@ fn out_of_range_wire_references_fail_before_adoption() {
             .unwrap();
     }
     let encoding = PortableDefinitionTable::encode([&deep]).unwrap();
-    portable.types[0] = WireType::encode(&Ty::Host(deep), &encoding, &cancel).unwrap();
+    portable.types[0] = WireType::encode(&Ty::host(deep), &encoding, &cancel).unwrap();
     let portable = codec()
         .deserialize::<PortableTypes>(&codec().serialize(&portable).unwrap())
         .unwrap();

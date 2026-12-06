@@ -7,6 +7,10 @@ use crate::tests::{
     },
     support::bytecode::reload_bytecode,
 };
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 mod managed;
 mod methods;
 
@@ -32,7 +36,6 @@ use kagari_gc::{
     object::{Gc, GcObject, ObjectCharge},
     scan::{EdgeVisitor, ScanBudget, ScanKind, ScanStatus},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     slice,
@@ -584,8 +587,8 @@ fn payload_constructors_trace_children_and_reject_foreign_inputs_before_publicat
         .bind_native_type::<Edge>(&installed.root(), &edge, &[element])
         .unwrap();
     assert!(
-        matches!(native.type_argument().ty(), Ty::NativeObject(nominal)
-        if nominal.arguments == [Ty::Builtin(BuiltinType::I32)])
+        matches!((native.type_argument().ty()).kind(), TyKind::NativeObject(nominal)
+        if nominal.arguments == [Ty::builtin(BuiltinType::I32)])
     );
     drop(native);
     let child: Opaque<Counter> = vm

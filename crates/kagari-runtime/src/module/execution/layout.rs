@@ -14,7 +14,10 @@ use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
     native_import::NativeImport,
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::iter;
 
 #[derive(Debug, Clone, Copy)]
@@ -257,8 +260,8 @@ fn allocate(managed: bool, scalars: &mut usize, values: &mut usize) -> OperandSl
 }
 
 fn builtin(ty: Option<&Ty>) -> Option<BuiltinType> {
-    match ty {
-        Some(Ty::Builtin(ty)) => Some(*ty),
+    match (ty).map(Ty::kind) {
+        Some(TyKind::Builtin(ty)) => Some(*ty),
         _ => None,
     }
 }
@@ -491,7 +494,7 @@ mod tests {
                             .metadata
                             .semantic
                             .slots
-                            .insert(slot, Ty::Builtin(BuiltinType::Char));
+                            .insert(slot, Ty::builtin(BuiltinType::Char));
                     }
                 }
                 for initial_work in [0, usize::MAX] {

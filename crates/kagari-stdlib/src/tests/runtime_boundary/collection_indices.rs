@@ -24,7 +24,7 @@ fn fixture() -> (Runtime, ExecutableModule, BTreeMap<String, usize>) {
         .map(|(slot, import)| {
             let name = import.binding.name().unwrap();
             let key =
-                if name == "insert" && import.signature.result == Ty::Builtin(BuiltinType::Unit) {
+                if name == "insert" && import.signature.result == Ty::builtin(BuiltinType::Unit) {
                     "insert_unit"
                 } else {
                     name
@@ -45,7 +45,7 @@ fn wide_array_indices_preserve_bounds_and_source_values() {
     let array = runtime
         .alloc_array(
             &owner,
-            Ty::Builtin(BuiltinType::U64),
+            Ty::builtin(BuiltinType::U64),
             &[RootedValue::from(1u64 << 32)],
         )
         .unwrap();

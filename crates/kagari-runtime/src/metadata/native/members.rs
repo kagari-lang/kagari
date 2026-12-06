@@ -35,7 +35,7 @@ impl Builder<'_> {
             .catalog
             .implementations
             .iter()
-            .filter(|(_, implementation)| implementation.for_type == Ty::Host(owner.clone()))
+            .filter(|(_, implementation)| implementation.for_type == Ty::host(owner.clone()))
             .collect::<Vec<_>>();
         let mut methods = Vec::new();
         let mut traits = Vec::new();
@@ -52,7 +52,7 @@ impl Builder<'_> {
                     .traits
                     .get(&interface.declaration)
                     .ok_or_else(|| conflict("external implementation trait is absent"))?;
-                let trait_type = self.intern(&Ty::Trait(interface.clone()), 0)?;
+                let trait_type = self.intern(&Ty::interface(interface.clone()), 0)?;
                 traits.push(TraitInfo {
                     trait_type,
                     name: contract.name.clone(),
@@ -145,7 +145,7 @@ fn interface_fingerprint(
         references.insert(id.clone());
         Ok(())
     };
-    let ty = Ty::Trait(interface.clone());
+    let ty = Ty::interface(interface.clone());
     ty.visit_definition_ids(&mut visit, &cancel)
         .map_err(conflict)?;
     contract

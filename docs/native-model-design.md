@@ -367,7 +367,7 @@ Functions, Native types, fields and impls use ordinary owned HIR tables and chec
 fields share Field records with Script structs; FieldOwner names the actual struct or Native type.
 There is no parallel registration-owned semantic signature catalog. Written Native signatures
 carry no executable evidence. Admission checks ordered operation requirements, concrete results
-and Host policy against the checked owners. The [language/type owner](../crates/kagari-hir/src/language/types.rs) interprets canonical
+and Host policy against the checked owners. The [language/type owner](../crates/kagari-sema/src/language/types.rs) interprets canonical
 String and range constructors independently of storage representation or
 Native methods on those types. Common identity, arity and shape checks apply; physical storage
 and Rust adapters remain outside HIR.
@@ -494,7 +494,7 @@ matches independent Host schemas, path evidence and callable policies to checked
 not positional slots in the supplying lowering. A name alone proves no membership,
 access or language obligation. Exact source lookup still checks the catalog and
 lowering. HIR maps store plain byte spans, including recovery anchors; a collected
-[Declaration](../crates/kagari-hir/src/declarations.rs) carries its physical `FileSpan`.
+[Declaration](../crates/kagari-sema/src/declarations.rs) carries its physical `FileSpan`.
 There is no registration-only HIR identity scope or universal node ID.
 
 Declared static contracts are essential inputs, not facts inferred from opaque Rust bodies. For
@@ -533,7 +533,7 @@ lowered modules and the effective package environment. Library documents and
 default imports enter the snapshot before HIR; see
 [library source input ownership](#library-source-input-ownership). An alias
 makes a path available; reachability never grants private member access.
-[AnalysisInputs](../crates/kagari-hir/src/analysis/inputs.rs) retains analysis settings;
+[AnalysisInputs](../crates/kagari-sema/src/analysis/inputs.rs) retains analysis settings;
 replay also requires the frozen complete snapshot, including all library documents
 and effective package scopes. `ModuleGraph`, `NamespaceCatalog`
 and [`ModuleImportFacts`](../crates/kagari-hir/src/imports.rs) derive the graph, bindings and
@@ -602,8 +602,9 @@ Raw declarations and checked output are different stages, not competing checked 
 Admission checks independent Native requirements against these checked signatures, as in 9B.
 Logical field/variant/member slots are not byte offsets.
 
-**Checked bodies.** [TypeTable](../crates/kagari-hir/src/typeck/table.rs) and
-[ModuleFacts](../crates/kagari-hir/src/semantic/body.rs) retain semantic results:
+**Checked bodies.** [ModuleFacts](../crates/kagari-sema/src/semantic/body.rs)
+exposes checked semantic results through [`TypeTable`](../crates/kagari-sema/src/typeck/table.rs),
+a projection over separate signature and per-body fact storage:
 
 ```rust,ignore
 // Selected-field projection; existing coercion/protocol/pattern/constraint facts also remain.
@@ -1197,7 +1198,7 @@ per-owner bodies with matching source maps; [the storage model](#authoritative-i
 above explains the current layout. HIR has no installed Native entry selector or
 registered/external permission bit.
 
-[Checked signatures](../crates/kagari-hir/src/semantic/signatures.rs) distinguish
+[Checked signatures](../crates/kagari-sema/src/semantic/signatures.rs) distinguish
 `Required`, `Script` and `Native`, without a bound/unbound semantic split. Common declaration, body,
 application and bound checking needs no implementation registry. Coherence and conversion
 eligibility use the [package orphan rule](../crates/kagari-types/src/ownership.rs).
@@ -1205,7 +1206,7 @@ A local trait suffices. For a foreign trait, scan the receiver then trait argume
 require a local input type and no uncovered impl parameter before it. `From`/`TryFrom`
 follow this rule, including for Host types. A Host result must still be a genuine handle.
 Overlap, access, bounds and signature agreement are separate; inherent impls have their own rule.
-[Compiler admission](../crates/kagari-hir/src/compile_input/program.rs) requires a checked complete
+[Compiler input](../crates/kagari-sema/src/compile_input/program.rs) requires a checked complete
 dependency closure, positive body evidence and supported executable operations. A
 source-declared Host owner without independent schema evidence fails with `MissingHostSchema`,
 even when fieldless and unused. [Lint](../crates/kagari-lint/src/lib.rs) uses the root package's
@@ -1214,7 +1215,7 @@ analysis scope rather than registration status.
 ### B. Remove duplicate registration contracts from the compiler handoff
 
 **Implemented ownership.** The authored signature determines ordinary call selection.
-[CheckedSourceModule](../crates/kagari-hir/src/compile_input/program.rs) exposes checked
+[CheckedSourceModule](../crates/kagari-sema/src/compile_input/program.rs) exposes checked
 environments and body views. The compiler's
 [provider admission](../crates/kagari-compiler/src/source/admission/source_registration.rs)
 checks provider evidence against declarations in the checked dependency closure and verifies
@@ -1240,7 +1241,7 @@ can supply an ordinary Script expression and a separately declared private Nativ
 [`ModuleDecl.script_bodies`](../crates/kagari-exec/src/declarations/module.rs) retains those
 expressions for executable registration and authentication, not as an input to HIR.
 
-Resolution, [ordinary call facts](../crates/kagari-hir/src/typeck/table.rs), checked body views and
+Resolution, [ordinary call facts](../crates/kagari-sema/src/typeck/table.rs), checked body views and
 [generic instance planning](../crates/kagari-compiler/src/source/lower/instances/calls.rs) carry
 defaults through compilation. Trait, receiver, method and associated-output substitutions remain
 checked; Required members stay Required and genuine Native defaults stay Native declarations.
@@ -1251,8 +1252,8 @@ is introduced. Source-free materialization and semantic authentication have the 
 ### D. Remove NativeTypeKind as the mixed HIR type model
 
 **Implemented ownership.** [Language constructor identities](../crates/kagari-types/src/language/constructors.rs)
-and [HIR type interpretation](../crates/kagari-hir/src/language/types.rs) select String and Range semantics independently of Native storage classification.
-[Common declaration checking](../crates/kagari-hir/src/language/types.rs) checks visibility,
+and [semantic type interpretation](../crates/kagari-sema/src/language/types.rs) select String and Range semantics independently of Native storage classification.
+[Common declaration checking](../crates/kagari-sema/src/language/types.rs) checks visibility,
 arity, fields, bounds and Host conflicts at the canonical definition. Actual declarations establish constructor ownership; a table entry
 or same-named user type alone is insufficient. Impl ownership derives from these checked owners
 and ordinary nominal identities, never registered/external source privileges.
@@ -1274,10 +1275,10 @@ route; it does not select replacement access semantics.
 | Re-exports and failure origin | The solver checks written `pub use` leaves in both namespaces. The checked canonical `Result::Err` signature supplies `reports_failure`. |
 | Conversions and defaults | The checked forward conversion signature identifies the relationship. Omission inherits a default; a matching explicit impl wins, and a mismatched signature rejects. |
 | Host and Native calls | The declared receiver, parameters and result govern client calls; registered operation slots, concrete results and Host policy are not editor inputs. |
-| Language roles and constructors | Canonical declaration ownership plus [independent role/shape checks](../crates/kagari-hir/src/language/items/shapes.rs); no foundation flag, attribute allowlist or registration privilege. |
+| Language roles and constructors | Canonical declaration ownership plus [independent role/shape checks](../crates/kagari-sema/src/language/items/shapes.rs); no foundation flag, attribute allowlist or registration privilege. |
 
 Conversion relationships must name actual accessible targets; extra supertraits/bounds unsupported
-by intrinsic derivation reject. [Immutable analysis settings](../crates/kagari-hir/src/analysis/inputs.rs)
+by intrinsic derivation reject. [Immutable analysis settings](../crates/kagari-sema/src/analysis/inputs.rs)
 are separate from the complete source snapshot. The HIR environment fingerprint covers query
 settings; the snapshot carries the documents and effective package environment for the request.
 
@@ -1290,7 +1291,7 @@ provider image. [SDK export](../crates/kagari/src/declaration_export.rs) publish
 without rendering or installing bindings. Analyzer and lint read checked facts and their origins,
 not installed entries.
 
-The compiler consumes [checked environments and bodies](../crates/kagari-hir/src/compile_input/program.rs),
+The compiler consumes [checked environments and bodies](../crates/kagari-sema/src/compile_input/program.rs),
 projects [executable ABI contracts](../crates/kagari-compiler/src/source/lower/abi.rs) and plans
 ordinary generic/default calls without rereading a registration catalog or re-resolving source.
 Generic substitution, associated outputs, ordered effects, demand closure, unsupported-capability

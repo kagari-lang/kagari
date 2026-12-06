@@ -1,6 +1,6 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::imports_tests::insert;
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},

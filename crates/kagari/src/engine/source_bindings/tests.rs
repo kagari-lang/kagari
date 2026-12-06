@@ -8,11 +8,11 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity},
 };
 use kagari_exec::declarations::callable::CallableImplementation;
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding, binding::NativeResult, catalog::DeclarationCatalog,
     typed::NativeContext,
 };
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::{
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
@@ -20,7 +20,7 @@ use kagari_source::{
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 use std::{cell::Cell, rc::Rc, slice, sync::Arc};
 
@@ -93,14 +93,14 @@ fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
     assert_eq!(checked.len(), 4);
 
     let signature = |index: usize| &checked[index].signature;
-    let i32_ty = Ty::Builtin(BuiltinType::I32);
+    let i32_ty = Ty::builtin(BuiltinType::I32);
     assert_eq!(signature(0).params[0].ty, i32_ty);
     for binding in &checked {
         assert_eq!(binding.signature.return_type, i32_ty);
     }
     let trait_id = checked[1].id.parent().unwrap();
     assert_eq!(trait_id.name().unwrap(), "Read");
-    assert_eq!(signature(1).params[0].ty, Ty::SelfType(trait_id.clone()));
+    assert_eq!(signature(1).params[0].ty, Ty::self_type(trait_id.clone()));
 
     let override_impl = checked[2].id.parent().unwrap();
     let inherent_impl = checked[3].id.parent().unwrap();
@@ -110,19 +110,19 @@ fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
         signature(2).generic_params[0].owner.authored(),
         Some(override_impl)
     );
-    let Ty::Struct(receiver) = &signature(2).params[0].ty else {
+    let TyKind::Struct(receiver) = signature(2).params[0].ty.kind() else {
         panic!("expected Packet<T>")
     };
-    let parameter = Ty::Parameter {
+    let parameter = Ty::parameter(GenericParam {
         owner: override_impl.into(),
         position: 0,
-    };
+    });
     assert_eq!(receiver.arguments.as_slice(), slice::from_ref(&parameter));
     assert_eq!(signature(2).bounds[0].ty, parameter);
     let constraint = &signature(2).bounds[0].constraints[0].declaration;
     assert_eq!(constraint.name().unwrap(), "Marker");
 
-    let Ty::Struct(receiver) = &signature(3).params[0].ty else {
+    let TyKind::Struct(receiver) = signature(3).params[0].ty.kind() else {
         panic!("expected Packet<i32>")
     };
     assert_eq!(receiver.arguments, [i32_ty]);
@@ -271,11 +271,11 @@ fn configuration_runs_only_for_checked_unique_targets_and_keeps_requirement_slot
                 target,
                 move |signature, _| {
                     configured.set(configured.get() + 1);
-                    let Ty::SelfType(owner) = &signature.params[0].ty else {
+                    let TyKind::SelfType(owner) = signature.params[0].ty.kind() else {
                         panic!("expected trait receiver")
                     };
                     let operation = NativeCallableRequirement {
-                        receiver: Ty::SelfType(owner.clone()),
+                        receiver: Ty::self_type(owner.clone()),
                         interface: NominalTy {
                             declaration: owner.clone(),
                             arguments: vec![],

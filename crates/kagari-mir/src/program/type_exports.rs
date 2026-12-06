@@ -48,7 +48,7 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
                 ExportNamespace {
                     types: [(
                         "Alias".into(),
-                        TypeExport::Closed(Ty::Struct(NominalTy {
+                        TypeExport::Closed(Ty::structure(NominalTy {
                             declaration: id.clone(),
                             arguments: vec![],
                             associated_types: Default::default(),
@@ -133,7 +133,7 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
     });
     specialized.modules[0].structures[0]
         .arguments
-        .push(Ty::Struct(NominalTy {
+        .push(Ty::structure(NominalTy {
             declaration: hidden.clone(),
             arguments: vec![],
             associated_types: Default::default(),

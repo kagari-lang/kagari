@@ -16,9 +16,8 @@ use kagari_base::{
         references::DefinitionReferences, wire::PortableDefinitionTable,
     },
 };
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::{AssociatedTypeDef, AssociatedTypeFamily, Param, VariantDef},
+    declaration::{AssociatedTypeDef, AssociatedTypeFamily, FnSignatureCore, Param, VariantDef},
     language::{binding, conversion::ConversionAdapter},
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
@@ -71,8 +70,8 @@ fn items(reverse: bool) -> Vec<PublicItem> {
         .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
     let constant = view.child(DefinitionKind::Const, "DEFAULT", 0).unwrap();
-    let integer = Ty::Builtin(BuiltinType::I32);
-    let text = Ty::Builtin(BuiltinType::String);
+    let integer = Ty::builtin(BuiltinType::I32);
+    let text = Ty::builtin(BuiltinType::String);
     let nominal = NominalTy {
         declaration: parent,
         arguments: vec![integer.clone()],
@@ -86,10 +85,10 @@ fn items(reverse: bool) -> Vec<PublicItem> {
         position: 0,
     };
     let bound = GenericBound {
-        ty: Ty::Parameter {
+        ty: Ty::parameter(GenericParam {
             owner: (&method).into(),
             position: 0,
-        },
+        }),
         constraints: vec![
             NominalTy {
                 declaration: ids["Key"].clone(),
@@ -112,7 +111,7 @@ fn items(reverse: bool) -> Vec<PublicItem> {
                 ty: integer.clone(),
                 mutable: false,
             }],
-            return_type: Ty::Trait(nominal.clone()),
+            return_type: Ty::interface(nominal.clone()),
         },
     };
     let associated = AssociatedTypeDef {
@@ -201,7 +200,7 @@ fn items(reverse: bool) -> Vec<PublicItem> {
             name: "Impl".into(),
             generic_params: vec![parameter.clone()],
             bounds: vec![bound.clone()],
-            trait_type: Ty::Trait(NominalTy {
+            trait_type: Ty::interface(NominalTy {
                 declaration: view,
                 arguments: vec![],
                 associated_types: BTreeMap::new(),

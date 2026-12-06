@@ -30,8 +30,7 @@ use smallvec::SmallVec;
 ///
 /// The owning body supplies the lowering identity and owner for child links;
 /// [`HirNodes::expr_span`](crate::hir::nodes::HirNodes::expr_span) supplies its byte range.
-/// [`ResolvedNames`](crate::resolver::resolved::ResolvedNames) and
-/// [`TypeTable`](crate::typeck::table::TypeTable) supply binding/type/call facts.
+/// Binding, type and call facts are not part of this structural view.
 /// Expression lowering builds the rows and child links before checking. See
 /// [`ExprKind`] for source shapes, and [`HirNodes`] for checked
 /// lookup and physical storage.
@@ -428,7 +427,7 @@ impl<'a> ExprPath<'a> {
         }
     }
 
-    pub(crate) fn constructor_application(&self) -> Option<TypeRefId> {
+    pub fn constructor_application(&self) -> Option<TypeRefId> {
         match self {
             Self::Plain(_) => None,
             Self::Applied { application, .. } => Some(*application),
@@ -556,7 +555,7 @@ children! {
 }
 
 impl MatchArms<'_> {
-    pub(crate) fn split_first(self) -> Option<(MatchArm, Self)> {
+    pub fn split_first(self) -> Option<(MatchArm, Self)> {
         let (first, rows) = self.rows.split_first()?;
         Some((self.decode(*first), Self { rows, ..self }))
     }
@@ -573,7 +572,7 @@ children! {
 }
 
 impl ClosureParams<'_> {
-    pub(crate) fn empty(id: ExprId) -> Self {
+    pub fn empty(id: ExprId) -> Self {
         Self::new(id, &[])
     }
 }

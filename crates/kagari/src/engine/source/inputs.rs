@@ -16,8 +16,8 @@ use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::KAGARI_COMPILER_FINGERPRINT;
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
 use kagari_exec::source::MAX_SOURCE_BYTES;
-use kagari_hir::analysis::{AnalysisSnapshot, inputs::AnalysisInputs};
 use kagari_mir::passes::PassOptions;
+use kagari_sema::analysis::{AnalysisSnapshot, inputs::AnalysisInputs};
 use kagari_source::{
     identity::FileId,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
@@ -536,9 +536,9 @@ mod tests {
     };
 
     use kagari_core_source::packaged_modules;
-    use kagari_hir::typeck::const_budget::ConstLimits;
     use kagari_package::{modules::VirtualSources, project::ProjectInputs};
     use kagari_runtime::native::typed::NativeContext;
+    use kagari_sema::typeck::const_budget::ConstLimits;
     use kagari_source::{
         package::{PackageEnvironment, PackageScope},
         source::SourceFile,

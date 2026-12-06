@@ -10,7 +10,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::marker::PhantomData;
 
 impl KagariType for Dynamic {
@@ -21,7 +21,7 @@ impl KagariType for Dynamic {
     }
 
     fn check_type(_: &ConversionContext<'_>, expected: &TypeArgument) -> NativeResult<()> {
-        if matches!(expected.ty(), Ty::Struct(_)) {
+        if matches!((expected.ty()).kind(), TyKind::Struct(_)) {
             Ok(())
         } else {
             Err(RuntimeError::module_validation(
@@ -34,7 +34,7 @@ impl KagariType for Dynamic {
 impl<S: KagariType> KagariType for Object<S> {
     fn kagari_type(catalog: &DeclarationCatalog) -> NativeResult<Type> {
         let ty = S::kagari_type(catalog)?;
-        if !matches!(ty.abi(), Ty::Struct(_)) {
+        if !matches!((ty.abi()).kind(), TyKind::Struct(_)) {
             return Err(RuntimeError::module_validation(
                 "object schema requires a script struct",
             ));

@@ -10,8 +10,8 @@ use kagari_hir::{
         stmt::StmtKind,
     },
     lower::LoweredModule,
-    resolver::resolved::{Binding, ResolvedName, ResolvedNames},
 };
+use kagari_sema::resolver::resolved::{Binding, ResolvedName, ResolvedNames};
 use std::{cmp::Reverse, collections::HashSet};
 
 #[derive(Debug)]

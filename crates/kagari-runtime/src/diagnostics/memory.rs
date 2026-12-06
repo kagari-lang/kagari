@@ -206,7 +206,7 @@ fn native_lifecycle(
         let mut prepared_source = PreparationSource::new(&mut runtime);
         let environments = (0..applications)
             .map(|index| {
-                let ty: Ty = Ty::Tuple(vec![Ty::Builtin(BuiltinType::I32); index + 1]);
+                let ty: Ty = Ty::tuple(vec![Ty::builtin(BuiltinType::I32); index + 1]);
                 let arguments = runtime.resolve_type_arguments(&owner, &[ty]).unwrap();
                 runtime
                     .alloc_environment(

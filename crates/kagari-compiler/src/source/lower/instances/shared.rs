@@ -6,15 +6,15 @@ use crate::source::lower::{
 };
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::call_contracts::{generic::GenericBody, interface::TypeNormalization};
-use kagari_hir::{
+use kagari_sema::{
     aggregates::AggregateCatalog,
     resolver::resolved::ResolvedName,
     typeck::GenericBounds,
-    types::{GenericParameterType, NominalType, TypeId, TypeSubstitution},
+    types::{NominalTyExt, TyExt, TypeSubstitution},
 };
 use kagari_types::{
     language::operation::NativeCallableRequirement,
-    ty::{GenericParam, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 
 impl InstancePlanner<'_> {
@@ -23,9 +23,9 @@ impl InstancePlanner<'_> {
     pub(crate) fn method_normalizations(
         &self,
         method: &DefinitionId,
-        interface: &NominalType,
-        receiver: &TypeId,
-        arguments: &[TypeId],
+        interface: &NominalTy,
+        receiver: &Ty,
+        arguments: &[Ty],
     ) -> Result<Vec<TypeNormalization>, MirLoweringError> {
         let invalid = || MirLoweringError::MissingBinding("interface signature normalization");
         let signature = self.catalog.trait_method(method).ok_or_else(invalid)?;
@@ -48,7 +48,7 @@ impl InstancePlanner<'_> {
             .chain([&signature.return_type])
         {
             let source = ty
-                .instantiate(&substitution)
+                .substitute(&substitution)
                 .with_associated_types(interface, receiver);
             let result = self.encode_type(&self.catalog.normalize_type(&source));
             let source = self.encode_type(&source);
@@ -69,9 +69,9 @@ impl InstancePlanner<'_> {
     pub(crate) fn method_evidence(
         &mut self,
         method: &DefinitionId,
-        interface: &NominalType,
-        receiver: &TypeId,
-        arguments: &[TypeId],
+        interface: &NominalTy,
+        receiver: &Ty,
+        arguments: &[Ty],
         span: Span,
     ) -> Result<BoundEvidence, MirLoweringError> {
         let invalid = || MirLoweringError::MissingBinding("generic method operation environment");
@@ -94,13 +94,14 @@ impl InstancePlanner<'_> {
                 .or_default()
                 .extend(constraints.iter().cloned());
         }
-        if matches!(receiver, TypeId::Trait(_))
-            && let Some(targets) = bounds.get_mut(&TypeId::SelfType(interface.declaration.clone()))
+        if matches!((receiver).kind(), TyKind::Trait(_))
+            && let Some(targets) = bounds.get_mut(&Ty::self_type(interface.declaration.clone()))
         {
             targets.retain(|required| {
-                let TypeId::Trait(required) = TypeId::Trait(required.clone())
-                    .instantiate(&substitution)
+                let TyKind::Trait(required) = Ty::interface(required.clone())
+                    .substitute(&substitution)
                     .with_associated_types(interface, receiver)
+                    .into_kind()
                 else {
                     unreachable!()
                 };
@@ -113,16 +114,17 @@ impl InstancePlanner<'_> {
                 (
                     ty.with_associated_types(
                         interface,
-                        &TypeId::SelfType(interface.declaration.clone()),
+                        &Ty::self_type(interface.declaration.clone()),
                     ),
                     targets
                         .into_iter()
                         .map(|required| {
-                            let TypeId::Trait(required) = TypeId::Trait(required)
+                            let TyKind::Trait(required) = Ty::interface(required)
                                 .with_associated_types(
                                     interface,
-                                    &TypeId::SelfType(interface.declaration.clone()),
+                                    &Ty::self_type(interface.declaration.clone()),
                                 )
+                                .into_kind()
                             else {
                                 unreachable!()
                             };
@@ -145,9 +147,9 @@ impl InstancePlanner<'_> {
         let mut requirements = vec![];
         let mut construction_requirements = vec![];
         for (receiver, constraints) in bounds {
-            let receiver = receiver.instantiate(substitution);
+            let receiver = receiver.substitute(substitution);
             for interface in constraints {
-                let interface = interface.instantiate(substitution);
+                let interface = interface.substitute(substitution);
                 let closure = self
                     .catalog
                     .trait_closure(&interface, &receiver, &self.options.cancel)
@@ -173,17 +175,18 @@ impl InstancePlanner<'_> {
                         {
                             continue;
                         }
-                        let projected = TypeId::Projection {
+                        let projected = Ty::new(TyKind::Projection {
                             receiver: Box::new(receiver.clone()),
                             interface: Box::new(interface.clone()),
                             member: member.clone(),
                             arguments: vec![],
-                        }
+                        })
                         .with_associated_types(&interface, &receiver);
                         for required in constraints {
-                            let TypeId::Trait(required) =
-                                TypeId::Trait(required.instantiate(&applied))
+                            let TyKind::Trait(required) =
+                                Ty::interface(required.substitute(&applied))
                                     .with_associated_types(&interface, &receiver)
+                                    .into_kind()
                             else {
                                 unreachable!()
                             };
@@ -234,8 +237,8 @@ impl InstancePlanner<'_> {
             type_order(&left.receiver, &right.receiver)
                 .then_with(|| {
                     type_order(
-                        &Ty::Trait(left.interface.clone()),
-                        &Ty::Trait(right.interface.clone()),
+                        &Ty::interface(left.interface.clone()),
+                        &Ty::interface(right.interface.clone()),
                     )
                 })
                 .then_with(|| left.member.cmp(&right.member))
@@ -260,7 +263,7 @@ impl InstancePlanner<'_> {
     pub(crate) fn enqueue_interface_method(
         &mut self,
         declaration: &DefinitionId,
-        arguments: &[TypeId],
+        arguments: &[Ty],
         span: Span,
     ) -> Result<(), MirLoweringError> {
         let owner = declaration
@@ -286,10 +289,9 @@ impl InstancePlanner<'_> {
             .enumerate()
             .map(|(position, argument)| {
                 if shared_receiver {
-                    TypeId::Generic(GenericParameterType {
+                    Ty::parameter(GenericParam {
                         owner: declaration.into(),
                         position,
-                        name: format!("T{position}"),
                     })
                 } else {
                     argument.clone()
@@ -381,11 +383,10 @@ impl InstancePlanner<'_> {
             };
         let mut applied = arguments.to_vec();
         let offset = if shared_receiver { arguments.len() } else { 0 };
-        applied.extend(parameters.iter().enumerate().map(|(position, parameter)| {
-            TypeId::Generic(GenericParameterType {
+        applied.extend(parameters.iter().enumerate().map(|(position, _parameter)| {
+            Ty::parameter(GenericParam {
                 owner: declaration.into(),
                 position: position + offset,
-                name: parameter.name.clone(),
             })
         }));
         if !self.prepare_native_target(declaration, &applied, span)? {
@@ -406,7 +407,7 @@ impl Instance {
             .arguments
             .iter()
             .filter_map(|argument| {
-                let TypeId::Generic(parameter) = argument else {
+                let TyKind::Parameter(parameter) = argument.kind() else {
                     return None;
                 };
                 Some(GenericParam {
@@ -422,13 +423,16 @@ impl Instance {
             .iter()
             .map(|(ty, targets)| {
                 (
-                    catalog.normalize_type(&ty.instantiate(&self.substitution)),
+                    catalog.normalize_type(&ty.substitute(&self.substitution)),
                     targets
                         .iter()
                         .map(|interface| {
-                            let TypeId::Trait(interface) = catalog.normalize_type(&TypeId::Trait(
-                                interface.instantiate(&self.substitution),
-                            )) else {
+                            let TyKind::Trait(interface) = catalog
+                                .normalize_type(&Ty::interface(
+                                    interface.substitute(&self.substitution),
+                                ))
+                                .into_kind()
+                            else {
                                 unreachable!("checked trait bound")
                             };
                             interface

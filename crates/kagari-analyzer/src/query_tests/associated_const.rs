@@ -1,9 +1,11 @@
 use crate::AnalyzerQueries;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::types::*;
-use kagari_hir::{declarations::DeclarationId, typeck::scalar::ScalarValue};
+use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::{declarations::DeclarationId, typeck::scalar::ScalarValue};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::scalar::{BuiltinType, IntegerType};
+use kagari_types::{
+    scalar::{BuiltinType, IntegerType},
+    ty::Ty,
+};
 
 #[test]
 fn associated_constant_targets_and_values_follow_source_revisions() {
@@ -28,7 +30,7 @@ fn associated_constant_targets_and_values_follow_source_revisions() {
     );
     assert_eq!(
         analysis.queries().type_at(text.rfind("VALUE").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     let DeclarationId::Definition(owner) = &analysis
         .result()

@@ -25,15 +25,18 @@ use kagari_exec::{
         limits::{Budget, UpdateError},
     },
 };
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_mir::{
     codec::{decode_program, encode_program},
     instruction::Instruction,
     program::{ProgramErrorKind, VerifiedMirProgram, verify_program as verify_mir_program},
     verify::verify_mir,
 };
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 #[test]
 fn only_static_expressions_retain_computation_and_all_bodies_keep_authored_owners() {
@@ -361,7 +364,7 @@ fn callable_adapters_at_one_site_keep_distinct_generic_parent_instances() {
             let (adapter, parent) = under_run
                 .iter()
                 .copied()
-                .find(|(_, parent)| parent.arguments == [Ty::Builtin(argument)])
+                .find(|(_, parent)| parent.arguments == [Ty::builtin(argument)])
                 .unwrap_or_else(|| panic!("missing adapter under run<{argument:?}>"));
             let parent_body = evidence
                 .bodies
@@ -377,15 +380,18 @@ fn callable_adapters_at_one_site_keep_distinct_generic_parent_instances() {
                 call,
                 CallRequirement::RetainedBody(target) if target.body == adapter.requirement.origin
             )));
-            let [Ty::Struct(receiver), parameter] = adapter.signature.params.as_slice() else {
+            let [receiver, parameter] = adapter.signature.params.as_slice() else {
                 panic!(
                     "expected a receiver and one argument: {:?}",
                     adapter.signature
                 );
             };
+            let TyKind::Struct(receiver) = receiver.kind() else {
+                panic!("Number receiver")
+            };
             assert_eq!(receiver.declaration.name(), Some("Number"));
-            assert_eq!(*parameter, Ty::Builtin(BuiltinType::I32));
-            assert_eq!(adapter.signature.result, Ty::Builtin(BuiltinType::I32));
+            assert_eq!(*parameter, Ty::builtin(BuiltinType::I32));
+            assert_eq!(adapter.signature.result, Ty::builtin(BuiltinType::I32));
             adapter.requirement.origin.clone()
         });
         let [first, second] = identities.each_ref().map(|identity| {
@@ -418,7 +424,7 @@ fn callable_adapters_at_one_site_keep_distinct_generic_parent_instances() {
         assert_eq!(left.interface, right.interface);
         for name in ["Number", "OtherNumber"] {
             assert!(under_adapt.iter().any(|key| {
-                matches!(&key.receiver, Ty::Struct(receiver) if receiver.declaration.name() == Some(name))
+                matches!((key.receiver).kind(), TyKind::Struct(receiver) if receiver.declaration.name() == Some(name))
                     && key.owner.arguments.as_slice() == std::slice::from_ref(&key.receiver)
             }));
         }

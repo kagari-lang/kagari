@@ -2,8 +2,9 @@
 
 use crate::{
     collections::{HashMap, HashSet},
-    declarations::{DeclarationBudget, SourceDeclarations},
     hir::path::PathNames,
+    imports::declared::{DeclarationBudget, SourceDeclarations},
+    imports::scope::NameTable,
     imports::{
         BindingCandidate, BindingOrigin, DirectiveId, InstalledPrefixId, LocalName, NamespaceId,
         ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
@@ -12,7 +13,6 @@ use crate::{
         solver::{ImportSolveError, Observation, PendingGlobs},
     },
     lower::LoweredModule,
-    resolver::{resolved::ResolvedName, table::NameTable},
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -75,7 +75,7 @@ pub struct NamespaceTable {
 pub struct NamespaceCatalog {
     id: CatalogId,
     declarations: HashMap<SourceUnit, Arc<SourceDeclarations>>,
-    pub(crate) remaining_declarations: DeclarationBudget,
+    remaining_declarations: DeclarationBudget,
     /// All exact source units grouped by logical module identity; multiple entries remain ambiguous.
     pub(crate) modules: BTreeMap<ModuleIdentity, Vec<SourceUnit>>,
     prefixes: HashMap<ModuleIdentity, NamespaceId>,
@@ -119,7 +119,7 @@ pub enum LookupResult {
 
 impl LookupResult {
     /// Extracts a unique hit, discarding all failure distinctions.
-    pub(crate) fn hit(self) -> Option<LookupHit> {
+    pub fn hit(self) -> Option<LookupHit> {
         if let Self::Found(hit) = self {
             Some(hit)
         } else {
@@ -204,11 +204,22 @@ impl<'a> LookupContext<'a> {
 }
 
 impl NamespaceCatalog {
-    /// Borrow the immutable scoped declaration table retained by this catalog.
-    pub(crate) fn source_declarations(
+    /// Copies the unused authored inventory budget for semantic declaration placement.
+    pub fn remaining_declarations(&self) -> DeclarationBudget {
+        self.remaining_declarations
+    }
+
+    /// Borrows a catalog-owned namespace's logical owner and unfiltered scope.
+    pub fn namespace_scope(
         &self,
-        unit: &SourceUnit,
-    ) -> Option<&Arc<SourceDeclarations>> {
+        namespace: &NamespaceId,
+    ) -> Option<(&ModuleIdentity, &NameTable)> {
+        let table = self.namespaces.get(namespace)?;
+        Some((&table.owner, &table.names))
+    }
+
+    /// Borrow the immutable scoped declaration table retained by this catalog.
+    pub fn source_declarations(&self, unit: &SourceUnit) -> Option<&Arc<SourceDeclarations>> {
         self.declarations.get(unit)
     }
 
@@ -219,34 +230,7 @@ impl NamespaceCatalog {
             .source_definition(source.item)
     }
 
-    /// Projects a graph lookup target to its semantic name. Only the exact
-    /// owning unit can use a local declaration slot.
-    pub fn resolved_name(
-        &self,
-        target: &ResolvedTarget,
-        importer: Option<&SourceUnit>,
-    ) -> Option<ResolvedName> {
-        match target {
-            ResolvedTarget::Namespace(ns) => self
-                .namespaces
-                .contains_key(ns)
-                .then_some(ResolvedName::Namespace(*ns)),
-            ResolvedTarget::Source(source) => {
-                let declarations = self.source_declarations(&source.unit)?;
-                if importer == Some(&source.unit)
-                    && let Some(local) = source.item.local()
-                {
-                    return Some(local);
-                }
-                declarations
-                    .source_definition(source.item)
-                    .cloned()
-                    .map(ResolvedName::Definition)
-            }
-        }
-    }
-
-    pub(crate) fn member(
+    pub fn member(
         &self,
         owner: &DefinitionId,
         kind: DefinitionKind,
@@ -259,7 +243,7 @@ impl NamespaceCatalog {
             .member(owner, kind, name, occurrence)
     }
 
-    pub(crate) fn named_definition(&self, name: &DefinitionId) -> Option<&DefinitionId> {
+    pub fn named_definition(&self, name: &DefinitionId) -> Option<&DefinitionId> {
         let unit = self.source_unit(name.module())?;
         let declarations = self.declarations.get(&unit)?;
         if name.is_root() {
@@ -296,7 +280,7 @@ impl NamespaceCatalog {
         }
     }
 
-    pub(crate) fn unit_for_lowering(&self, lowered: &LoweredModule) -> Option<SourceUnit> {
+    pub fn unit_for_lowering(&self, lowered: &LoweredModule) -> Option<SourceUnit> {
         let unit = SourceUnit::of(lowered, self.id);
         unit.matches(lowered, self).then_some(unit)
     }
@@ -309,6 +293,10 @@ impl NamespaceCatalog {
     /// Returns the logical owner of an existing namespace, including installed prefixes.
     pub fn module_for_namespace(&self, namespace: &NamespaceId) -> Option<&ModuleIdentity> {
         self.namespaces.get(namespace).map(|table| &table.owner)
+    }
+
+    pub fn installed_prefix(&self, module: &ModuleIdentity) -> Option<NamespaceId> {
+        self.prefixes.get(module).copied()
     }
 
     pub(super) fn install_prefix(
@@ -332,7 +320,7 @@ impl NamespaceCatalog {
         Some(*unit)
     }
 
-    pub(crate) fn allows(
+    pub fn allows(
         &self,
         visibility: Visibility,
         owner: &SourceUnit,
@@ -360,7 +348,7 @@ impl NamespaceCatalog {
 
     /// Resolves a syntax-owned Native type directly by its canonical source owner.
     /// This does not expose the type to written paths or add a package alias.
-    pub(crate) fn language_native_source(
+    pub fn language_native_source(
         &self,
         declaration: &DefinitionId,
         cancel: &CancellationToken,
@@ -686,7 +674,7 @@ impl NamespaceCatalog {
     }
 
     /// Collects foreign declarations reachable through scope bindings and accessible namespaces, guarding namespace cycles.
-    pub(crate) fn reachable_sources(
+    pub fn reachable_sources(
         &self,
         names: &NameTable,
         cancel: &CancellationToken,
@@ -748,7 +736,7 @@ impl NamespaceCatalog {
         self.lookup_name(names, name, namespace, cancel).ok()?.hit()
     }
 
-    pub(crate) fn lookup_name(
+    pub fn lookup_name(
         &self,
         names: &NameTable,
         name: &str,
@@ -773,7 +761,7 @@ impl NamespaceCatalog {
         self.lookup_path(names, path, namespace, cancel).ok()?.hit()
     }
 
-    pub(crate) fn lookup_path(
+    pub fn lookup_path(
         &self,
         names: &NameTable,
         path: PathNames<'_>,

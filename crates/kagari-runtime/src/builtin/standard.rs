@@ -198,7 +198,7 @@ fn array_join(
         )
         .map_err(input_error)?;
     if !slots.scope().read(array, |array| {
-        array.contract().ty == Ty::Builtin(BuiltinType::String)
+        array.contract().ty == Ty::builtin(BuiltinType::String)
     }) {
         return Err(TrapReason::StringInterpolationRequiresStringStorage.into());
     }

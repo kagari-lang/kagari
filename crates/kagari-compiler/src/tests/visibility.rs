@@ -179,9 +179,9 @@ fn inherent_declaration_receiver_and_executable_signature_are_checked() {
             })
             .unwrap();
         if change_receiver {
-            table.for_type = Ty::Builtin(BuiltinType::I32);
+            table.for_type = Ty::builtin(BuiltinType::I32);
         } else {
-            table.methods[0].signature.params[1].ty = Ty::Builtin(BuiltinType::Bool);
+            table.methods[0].signature.params[1].ty = Ty::builtin(BuiltinType::Bool);
         }
         assert!(verify_program(&forged, &Default::default()).is_err());
         assert!(
@@ -205,7 +205,7 @@ fn inherent_declaration_receiver_and_executable_signature_are_checked() {
             _ => None,
         })
         .unwrap();
-    table.methods[0].signature.return_type = Ty::Builtin(BuiltinType::Bool);
+    table.methods[0].signature.return_type = Ty::builtin(BuiltinType::Bool);
     assert!(verify_mir_program(modules, &Default::default()).is_err());
 }
 
@@ -260,7 +260,7 @@ fn initializer_privacy_uses_declaration_identity_not_diagnostic_name() {
             .unwrap(),
         supplier: root.clone(),
         name: "state".into(),
-        ty: Ty::Builtin(BuiltinType::I32),
+        ty: Ty::builtin(BuiltinType::I32),
         mutable: false,
         visibility: Visibility::Private,
     };
@@ -358,7 +358,7 @@ fn reject_callable_initializer(trait_default: bool) {
                         generic_params: vec![],
                         bounds: vec![],
                         params: vec![],
-                        return_type: Ty::Builtin(BuiltinType::I32),
+                        return_type: Ty::builtin(BuiltinType::I32),
                     },
                 }],
             },
@@ -441,7 +441,7 @@ fn reject_callable_initializer(trait_default: bool) {
         declaration: root_id.child(DefinitionKind::Static, "state", 0).unwrap(),
         supplier: module.identity.clone(),
         name: "state".into(),
-        ty: Ty::Builtin(BuiltinType::I32),
+        ty: Ty::builtin(BuiltinType::I32),
         mutable: false,
         visibility: Visibility::Private,
     };
@@ -486,7 +486,7 @@ fn native_inherent_exports_cannot_redefine_registered_signatures() {
             .find_map(|module| {
                 let table = module.public_items.iter().position(|item| {
                     matches!(item, PublicItem::InherentTable(table)
-                    if table.for_type == Ty::Builtin(BuiltinType::String))
+                    if table.for_type == Ty::builtin(BuiltinType::String))
                 })?;
                 Some((module, table))
             })
@@ -500,7 +500,7 @@ fn native_inherent_exports_cannot_redefine_registered_signatures() {
             .find(|method| method.signature.name == "len")
             .unwrap();
         match corruption {
-            0 => method.signature.return_type = Ty::Builtin(BuiltinType::Bool),
+            0 => method.signature.return_type = Ty::builtin(BuiltinType::Bool),
             1 => method.signature.params[0].name = "ordinary_parameter".into(),
             2 => method.signature.params[0].mutable = !method.signature.params[0].mutable,
             _ => module

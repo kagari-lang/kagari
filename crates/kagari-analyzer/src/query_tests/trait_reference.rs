@@ -1,16 +1,17 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::{with_foundation, with_standard_sources};
 use kagari_base::identity::ModuleIdentity;
-use kagari_hir::{analysis::*, types::*};
-use kagari_hir::{
-    hir::{ids::HirOwner, ty::TypeKind},
-    typeck::table::ResolvedTypeTarget,
-};
+use kagari_hir::hir::{ids::HirOwner, ty::TypeKind};
+use kagari_sema::analysis::*;
+use kagari_sema::{resolver::resolved::ResolvedName, typeck::table::ResolvedTypeTarget};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
     db.snapshot(with_foundation(sources.snapshot()), &Default::default())
@@ -30,18 +31,22 @@ fn impl_headers_keep_trait_targets_arguments_and_exact_source_positions() {
         .unwrap();
     let header = signatures.file(file).unwrap();
     assert!(matches!(
-        header
+        (header
             .queries()
-            .type_at(text.find("impl View for").unwrap() + 5),
-        Some(TypeId::Trait(_))
+            .type_at(text.find("impl View for").unwrap() + 5))
+        .as_ref()
+        .map(|ty| ty.kind()),
+        Some(TyKind::Trait(_))
     ));
     assert_eq!(
         header.queries().type_at(text.find("Missing").unwrap()),
-        Some(TypeId::Error)
+        Some(Ty::error())
     );
     assert!(matches!(
-        header.queries().type_at(text.find(", Point>").unwrap() + 2),
-        Some(TypeId::Struct(_))
+        (header.queries().type_at(text.find(", Point>").unwrap() + 2))
+            .as_ref()
+            .map(|ty| ty.kind()),
+        Some(TyKind::Struct(_))
     ));
     let snapshot = analyze(&mut db, &sources);
     let analysis = snapshot.file(file).unwrap();
@@ -59,13 +64,19 @@ fn impl_headers_keep_trait_targets_arguments_and_exact_source_positions() {
     let nominal = facts.typed.type_table().type_ref(valid.ty).unwrap();
     assert_eq!(
         nominal.target,
-        Some(ResolvedTypeTarget::Trait(
-            facts.lowered.module.headers.traits[0].id
+        Some(ResolvedTypeTarget::Source(
+            facts
+                .declarations
+                .definition(ResolvedName::Trait(
+                    facts.lowered.module.headers.traits[0].id
+                ))
+                .unwrap()
+                .clone()
         ))
     );
     assert!(facts.typed.type_table().constraint(valid.ty).is_some());
     let invalid = facts.typed.type_table().type_ref(applied.ty).unwrap();
-    assert_eq!(invalid.ty, TypeId::Error);
+    assert_eq!(invalid.ty, Ty::error());
     assert_eq!(invalid.target, nominal.target);
     assert!(facts.typed.type_table().constraint(applied.ty).is_none());
     let TypeKind::Generic { arguments, .. } = &facts.lowered.module.type_ref(applied.ty).kind
@@ -95,7 +106,7 @@ fn impl_headers_keep_trait_targets_arguments_and_exact_source_positions() {
     );
     assert_eq!(
         analysis.queries().type_at(text.rfind(" x }").unwrap() + 1),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
     assert!(analysis.result().clone().into_codegen().is_err());
 }
@@ -182,8 +193,10 @@ fn imported_trait_headers_keep_distinct_executable_identities() {
     let first = text.find("impl L").unwrap() + 5;
     let second = text.find("impl r::View").unwrap() + "impl r::".len();
     assert!(matches!(
-        header.queries().type_at(first),
-        Some(TypeId::Trait(_))
+        (header.queries().type_at(first))
+            .as_ref()
+            .map(|ty| ty.kind()),
+        Some(TyKind::Trait(_))
     ));
     assert_ne!(
         header.queries().type_at(first),

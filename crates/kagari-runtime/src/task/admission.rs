@@ -17,7 +17,7 @@ use crate::{
     value::carriers::RootedValue,
 };
 use kagari_exec::declarations::native::NativeStorageLayout;
-use kagari_types::ty::{NominalTy, Ty};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 use std::{
     slice,
     sync::{Arc, atomic::Ordering},
@@ -57,7 +57,7 @@ impl Runtime {
         );
         let result = (|| {
             let control = ScopeControl::new(id, dispatcher, &options.cancellation, scheduler);
-            let ty = Ty::NativeObject(NominalTy {
+            let ty = Ty::native_object(NominalTy {
                 declaration: self.task_role(NativeStorageLayout::TaskScope)?,
                 arguments: vec![],
                 associated_types: Default::default(),
@@ -132,12 +132,12 @@ impl Runtime {
         let output = prepared.future.parameter(self, &prepared.owner, 0)?;
         let declaration = self.task_role(NativeStorageLayout::Task)?;
         let task_type = prepared.future.derive(self, &prepared.owner, |ty| {
-            let Ty::NativeObject(future) = ty else {
+            let TyKind::NativeObject(future) = ty.kind() else {
                 return None;
             };
             let mut task = future.clone();
             task.declaration = declaration;
-            Some(Ty::NativeObject(task))
+            Some(Ty::native_object(task))
         })?;
         if control.scheduler.is_some() && self.scheduler.reserve_work().is_err() {
             return Ok(Err(SpawnError::CapacityExceeded));

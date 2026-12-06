@@ -8,7 +8,7 @@ use kagari_types::{
     range::RangeKind,
     scalar::BuiltinType,
     ty::{
-        NominalTy, Ty,
+        GenericParam, NominalTy, Ty, TyKind,
         binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
     },
 };
@@ -23,7 +23,7 @@ fn child(owner: &DefinitionId, kind: DefinitionKind, name: &str) -> DefinitionId
 }
 
 fn i32_ty() -> Ty {
-    Ty::Builtin(BuiltinType::I32)
+    Ty::builtin(BuiltinType::I32)
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn identity_and_associated_binding_order_are_independent_of_construction_order()
         (
             display.module(&module()),
             display.definition(&duplicate),
-            display.ty(&Ty::Trait(NominalTy {
+            display.ty(&Ty::interface(NominalTy {
                 declaration: owner,
                 arguments: vec![i32_ty()],
                 associated_types: bindings,
@@ -70,19 +70,19 @@ fn generic_projection_preserves_owner_receiver_interface_member_and_arguments() 
     let member = child(&interface, DefinitionKind::AssociatedType, "Output");
 
     let display = DisplayContext;
-    let ty = Ty::Projection {
-        arguments: vec![Ty::SelfType(interface.clone()), Ty::Tuple(vec![i32_ty()])],
-        receiver: Box::new(Ty::Parameter {
+    let ty = Ty::new(TyKind::Projection {
+        arguments: vec![Ty::self_type(interface.clone()), Ty::tuple(vec![i32_ty()])],
+        receiver: Box::new(Ty::parameter(GenericParam {
             owner: owner.into(),
             position: 3,
-        }),
+        })),
         interface: Box::new(NominalTy {
             declaration: interface,
-            arguments: vec![Ty::Builtin(BuiltinType::String)],
+            arguments: vec![Ty::builtin(BuiltinType::String)],
             associated_types: BTreeMap::from([(member.clone(), i32_ty())]),
         }),
         member,
-    };
+    });
     assert_eq!(
         display.ty(&ty),
         "<parameter<game::model::convert, 3> as game::model::Convert<String, game::model::Convert::Output = i32>>::game::model::Convert::Output<Self<game::model::Convert>, (i32,)>"
@@ -111,7 +111,7 @@ fn tuple_parameter_rendering_distinguishes_generated_binder_roles() {
             role,
         }));
         assert_eq!(
-            display.ty(&Ty::Parameter { owner, position: 1 }),
+            display.ty(&Ty::parameter(GenericParam { owner, position: 1 })),
             format!("parameter<tuple_binder<game::model, Hash, 2, {label}>, 1>")
         );
     }
@@ -127,23 +127,23 @@ fn nominal_categories_and_host_identity_remain_explicit() {
     };
     let cases = [
         (
-            Ty::Struct(nominal(DefinitionKind::Struct)),
+            Ty::structure(nominal(DefinitionKind::Struct)),
             "struct game::model::Item",
         ),
         (
-            Ty::NativeObject(nominal(DefinitionKind::NativeType)),
+            Ty::native_object(nominal(DefinitionKind::NativeType)),
             "native_object game::model::Item",
         ),
         (
-            Ty::Enum(nominal(DefinitionKind::Enum)),
+            Ty::enumeration(nominal(DefinitionKind::Enum)),
             "enum game::model::Item",
         ),
         (
-            Ty::Trait(nominal(DefinitionKind::Trait)),
+            Ty::interface(nominal(DefinitionKind::Trait)),
             "trait game::model::Item",
         ),
         (
-            Ty::Host(child(&root, DefinitionKind::HostType, "Item")),
+            Ty::host(child(&root, DefinitionKind::HostType, "Item")),
             "host game::model::Item",
         ),
     ];
@@ -157,14 +157,14 @@ fn nominal_categories_and_host_identity_remain_explicit() {
 #[test]
 fn containers_functions_and_ranges_keep_all_type_facts() {
     let display = DisplayContext;
-    let ty = Ty::Function {
+    let ty = Ty::new(TyKind::Function {
         params: vec![
-            Ty::Array(Box::new(i32_ty())),
-            Ty::Array(Box::new(Ty::Tuple(vec![]))),
-            Ty::Tuple(vec![i32_ty(), Ty::Builtin(BuiltinType::Bool)]),
+            Ty::array(Box::new(i32_ty())),
+            Ty::array(Box::new(Ty::tuple(vec![]))),
+            Ty::tuple(vec![i32_ty(), Ty::builtin(BuiltinType::Bool)]),
         ],
-        result: Box::new(Ty::Builtin(BuiltinType::Never)),
-    };
+        result: Box::new(Ty::builtin(BuiltinType::Never)),
+    });
     assert_eq!(display.ty(&ty), "fn([i32], [()], (i32, bool)) -> !");
     for (kind, expected) in [
         (RangeKind::Exclusive, "Range<i32>"),
@@ -174,7 +174,7 @@ fn containers_functions_and_ranges_keep_all_type_facts() {
         (RangeKind::ToInclusive, "RangeToInclusive<i32>"),
         (RangeKind::Full, "RangeFull<i32>"),
     ] {
-        assert_eq!(display.ty(&Ty::Range(Box::new(i32_ty()), kind)), expected);
+        assert_eq!(display.ty(&Ty::range(Box::new(i32_ty()), kind)), expected);
     }
 }
 
@@ -198,7 +198,7 @@ fn semantic_builtins_and_physical_representations_use_separate_vocabularies() {
         (BuiltinType::String, "String"),
         (BuiltinType::Char, "char"),
     ] {
-        assert_eq!(display.ty(&Ty::Builtin(builtin)), expected);
+        assert_eq!(display.ty(&Ty::builtin(builtin)), expected);
     }
     for (ty, expected) in [
         (ValueType::Never, "never"),

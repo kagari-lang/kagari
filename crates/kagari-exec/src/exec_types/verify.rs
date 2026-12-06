@@ -2,6 +2,19 @@
 
 use crate::exec_types::bridges::InterfaceTableKey;
 use crate::exec_types::identity::last_segment;
+use kagari_types::{
+    ownership::owns_inherent_methods,
+    scalar::BuiltinType,
+    ty::{
+        GenericParam, NominalTy, Ty, TyKind,
+        matching::{ImplementationPattern, projection_output},
+        substitution::{
+            TypeSubstitution, TypeTransformError, normalize_projections, substitute_impl_outputs,
+        },
+        validation::{Parameters, bounds_valid, parameters, type_valid},
+    },
+    visibility::Visibility,
+};
 pub mod private_types;
 mod tuple_bridge;
 use crate::declarations::verify::{
@@ -15,25 +28,12 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::ty::validation::{Parameters, bounds_valid, parameters, type_valid};
 
 use crate::{
     declarations::{
         FnDecl, TraitDef, TypeDefKind, callable::CallableImplementation, ownership::ReceiverOwners,
     },
     decode_limits,
-};
-use kagari_types::{
-    ownership::owns_inherent_methods,
-    scalar::BuiltinType,
-    ty::{
-        GenericParam, NominalTy, Ty,
-        matching::{ImplementationPattern, projection_output},
-        substitution::{
-            TypeSubstitution, TypeTransformError, normalize_projections, substitute_impl_outputs,
-        },
-    },
-    visibility::Visibility,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -74,7 +74,7 @@ pub fn validate(
             }
             PublicItem::Const(value) => {
                 type_valid(&value.ty, &Parameters::new(), None, cancel)
-                    && if value.ty == Ty::Builtin(BuiltinType::Char)
+                    && if value.ty == Ty::builtin(BuiltinType::Char)
                         || value.value.starts_with("const-v1:char:")
                     {
                         scalar_const_valid(&value.ty, &value.value)
@@ -140,8 +140,8 @@ pub fn validate(
                                 && authored_interface_valid(table, owner, cancel)
                         }
                         InterfaceTableKey::Intrinsic(key) => {
-                            bridge_keys.insert(&table.key)
-                                && closed_bridge_valid(table, &key.receiver, &key.interface, cancel)
+                            closed_bridge_valid(table, &key.receiver, &key.interface, cancel)
+                                && bridge_keys.insert(&table.key)
                         }
                         InterfaceTableKey::SharedTuple { .. } => {
                             bridge_keys.insert(&table.key) && tuple_bridge::valid(table, cancel)
@@ -163,7 +163,7 @@ pub fn validate(
         let PublicItem::InterfaceTable(table) = item else {
             continue;
         };
-        let Ty::Trait(instance) = &table.trait_type else {
+        let TyKind::Trait(instance) = table.trait_type.kind() else {
             return Err(invalid());
         };
         let declaration = &instance.declaration;
@@ -209,9 +209,7 @@ fn closed_bridge_valid(
     cancel: &CancellationToken,
 ) -> bool {
     let params = Parameters::new();
-    table.for_type == *receiver
-        && matches!(&table.trait_type, Ty::Trait(actual) if actual == interface)
-        && table.generic_params.is_empty()
+    table.generic_params.is_empty()
         && table.bounds.is_empty()
         && table.method_origins.is_empty()
         && table.associated_type_families.is_empty()
@@ -220,6 +218,9 @@ fn closed_bridge_valid(
         && table.trait_type.is_concrete()
         && type_valid(receiver, &params, None, cancel)
         && type_valid(&table.trait_type, &params, None, cancel)
+        // A bounded operand in each comparison bounds the structural work.
+        && table.for_type == *receiver
+        && matches!(table.trait_type.kind(), TyKind::Trait(actual) if actual == interface)
         && table.methods.iter().all(|method| {
             method.implementation == CallableImplementation::Script
                 && method.signature.generic_params.is_empty()
@@ -248,7 +249,7 @@ fn authored_interface_valid(
     }) && table.method_origins.len() <= table.methods.len()
         && bounds_valid(&table.bounds, &params, cancel)
         && families_valid(table, &params, cancel)
-        && matches!(table.trait_type, Ty::Trait(_))
+        && matches!((table.trait_type).kind(), TyKind::Trait(_))
         && type_valid(&table.trait_type, &params, None, cancel)
         && type_valid(&table.for_type, &params, None, cancel)
         && table.methods.iter().all(|method| {
@@ -332,7 +333,7 @@ pub fn validate_trait_contracts(
         let PublicItem::InterfaceTable(table) = item else {
             continue;
         };
-        let Ty::Trait(instance) = &table.trait_type else {
+        let TyKind::Trait(instance) = table.trait_type.kind() else {
             return Err(LayoutValidationError::Invalid);
         };
         let declaration = &instance.declaration;
@@ -375,7 +376,7 @@ pub fn interface_contract_matches(
     interface: &TraitDef,
     cancel: &CancellationToken,
 ) -> bool {
-    let Ty::Trait(instance) = &table.trait_type else {
+    let TyKind::Trait(instance) = table.trait_type.kind() else {
         return false;
     };
     let mut matched = HashSet::new();
@@ -425,7 +426,7 @@ pub fn interface_constants_match(table: &InterfaceTable, interface: &TraitDef) -
 }
 
 fn families_valid(table: &InterfaceTable, outer: &Parameters, cancel: &CancellationToken) -> bool {
-    let Ty::Trait(interface) = &table.trait_type else {
+    let TyKind::Trait(interface) = table.trait_type.kind() else {
         return false;
     };
     let mut seen = HashSet::new();
@@ -457,7 +458,7 @@ pub fn interface_families_match(
     interface: &TraitDef,
     cancel: &CancellationToken,
 ) -> bool {
-    let Ty::Trait(instance) = &table.trait_type else {
+    let TyKind::Trait(instance) = table.trait_type.kind() else {
         return false;
     };
     let families = interface
@@ -507,7 +508,7 @@ pub fn interface_families_match(
 }
 
 fn method_origins_valid(table: &InterfaceTable, interface: &TraitDef) -> bool {
-    let Ty::Trait(instance) = &table.trait_type else {
+    let TyKind::Trait(instance) = table.trait_type.kind() else {
         return false;
     };
     let mut seen = HashSet::new();
@@ -554,7 +555,7 @@ fn same_method_contract(
         normalize_projections(
             ty,
             &|interface, receiver, member, arguments| {
-                let Ty::Trait(implemented) = &table.trait_type else {
+                let TyKind::Trait(implemented) = table.trait_type.kind() else {
                     return Err(TypeTransformError::InvalidContract);
                 };
                 projection_output(
@@ -591,7 +592,7 @@ pub fn interface_methods_match(
     normalize: &impl Fn(&Ty) -> Result<Ty, TypeTransformError>,
     cancel: &CancellationToken,
 ) -> bool {
-    let Ty::Trait(instance) = &table.trait_type else {
+    let TyKind::Trait(instance) = table.trait_type.kind() else {
         return false;
     };
     // Inside the impl, Self::Item is the table's output even when its destination
@@ -712,7 +713,9 @@ fn normalized_bounds(
                 .constraints
                 .iter()
                 .map(|value| {
-                    let Ty::Trait(value) = normalize(&Ty::Trait(value.clone())).ok()? else {
+                    let TyKind::Trait(value) =
+                        normalize(&Ty::interface(value.clone())).ok()?.into_kind()
+                    else {
                         return None;
                     };
                     Some(value)

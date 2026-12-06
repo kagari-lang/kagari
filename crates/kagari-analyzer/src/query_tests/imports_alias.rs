@@ -1,9 +1,9 @@
 use crate::AnalyzerQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
+use kagari_types::ty::TyKind;
 // Transparent aliases share runtime types while retaining source declaration identity.
 
-use kagari_hir::types::TypeId;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 #[test]
@@ -42,7 +42,7 @@ fn type_alias_definition_scope_imports_reexports_and_navigation() {
         .iter()
         .find(|function| function.name == "build")
         .unwrap();
-    let TypeId::Struct(nominal) = &signature.return_type else {
+    let TyKind::Struct(nominal) = signature.return_type.kind() else {
         panic!("normalized struct");
     };
     assert!(nominal.declaration.module().path_eq(&["library"]));

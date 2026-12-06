@@ -19,12 +19,12 @@ use crate::{
     context::ExecutionContext, engine::builder::KagariEngineBuilder, error::EmbeddingError,
     runtime::Runtime,
 };
-#[cfg(feature = "source")]
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     RuntimeConfig,
     native::{binding::NativeResult, installation::NativeInstallation},
 };
+#[cfg(feature = "source")]
+use kagari_sema::analysis::AnalysisDatabase;
 #[cfg(feature = "source")]
 use kagari_source::source_database::SourceDatabase;
 #[cfg(feature = "source")]

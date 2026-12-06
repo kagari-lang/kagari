@@ -28,7 +28,11 @@ use kagari_exec::declarations::{
     },
     path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+    visibility::Visibility,
+};
 use std::slice;
 
 crate::native_data! { struct CatalogOnlyPayload {} }
@@ -311,7 +315,7 @@ fn external_authoring_uses_common_type_and_member_binding_policies() {
     let mut module = ModuleBuilder::new("example::roots", &Default::default()).unwrap();
     let field = FieldDef {
         name: "hp".into(),
-        ty: Ty::Builtin(BuiltinType::I32),
+        ty: Ty::builtin(BuiltinType::I32),
         visibility: Visibility::Public,
         mutable: true,
         host_policy: Some(HostFieldPolicy {
@@ -337,7 +341,7 @@ fn external_authoring_uses_common_type_and_member_binding_policies() {
     let player = player.finish().unwrap();
     let receiver = player.apply([]).unwrap();
     let definition = player.id();
-    assert!(matches!(receiver.abi(), Ty::Host(_)));
+    assert!(matches!((receiver.abi()).kind(), TyKind::Host(_)));
     let mut interface = module.define_trait("HasHp").unwrap();
     interface
         .define_method(MethodDecl::instance("hp").returns(Type::i32()))

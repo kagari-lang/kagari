@@ -13,11 +13,11 @@ use kagari_exec::{
     exec_types::ConcreteFunctionIdentity,
     updates::{BodyClassification, DemandRequests},
 };
-use kagari_hir::aggregates::AggregateCatalog;
 use kagari_mir::{
     function::MirModule,
     program::{ProgramError, ProgramErrorKind},
 };
+use kagari_sema::aggregates::AggregateCatalog;
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 
 #[cfg(test)]

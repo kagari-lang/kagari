@@ -170,6 +170,14 @@ impl SignatureRecord {
         })
     }
 
+    pub(crate) fn type_node_count(&self) -> usize {
+        self.params
+            .iter()
+            .chain([&self.result])
+            .map(WireType::node_count)
+            .sum()
+    }
+
     /// Convert using the explicit file table; preserve cancellation and shape errors.
     /// The caller retains the resulting scope and performs semantic verification.
     pub fn decode(

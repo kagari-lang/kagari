@@ -13,7 +13,7 @@ use kagari_base::{
     },
 };
 use kagari_types::{
-    ty::{Ty, validation::concrete_type_valid},
+    ty::{Ty, TyKind, validation::concrete_type_valid},
     visibility::Visibility,
 };
 use std::collections::BTreeMap;
@@ -140,7 +140,7 @@ impl HostPathSegmentContract {
                 && (requested == PathAccess::ReadOnly
                     || (requested == PathAccess::ReadWrite
                         && !is_leaf
-                        && matches!(self.result, Ty::Host(_))));
+                        && matches!((self.result).kind(), TyKind::Host(_))));
         }
         allows(self.access, requested)
     }
@@ -250,13 +250,13 @@ fn resolve(
     {
         return Err(DefinitionReferenceError::InvalidContract);
     }
-    let mut current = Ty::Host(declaration.root.clone());
+    let mut current = Ty::host(declaration.root.clone());
     let mut segments = Vec::with_capacity(declaration.segments.len());
     let mut parameters = BTreeMap::new();
     for (position, step) in declaration.segments.iter().enumerate() {
         let segment = match step {
             HostPathSegmentDeclaration::Field(id) => {
-                let Ty::Host(owner) = &current else {
+                let TyKind::Host(owner) = current.kind() else {
                     return Err(DefinitionReferenceError::InvalidContract);
                 };
                 let definition = owners
@@ -423,7 +423,7 @@ impl Fingerprint {
 }
 
 fn read_only_collection(ty: &Ty) -> bool {
-    matches!(ty, Ty::Trait(_))
+    matches!((ty).kind(), TyKind::Trait(_))
 }
 
 mod operation;

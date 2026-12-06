@@ -10,16 +10,12 @@ use crate::source::{
     },
 };
 use kagari_exec::statics::StaticContract;
-use kagari_hir::{
-    compile_input::body::BodyRoot,
-    hir::{
-        ids::{BodyOwner, StaticId},
-        writeability::Writeability,
-    },
-    resolver::resolved::ResolvedName,
-    types::semantic::lower_type,
+use kagari_hir::hir::{
+    ids::{BodyOwner, StaticId},
+    writeability::Writeability,
 };
 use kagari_mir::{function::MirFunction, instruction::Terminator};
+use kagari_sema::{compile_input::body::BodyRoot, resolver::resolved::ResolvedName};
 
 pub(super) fn static_contract(module: &CheckedModule<'_>, id: StaticId) -> StaticContract {
     let item = &module.headers().statics[id.index()];
@@ -35,7 +31,7 @@ pub(super) fn static_contract(module: &CheckedModule<'_>, id: StaticId) -> Stati
         declaration: declaration.clone(),
         supplier: module.source().module_identity().clone(),
         name: item.name.clone(),
-        ty: lower_type(&environment.aggregates().canonical_value_type(ty)),
+        ty: environment.aggregates().canonical_value_type(ty),
         mutable: item.writeability == Writeability::Var,
         visibility: item.visibility,
     }

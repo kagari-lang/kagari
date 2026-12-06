@@ -1,5 +1,6 @@
 //! Closed type arguments retain the lexical scope that supplied their layouts.
 use kagari_base::identity::references::{DefinitionReferenceError, DefinitionReferences};
+use kagari_types::ty::{GenericParam, Ty, TyKind, validation::types_in_scope};
 #[cfg(test)]
 mod identity_tests;
 mod nominal;
@@ -18,7 +19,6 @@ use crate::{
         layout_admission::NominalAdmission,
     },
 };
-use kagari_types::ty::{Ty, validation::types_in_scope};
 use std::{
     slice,
     sync::{Arc, OnceLock},
@@ -207,13 +207,13 @@ impl TypeArgument {
 }
 
 pub(crate) fn type_parameter(ty: &Ty, index: usize) -> Option<&Ty> {
-    match ty {
-        Ty::Struct(nominal)
-        | Ty::Enum(nominal)
-        | Ty::NativeObject(nominal)
-        | Ty::Trait(nominal) => nominal.arguments.get(index),
-        Ty::Tuple(items) => items.get(index),
-        Ty::Array(item) | Ty::Range(item, _) if index == 0 => Some(item),
+    match ty.kind() {
+        TyKind::Struct(nominal)
+        | TyKind::Enum(nominal)
+        | TyKind::NativeObject(nominal)
+        | TyKind::Trait(nominal) => nominal.arguments.get(index),
+        TyKind::Tuple(items) => items.get(index),
+        TyKind::Array(item) | TyKind::Range(item, _) if index == 0 => Some(item),
 
         _ => None,
     }
@@ -270,10 +270,10 @@ impl Runtime {
                     cancel,
                 )
                 .map_err(reference_error)?;
-            if let Ty::Parameter {
+            if let TyKind::Parameter(GenericParam {
                 owner: binder,
                 position,
-            } = expression
+            }) = expression.kind()
             {
                 let argument = environment
                     .as_ref()

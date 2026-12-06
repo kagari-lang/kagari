@@ -1,6 +1,6 @@
 //! Reference traversal of semantic types and generic constraints.
 use crate::ty::{
-    GenericBound, GenericParam, NominalTy, Ty,
+    GenericBound, GenericParam, NominalTy, Ty, TyKind,
     binder::{BinderOwner, TupleBinderRole},
     shape,
     substitution::TypeTransformError,
@@ -33,10 +33,15 @@ impl DefinitionReferences for Ty {
         let mut pending = vec![self];
         while let Some(ty) = pending.pop() {
             check_cancel(cancel)?;
-            match ty {
-                Self::Host(id) | Self::SelfType(id) => visit(id)?,
-                Self::Parameter { owner, .. } => owner.visit_definition_ids(visit, cancel)?,
-                Self::Struct(ty) | Self::NativeObject(ty) | Self::Enum(ty) | Self::Trait(ty) => {
+            match ty.kind() {
+                TyKind::Host(id) | TyKind::SelfType(id) => visit(id)?,
+                TyKind::Parameter(parameter) => {
+                    parameter.owner.visit_definition_ids(visit, cancel)?
+                }
+                TyKind::Struct(ty)
+                | TyKind::NativeObject(ty)
+                | TyKind::Enum(ty)
+                | TyKind::Trait(ty) => {
                     visit(&ty.declaration)?;
                     for member in ty.associated_types.keys() {
                         check_cancel(cancel)?;
@@ -45,7 +50,7 @@ impl DefinitionReferences for Ty {
                     pending.extend(&ty.arguments);
                     pending.extend(ty.associated_types.values());
                 }
-                Self::Projection {
+                TyKind::Projection {
                     arguments,
                     receiver,
                     interface,
@@ -62,14 +67,17 @@ impl DefinitionReferences for Ty {
                     pending.extend(&interface.arguments);
                     pending.extend(interface.associated_types.values());
                 }
-                Self::Tuple(types) => pending.extend(types),
-                Self::Array(ty) | Self::Range(ty, _) => pending.push(ty),
+                TyKind::Tuple(types) => pending.extend(types),
+                TyKind::Array(ty) | TyKind::Range(ty, _) => pending.push(ty),
 
-                Self::Function { params, result } => {
+                TyKind::Function { params, result } => {
                     pending.extend(params);
                     pending.push(result);
                 }
-                Self::Builtin(_) => {}
+                TyKind::Builtin(_) => {}
+                TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
+                    return Err(DefinitionReferenceError::InvalidContract);
+                }
             }
         }
         Ok(())

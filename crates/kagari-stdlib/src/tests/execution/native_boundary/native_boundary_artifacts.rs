@@ -21,6 +21,10 @@ use kagari_runtime::{
         value_handle::ScriptValue,
     },
 };
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{
@@ -32,7 +36,6 @@ use kagari_bytecode::{
 use kagari_core_source::add_foundation;
 use kagari_source::{package::PackageEnvironment, source::SourceFile};
 use kagari_std_source::add_standard_defaults;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
 use rstest::rstest;
 use std::sync::Arc;
 
@@ -203,7 +206,7 @@ fn direct_native_imports_run_from_source_and_decoded_artifacts() {
             .unwrap_or_else(|| panic!("missing {expected}"));
         assert_eq!(
             import.signature.params,
-            [Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)))]
+            [Ty::array(Box::new(Ty::builtin(BuiltinType::I32)))]
         );
     }
     assert!(imports.iter().all(|import| import.structurally_valid()));
@@ -277,7 +280,7 @@ fn forged_native_imports_reject_bindings_signatures_and_obligations(#[case] corr
         1 => {
             import.signature.params.pop().unwrap();
         }
-        2 => import.signature.result = Ty::Builtin(BuiltinType::I32),
+        2 => import.signature.result = Ty::builtin(BuiltinType::I32),
         3 => import.requirements.clear(),
         4 => import.instance.arguments.clear(),
         5 => import.instance.declaration = renamed(&import.instance.declaration, "unpublished"),
@@ -335,9 +338,8 @@ fn concrete_native_storage_signatures_preserve_element_types() {
             .flat_map(|module| &module.native_imports)
             .any(|import| matches!(
                 import.signature.params.as_slice(),
-                [Ty::NativeObject(nominal), Ty::Builtin(BuiltinType::I32)]
-                    if nominal.arguments == [Ty::Builtin(BuiltinType::I32)]
-            ))
+                [ty, item] if *item == Ty::builtin(BuiltinType::I32)
+                    && matches!(ty.kind(), TyKind::NativeObject(nominal) if nominal.arguments == [Ty::builtin(BuiltinType::I32)])))
     );
     let decoded = round_trip_program(program.clone());
     for program in [program, decoded] {
@@ -397,15 +399,18 @@ fn native_storage_writes_reject_element_type_forgery() {
     let mut wrong = None;
     let mut destination = None;
     for (params, args) in set_calls {
-        match params.as_slice() {
-            [Ty::NativeObject(cell), Ty::Builtin(BuiltinType::String)]
-                if cell.arguments == [Ty::Builtin(BuiltinType::String)] =>
+        let [cell, item] = params.as_slice() else {
+            unreachable!("storage write signature")
+        };
+        match (cell.kind(), item.kind()) {
+            (TyKind::NativeObject(cell), TyKind::Builtin(BuiltinType::String))
+                if cell.arguments == [Ty::builtin(BuiltinType::String)] =>
             {
                 wrong = Some(args[0])
             }
-            [Ty::NativeObject(outer), item @ Ty::NativeObject(inner)]
+            (TyKind::NativeObject(outer), TyKind::NativeObject(inner))
                 if outer.arguments == [item.clone()]
-                    && inner.arguments == [Ty::Builtin(BuiltinType::I32)] =>
+                    && inner.arguments == [Ty::builtin(BuiltinType::I32)] =>
             {
                 destination = Some(&mut args[1]);
             }

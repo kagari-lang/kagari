@@ -1,26 +1,29 @@
-//! Query integration samples the source-backed offline route; HIR owns semantic matrices.
+//! Query integration samples the source-backed offline route; Sema owns semantic matrices.
 
 use crate::{
     AnalyzerQueries,
     query_tests::{definition_path, fixture_module, project_packages, set_fixture},
 };
 use kagari_base::{identity::DefinitionKind, span::Span};
-use kagari_hir::{
+use kagari_sema::{
     analysis::AnalysisDatabase, declarations::DeclarationId,
-    semantic::signatures::FunctionImplementation, types::TypeId,
+    semantic::signatures::FunctionImplementation,
 };
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 // One semantic fixture owner; these assertions test navigation/call/documentation
-// projections rather than duplicating the HIR mutability and error matrix.
+// projections rather than duplicating the semantic mutability and error matrix.
 const LIBRARY: &str =
-    include_str!("../../../kagari-hir/tests/fixtures/analysis/external/library.kgr");
+    include_str!("../../../kagari-sema/tests/fixtures/analysis/external/library.kgr");
 const CLIENT: &str =
-    include_str!("../../../kagari-hir/tests/fixtures/analysis/external/client.kgr");
+    include_str!("../../../kagari-sema/tests/fixtures/analysis/external/client.kgr");
 
 #[test]
 fn score_selects_number_from_an_authored_export() {
@@ -72,7 +75,7 @@ fn score_selects_number_from_an_authored_export() {
         id,
         definition_path(api, &[(DefinitionKind::Function, "number")])
     );
-    assert_eq!(call.result, TypeId::Builtin(BuiltinType::I32));
+    assert_eq!(call.result, Ty::builtin(BuiltinType::I32));
 
     sources
         .set(
@@ -136,8 +139,8 @@ fn offline_native_queries_retain_real_declarations_and_complete_script_origins()
         Some(&child.id)
     );
     assert!(matches!(
-        queries.type_at(child_offset),
-        Some(TypeId::Struct(_))
+        (queries.type_at(child_offset)).as_ref().map(|ty| ty.kind()),
+        Some(TyKind::Struct(_))
     ));
 
     let new_offset = CLIENT.find("Counter::new").unwrap() + "Counter::".len();
@@ -157,14 +160,14 @@ fn offline_native_queries_retain_real_declarations_and_complete_script_origins()
         .unwrap();
     assert_eq!(
         echo.parameters,
-        vec![("value".into(), TypeId::Builtin(BuiltinType::Bool))]
+        vec![("value".into(), Ty::builtin(BuiltinType::Bool))]
     );
-    assert_eq!(echo.result, TypeId::Builtin(BuiltinType::Bool));
+    assert_eq!(echo.result, Ty::builtin(BuiltinType::Bool));
     for witness in ["read()", "defaulted()", "embedded(kept)"] {
         let signature = queries
             .call_signature_at(CLIENT.find(witness).unwrap())
             .unwrap();
-        assert_eq!(signature.result, TypeId::Builtin(BuiltinType::I32));
+        assert_eq!(signature.result, Ty::builtin(BuiltinType::I32));
     }
     let candidates = queries.method_completions(CLIENT.find("counter.read").unwrap());
     assert!(candidates.iter().any(|candidate| candidate.name == "echo"));

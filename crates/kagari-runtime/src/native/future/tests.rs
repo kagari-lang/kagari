@@ -98,9 +98,9 @@ fn cold_claim_and_capture_handoff_keep_their_distinct_lifetimes() {
         .resolve_type_arguments(
             &owner,
             &[
-                Ty::Builtin(BuiltinType::String),
-                Ty::Host(player),
-                Ty::Builtin(BuiltinType::Unit),
+                Ty::builtin(BuiltinType::String),
+                Ty::host(player),
+                Ty::builtin(BuiltinType::Unit),
             ],
         )
         .unwrap();
@@ -329,7 +329,7 @@ fn pair_claim_admits_both_states_before_either_transition() {
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
     let output = runtime
-        .resolve_type_arguments(&owner, &[Ty::Builtin(BuiltinType::Unit)])
+        .resolve_type_arguments(&owner, &[Ty::builtin(BuiltinType::Unit)])
         .unwrap()
         .remove(0);
     let Runtime {

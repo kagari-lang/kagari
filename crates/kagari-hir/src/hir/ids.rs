@@ -286,24 +286,25 @@ id_newtype!(
     GenericParamId
 );
 
-/// Internal analysis selection, not a source declaration or a runtime function ID.
-///
-/// For `fn a() {} fn b() {}`, All selects both function bodies and Function(a_id)
-/// selects a for a body query; signature/constant prerequisites are prepared
-/// separately. The enclosed FunctionId belongs to the matching module lowering.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum BodySelection {
-    /// Prepare constant prerequisites without checking runtime initializers or functions.
-    Constants,
-    /// Check all function bodies in the prepared module.
-    All,
-    /// Check the selected function slot after preparing its analysis prerequisites.
-    Function(FunctionId),
+impl ExprId {
+    /// Qualifies a stored expression slot in this expression's owner and lowering.
+    /// The caller must supply a slot previously recorded for that same body.
+    pub fn with_body_slot(self, index: usize) -> Self {
+        Self::new(self.arena(), self.owner(), index)
+    }
 }
 
-impl BodySelection {
-    pub(crate) fn includes(self, id: FunctionId) -> bool {
-        matches!(self, Self::All) || matches!(self, Self::Function(selected) if selected == id)
+impl ParamId {
+    /// Qualifies a stored parameter slot for its original owner and lowering.
+    pub fn in_body(arena: LoweringId, owner: BodyOwner, index: usize) -> Self {
+        Self::new(arena, HirOwner::Body(owner), index)
+    }
+}
+
+impl LocalId {
+    /// Qualifies a stored local slot for its original owner and lowering.
+    pub fn in_body(arena: LoweringId, owner: BodyOwner, index: usize) -> Self {
+        Self::new(arena, HirOwner::Body(owner), index)
     }
 }
 

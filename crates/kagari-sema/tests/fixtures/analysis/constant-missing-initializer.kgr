@@ -1,0 +1,2 @@
+const GOOD: i32 = 1;
+const BAD: i32 = ;

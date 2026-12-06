@@ -9,7 +9,10 @@ use crate::{
     numeric,
     value::view::ValueView,
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::num::{IntErrorKind, ParseIntError};
 
 pub(super) fn from_str_binding() -> PendingBinding {
@@ -25,11 +28,11 @@ fn invalid() -> RuntimeError {
 }
 
 fn result_item(cx: &NativeCall<'_>) -> NativeResult<BuiltinType> {
-    let Ty::Enum(nominal) = cx.result_type() else {
+    let TyKind::Enum(nominal) = cx.result_type().kind() else {
         return Err(invalid());
     };
     let args = &nominal.arguments;
-    let Some(Ty::Builtin(target)) = args.first() else {
+    let Some(TyKind::Builtin(target)) = (args.first()).map(Ty::kind) else {
         return Err(invalid());
     };
     Ok(*target)
@@ -92,7 +95,7 @@ pub(crate) fn try_from<'call>(
     symbols: &EnumSymbols,
     cx: &mut NativeCall<'call>,
 ) -> NativeResult<ValueView<'call>> {
-    let Ty::Builtin(source) = cx.argument_type(0)? else {
+    let TyKind::Builtin(source) = cx.argument_type(0)?.kind() else {
         return Err(invalid());
     };
     let converted = numeric::checked_convert(*source, result_item(cx)?, cx.argument(0)?)?;

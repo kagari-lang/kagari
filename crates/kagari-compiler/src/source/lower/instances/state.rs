@@ -7,7 +7,8 @@ use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::{
     exec_types::InterfaceTableApplication, native_import::NativeImport, statics::StaticDescriptor,
 };
-use kagari_hir::types::TypeId;
+use kagari_types::ty::Ty;
+
 use kagari_mir::ids::InstanceId;
 use kagari_source::diagnostic::Diagnostic;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -16,7 +17,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 pub(in crate::source::lower) struct InstanceState {
     pub instances: Vec<Instance>,
     pub static_slots: Vec<StaticDescriptor<InstanceId>>,
-    pub layout_roots: Vec<(TypeId, Span)>,
+    pub layout_roots: Vec<(Ty, Span)>,
     pub host_types: BTreeSet<DefinitionId>,
     pub interface_bridges: Vec<InterfaceBridgeRequest>,
     pub native_targets: Vec<NativeImport>,
@@ -26,7 +27,7 @@ pub(in crate::source::lower) struct InstanceState {
     pub(super) lexical_sites: LexicalSites,
     pub generic_count: usize,
     pub closed_bridge_instances: HashSet<usize>,
-    pub interfaces: HashSet<(DefinitionId, Vec<TypeId>)>,
+    pub interfaces: HashSet<(DefinitionId, Vec<Ty>)>,
     pub instruction_count: usize,
     pub failure: Option<Diagnostic>,
 }

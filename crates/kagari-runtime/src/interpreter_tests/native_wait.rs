@@ -243,7 +243,7 @@ impl Fixture {
                 1,
                 "wait",
                 future.clone(),
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 vec![
                     I::Move {
                         dst: Slot::new(0),
@@ -372,7 +372,7 @@ fn slice() -> NonZeroUsize {
 #[test]
 fn async_wait_live_storage_contract() {
     let mut f = Fixture::with_functions(|functions| {
-        let array = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
+        let array = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
         let mut function = functions[1].clone();
         function.id = FunctionRef::new(2);
         function.name = "wait_with_storage".into();
@@ -416,7 +416,7 @@ fn async_wait_live_storage_contract() {
             .metadata
             .semantic
             .slots
-            .insert(4, Ty::Builtin(BuiltinType::I32));
+            .insert(4, Ty::builtin(BuiltinType::I32));
         function.metadata.roots = RootSlotLayout::from_types(&function.metadata.slots);
         let await_instruction = function.instructions[1].clone();
         function.instructions = vec![
@@ -457,7 +457,7 @@ fn async_wait_live_storage_contract() {
         let mut allocate = |value| {
             f.vm.alloc_array(
                 &f.module,
-                Ty::Builtin(BuiltinType::I32),
+                Ty::builtin(BuiltinType::I32),
                 &[RootedValue::from(value)],
             )
             .unwrap()

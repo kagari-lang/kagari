@@ -1,4 +1,8 @@
 use crate::tests::common::compilation;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 mod proof_visibility;
 mod static_lowering;
 mod type_exports;
@@ -22,11 +26,6 @@ use kagari_bytecode::{
     verifier::{BytecodeVerificationError, verify_module},
 };
 use kagari_exec::exec_types::{ConcreteFunctionIdentity, GeneratedEntry, PublicItem};
-use kagari_hir::{
-    analysis::{AnalysisDatabase, AnalysisSnapshot},
-    program::{CheckedProgram, ProgramCheckError},
-    resolver::resolved::ResolvedName,
-};
 use kagari_mir::{
     codec::{decode_program, encode_program},
     instruction::{CallTarget, Constant, Instruction},
@@ -34,6 +33,11 @@ use kagari_mir::{
     verify::{MirVerificationError, MirVerificationErrorKind},
 };
 use kagari_runtime::module::{VerifiedProgram, entry::ProgramEntry};
+use kagari_sema::{
+    analysis::{AnalysisDatabase, AnalysisSnapshot},
+    program::{CheckedProgram, ProgramCheckError},
+    resolver::resolved::ResolvedName,
+};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,
@@ -41,7 +45,6 @@ use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 fn insert(db: &mut SourceDatabase, name: &str, text: &str) -> FileId {
     let path = format!("mem://{name}");
@@ -185,14 +188,19 @@ fn public_generic_dependency_functions_specialize_through_source_aliases() {
         assert!(
             instances
                 .iter()
-                .any(|instance| { instance.instance.arguments == [Ty::Builtin(builtin)] })
+                .any(|instance| { instance.instance.arguments == [Ty::builtin(builtin)] })
         );
     }
     let nominal_instances = instances
         .iter()
-        .filter_map(|instance| match instance.instance.arguments.as_slice() {
-            [Ty::Struct(nominal)] => Some(nominal),
-            _ => None,
+        .filter_map(|instance| {
+            let [argument] = instance.instance.arguments.as_slice() else {
+                return None;
+            };
+            match argument.kind() {
+                TyKind::Struct(nominal) => Some(nominal),
+                _ => None,
+            }
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -202,7 +210,7 @@ fn public_generic_dependency_functions_specialize_through_source_aliases() {
     );
     assert_eq!(
         nominal_instances[0].arguments,
-        [Ty::Builtin(BuiltinType::I32)]
+        [Ty::builtin(BuiltinType::I32)]
     );
     let program = bytecode(&mir);
     verify_bytecode_program(&program, &Default::default()).unwrap();
@@ -253,11 +261,11 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
         .collect::<Vec<_>>();
     assert_eq!(methods.len(), 2);
     assert!(methods.iter().any(|function| {
-        function.instance.arguments == [Ty::Builtin(BuiltinType::Bool)]
+        function.instance.arguments == [Ty::builtin(BuiltinType::Bool)]
             && ir.function(&function.instance).is_some()
     }));
     assert!(methods.iter().any(|function| {
-        function.instance.arguments == [Ty::Builtin(BuiltinType::I32)]
+        function.instance.arguments == [Ty::builtin(BuiltinType::I32)]
             && ir.function(&function.instance).is_some()
     }));
     let mut forged = ir.clone().into_unverified();
@@ -275,7 +283,7 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
             _ => None,
         })
         .unwrap();
-    contract.arguments[0] = Ty::Builtin(BuiltinType::F32);
+    contract.arguments[0] = Ty::builtin(BuiltinType::F32);
     assert!(matches!(
         verify_program(forged, &Default::default())
             .unwrap_err()
@@ -500,7 +508,7 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
     assert_eq!(layout.arguments, [parameter.as_type()]);
     // Keep the declaration and its open layout consistent. Only the importing
     // module's concrete Packet<i32> disagrees with the changed payload.
-    let payload = Ty::Builtin(BuiltinType::Bool);
+    let payload = Ty::builtin(BuiltinType::Bool);
     template.variants[0].payload[0] = payload.clone();
     layout.variants[0].payload[0] = payload;
     let mut standalone = owner.clone();
@@ -1009,8 +1017,8 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     assert_eq!(
         identity.arguments,
         [
-            Ty::Builtin(BuiltinType::I32),
-            Ty::Builtin(BuiltinType::Bool)
+            Ty::builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::Bool)
         ]
     );
     assert!(

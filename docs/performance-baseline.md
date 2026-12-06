@@ -19,7 +19,10 @@ performance and architecture follow-up work. Each result applies to its recorded
 not automatically to current HEAD. Superseded checkpoint reports live in Git
 history; compiler, startup and execution measurements remain separate.
 Historical result labels retain `kagari-embed`; current commands and source links
-use the renamed `kagari` SDK. This naming update does not rerun measurements.
+use the renamed `kagari` SDK. The pre-FA05 HIR campaigns likewise retain their
+original package names and harness paths. For current analysis benchmarks in
+`kagari-analyzer`, see the [frontend benchmark guide](frontend-benchmarks.md).
+Neither relocation reruns or revalidates the recorded measurements.
 
 Keep workloads, hashes, environment and timing scope together. Allocation requests
 are not RSS; compilation/setup and execution are separate. Small differences are
@@ -37,8 +40,8 @@ completed HC04 source. For HIR timing, apply only the candidate's counter-free
 `crates/kagari-hir/benches/hir_baseline/timing.rs` and `scripts/hir_benchmark_results.py`
 to the baseline. Build both revisions successively at the same absolute path. The benchmark
 runner verifies matching manifests, harness/build settings and semantic evidence before pairing.
-Use the [HIR benchmark runner](frontend-benchmarks.md#hir-archives-and-comparisons) separately
-on the baseline and then on the candidate with `--baseline` pointing to the first archive:
+Use the runner from the recorded checkout separately on the baseline and then on
+the candidate with `--baseline` pointing to the first archive:
 
 ```text
 uv run python scripts/benchmark_hir.py --mode timing --workload plain --workload dependency_edit --size 96 --runs 5 --output target/hc04-before
@@ -1267,7 +1270,7 @@ relocation needs neither a compatibility reader nor a full rerun.
   with no affinity/frequency control. Builds and tests did not overlap measurement;
   background OS activity was not controlled.
 
-Recorded commands (runner CLI unchanged; the current runner builds bench targets):
+Recorded commands (the current runner uses the same CLI but builds the relocated bench targets):
 
 ```text
 uv run python scripts/benchmark_hir.py --check --output target/hir-check-validated
@@ -1290,8 +1293,9 @@ Source bytes for plain 24/96/384 were 3,137 / 12,497 / 50,221; generic bytes wer
 3,757 / 14,485 / 57,681. Dependency/96 used 7,578 bytes across five user modules.
 All routes included 38 standard-provider modules with 594 provider functions;
 user function counts were size + 1 (plain/dependency) or size + 4 (generic).
-The source recipes, edits and hash framing are owned by
-[`workloads.rs`](../crates/kagari-hir/benches/hir_baseline/workloads.rs).
+For the maintained source recipes, edits and hash framing, see
+[`workloads.rs`](../crates/kagari-analyzer/benches/hir_baseline/workloads.rs).
+The reported hashes belong to the historical example harness.
 
 ### Query measurements
 
@@ -1335,10 +1339,11 @@ checked scalar facts, not just changed source metadata.
 
 Cached body facts did not eliminate query preparation. The measured `snapshot` and `body`
 prepare declarations/signatures and body environments before deciding whether
-retained file/body facts are compatible. See the
-[query ownership contract](architecture/hir.md#query-work-reuse-and-publication),
-[`prepare_signatures`](../crates/kagari-hir/src/analysis/signatures.rs), and the
-[selected query](../crates/kagari-hir/src/analysis/body.rs). For example, an unchanged
+retained file/body facts are compatible. See the baseline's
+[`prepare_signatures`](https://github.com/kagari-lang/kagari/blob/3c8dedffbdd09fa838919045882e370dd0c46e35/crates/kagari-hir/src/analysis/signatures.rs#L315)
+and [selected query](https://github.com/kagari-lang/kagari/blob/3c8dedffbdd09fa838919045882e370dd0c46e35/crates/kagari-hir/src/analysis/body.rs#L240).
+This is not the current [query ownership contract](architecture/hir.md#query-work-reuse-and-publication).
+For example, in the measured version an unchanged
 `consumer_a::f0` can rebuild surrounding environments and then return the old `Arc`.
 This explains why sharing and measurable warm latency can coexist; **which step
 accounts for most of that latency remains unprofiled**. Do not infer isolated

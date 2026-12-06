@@ -1,6 +1,9 @@
 //! Canonical declaration ownership and public package spelling of the bundled library.
 use kagari_base::identity::{ModuleIdentity, ModuleIdentityError};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 /// Resolves a public package spelling and a `::`-separated path.
 /// Returns an error if the path exceeds the identity representation limit.
@@ -77,19 +80,19 @@ pub fn type_owner(name: &str) -> ModuleIdentity {
 }
 
 pub fn receiver_owner(ty: &Ty) -> Option<ModuleIdentity> {
-    let path = match ty {
-        Ty::NativeObject(nominal)
-        | Ty::Struct(nominal)
-        | Ty::Enum(nominal)
-        | Ty::Trait(nominal) => {
+    let path = match ty.kind() {
+        TyKind::NativeObject(nominal)
+        | TyKind::Struct(nominal)
+        | TyKind::Enum(nominal)
+        | TyKind::Trait(nominal) => {
             return Some(nominal.declaration.module().clone());
         }
-        Ty::Builtin(BuiltinType::String) => return Some(type_owner("String")),
-        Ty::Builtin(BuiltinType::Char) => "char",
-        Ty::Builtin(_) => "num",
-        Ty::Array(..) => "array",
+        TyKind::Builtin(BuiltinType::String) => return Some(type_owner("String")),
+        TyKind::Builtin(BuiltinType::Char) => "char",
+        TyKind::Builtin(_) => "num",
+        TyKind::Array(..) => "array",
 
-        Ty::Range(..) => "ops",
+        TyKind::Range(..) => "ops",
         _ => return None,
     };
     Some(module("core", path).expect("bundled receiver module path fits"))

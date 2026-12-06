@@ -5,7 +5,11 @@ use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::program::verify_program;
 use kagari_exec::exec_types::PublicItem;
 use kagari_source::source::SourceFile;
-use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 #[test]
 fn malformed_standard_implementations_and_reserved_modules_are_rejected() {
@@ -32,19 +36,23 @@ fn malformed_standard_implementations_and_reserved_modules_are_rejected() {
                 })
                 .unwrap();
             match mutation {
-                1 => table.methods[0].signature.return_type = Ty::Builtin(BuiltinType::I32),
+                1 => table.methods[0].signature.return_type = Ty::builtin(BuiltinType::I32),
                 2 => {
-                    let Ty::Trait(trait_type) = &mut table.trait_type else {
+                    let mut kind = table.trait_type.kind().clone();
+                    let TyKind::Trait(trait_type) = &mut kind else {
                         panic!("trait");
                     };
                     trait_type.declaration = Protocol::Hash.definition();
+                    table.trait_type = Ty::new(kind);
                 }
                 3 => table.methods.clear(),
                 _ => {
-                    let Ty::Trait(trait_type) = &mut table.trait_type else {
+                    let mut kind = table.trait_type.kind().clone();
+                    let TyKind::Trait(trait_type) = &mut kind else {
                         panic!("trait");
                     };
-                    trait_type.arguments.push(Ty::Builtin(BuiltinType::I32));
+                    trait_type.arguments.push(Ty::builtin(BuiltinType::I32));
+                    table.trait_type = Ty::new(kind);
                 }
             }
         }
@@ -80,7 +88,7 @@ fn main()->i64 {Key{id:1}.hash()}
     for missing in [Protocol::Eq, Protocol::PartialEq] {
         let mut program = artifact.program.clone();
         let module = &mut program.modules[program.root.index()];
-        module.public_items.retain(|item| !matches!(item,PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(t) if t.declaration == missing.definition())));
+        module.public_items.retain(|item| !matches!(item,PublicItem::InterfaceTable(table) if matches!((table.trait_type).kind(), TyKind::Trait(t) if t.declaration == missing.definition())));
         assert!(
             verify_program(&program, &Default::default()).is_err(),
             "missing {missing:?}"

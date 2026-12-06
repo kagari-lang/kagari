@@ -1,8 +1,10 @@
 use crate::AnalyzerQueries;
-use kagari_hir::analysis::AnalysisDatabase;
-use kagari_hir::types::*;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::*;
-use kagari_types::scalar::*;
+use kagari_types::{
+    scalar::*,
+    ty::{Ty, TyKind},
+};
 
 use kagari_source::diagnostic::DiagnosticKind;
 
@@ -32,12 +34,12 @@ fn branch_and_array_merges_recover_complementary_member_facts() {
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
         let file = snapshot.file(root).unwrap();
-        let pair = TypeId::Tuple(vec![
-            TypeId::Builtin(BuiltinType::I32),
-            TypeId::Builtin(BuiltinType::Bool),
+        let pair = Ty::tuple(vec![
+            Ty::builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::Bool),
         ]);
         let expected = if array {
-            TypeId::Array(Box::new(pair))
+            Ty::array(Box::new(pair))
         } else {
             pair
         };
@@ -108,7 +110,9 @@ fn generic_type_parameters_navigate_and_rebase_without_losing_their_owner() {
         edit.find("Cell<T").unwrap() + 5
     );
     assert!(matches!(
-        file.queries().type_at(edit.rfind("value").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        (file.queries().type_at(edit.rfind("value").unwrap()))
+            .as_ref()
+            .map(|ty| ty.kind()),
+        Some(TyKind::Builtin(BuiltinType::I32))
     ));
 }

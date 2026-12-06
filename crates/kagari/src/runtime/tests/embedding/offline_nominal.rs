@@ -165,7 +165,7 @@ fn assert_source_index_path(field_prefix: bool) {
     );
     let owner = DefinitionId::root(decl.identity().clone()).unwrap();
     let player = owner.child(DefinitionKind::HostType, "Player", 0).unwrap();
-    let array = Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)));
+    let array = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
     let mut fields = vec![];
     let mut segments = vec![];
     if field_prefix {
@@ -194,10 +194,10 @@ fn assert_source_index_path(field_prefix: bool) {
             collection: if field_prefix {
                 array
             } else {
-                Ty::Host(player.clone())
+                Ty::host(player.clone())
             },
-            index: Ty::Builtin(BuiltinType::I32),
-            result: Ty::Builtin(BuiltinType::I32),
+            index: Ty::builtin(BuiltinType::I32),
+            result: Ty::builtin(BuiltinType::I32),
             access: PathAccess::ReadWrite,
         },
     ));

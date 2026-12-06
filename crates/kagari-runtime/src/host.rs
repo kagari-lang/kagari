@@ -17,12 +17,12 @@ use crate::{
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::instruction::BinaryOp;
+use kagari_types::{scalar::BuiltinType, ty::TyKind};
 
 use kagari_exec::declarations::{
     host::{HostTypePolicy, PathAccess},
     path::{HostPathContract, HostPathDeclaration, HostPathSegmentDeclaration},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -317,8 +317,8 @@ impl HostPathDescriptor {
             .map(AbiFingerprint)
             .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
         Ok(Self {
-            numeric_leaf: match contract.result {
-                Ty::Builtin(ty) if ty.number_type().is_some() => Some(ty),
+            numeric_leaf: match contract.result.kind() {
+                TyKind::Builtin(ty) if ty.number_type().is_some() => Some(*ty),
                 _ => None,
             },
             id,

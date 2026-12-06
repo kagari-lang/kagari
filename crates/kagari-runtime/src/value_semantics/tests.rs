@@ -19,8 +19,7 @@ use kagari_exec::{
     layout::{EnumLayout, EnumVariantLayout},
 };
 use kagari_gc::{access::Scope, error::GcError};
-use kagari_types::declaration::VariantDef;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{declaration::VariantDef, scalar::BuiltinType, ty::Ty};
 use std::{cmp::Ordering, sync::Arc};
 
 fn allocate(
@@ -44,7 +43,7 @@ fn enumeration(runtime: &mut Runtime, layout: EnumVariantRef, field: &RootedValu
 }
 
 fn array(runtime: &mut Runtime, owner: &ExecutableModule) -> RootedValue {
-    let ty = Ty::Builtin(BuiltinType::I32);
+    let ty = Ty::builtin(BuiltinType::I32);
     let contract = Arc::new(StorageType::prepare(ty.clone(), owner).unwrap());
     allocate(runtime, |cx| {
         let mut values = ArrayValues::empty(&ty);
@@ -122,7 +121,7 @@ fn declared_enum_equality_keeps_nominal_identity_across_layout_slot_changes() {
             EnumLayout {
                 declaration: declaration.clone(),
                 arguments: vec![],
-                variants: vec![variant("Data", vec![Ty::Builtin(BuiltinType::I32)])],
+                variants: vec![variant("Data", vec![Ty::builtin(BuiltinType::I32)])],
             },
             EnumLayout {
                 declaration: other_declaration.clone(),
@@ -133,7 +132,7 @@ fn declared_enum_equality_keeps_nominal_identity_across_layout_slot_changes() {
                         .unwrap(),
                     reports_failure: false,
                     shape: Default::default(),
-                    payload: vec![Ty::Builtin(BuiltinType::I32)],
+                    payload: vec![Ty::builtin(BuiltinType::I32)],
                 }],
             },
         ];
@@ -221,9 +220,9 @@ fn enum_members_preserve_nan_and_reject_implicit_object_comparison() {
     let enums = crate::test_support::layouts::enum_owner(
         &mut runtime,
         vec![
-            Ty::Builtin(BuiltinType::I32),
-            Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))),
-            Ty::Builtin(BuiltinType::F64),
+            Ty::builtin(BuiltinType::I32),
+            Ty::array(Box::new(Ty::builtin(BuiltinType::I32))),
+            Ty::builtin(BuiltinType::F64),
         ],
     );
     let make = |runtime: &mut Runtime, slot, value: &RootedValue| {

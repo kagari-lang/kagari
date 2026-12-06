@@ -12,12 +12,12 @@ use kagari_base::{
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_exec::declarations::host::HostCallPolicy;
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     host::{HostCallContext, HostError},
     native::{assembly::authoring::PendingBinding, host},
     value::view::ValueView,
 };
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},

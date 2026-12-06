@@ -5,7 +5,7 @@ use crate::{
     callable::CallableKind,
     declaration::{FnDecl, TraitDef},
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 
@@ -93,14 +93,14 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
         arguments: generic.then(|| argument.clone()).into_iter().collect(),
         associated_types: Default::default(),
     };
-    let this = Ty::SelfType(owner.clone());
+    let this = Ty::self_type(owner.clone());
     let projection = |name| {
-        Some(Ty::Projection {
+        Some(Ty::new(TyKind::Projection {
             receiver: Box::new(this.clone()),
             interface: Box::new(interface.clone()),
             member: owner.child(DefinitionKind::AssociatedType, name, 0).ok()?,
             arguments: vec![],
-        })
+        }))
     };
     let associated: &[&str] = match name {
         "Try" => &["Output", "Residual"],
@@ -139,7 +139,7 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
             arguments: vec![residual.clone()],
             associated_types: Default::default(),
         };
-        let flow = Ty::Enum(NominalTy {
+        let flow = Ty::enumeration(NominalTy {
             declaration: binding::control_flow_declaration(),
             arguments: vec![residual, output.clone()],
             associated_types: Default::default(),
@@ -155,7 +155,7 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
         return None;
     }
     if name == "RangeBounds" {
-        let bound = Ty::Enum(NominalTy {
+        let bound = Ty::enumeration(NominalTy {
             declaration: binding::bound_declaration(),
             arguments: vec![argument],
             associated_types: Default::default(),
@@ -171,21 +171,21 @@ fn check(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
         "Hash" => (
             HASH_METHOD,
             vec![("self", this)],
-            Ty::Builtin(BuiltinType::I64),
+            Ty::builtin(BuiltinType::I64),
         ),
         "Debug" => (
             "debug",
             vec![("self", this)],
-            Ty::Builtin(BuiltinType::String),
+            Ty::builtin(BuiltinType::String),
         ),
         "Display" => (
             "display",
             vec![("self", this)],
-            Ty::Builtin(BuiltinType::String),
+            Ty::builtin(BuiltinType::String),
         ),
         "FromStr" => (
             "from_str",
-            vec![("text", Ty::Builtin(BuiltinType::String))],
+            vec![("text", Ty::builtin(BuiltinType::String))],
             binding::result(this.clone(), projection("Err")?),
         ),
         "Default" => ("default", vec![], this),

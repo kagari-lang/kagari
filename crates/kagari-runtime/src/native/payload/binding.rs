@@ -12,7 +12,7 @@ use crate::{
     },
 };
 use kagari_exec::declarations::{TypeDefKind, native::NativeStorageLayout};
-use kagari_types::ty::{NominalTy, Ty};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 use std::{marker::PhantomData, sync::Arc};
 
 impl Runtime {
@@ -49,7 +49,7 @@ impl Runtime {
             declared.generic_params.clone(),
             arguments.to_vec(),
         )?);
-        let expression = Ty::NativeObject(NominalTy {
+        let expression = Ty::native_object(NominalTy {
             declaration: id,
             arguments: declared
                 .generic_params
@@ -74,7 +74,7 @@ impl Runtime {
         self.resources().ensure_execution_allowed()?;
         self.validate_executable_module(owner)?;
         argument.validate(self)?;
-        let Ty::NativeObject(nominal) = argument.ty() else {
+        let TyKind::NativeObject(nominal) = argument.ty().kind() else {
             return Err(invalid());
         };
         let storage = self

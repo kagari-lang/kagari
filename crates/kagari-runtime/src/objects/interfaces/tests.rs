@@ -23,7 +23,7 @@ use kagari_compiler::{
 };
 use kagari_exec::{abi::representation::ValueType, exec_types::PublicItem};
 use kagari_gc::{access::Scope, error::GcError, object::Gc};
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty};
 use std::sync::Arc;
@@ -217,7 +217,7 @@ fn application_publication_checks_actual_sources_without_retaining_receivers() {
         ApplicationRecord::Semantic(MethodApplication {
             signature: Signature {
                 params: vec![],
-                result: Ty::Tuple(vec![]),
+                result: Ty::tuple(vec![]),
             },
             scoped_signature: None,
             environment: None,
@@ -536,7 +536,7 @@ fn parent_cache_and_prepared_method_keep_views_until_last_root() {
     assert_eq!(method.receiver(&mut runtime).unwrap().as_i32(), Some(7));
     assert_eq!(
         method.parameter_types(&mut runtime).unwrap(),
-        vec![Ty::Builtin(BuiltinType::I32)]
+        vec![Ty::builtin(BuiltinType::I32)]
     );
     let admitted = method.admit(&mut runtime).unwrap();
     let computation = admitted.invocation.computation().unwrap().id();
@@ -578,7 +578,7 @@ fn parent_cache_and_prepared_method_keep_views_until_last_root() {
     );
     assert_eq!(
         method.return_type(&mut runtime).unwrap(),
-        Ty::Builtin(BuiltinType::I32)
+        Ty::builtin(BuiltinType::I32)
     );
     // The detached computation facts are no longer execution authority.
     assert!(matches!(retained.as_ref(), ApplicationRecord::Admitted(_)));
@@ -744,7 +744,7 @@ fn cached_generic_description_requires_actual_environment_backing() {
         })
         .expect("fixture has an executable shared generic interface table");
     let arguments = runtime
-        .resolve_type_arguments(&owner, &[Ty::Builtin(BuiltinType::I32)])
+        .resolve_type_arguments(&owner, &[Ty::builtin(BuiltinType::I32)])
         .unwrap();
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats().objects;

@@ -1,3 +1,4 @@
+use kagari_types::ty::TyKind;
 use {
     crate::{
         exec_types::proofs::{Budget, ProofCatalog, search::Search},
@@ -22,9 +23,11 @@ impl ProofCatalog<'_> {
     ) -> Result<bool, TypeTransformError> {
         budget.step(depth)?;
         if matches!(kind, Protocol::PartialOrd | Protocol::Ord) {
-            return Ok(match receiver {
-                Ty::Builtin(BuiltinType::F32 | BuiltinType::F64) => kind == Protocol::PartialOrd,
-                Ty::Builtin(_) => true,
+            return Ok(match receiver.kind() {
+                TyKind::Builtin(BuiltinType::F32 | BuiltinType::F64) => {
+                    kind == Protocol::PartialOrd
+                }
+                TyKind::Builtin(_) => true,
                 _ => false,
             });
         }
@@ -44,20 +47,20 @@ impl ProofCatalog<'_> {
         {
             return Ok(true);
         }
-        let members: Vec<&Ty> = match receiver {
-            Ty::Builtin(ty) => {
+        let members: Vec<&Ty> = match receiver.kind() {
+            TyKind::Builtin(ty) => {
                 return Ok(!matches!(kind, Protocol::Eq | Protocol::Hash)
                     || !matches!(ty, BuiltinType::F32 | BuiltinType::F64));
             }
             _ if kind == Protocol::Display => return Ok(false),
-            Ty::Host(_) => return Ok(kind == Protocol::Debug),
-            Ty::Enum(_) if kind == Protocol::Debug => return Ok(true),
-            Ty::Struct(_) | Ty::NativeObject(_) => {
+            TyKind::Host(_) => return Ok(kind == Protocol::Debug),
+            TyKind::Enum(_) if kind == Protocol::Debug => return Ok(true),
+            TyKind::Struct(_) | TyKind::NativeObject(_) => {
                 return Ok(kind == Protocol::Debug);
             }
-            Ty::Array(_) => return Ok(kind == Protocol::Debug),
-            Ty::Tuple(items) => items.iter().collect(),
-            Ty::Enum(instance) if binding::member_comparison(&instance.declaration) => {
+            TyKind::Array(_) => return Ok(kind == Protocol::Debug),
+            TyKind::Tuple(items) => items.iter().collect(),
+            TyKind::Enum(instance) if binding::member_comparison(&instance.declaration) => {
                 let Some(payload) = self.enumerations.get(instance) else {
                     // Core member comparison requires complete layout evidence.
                     return Err(TypeTransformError::InvalidContract);

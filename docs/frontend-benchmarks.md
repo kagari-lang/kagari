@@ -13,9 +13,11 @@ benchmarks concurrently with timing; record machine/toolchain, features, environ
 cache state and workload alongside any result. These are manual campaigns, not the
 small correctness checks used for routine local validation (see [testing](testing.md#frontend-benchmark-checks)).
 
-The `kagari-hir` targets `ast_baseline`, `hir_baseline` and `hir_memory` are explicit
-Cargo `[[bench]]` targets with `harness = false` and `test = false`. Their custom
-drivers accept Cargo's injected `--bench` argument.
+`kagari-hir` owns `ast_baseline` (syntax and structural lowering).
+`kagari-analyzer` owns `hir_baseline` and `hir_memory` (analysis through
+`kagari-sema`). All three are explicit Cargo `[[bench]]` targets with
+`harness = false` and `test = false`; their drivers accept Cargo's injected
+`--bench` argument.
 
 ## AST: neutral same-lock comparisons
 
@@ -85,7 +87,7 @@ preserve provenance; do not point at an unrelated stale executable.
 ## HIR commands and defaults
 
 The [HIR runner](../scripts/benchmark_hir.py) builds both release bench targets with
-`cargo build --release --locked -p kagari-hir --bench hir_baseline --bench hir_memory`,
+`cargo build --release --locked -p kagari-analyzer --bench hir_baseline --bench hir_memory`,
 discovers their paths from Cargo's artifact messages, archives them and executes
 only the frozen copies. `hir_baseline` is the timing target and has no
 allocator wrapper. `hir_memory` is the separate System-allocator-instrumented target;
@@ -112,15 +114,21 @@ Without `--output`, the runner uses a timestamped `target/hir-benchmark/` direct
 
 For direct driver inspection, both executables accept `--workload`, `--size`,
 `--inputs` and `--check`; their defaults are **plain/96**, not the Python runner's
-full campaign. `--inputs` prints a manifest without executing analysis. A timing
-process performs one discarded suite warmup, then one measured suite; every route
-gets fresh databases. Memory and correctness processes have no warmup. HIR samples
-are operation blocks across fresh processes, not AST-style calibrated batches or
-individual-operation latency percentiles.
+full campaign. `--inputs` prints a manifest without executing analysis. For the
+compact-body memory workload, run the driver directly (it is not a runner case):
+
+```text
+cargo bench --locked -p kagari-analyzer --bench hir_memory -- --workload many_small_functions --size 96
+```
+
+A timing process performs one discarded suite warmup, then one measured suite;
+every route gets fresh databases. Memory and correctness processes have no warmup.
+HIR samples are operation blocks across fresh processes, not AST-style calibrated
+batches or individual-operation latency percentiles.
 
 ## HIR workloads and query routes
 
-The deterministic [workloads](../crates/kagari-hir/benches/hir_baseline/workloads.rs)
+The deterministic [workloads](../crates/kagari-analyzer/benches/hir_baseline/workloads.rs)
 use real shared standard-library declarations plus generated user sources:
 
 - `plain`: one physical file of arithmetic-chain functions and an explicit root
@@ -135,8 +143,8 @@ sources and edit revisions. The input hash includes length-framed filenames,
 original and edited text, generation recipe and route names. Read the manifest
 rather than treating the size label as bytes or total provider-inclusive functions.
 
-The [timing routes](../crates/kagari-hir/benches/hir_baseline/timing.rs) exercise
-separate [public analysis requests](../crates/kagari-hir/src/analysis.rs). Each request
+The [timing routes](../crates/kagari-analyzer/benches/hir_baseline/timing.rs) exercise
+separate [public analysis requests](../crates/kagari-sema/src/analysis.rs). Each request
 prepares the current source and declarations and checks as far as its entry point
 requires, even on the same database with unchanged source or a retained result.
 Parses and checking prerequisites can be shared within a request. The database can
@@ -197,14 +205,14 @@ contiguous wall time**. Validation runs between blocks. Staged metric names such
 incremental work or a decomposition of a direct snapshot. Do not sum medians or
 subtract independent routes to claim end-to-end latency or isolated checker cost.
 
-The [shared lifecycle](../crates/kagari-hir/benches/hir_baseline/scenarios.rs) keeps
+The [shared lifecycle](../crates/kagari-analyzer/benches/hir_baseline/scenarios.rs) keeps
 old/new snapshots and checked programs together, then drops all explicit old aliases,
 all explicit new aliases, and finally the analysis database. Its memory checkpoints
 are `baseline`, `old_snapshot`, `both_snapshots`, `old_released`, `new_released` and
 `database_released`. Releasing the result owners does not release inputs still owned
 by the analysis database or the surrounding source setup.
 
-The [allocation target](../crates/kagari-hir/benches/hir_baseline/memory.rs) records
+The [allocation target](../crates/kagari-analyzer/benches/hir_baseline/memory.rs) records
 process-cumulative successful requests, requested bytes, frees, freed bytes and live
 bytes. Successful reallocations count a new request and an old-layout free, including
 in-place reallocations. Only the peak window resets, to baseline live bytes; live and
@@ -224,7 +232,9 @@ this checkpoint does not mean every process owner has been released.
 
 Archives made with a different HIR harness or runner, including reports with
 analysis-reuse counters, cannot be paired or used for saved-only comparisons with
-current runs, even if their input manifests match. Keep them as historical evidence.
+current runs, even if their input manifests match. This includes pre-FA05 archives
+from `crates/kagari-hir/benches/hir_baseline/`: the runner fingerprints harness
+paths and Cargo configuration, not just inputs. Keep them as historical evidence.
 For a new matched campaign, run the same harness and runner on the pre-change source
 to freeze a new baseline. A build-only freeze with input manifests is not a sampled
 baseline.

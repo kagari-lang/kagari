@@ -67,7 +67,7 @@ fn submitted_arguments_and_resumed_frames_preserve_retained_and_current_calls() 
     let argument = vm
         .alloc_array(
             &old,
-            Ty::Builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::I32),
             &[RootedValue::from(0i32)],
         )
         .unwrap();

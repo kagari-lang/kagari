@@ -32,17 +32,16 @@ use kagari_exec::{
     },
     exec_types::PublicItem,
 };
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::{AssociatedTypeDef, Param},
+    declaration::{AssociatedTypeDef, FnSignatureCore, Param},
     language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 use std::sync::{
     Arc,
@@ -50,7 +49,7 @@ use std::sync::{
 };
 
 fn scalar() -> Ty {
-    Ty::Builtin(BuiltinType::I32)
+    Ty::builtin(BuiltinType::I32)
 }
 
 fn function(
@@ -202,10 +201,10 @@ fn explicit_definition_calls_the_module_helper_even_when_a_parameter_shadows_it(
         CallableImplementation::Script,
         vec![parameter(
             "helper",
-            Ty::Function {
+            Ty::new(TyKind::Function {
                 params: vec![],
                 result: Box::new(scalar()),
-            },
+            }),
         )],
         scalar(),
     ));
@@ -270,7 +269,7 @@ fn inherited_generic_native_defaults_execute_direct_and_interface_calls() {
         "echo",
         CallableImplementation::Native(method.clone()),
         vec![
-            parameter("self", Ty::SelfType(owner.clone())),
+            parameter("self", Ty::self_type(owner.clone())),
             parameter("unused", trait_parameter.as_type()),
             parameter("value", method_parameter.as_type()),
         ],
@@ -292,7 +291,7 @@ fn inherited_generic_native_defaults_execute_direct_and_interface_calls() {
         bounds: vec![],
         trait_type: Some(NominalTy {
             declaration: owner,
-            arguments: vec![Ty::Builtin(BuiltinType::Bool)],
+            arguments: vec![Ty::builtin(BuiltinType::Bool)],
             associated_types: Default::default(),
         }),
         for_type: scalar(),
@@ -339,7 +338,7 @@ fn native_callback_executes_an_omitted_native_default_requirement() {
         methods: vec![function(
             "read",
             CallableImplementation::Native(method.clone()),
-            vec![parameter("self", Ty::SelfType(owner.clone()))],
+            vec![parameter("self", Ty::self_type(owner.clone()))],
             scalar(),
         )],
         supertraits: vec![],
@@ -434,7 +433,7 @@ fn native_associated_method_keeps_its_non_receiver_first_argument() {
         } else {
             explicit.clone()
         };
-        let params = vec![parameter("value", Ty::Builtin(BuiltinType::Bool))];
+        let params = vec![parameter("value", Ty::builtin(BuiltinType::Bool))];
         declaration.traits.push(TraitDef {
             name: "Make".into(),
             generic_params: vec![],
@@ -631,8 +630,8 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
         owner: (&identity).into(),
         position: 0,
     };
-    let projection = Ty::Projection {
-        receiver: Box::new(Ty::SelfType(owner.clone())),
+    let projection = Ty::new(TyKind::Projection {
+        receiver: Box::new(Ty::self_type(owner.clone())),
         interface: Box::new(NominalTy {
             declaration: owner.clone(),
             arguments: vec![],
@@ -640,7 +639,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
         }),
         member: item.clone(),
         arguments: vec![],
-    };
+    });
     let mut helper_function = function(
         "helper",
         CallableImplementation::Native(helper.clone()),
@@ -667,7 +666,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
         "item",
         CallableImplementation::Script,
         vec![
-            parameter("self", Ty::SelfType(owner.clone())),
+            parameter("self", Ty::self_type(owner.clone())),
             parameter("value", projection.clone()),
             parameter("other", item_parameter.as_type()),
         ],
@@ -686,7 +685,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
         "read",
         CallableImplementation::Script,
         vec![
-            parameter("self", Ty::SelfType(owner.clone())),
+            parameter("self", Ty::self_type(owner.clone())),
             parameter("value", read_parameter.as_type()),
         ],
         scalar(),
@@ -721,7 +720,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
         trait_type: Some(NominalTy {
             declaration: owner,
             arguments: vec![],
-            associated_types: [(item, Ty::Builtin(BuiltinType::Bool))].into(),
+            associated_types: [(item, Ty::builtin(BuiltinType::Bool))].into(),
         }),
         for_type: scalar(),
         methods: vec![],
@@ -733,9 +732,13 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
         Codec::Exact(crate::native::types::Type::i32()),
         move |call| {
             calls.fetch_add(1, Ordering::SeqCst);
-            match call.argument_type(0)? {
-                Ty::Builtin(BuiltinType::I32) => assert_eq!(call.argument(0)?.as_i32(), Some(20)),
-                Ty::Builtin(BuiltinType::I64) => assert_eq!(call.argument(0)?.as_i64(), Some(22)),
+            match call.argument_type(0)?.kind() {
+                TyKind::Builtin(BuiltinType::I32) => {
+                    assert_eq!(call.argument(0)?.as_i32(), Some(20))
+                }
+                TyKind::Builtin(BuiltinType::I64) => {
+                    assert_eq!(call.argument(0)?.as_i64(), Some(22))
+                }
                 ty => panic!("wrong applied method binder: {ty:?}"),
             }
             Ok(ValueView::from(21_i32))
@@ -745,7 +748,7 @@ fn source_free_inherited_script_rejects_a_same_signature_replacement() {
     let identity_calls = identities.clone();
     let identity_binding = NativeBinding::new(vec![Codec::Value], Codec::Value, move |call| {
         identity_calls.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(call.argument_type(0)?, &Ty::Builtin(BuiltinType::Bool));
+        assert_eq!(call.argument_type(0)?, &Ty::builtin(BuiltinType::Bool));
         call.argument(0)
     });
     let module = NativeModule::checked(

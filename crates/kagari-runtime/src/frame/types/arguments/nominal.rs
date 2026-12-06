@@ -16,7 +16,7 @@ use crate::{
 };
 use kagari_bytecode::instruction::StructId;
 use kagari_gc::{access::Scope, error::GcError};
-use kagari_types::ty::Ty;
+use kagari_types::ty::{GenericParam, TyKind};
 
 impl TypeArgument {
     /// Reuse only an already prepared complete nominal identity. The value comes
@@ -53,7 +53,8 @@ impl TypeArgument {
     }
 
     pub(crate) fn prepare_admission(&self, runtime: &Runtime, fallback: &ExecutableModule) {
-        if self.data.admission.get().is_some() || !matches!(self.ty(), Ty::Struct(_) | Ty::Enum(_))
+        if self.data.admission.get().is_some()
+            || !matches!((self.ty()).kind(), TyKind::Struct(_) | TyKind::Enum(_))
         {
             return;
         }
@@ -70,12 +71,12 @@ impl TypeArgument {
         // Missing identities retain full comparisons. Cache only successful facts:
         // detached preparation must not poison later installed application admission.
         self.validate(runtime).ok()?;
-        match self.ty() {
-            Ty::Struct(_) => runtime
+        match self.ty().kind() {
+            TyKind::Struct(_) => runtime
                 .prepare_struct_layout(fallback, self)
                 .ok()
                 .and_then(|layout| NominalAdmission::structure(&layout)),
-            Ty::Enum(_) => runtime
+            TyKind::Enum(_) => runtime
                 .prepare_enum_layout(fallback, self)
                 .ok()?
                 .and_then(|layout| NominalAdmission::enumeration(&layout)),
@@ -91,7 +92,7 @@ impl Runtime {
         applied: &TypeArgument,
     ) -> Result<StructLayoutRef, RuntimeError> {
         applied.validate_for(self, fallback)?;
-        let Ty::Struct(nominal) = applied.ty() else {
+        let TyKind::Struct(nominal) = applied.ty().kind() else {
             return Err(RuntimeError::module_validation(
                 "conversion requires a struct type",
             ));
@@ -161,7 +162,7 @@ impl Runtime {
         applied: &TypeArgument,
     ) -> Result<Option<EnumVariantRef>, RuntimeError> {
         applied.validate_for(self, fallback)?;
-        let Ty::Enum(nominal) = applied.ty() else {
+        let TyKind::Enum(nominal) = applied.ty().kind() else {
             return Err(RuntimeError::module_validation(
                 "native operation requires an enum type",
             ));
@@ -182,10 +183,9 @@ impl Runtime {
             .collect::<Result<Vec<_>, RuntimeError>>()?;
         let generic = template.arguments.iter().enumerate().all(|(position, ty)| {
             matches!(
-                ty,
-                Ty::Parameter { owner, position: slot }
-                    if owner.authored() == Some(&template.declaration) && *slot == position
-            )
+                (ty).kind(),
+                TyKind::Parameter(GenericParam { owner, position: slot })
+                    if owner.authored() == Some(&template.declaration) && *slot == position)
         });
         let scope = if arguments.iter().any(TypeArgument::has_origin) && !generic {
             if !template

@@ -5,11 +5,8 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_hir::{
-    analysis::signatures::FileSignatures,
-    hir::{ids::FunctionId, item::Item},
-    resolver::resolved::ResolvedName,
-};
+use kagari_hir::hir::{ids::FunctionId, item::Item};
+use kagari_sema::{analysis::signatures::FileSignatures, resolver::resolved::ResolvedName};
 use kagari_syntax::{
     ast::{borrow::Ast, item::ImplBlock, views::ItemView, visit::NodeRef},
     lexer::lex,

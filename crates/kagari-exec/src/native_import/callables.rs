@@ -8,7 +8,7 @@ use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_types::{
     callable::Signature,
     language::{Protocol, operation::NativeCallableRequirement},
-    ty::{Ty, substitution::TypeTransformError},
+    ty::{Ty, TyKind, substitution::TypeTransformError},
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,13 +17,14 @@ pub fn normalize_requirement(
     catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<NativeCallableRequirement, TypeTransformError> {
-    let Ty::Trait(mut interface) =
-        catalog.normalize(&Ty::Trait(requirement.interface.clone()), cancel)?
+    let TyKind::Trait(mut interface) = catalog
+        .normalize(&Ty::interface(requirement.interface.clone()), cancel)?
+        .into_kind()
     else {
         return Err(TypeTransformError::InvalidContract);
     };
     let receiver = catalog.normalize(&requirement.receiver, cancel)?;
-    if matches!(receiver, Ty::Trait(_))
+    if matches!((receiver).kind(), TyKind::Trait(_))
         && Protocol::from_definition(&interface.declaration).is_some_and(Protocol::iteration)
     {
         for name in ["Item", "Iter"] {
@@ -38,12 +39,12 @@ pub fn normalize_requirement(
                 .ok_or(TypeTransformError::InvalidContract)?;
             if !interface.associated_types.contains_key(&member) {
                 let output = catalog.normalize(
-                    &Ty::Projection {
+                    &Ty::new(TyKind::Projection {
                         receiver: Box::new(receiver.clone()),
                         interface: Box::new(interface.clone()),
                         member: member.clone(),
                         arguments: vec![],
-                    },
+                    }),
                     cancel,
                 )?;
                 interface.associated_types.insert(member, output);

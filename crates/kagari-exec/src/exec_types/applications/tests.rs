@@ -6,12 +6,11 @@ use crate::declarations::{
 use crate::exec_types::type_contract;
 use crate::slots::SemanticSlots;
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_types::declaration::FnSignatureCore;
 use kagari_types::{
-    declaration::{AssociatedTypeDef, Param},
+    declaration::{AssociatedTypeDef, FnSignatureCore, Param},
     language::binding,
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty, substitution::MAX_TYPE_NODES},
+    ty::{GenericParam, NominalTy, Ty, TyKind, substitution::MAX_TYPE_NODES},
     visibility::Visibility,
 };
 
@@ -47,7 +46,7 @@ fn linked_trait_arity_and_members_come_from_the_exact_owner() {
     let check = ApplicationValidator::new(&cancel, |key| (key == &id).then_some(&record), |_| None);
     let mut applied = NominalTy {
         declaration: id.clone(),
-        arguments: vec![Ty::Builtin(BuiltinType::I32)],
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     };
     assert_eq!(check.trait_application(&applied), Ok(()));
@@ -56,11 +55,11 @@ fn linked_trait_arity_and_members_come_from_the_exact_owner() {
         check.trait_application(&applied),
         Err(TypeTransformError::InvalidContract)
     );
-    applied.arguments.push(Ty::Builtin(BuiltinType::I32));
+    applied.arguments.push(Ty::builtin(BuiltinType::I32));
     applied.associated_types.insert(
         id.child(DefinitionKind::AssociatedType, "Unknown", 0)
             .unwrap(),
-        Ty::Builtin(BuiltinType::Bool),
+        Ty::builtin(BuiltinType::Bool),
     );
     assert_eq!(
         check.trait_application(&applied),
@@ -98,20 +97,22 @@ fn projections_check_trait_arguments_member_identity_and_family_arity() {
     let check = ApplicationValidator::new(&cancel, |key| (key == &id).then_some(&record), |_| None);
     let interface = NominalTy {
         declaration: id.clone(),
-        arguments: vec![Ty::Builtin(BuiltinType::I32)],
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     };
-    let projection = |interface: NominalTy, member, arguments| Ty::Projection {
-        receiver: Box::new(Ty::SelfType(id.clone())),
-        interface: Box::new(interface),
-        member,
-        arguments,
+    let projection = |interface: NominalTy, member, arguments| {
+        Ty::new(TyKind::Projection {
+            receiver: Box::new(Ty::self_type(id.clone())),
+            interface: Box::new(interface),
+            member,
+            arguments,
+        })
     };
     assert_eq!(
         check.validate_type(&projection(
             interface.clone(),
             member.clone(),
-            vec![Ty::Builtin(BuiltinType::Bool)]
+            vec![Ty::builtin(BuiltinType::Bool)]
         )),
         Ok(())
     );
@@ -131,7 +132,7 @@ fn projections_check_trait_arguments_member_identity_and_family_arity() {
     let mut invalid = interface;
     invalid
         .associated_types
-        .insert(member, Ty::Builtin(BuiltinType::Bool));
+        .insert(member, Ty::builtin(BuiltinType::Bool));
     assert_eq!(
         check.trait_application(&invalid),
         Err(TypeTransformError::InvalidContract)
@@ -143,14 +144,14 @@ fn unused_declarations_and_semantic_slots_cannot_hide_unknown_traits() {
     let (id, _) = declaration();
     let cancel = CancellationToken::default();
     let check = ApplicationValidator::new(&cancel, |_| None, |_| None);
-    let unknown = Ty::Function {
+    let unknown = Ty::new(TyKind::Function {
         params: vec![],
-        result: Box::new(Ty::Tuple(vec![Ty::Trait(NominalTy {
+        result: Box::new(Ty::tuple(vec![Ty::interface(NominalTy {
             declaration: id,
             arguments: vec![],
             associated_types: Default::default(),
         })])),
-    };
+    });
     let items = [
         PublicItem::Const(ConstDef {
             name: "hidden".into(),
@@ -199,8 +200,8 @@ fn unused_declarations_and_semantic_slots_cannot_hide_unknown_traits() {
         Err(TypeTransformError::InvalidContract)
     );
     assert_eq!(
-        check.validate_type(&Ty::Tuple(vec![
-            Ty::Builtin(BuiltinType::Bool);
+        check.validate_type(&Ty::tuple(vec![
+            Ty::builtin(BuiltinType::Bool);
             MAX_TYPE_NODES
         ])),
         Err(TypeTransformError::LimitExceeded)
@@ -235,31 +236,31 @@ fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
     );
     let mut instance = NominalTy {
         declaration: id.clone(),
-        arguments: vec![Ty::Builtin(BuiltinType::I32)],
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
         associated_types: Default::default(),
     };
     assert_eq!(
-        check.validate_type(&Ty::NativeObject(instance.clone())),
+        check.validate_type(&Ty::native_object(instance.clone())),
         Ok(())
     );
     instance.arguments.clear();
     assert_eq!(
-        check.validate_type(&Ty::NativeObject(instance.clone())),
+        check.validate_type(&Ty::native_object(instance.clone())),
         Err(TypeTransformError::InvalidContract)
     );
-    instance.arguments.push(Ty::Builtin(BuiltinType::I32));
+    instance.arguments.push(Ty::builtin(BuiltinType::I32));
     instance.associated_types.insert(
         id.child(DefinitionKind::AssociatedType, "Item", 0).unwrap(),
-        Ty::Builtin(BuiltinType::I32),
+        Ty::builtin(BuiltinType::I32),
     );
     assert_eq!(
-        check.validate_type(&Ty::NativeObject(instance.clone())),
+        check.validate_type(&Ty::native_object(instance.clone())),
         Err(TypeTransformError::InvalidContract)
     );
     instance.associated_types.clear();
     instance.declaration = root.child(DefinitionKind::NativeType, "Buffer", 1).unwrap();
     assert_eq!(
-        check.validate_type(&Ty::NativeObject(instance)),
+        check.validate_type(&Ty::native_object(instance)),
         Err(TypeTransformError::InvalidContract)
     );
 }
@@ -274,7 +275,7 @@ fn ordinary_enum_applications_require_a_declared_owner_and_exact_arity() {
         |key| (key == &id).then_some((TypeDefKind::Enum, 1)),
     );
     let applied = |arguments| {
-        Ty::Enum(NominalTy {
+        Ty::enumeration(NominalTy {
             declaration: id.clone(),
             arguments,
             associated_types: Default::default(),
@@ -282,14 +283,14 @@ fn ordinary_enum_applications_require_a_declared_owner_and_exact_arity() {
     };
     assert!(
         check
-            .validate_type(&applied(vec![Ty::Builtin(BuiltinType::I32)]))
+            .validate_type(&applied(vec![Ty::builtin(BuiltinType::I32)]))
             .is_ok()
     );
     for arguments in [
         vec![],
         vec![
-            Ty::Builtin(BuiltinType::I32),
-            Ty::Builtin(BuiltinType::Bool),
+            Ty::builtin(BuiltinType::I32),
+            Ty::builtin(BuiltinType::Bool),
         ],
     ] {
         assert_eq!(
@@ -299,7 +300,7 @@ fn ordinary_enum_applications_require_a_declared_owner_and_exact_arity() {
     }
     let missing = ApplicationValidator::new(&cancel, |_| None, |_| None);
     assert_eq!(
-        missing.validate_type(&applied(vec![Ty::Builtin(BuiltinType::I32)])),
+        missing.validate_type(&applied(vec![Ty::builtin(BuiltinType::I32)])),
         Err(TypeTransformError::InvalidContract)
     );
     let wrong = ApplicationValidator::new(
@@ -308,7 +309,7 @@ fn ordinary_enum_applications_require_a_declared_owner_and_exact_arity() {
         |key| (key == &id).then_some((TypeDefKind::Struct, 1)),
     );
     assert_eq!(
-        wrong.validate_type(&applied(vec![Ty::Builtin(BuiltinType::I32)])),
+        wrong.validate_type(&applied(vec![Ty::builtin(BuiltinType::I32)])),
         Err(TypeTransformError::InvalidContract)
     );
 }
@@ -330,20 +331,20 @@ fn incompatible_traits_remain_static_contracts_but_cannot_hide_in_value_position
             params: vec![Param {
                 name: "self".into(),
                 mutable: false,
-                ty: Ty::SelfType(id.clone()),
+                ty: Ty::self_type(id.clone()),
             }],
-            return_type: Ty::SelfType(id.clone()),
+            return_type: Ty::self_type(id.clone()),
         },
     });
     let cancel = CancellationToken::default();
-    let interface = Ty::Trait(NominalTy {
+    let interface = Ty::interface(NominalTy {
         declaration: id.clone(),
         arguments: vec![],
         associated_types: Default::default(),
     });
     for compatible in [false, true] {
         if compatible {
-            record.methods[0].signature.return_type = Ty::Builtin(BuiltinType::I32);
+            record.methods[0].signature.return_type = Ty::builtin(BuiltinType::I32);
         }
         let check =
             ApplicationValidator::new(&cancel, |key| (key == &id).then_some(&record), |_| None);
@@ -358,10 +359,10 @@ fn incompatible_traits_remain_static_contracts_but_cannot_hide_in_value_position
             )
             .is_ok()
         );
-        let nested = Ty::Function {
-            params: vec![Ty::Array(Box::new(interface.clone()))],
-            result: Box::new(Ty::Builtin(BuiltinType::Unit)),
-        };
+        let nested = Ty::new(TyKind::Function {
+            params: vec![Ty::array(Box::new(interface.clone()))],
+            result: Box::new(Ty::builtin(BuiltinType::Unit)),
+        });
         let slots = SemanticSlots {
             result: Some(nested.clone()),
             ..Default::default()

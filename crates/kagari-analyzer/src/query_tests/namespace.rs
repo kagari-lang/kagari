@@ -1,22 +1,26 @@
 use crate::AnalyzerQueries;
+use kagari_types::{
+    names::NameNamespace,
+    scalar::{BuiltinType, IntegerType},
+    ty::Ty,
+};
 
 use crate::query_tests::{fixture_module, native::insert_bindings, project_packages, set_fixture};
 use kagari_base::identity::ModuleIdentity;
-use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
-    declarations::DeclarationId,
     hir::expr::ExprKind,
+    imports::scope::NameResolution,
     imports::{DirectiveResolution, bindings::LookupOutcome},
     lower::LoweredModule,
-    resolver::{resolved::ResolvedName, table::NameResolution},
+};
+use kagari_sema::analysis::*;
+use kagari_sema::{
+    declarations::DeclarationId,
+    resolver::resolved::ResolvedName,
     typeck::{scalar::ScalarValue, table::CallTarget},
 };
 use kagari_source::identity::*;
 use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
-use kagari_types::{
-    names::NameNamespace,
-    scalar::{BuiltinType, IntegerType},
-};
 
 fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
     let mut sources = SourceDatabase::default();
@@ -278,7 +282,7 @@ fn qualified_standard_source_and_host_calls_use_type_prefixes() {
         );
         assert_eq!(
             analysis.queries().type_at(text.find(call).unwrap()),
-            Some(TypeId::Builtin(BuiltinType::I32))
+            Some(Ty::builtin(BuiltinType::I32))
         );
         assert!(analysis.result().clone().into_codegen().is_ok(), "{text}");
     }
@@ -401,7 +405,6 @@ fn absent_imports_leave_names_available_and_ambiguous_names_block_lookup() {
         if let Some(expected) = &expected {
             assert_eq!(
                 facts.names.items.lookup(
-                    &facts.names.catalog,
                     alias,
                     if matches!(alias, "collide" | "number") {
                         NameNamespace::Value
@@ -457,7 +460,7 @@ fn absent_imports_leave_names_available_and_ambiguous_names_block_lookup() {
         }
         assert_eq!(
             analysis.queries().type_at(text.rfind("4 }").unwrap()),
-            Some(TypeId::Builtin(BuiltinType::I32))
+            Some(Ty::builtin(BuiltinType::I32))
         );
         assert!(analysis.result().clone().into_codegen().is_err());
     }
@@ -491,7 +494,7 @@ fn duplicate_type_imports_invalidate_all_alias_targets() {
 
         assert_eq!(
             analysis.queries().type_at(text.find("x: ").unwrap() + 3),
-            Some(TypeId::Error)
+            Some(Ty::error())
         );
         assert!(
             analysis
@@ -523,6 +526,6 @@ fn local_bindings_can_shadow_ambiguous_module_names() {
     ));
     assert_eq!(
         analysis.queries().type_at(text.rfind("clash }").unwrap()),
-        Some(TypeId::Builtin(BuiltinType::I32))
+        Some(Ty::builtin(BuiltinType::I32))
     );
 }

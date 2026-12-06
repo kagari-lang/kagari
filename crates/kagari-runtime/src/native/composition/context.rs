@@ -17,7 +17,7 @@ use crate::{
     value_check::scoped::{self, CheckError},
 };
 use kagari_gc::{access::Scope, error::GcError, object::Gc};
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 
 impl PairContext<'_> {
     pub fn input_type(&self, index: usize) -> NativeResult<&TypeArgument> {
@@ -95,7 +95,7 @@ impl PairContext<'_> {
         values: Vec<RootedValue>,
     ) -> NativeResult<RootedValue> {
         self.runtime.resources.poll_execution()?;
-        let Ty::Tuple(elements) = ty.ty() else {
+        let TyKind::Tuple(elements) = ty.ty().kind() else {
             return Err(invalid());
         };
         if elements.len() != values.len() {

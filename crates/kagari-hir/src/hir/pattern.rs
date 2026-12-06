@@ -85,7 +85,7 @@ pub struct PositionalPatterns<'a> {
 }
 
 impl PositionalPatterns<'_> {
-    pub(crate) fn empty(owner: PatternId) -> Self {
+    pub fn empty(owner: PatternId) -> Self {
         Self {
             elements: PatternList::new(owner, &[]),
             rest: None,
@@ -93,7 +93,7 @@ impl PositionalPatterns<'_> {
     }
 
     /// Maps the written children onto a known shape. No rest means exact arity.
-    pub(crate) fn slots(self, arity: usize) -> Option<impl ExactSizeIterator<Item = usize>> {
+    pub fn slots(self, arity: usize) -> Option<impl ExactSizeIterator<Item = usize>> {
         let gap = arity.checked_sub(self.elements.len())?;
         if gap != 0 && self.rest.is_none() {
             return None;

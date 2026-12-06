@@ -49,7 +49,7 @@ fn main() -> i32 { val runner: Invoke = Runner {}; runner.invoke(|x| x * 2) }
                 let OperationWitness::Selected(selected) = &mut contract.operations[0] else {
                     panic!("selected operation");
                 };
-                selected.signature.result = Ty::Builtin(BuiltinType::Bool);
+                selected.signature.result = Ty::builtin(BuiltinType::Bool);
             }
             3 => {
                 let OperationWitness::Selected(selected) = &mut contract.operations[0] else {

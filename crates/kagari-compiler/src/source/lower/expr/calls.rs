@@ -5,15 +5,16 @@ use crate::source::{
     lower::{MirLoweringError, state::FunctionLowerer},
 };
 use kagari_exec::abi::representation::ValueType;
-use kagari_hir::{hir::ids::ExprId, types::TypeId};
+use kagari_hir::hir::ids::ExprId;
 use kagari_mir::instruction::{CallTarget, Instruction, MirValue};
+use kagari_types::ty::{Ty, TyKind};
 use std::{ops::ControlFlow, slice};
 
 impl FunctionLowerer<'_, '_> {
     pub(super) fn call_function_value(
         &mut self,
         callback: MirValue,
-        result: &TypeId,
+        result: &Ty,
         args: &[MirValue],
     ) -> Result<MirValue, MirLoweringError> {
         let dst = self.alloc_temp(self.value_type(result)?);
@@ -91,8 +92,8 @@ impl FunctionLowerer<'_, '_> {
                             span,
                         )?
                         .remove(0);
-                    if let TypeId::Function { result, .. } = concrete {
-                        return self.call_function_value(values[0], &result, &values[1..]);
+                    if let TyKind::Function { result, .. } = concrete.kind() {
+                        return self.call_function_value(values[0], result, &values[1..]);
                     }
                     let tuple = if values.len() == 1 {
                         self.lower_unit()

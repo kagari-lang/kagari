@@ -16,7 +16,9 @@ use kagari_bytecode::module::CallableTarget;
 use kagari_exec::{
     call_contracts::witness::OperationWitness, exec_types as abi, exec_types::PublicItem,
 };
-use kagari_types::{callable::Signature, language::operation::NativeCallableRequirement, ty::Ty};
+use kagari_types::{
+    callable::Signature, language::operation::NativeCallableRequirement, ty::TyKind,
+};
 use std::sync::Arc;
 
 impl Runtime {
@@ -144,7 +146,9 @@ impl Runtime {
                     .identity()
                     .ok_or_else(invalid)?,
             );
-            let Ty::Trait(interface) = environment.types.resolve(&template.trait_type)? else {
+            let TyKind::Trait(interface) =
+                environment.types.resolve(&template.trait_type)?.into_kind()
+            else {
                 return Err(invalid());
             };
             let contract = owner

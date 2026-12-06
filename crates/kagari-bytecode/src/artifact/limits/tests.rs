@@ -36,7 +36,7 @@ fn nested_key_budget_charges_each_serialized_copy_of_an_adapter_and_its_owner() 
         .unwrap()
         .child(DefinitionKind::Function, "local", 0)
         .unwrap();
-    let scalar = Ty::Builtin(BuiltinType::I32);
+    let scalar = Ty::builtin(BuiltinType::I32);
     let owner = ConcreteFunctionIdentity {
         declaration: root.clone(),
         arguments: vec![scalar.clone()],
@@ -58,7 +58,7 @@ fn nested_key_budget_charges_each_serialized_copy_of_an_adapter_and_its_owner() 
             GeneratedEntry::CallableAdapter(CallableAdapterKey {
                 owner: owner.clone().into(),
                 site: 0,
-                receiver: Ty::Array(Box::new(scalar.clone())),
+                receiver: Ty::array(Box::new(scalar.clone())),
                 interface: NominalTy {
                     declaration,
                     arguments: vec![scalar.clone()],
@@ -114,8 +114,8 @@ fn resource_preflight_rejects_deep_intrinsic_keys_without_other_type_copies() {
     let member = declaration
         .child(DefinitionKind::Method, "call", 0)
         .unwrap();
-    let receiver = (0..MAX_TYPE_DEPTH).fold(Ty::Builtin(BuiltinType::I32), |ty, _| {
-        Ty::Array(Box::new(ty))
+    let receiver = (0..MAX_TYPE_DEPTH).fold(Ty::builtin(BuiltinType::I32), |ty, _| {
+        Ty::array(Box::new(ty))
     });
     let table = InterfaceTableKey::intrinsic(
         root.module().clone(),
@@ -166,7 +166,7 @@ fn resource_preflight_rejects_deep_intrinsic_keys_without_other_type_copies() {
 fn closed_helper_key_bounds_its_nominal_argument_vector() {
     let mut module = BytecodeModule::default();
     let root = DefinitionId::root(module.identity.clone()).unwrap();
-    let scalar = Ty::Builtin(BuiltinType::I32);
+    let scalar = Ty::builtin(BuiltinType::I32);
     module.function_table.push(FunctionRecord {
         id: FunctionRef::new(0),
         name: String::new(),

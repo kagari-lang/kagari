@@ -11,7 +11,7 @@ use crate::{
     },
     value::view::ValueView,
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use serde::{
     Deserializer as SerdeDeserializer,
     de::{DeserializeSeed, Visitor},
@@ -65,27 +65,27 @@ impl<'de> SerdeDeserializer<'de> for Deserializer<'_, '_, '_> {
     type Error = RuntimeError;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> NativeResult<V::Value> {
-        match self.expected.ty() {
-            Ty::Builtin(BuiltinType::Unit) => self.deserialize_unit(visitor),
-            Ty::Builtin(BuiltinType::Bool) => self.deserialize_bool(visitor),
-            Ty::Builtin(BuiltinType::Char) => self.deserialize_char(visitor),
-            Ty::Builtin(BuiltinType::I8) => self.deserialize_i8(visitor),
-            Ty::Builtin(BuiltinType::I16) => self.deserialize_i16(visitor),
-            Ty::Builtin(BuiltinType::I32) => self.deserialize_i32(visitor),
-            Ty::Builtin(BuiltinType::I64) => self.deserialize_i64(visitor),
-            Ty::Builtin(BuiltinType::U8) => self.deserialize_u8(visitor),
-            Ty::Builtin(BuiltinType::U16) => self.deserialize_u16(visitor),
-            Ty::Builtin(BuiltinType::U32) => self.deserialize_u32(visitor),
-            Ty::Builtin(BuiltinType::U64) => self.deserialize_u64(visitor),
-            Ty::Builtin(BuiltinType::F32) => self.deserialize_f32(visitor),
-            Ty::Builtin(BuiltinType::F64) => self.deserialize_f64(visitor),
-            Ty::Builtin(BuiltinType::String) => self.deserialize_string(visitor),
-            Ty::Tuple(fields) => {
+        match self.expected.ty().kind() {
+            TyKind::Builtin(BuiltinType::Unit) => self.deserialize_unit(visitor),
+            TyKind::Builtin(BuiltinType::Bool) => self.deserialize_bool(visitor),
+            TyKind::Builtin(BuiltinType::Char) => self.deserialize_char(visitor),
+            TyKind::Builtin(BuiltinType::I8) => self.deserialize_i8(visitor),
+            TyKind::Builtin(BuiltinType::I16) => self.deserialize_i16(visitor),
+            TyKind::Builtin(BuiltinType::I32) => self.deserialize_i32(visitor),
+            TyKind::Builtin(BuiltinType::I64) => self.deserialize_i64(visitor),
+            TyKind::Builtin(BuiltinType::U8) => self.deserialize_u8(visitor),
+            TyKind::Builtin(BuiltinType::U16) => self.deserialize_u16(visitor),
+            TyKind::Builtin(BuiltinType::U32) => self.deserialize_u32(visitor),
+            TyKind::Builtin(BuiltinType::U64) => self.deserialize_u64(visitor),
+            TyKind::Builtin(BuiltinType::F32) => self.deserialize_f32(visitor),
+            TyKind::Builtin(BuiltinType::F64) => self.deserialize_f64(visitor),
+            TyKind::Builtin(BuiltinType::String) => self.deserialize_string(visitor),
+            TyKind::Tuple(fields) => {
                 let count = fields.len();
                 self.deserialize_tuple(count, visitor)
             }
-            Ty::Struct(_) => self.deserialize_struct("", &[], visitor),
-            Ty::Enum(_) => self.deserialize_enum("", &[], visitor),
+            TyKind::Struct(_) => self.deserialize_struct("", &[], visitor),
+            TyKind::Enum(_) => self.deserialize_enum("", &[], visitor),
             _ => Err(unsupported("dynamic value")),
         }
     }
@@ -163,7 +163,7 @@ impl<'de> SerdeDeserializer<'de> for Deserializer<'_, '_, '_> {
     }
 
     fn deserialize_tuple<V: Visitor<'de>>(self, len: usize, visitor: V) -> NativeResult<V::Value> {
-        if !matches!(self.expected.ty(), Ty::Tuple(fields) if fields.len() == len) {
+        if !matches!((self.expected.ty()).kind(), TyKind::Tuple(fields) if fields.len() == len) {
             return Err(unsupported("tuple schema mismatch"));
         }
         self.cx.check_elements(len)?;

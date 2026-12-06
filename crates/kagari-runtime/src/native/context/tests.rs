@@ -31,7 +31,10 @@ use crate::{
     },
 };
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::slice;
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -99,7 +102,7 @@ fn payload_with_selections(
         .unwrap()
         .pop()
         .unwrap();
-    let Ty::NativeObject(nominal) = applied.ty() else {
+    let TyKind::NativeObject(nominal) = applied.ty().kind() else {
         panic!("payload type")
     };
     let storage = runtime
@@ -292,13 +295,13 @@ fn stored_selections_select_current_with_frame_roots_and_checked_calls() {
     let selected = [
         (
             "hash",
-            vec![Ty::Builtin(BuiltinType::I32)],
-            Ty::Builtin(BuiltinType::I64),
+            vec![Ty::builtin(BuiltinType::I32)],
+            Ty::builtin(BuiltinType::I64),
         ),
         (
             "equal",
-            vec![Ty::Builtin(BuiltinType::I32); 2],
-            Ty::Builtin(BuiltinType::Bool),
+            vec![Ty::builtin(BuiltinType::I32); 2],
+            Ty::builtin(BuiltinType::Bool),
         ),
     ]
     .map(|(name, params, result)| {

@@ -81,7 +81,7 @@ fn ordinary_slot_initialization_requires_the_first_entry_and_every_join_edge() {
             .metadata
             .semantic
             .slots
-            .insert(scratch.index(), Ty::Builtin(BuiltinType::I32));
+            .insert(scratch.index(), Ty::builtin(BuiltinType::I32));
         function.slot_count += 1;
         let instructions = if loop_read {
             vec![
@@ -1020,16 +1020,16 @@ fn range_construction_rejects_forged_shapes_and_endpoints() {
             0 => *start = None,
             1 => *end = None,
             2 => {
-                *ty = Ty::Range(
-                    Box::new(Ty::Builtin(BuiltinType::Bool)),
+                *ty = Ty::range(
+                    Box::new(Ty::builtin(BuiltinType::Bool)),
                     RangeKind::Exclusive,
                 )
             }
-            3 => *ty = Ty::Range(Box::new(Ty::Builtin(BuiltinType::U64)), RangeKind::Full),
+            3 => *ty = Ty::range(Box::new(Ty::builtin(BuiltinType::U64)), RangeKind::Full),
             4 => *start = Some(Slot::new(u32::MAX as usize)),
             _ => {
-                *ty = Ty::Range(
-                    Box::new(Ty::Builtin(BuiltinType::I64)),
+                *ty = Ty::range(
+                    Box::new(Ty::builtin(BuiltinType::I64)),
                     RangeKind::Exclusive,
                 )
             }

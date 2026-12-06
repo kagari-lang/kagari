@@ -17,7 +17,11 @@ use kagari_runtime::{
 #[cfg(feature = "stdlib")]
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
-use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::sync::OnceLock;
 #[cfg(not(feature = "stdlib"))]
 use std::{fs, path::Path};
@@ -91,7 +95,7 @@ fn decoded_reverse_conversions_execute_once_with_exact_payloads() {
 
 fn implementation(module: &BytecodeModule, interface: DefinitionId) -> &InterfaceTable {
     module.public_items.iter().find_map(|item| match item {
-        PublicItem::InterfaceTable(table) if matches!(&table.trait_type, Ty::Trait(t) if t.declaration == interface) => Some(table.as_ref()),
+        PublicItem::InterfaceTable(table) if matches!((table.trait_type).kind(), TyKind::Trait(t) if t.declaration == interface) => Some(table.as_ref()),
         _ => None,
     }).expect("missing ordinary conversion implementation")
 }
@@ -185,7 +189,7 @@ fn missing_or_replaced_try_into_evidence_is_not_supplied_by_try_from() {
         let owner = &mut changed.modules[core];
         // Alter both descriptions of the header, leaving the user's forward impl untouched.
         let rewrite = |ty: &mut Ty| {
-            let Ty::Trait(t) = ty else {
+            let TyKind::Trait(mut t) = ty.kind().clone() else {
                 panic!("trait header")
             };
             let error = t
@@ -193,8 +197,9 @@ fn missing_or_replaced_try_into_evidence_is_not_supplied_by_try_from() {
                 .child(DefinitionKind::AssociatedType, "Error", 0)
                 .unwrap();
             let output = t.associated_types.get_mut(&error).unwrap();
-            assert!(matches!(output, Ty::Projection { .. }));
-            *output = Ty::Builtin(BuiltinType::Bool);
+            assert!(matches!((output).kind(), TyKind::Projection { .. }));
+            *output = Ty::builtin(BuiltinType::Bool);
+            *ty = Ty::interface(t);
         };
         owner.public_items.retain_mut(|item| {
             if let PublicItem::InterfaceTable(t) = item

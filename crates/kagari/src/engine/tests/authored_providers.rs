@@ -57,7 +57,9 @@ use kagari_source::{
     source_database::{CapturedSource, SourceDatabase},
 };
 use kagari_types::{
-    language::operation::NativeCallableRequirement, scalar::BuiltinType, ty::Ty,
+    language::operation::NativeCallableRequirement,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
     visibility::Visibility,
 };
 use std::{
@@ -336,7 +338,7 @@ fn player_registrations(owner: &ModuleIdentity, hp: Arc<AtomicI32>) -> HostRegis
                 bounds: vec![],
                 fields: vec![FieldDef {
                     name: field.into(),
-                    ty: Ty::Builtin(BuiltinType::I32),
+                    ty: Ty::builtin(BuiltinType::I32),
                     visibility: Visibility::Public,
                     mutable: false,
                     host_policy: Some(HostFieldPolicy {
@@ -368,18 +370,18 @@ fn player_registrations(owner: &ModuleIdentity, hp: Arc<AtomicI32>) -> HostRegis
         schema_epoch: u64::from(PLAYER_SCHEMA_EPOCH),
     };
     let field_path = path(vec![HostPathSegmentDeclaration::Field(field)]);
-    let child_type = Ty::Host(child.declaration.clone());
+    let child_type = Ty::host(child.declaration.clone());
     let index = |slot, collection| {
         HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
             slot,
             collection,
-            index: Ty::Builtin(BuiltinType::I32),
+            index: Ty::builtin(BuiltinType::I32),
             result: child_type.clone(),
             access: PathAccess::ReadOnly,
         })
     };
     let nested_path = path(vec![
-        index(0, Ty::Host(player.declaration.clone())),
+        index(0, Ty::host(player.declaration.clone())),
         index(1, child_type.clone()),
         HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
             name: "selected".into(),
@@ -472,7 +474,7 @@ fn bind_produce(bindings: &mut NativeBindings<'_>) {
             NativeTarget::Function { name: "produce" },
             |signature, catalog| {
                 let receiver = signature.generic_params[0].as_type();
-                let Ty::Trait(interface) = &signature.return_type else {
+                let TyKind::Trait(interface) = signature.return_type.kind() else {
                     panic!("produce returns an interface")
                 };
 

@@ -5,6 +5,7 @@ use kagari_exec::{exec_types::InterfaceTable, protocol_exec::primitive};
 use kagari_types::{
     declaration::{AssociatedTypeDef, AssociatedTypeFamily},
     scalar::BuiltinType,
+    ty::{Ty, TyKind},
 };
 
 fn id(kind: DefinitionKind, name: &str) -> DefinitionId {
@@ -40,8 +41,8 @@ fn table(name: &str, interface: NominalTy) -> InterfaceTable {
         name: name.into(),
         generic_params: vec![],
         bounds: vec![],
-        trait_type: Ty::Trait(interface),
-        for_type: Ty::Builtin(BuiltinType::I32),
+        trait_type: Ty::interface(interface),
+        for_type: Ty::builtin(BuiltinType::I32),
         methods: vec![],
         associated_consts: vec![],
         associated_type_families: vec![],
@@ -88,7 +89,7 @@ fn linked_associated_bounds_reject_corrupted_outputs_and_missing_parent_implemen
     });
     interface
         .associated_types
-        .insert(member.clone(), Ty::Builtin(BuiltinType::I32));
+        .insert(member.clone(), Ty::builtin(BuiltinType::I32));
     let implementation = table("read", interface);
     let mut module = module(vec![
         PublicItem::Trait(declaration.clone()),
@@ -98,12 +99,14 @@ fn linked_associated_bounds_reject_corrupted_outputs_and_missing_parent_implemen
     let PublicItem::InterfaceTable(corrupt) = &mut module.public_items[1] else {
         unreachable!()
     };
-    let Ty::Trait(corrupt_interface) = &mut corrupt.trait_type else {
+    let mut kind = corrupt.trait_type.kind().clone();
+    let TyKind::Trait(corrupt_interface) = &mut kind else {
         unreachable!()
     };
     corrupt_interface
         .associated_types
-        .insert(member, Ty::Builtin(BuiltinType::F32));
+        .insert(member, Ty::builtin(BuiltinType::F32));
+    corrupt.trait_type = Ty::new(kind);
     assert!(!with_hash_bounds(&module));
     declaration.supertraits.push(applied("Parent"));
     module.public_items = vec![
@@ -170,11 +173,11 @@ fn linked_family_bounds_use_declared_input_assumptions_and_check_unused_projecti
     let PublicItem::InterfaceTable(table) = &mut module.public_items[1] else {
         unreachable!()
     };
-    table.associated_type_families[0].value = Ty::Projection {
+    table.associated_type_families[0].value = Ty::new(TyKind::Projection {
         receiver: Box::new(table.for_type.clone()),
         interface: Box::new(interface),
         member,
-        arguments: vec![Ty::Builtin(BuiltinType::F32)],
-    };
+        arguments: vec![Ty::builtin(BuiltinType::F32)],
+    });
     assert!(!with_hash_bounds(&module));
 }

@@ -7,7 +7,7 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::{
     language::Protocol,
-    ty::{Ty, substitution::TypeTransformError},
+    ty::{Ty, TyKind, substitution::TypeTransformError},
 };
 use std::collections::HashSet;
 
@@ -77,9 +77,12 @@ impl ProofCatalog<'_> {
             if !seen.insert(ty) {
                 continue;
             }
-            match ty {
-                Ty::Trait(_) => return Ok(true),
-                Ty::Array(_) | Ty::NativeObject(_) | Ty::Struct(_) | Ty::Enum(_) => {
+            match ty.kind() {
+                TyKind::Trait(_) => return Ok(true),
+                TyKind::Array(_)
+                | TyKind::NativeObject(_)
+                | TyKind::Struct(_)
+                | TyKind::Enum(_) => {
                     if self.explicit(
                         &intrinsic::applied(Protocol::PartialEq, vec![])?,
                         ty,
@@ -91,14 +94,14 @@ impl ProofCatalog<'_> {
                     {
                         return Ok(true);
                     }
-                    if let Ty::Enum(instance) = ty {
+                    if let TyKind::Enum(instance) = ty.kind() {
                         let Some(members) = self.enumerations.get(instance) else {
                             return Err(TypeTransformError::InvalidContract);
                         };
                         pending.extend(members.iter().map(|member| (*member, depth + 1)));
                     }
                 }
-                Ty::Tuple(members) => {
+                TyKind::Tuple(members) => {
                     pending.extend(members.iter().map(|member| (member, depth + 1)))
                 }
                 _ => {}

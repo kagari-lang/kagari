@@ -48,7 +48,7 @@ fn player_module() -> NativeModule {
     player
         .field(FieldDef {
             name: "hp".into(),
-            ty: Ty::Builtin(BuiltinType::I32),
+            ty: Ty::builtin(BuiltinType::I32),
             visibility: Visibility::Public,
             mutable: true,
             host_policy: Some(HostFieldPolicy {

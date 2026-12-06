@@ -17,9 +17,9 @@ fn bare(declaration: DefinitionId) -> NominalTy {
 
 /// Required binary operation, shared with implicit callable verification.
 pub(crate) fn operation(kind: Protocol) -> Option<(&'static str, Ty)> {
-    let ordering = || Ty::Enum(bare(binding::ordering_declaration()));
+    let ordering = || Ty::enumeration(bare(binding::ordering_declaration()));
     match kind {
-        Protocol::PartialEq => Some(("eq", Ty::Builtin(BuiltinType::Bool))),
+        Protocol::PartialEq => Some(("eq", Ty::builtin(BuiltinType::Bool))),
         Protocol::PartialOrd => Some(("partial_cmp", binding::option(ordering()))),
         Protocol::Ord => Some(("cmp", ordering())),
         _ => None,
@@ -66,8 +66,8 @@ pub fn trait_shape_valid(owner: &DefinitionId, actual: &TraitDef) -> bool {
         method,
         name,
         &[
-            ("self", Ty::SelfType(owner.clone())),
-            ("other", Ty::SelfType(owner.clone())),
+            ("self", Ty::self_type(owner.clone())),
+            ("other", Ty::self_type(owner.clone())),
         ],
         &result,
     )
@@ -101,12 +101,12 @@ mod tests {
                     params: ["self", "other"]
                         .map(|name| Param {
                             name: name.into(),
-                            ty: Ty::SelfType(owner.clone()),
+                            ty: Ty::self_type(owner.clone()),
                             mutable: false,
                         })
                         .into(),
-                    return_type: Ty::Enum(NominalTy {
-                        arguments: vec![Ty::Enum(bare(ordering.clone()))],
+                    return_type: Ty::enumeration(NominalTy {
+                        arguments: vec![Ty::enumeration(bare(ordering.clone()))],
                         ..bare(option)
                     }),
                     generic_params: vec![],
@@ -122,7 +122,7 @@ mod tests {
         contract.methods[0].kind = CallableKind::Script;
         assert!(!trait_shape_valid(&owner, &contract));
         contract.methods[0].kind = CallableKind::Required;
-        contract.methods[0].signature.return_type = Ty::Enum(bare(ordering));
+        contract.methods[0].signature.return_type = Ty::enumeration(bare(ordering));
         assert!(!trait_shape_valid(&owner, &contract));
     }
 }

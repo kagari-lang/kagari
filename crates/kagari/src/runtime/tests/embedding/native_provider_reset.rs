@@ -254,9 +254,9 @@ fn a_forged_source_signature_cannot_change_the_installed_native_signature() {
     fn change_result(function: &mut FnDecl) {
         let signature = &mut function.signature;
         if matches!(signature.name.as_str(), "number" | "main")
-            && signature.return_type == Ty::Builtin(BuiltinType::U8)
+            && signature.return_type == Ty::builtin(BuiltinType::U8)
         {
-            signature.return_type = Ty::Builtin(BuiltinType::U16);
+            signature.return_type = Ty::builtin(BuiltinType::U16);
         }
     }
     let decl = declaration(
@@ -283,9 +283,9 @@ fn a_forged_source_signature_cannot_change_the_installed_native_signature() {
     for module in &mut original.program.modules {
         for import in &mut module.native_imports {
             if import.instance.declaration.name() == Some("number")
-                && import.signature.result == Ty::Builtin(BuiltinType::U8)
+                && import.signature.result == Ty::builtin(BuiltinType::U8)
             {
-                import.signature.result = Ty::Builtin(BuiltinType::U16);
+                import.signature.result = Ty::builtin(BuiltinType::U16);
             }
         }
         for declaration in &mut module.native_declarations {
@@ -329,12 +329,12 @@ fn a_forged_source_signature_cannot_change_the_installed_native_signature() {
                 continue;
             }
             let semantic = &mut function.metadata.semantic;
-            if semantic.result == Some(Ty::Builtin(BuiltinType::U8)) {
-                semantic.result = Some(Ty::Builtin(BuiltinType::U16));
+            if semantic.result == Some(Ty::builtin(BuiltinType::U8)) {
+                semantic.result = Some(Ty::builtin(BuiltinType::U16));
             }
             for ty in semantic.slots.values_mut() {
-                if *ty == Ty::Builtin(BuiltinType::U8) {
-                    *ty = Ty::Builtin(BuiltinType::U16);
+                if *ty == Ty::builtin(BuiltinType::U8) {
+                    *ty = Ty::builtin(BuiltinType::U16);
                 }
             }
         }

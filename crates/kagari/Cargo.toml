@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = ["source", "native"]
-source = ["dep:kagari-core-source", "dep:kagari-source", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-syntax", "dep:kagari-mir", "dep:smallvec", "dep:blake3", "dep:bincode"]
+source = ["dep:kagari-core-source", "dep:kagari-source", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-mir", "dep:smallvec", "dep:blake3", "dep:bincode"]
 aot-load = ["dep:libloading", "dep:blake3"]
 aot-build = ["native", "aot-load"]
 serde = ["kagari-runtime/serde"]
@@ -33,6 +33,7 @@ kagari-exec.workspace = true
 thiserror.workspace = true
 kagari-base.workspace = true
 kagari-hir = { workspace = true, optional = true }
+kagari-sema = { workspace = true, optional = true }
 kagari-bytecode.workspace = true
 kagari-runtime.workspace = true
 kagari-syntax = { workspace = true, optional = true }

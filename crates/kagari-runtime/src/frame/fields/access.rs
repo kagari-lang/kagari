@@ -74,7 +74,7 @@ pub(in crate::frame) fn execute(
                     .fields
                     .get(slot)
                     .ok_or_else(|| RuntimeError::from(TrapReason::InvalidFieldSlot))?;
-                if !field.mutable || field.ty != Ty::Builtin(ty) {
+                if !field.mutable || field.ty != Ty::builtin(ty) {
                     return Err(RuntimeError::from(
                         TrapReason::FieldIsReadOnlyOrValueHasTheWrongConcreteType,
                     )

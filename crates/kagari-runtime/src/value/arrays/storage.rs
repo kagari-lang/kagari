@@ -10,7 +10,10 @@ use kagari_gc::{
     object::{Gc, GcObject},
     scan::{EdgeVisitor, ScanBudget, ScanStatus},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 use std::ops::Range;
 
 fn length(current: usize, additional: usize) -> Result<usize, GcError> {
@@ -54,8 +57,8 @@ macro_rules! storage {
 
         impl<'gc> ArrayValues<'gc> {
             pub(crate) fn empty(element: &Ty) -> Self {
-                Self { buffer: match element {
-                    $(Ty::Builtin(BuiltinType::$variant) => ScopedBuffer::$variant(Vec::new()),)+
+                Self { buffer: match element.kind() {
+                    $(TyKind::Builtin(BuiltinType::$variant) => ScopedBuffer::$variant(Vec::new()),)+
                     _ => ScopedBuffer::Traced(Vec::new()),
                 } }
             }
@@ -103,8 +106,8 @@ macro_rules! storage {
             }
 
             pub(super) fn has_type(&self, ty: &Ty) -> bool {
-                match ty {
-                    $(Ty::Builtin(BuiltinType::$variant) => matches!(&self.buffer, ScopedBuffer::$variant(_)),)+
+                match ty.kind() {
+                    $(TyKind::Builtin(BuiltinType::$variant) => matches!(&self.buffer, ScopedBuffer::$variant(_)),)+
                     _ => matches!(&self.buffer, ScopedBuffer::Traced(_)),
                 }
             }

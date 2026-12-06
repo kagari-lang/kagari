@@ -1,10 +1,8 @@
 //! Lower checked propagation facts through ordinary selected calls and enum layouts.
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
-use kagari_hir::{
-    hir::ids::ExprId,
-    typeck::table::{CallTarget, ResolvedCall, propagation::ResolvedPropagation},
-};
+use kagari_hir::hir::ids::ExprId;
 use kagari_mir::instruction::{MirValue, Terminator};
+use kagari_sema::typeck::table::{CallTarget, ResolvedCall, propagation::ResolvedPropagation};
 
 impl FunctionLowerer<'_, '_> {
     pub(super) fn lower_propagation(

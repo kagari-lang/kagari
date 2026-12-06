@@ -13,15 +13,15 @@ use crate::{
     native::bundled::core::identity,
 };
 use kagari_bytecode::instruction::BinaryOp;
-
-use kagari_exec::numeric_exec::NumericOperation;
 use kagari_types::{
     declaration::FnSignatureCore,
     integer::IntegerOp,
     language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
+
+use kagari_exec::numeric_exec::NumericOperation;
 use std::{collections::BTreeMap, slice};
 
 pub(super) const OPERATIONS: [(&str, &str, Entry); 2] =
@@ -56,12 +56,12 @@ pub(super) fn requirements(
         .ok_or_else(|| {
             RuntimeError::metadata_conflict("numeric reduction requires Iterable<Item = result>")
         })?;
-    let cursor = Ty::Projection {
+    let cursor = Ty::new(TyKind::Projection {
         receiver: Box::new(source.ty.clone()),
         interface: Box::new(iterable_bound.clone()),
         member: iterable.associated_type("Iter")?,
         arguments: vec![],
-    };
+    });
     let iterator_item = iterator.associated_type("Item")?;
     let iterator_bound = NominalTy {
         declaration: iterator_id,
@@ -106,7 +106,7 @@ fn aggregate<'call>(
     cx: &mut NativeCall<'call>,
     product: bool,
 ) -> NativeResult<ValueView<'call>> {
-    let Ty::Builtin(kind) = cx.result_type() else {
+    let TyKind::Builtin(kind) = cx.result_type().kind() else {
         return Err(invalid());
     };
     let kind = *kind;

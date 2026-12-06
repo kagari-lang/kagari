@@ -3,9 +3,9 @@ use crate::{
     query_tests::{definition_path, fixture_module, project_packages, set_fixture},
 };
 use kagari_base::identity::DefinitionKind;
-use kagari_hir::{analysis::AnalysisDatabase, types::TypeId};
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 const ECHO: &str = include_str!("../../tests/fixtures/native-echo.kgr");
 const ECHO_TEXT: &str = include_str!("../../tests/fixtures/native-echo-text.kgr");
@@ -91,7 +91,7 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
             .unwrap()
             .signature
             .return_type,
-        TypeId::Builtin(BuiltinType::I32)
+        Ty::builtin(BuiltinType::I32)
     );
     assert_eq!(
         current
@@ -100,7 +100,7 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
             .unwrap()
             .signature
             .return_type,
-        TypeId::Builtin(BuiltinType::String)
+        Ty::builtin(BuiltinType::String)
     );
     let call_offset = text.find("api::echo").unwrap() + "api::".len();
     assert_eq!(
@@ -108,7 +108,7 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
             .call_signature_at(call_offset)
             .unwrap()
             .result,
-        TypeId::Builtin(BuiltinType::I32)
+        Ty::builtin(BuiltinType::I32)
     );
     assert_eq!(
         current
@@ -116,7 +116,7 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
             .call_signature_at(call_offset)
             .unwrap()
             .result,
-        TypeId::Builtin(BuiltinType::String)
+        Ty::builtin(BuiltinType::String)
     );
     assert_eq!(
         old.queries()
@@ -166,7 +166,7 @@ fn host_facades_do_not_override_local_shadowing_or_duplicate_export_errors() {
         );
         assert_eq!(
             file.queries().type_at(text.rfind('7').unwrap()),
-            Some(TypeId::Builtin(BuiltinType::I32))
+            Some(Ty::builtin(BuiltinType::I32))
         );
         assert!(snapshot.check_program(root, &Default::default()).is_err());
     }
@@ -212,7 +212,7 @@ fn invalid_imports_and_calls_keep_neighbor_facts_but_block_codegen() {
         );
         assert_eq!(
             analysis.queries().type_at(text.rfind("42").unwrap()),
-            Some(TypeId::Builtin(BuiltinType::I32))
+            Some(Ty::builtin(BuiltinType::I32))
         );
         assert!(analysis.result().clone().into_codegen().is_err());
     }

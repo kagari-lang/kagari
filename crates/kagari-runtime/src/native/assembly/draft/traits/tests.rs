@@ -19,7 +19,7 @@ use kagari_base::{
 use kagari_exec::declarations::{TypeDefKind, native::NativeStorageLayout};
 use kagari_types::{
     declaration::AssociatedTypeDef,
-    ty::{GenericBound, GenericParam, Ty},
+    ty::{GenericBound, GenericParam, TyKind},
 };
 use rstest::rstest;
 use std::{cell::Cell, rc::Rc};
@@ -68,7 +68,7 @@ impl Contracts {
 }
 
 fn bound(ty: &Type, interface: Type) -> GenericBound {
-    let Ty::Trait(interface) = interface.abi() else {
+    let TyKind::Trait(interface) = interface.abi().kind() else {
         panic!("trait")
     };
     GenericBound {

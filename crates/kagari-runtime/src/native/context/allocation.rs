@@ -21,7 +21,7 @@ use kagari_gc::{
     error::GcError,
     object::{Gc, GcObject},
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::TyKind;
 use std::{fmt::Debug, slice, sync::Arc};
 
 impl<'call> NativeCall<'call> {
@@ -124,7 +124,8 @@ impl<'call> NativeCall<'call> {
     fn result_storage(&self) -> NativeResult<NativeStorage> {
         self.runtime.resources.ensure_synchronous_thread()?;
         self.runtime.resources.ensure_execution_allowed()?;
-        let Ty::NativeObject(nominal) = self.function.type_signature()?.result.ty() else {
+        let TyKind::NativeObject(nominal) = self.function.type_signature()?.result.ty().kind()
+        else {
             return Err(RuntimeError::module_validation(
                 "Native allocation requires a nominal result type",
             ));

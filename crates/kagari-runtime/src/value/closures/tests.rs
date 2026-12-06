@@ -144,7 +144,7 @@ fn captured_values_and_exact_body_survive_independent_sources_without_host_roots
     assert!(record.signature().params.is_empty());
     assert_eq!(
         record.signature().result.ty(),
-        &Ty::Builtin(BuiltinType::String)
+        &Ty::builtin(BuiltinType::String)
     );
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
@@ -336,7 +336,7 @@ fn named_generic_selection_transports_live_environment_after_old_body_reclamatio
     let generic = function.metadata.semantic.generic.as_ref().unwrap();
     let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
     let arguments = runtime
-        .resolve_type_arguments(&old, &[Ty::Builtin(BuiltinType::I32)])
+        .resolve_type_arguments(&old, &[Ty::builtin(BuiltinType::I32)])
         .unwrap();
     let environment = runtime
         .alloc_environment(
@@ -406,7 +406,7 @@ fn named_generic_selection_transports_live_environment_after_old_body_reclamatio
             .argument(&generic.parameters[0].owner, 0)
             .unwrap()
             .ty(),
-        &Ty::Builtin(BuiltinType::I32)
+        &Ty::builtin(BuiltinType::I32)
     );
     runtime.validate_environment_in(&[source], &facts).unwrap();
     let roots = runtime.gc_stats().root_registrations;

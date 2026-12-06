@@ -9,7 +9,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_types::{
     language::Protocol,
     ty::{
-        GenericBound, NominalTy, Ty, inheritance,
+        GenericBound, NominalTy, Ty, TyKind, inheritance,
         matching::match_header,
         substitution::{
             MAX_TYPE_NODES, TypeSubstitution, TypeTransformError, normalize_projections,
@@ -160,12 +160,12 @@ impl ProofCatalog<'_> {
                 if let Some(actual) = available.associated_types.get(member) {
                     return actual == value;
                 }
-                let Ty::Projection {
+                let TyKind::Projection {
                     receiver: projected,
                     interface,
                     member: output,
                     arguments,
-                } = value
+                } = value.kind()
                 else {
                     return false;
                 };
@@ -219,12 +219,12 @@ impl ProofCatalog<'_> {
                 }
             }
         }
-        if let Ty::Projection {
+        if let TyKind::Projection {
             receiver: owner,
             interface: contract,
             member,
             arguments,
-        } = receiver
+        } = receiver.kind()
             && let Some(declaration) = self.contracts.get(&contract.declaration)
             && let Some(output) = declaration
                 .associated_types
@@ -240,11 +240,11 @@ impl ProofCatalog<'_> {
                 substitution.bind(&parameter.owner, parameter.position, argument);
             }
             for bound in &output.bounds {
-                let bound = substitution.apply(&Ty::Trait(bound.clone()), budget.cancel)?;
+                let bound = substitution.apply(&Ty::interface(bound.clone()), budget.cancel)?;
                 // Resolve outputs from the projection owner's checked assumption.
                 // For I: Iterable<Item = T>, I::Iter inherits Iterator<Item = T>,
                 // even when the Iter projection names the unqualified contract.
-                let Ty::Trait(bound) = normalize_projections(
+                let TyKind::Trait(bound) = normalize_projections(
                     &bound,
                     &|interface, receiver, member, arguments| {
                         if !arguments.is_empty() {
@@ -260,7 +260,7 @@ impl ProofCatalog<'_> {
                     },
                     budget.cancel,
                 )?
-                else {
+                .into_kind() else {
                     unreachable!("associated trait bound");
                 };
                 if self
@@ -272,7 +272,7 @@ impl ProofCatalog<'_> {
                 }
             }
         }
-        if let Ty::Trait(view) = receiver
+        if let TyKind::Trait(view) = receiver.kind()
             && inheritance::interface_views(view, receiver, budget.cancel, &|id| {
                 self.trait_contract(id).map(TraitDef::ancestry)
             })?

@@ -41,7 +41,7 @@ fn symbolic_bridge_arguments_require_the_exact_table_binder() {
         application.key.authored().unwrap().into(),
         binder(TupleBinderRole::Helper),
     ] {
-        application.arguments[0] = Ty::Parameter { owner, position: 0 };
+        application.arguments[0] = Ty::parameter(GenericParam { owner, position: 0 });
         assert!(!interface_arguments_valid(&application, bridge_parameters));
     }
 }

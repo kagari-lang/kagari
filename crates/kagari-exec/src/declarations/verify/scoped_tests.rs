@@ -22,7 +22,7 @@ use kagari_types::{
     range::RangeKind,
     scalar::BuiltinType,
     ty::{
-        GenericBound, GenericParam, NominalTy, Ty,
+        GenericBound, GenericParam, NominalTy, Ty, TyKind,
         binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
         substitution::{MAX_TYPE_NODES, TypeTransformError},
         validation::{Parameters, native_bounds_valid, types_in_scope},
@@ -40,12 +40,12 @@ fn interface(kind: DefinitionKind) -> DefinitionId {
 
 #[test]
 fn canonical_character_constants_reject_numeric_aliases() {
-    let character = Ty::Builtin(BuiltinType::Char);
+    let character = Ty::builtin(BuiltinType::Char);
     for scalar in [0, 0x7f, 0xd7ff, 0xe000, 0x1f642, 0x10ffff] {
         let value = format!("const-v1:char:{scalar:08x}");
         assert!(scalar_const_valid(&character, &value), "{value}");
         assert!(
-            !scalar_const_valid(&Ty::Builtin(BuiltinType::U32), &value),
+            !scalar_const_valid(&Ty::builtin(BuiltinType::U32), &value),
             "{value}"
         );
     }
@@ -53,7 +53,7 @@ fn canonical_character_constants_reject_numeric_aliases() {
 
 #[test]
 fn noncanonical_character_constants_are_rejected() {
-    let character = Ty::Builtin(BuiltinType::Char);
+    let character = Ty::builtin(BuiltinType::Char);
     for value in [
         "const-v1:char:0000d800",
         "const-v1:char:0000dfff",
@@ -93,11 +93,13 @@ fn module_script_method_signatures_require_exact_nominal_kinds_without_source() 
     let range = NativeTypeConstructor::Range(RangeKind::Exclusive);
     let string_id = string.declaration();
     let range_id = range.declaration();
-    let integer = Ty::Builtin(BuiltinType::I32);
-    let range_value = Ty::Range(Box::new(integer.clone()), RangeKind::Exclusive);
-    let wrap = |params| Ty::Function {
-        params,
-        result: Box::new(Ty::Builtin(BuiltinType::Unit)),
+    let integer = Ty::builtin(BuiltinType::I32);
+    let range_value = Ty::range(Box::new(integer.clone()), RangeKind::Exclusive);
+    let wrap = |params| {
+        Ty::new(TyKind::Function {
+            params,
+            result: Box::new(Ty::builtin(BuiltinType::Unit)),
+        })
     };
     let mut module = ModuleDecl::new(ModuleIdentity::single_file("provider"));
     module.exports.extend([
@@ -122,12 +124,12 @@ fn module_script_method_signatures_require_exact_nominal_kinds_without_source() 
                 bounds: vec![],
                 params: vec![],
                 return_type: wrap(vec![
-                    Ty::Struct(bare_nominal(plain.clone())),
-                    Ty::Enum(bare_nominal(choice)),
-                    Ty::Trait(bare_nominal(interface.clone())),
-                    Ty::Host(host.clone()),
-                    Ty::NativeObject(bare_nominal(storage)),
-                    Ty::Builtin(BuiltinType::String),
+                    Ty::structure(bare_nominal(plain.clone())),
+                    Ty::enumeration(bare_nominal(choice)),
+                    Ty::interface(bare_nominal(interface.clone())),
+                    Ty::host(host.clone()),
+                    Ty::native_object(bare_nominal(storage)),
+                    Ty::builtin(BuiltinType::String),
                     range_value,
                 ]),
             },
@@ -152,14 +154,14 @@ fn module_script_method_signatures_require_exact_nominal_kinds_without_source() 
     let receiver_owner = |_: &Ty| Some(owner.clone());
     module.validate(&receiver_owner).unwrap();
     for invalid in [
-        Ty::Struct(bare_nominal(host)),
-        Ty::Enum(bare_nominal(plain.clone())),
-        Ty::Trait(bare_nominal(plain.clone())),
-        Ty::Host(plain),
-        Ty::NativeObject(bare_nominal(associated)),
-        Ty::NativeObject(bare_nominal(string_id)),
-        Ty::NativeObject(NominalTy {
-            arguments: vec![Ty::Builtin(BuiltinType::I32)],
+        Ty::structure(bare_nominal(host)),
+        Ty::enumeration(bare_nominal(plain.clone())),
+        Ty::interface(bare_nominal(plain.clone())),
+        Ty::host(plain),
+        Ty::native_object(bare_nominal(associated)),
+        Ty::native_object(bare_nominal(string_id)),
+        Ty::native_object(NominalTy {
+            arguments: vec![Ty::builtin(BuiltinType::I32)],
             ..bare_nominal(range_id)
         }),
     ] {
@@ -186,8 +188,8 @@ fn structured_extras_validate_nominal_types_in_both_native_and_script_routes() {
         .child(DefinitionKind::NativeType, "Storage", 0)
         .unwrap();
     let string = NativeTypeConstructor::String.declaration();
-    let concrete = Ty::NativeObject(bare_nominal(storage));
-    let invalid = Ty::NativeObject(bare_nominal(string));
+    let concrete = Ty::native_object(bare_nominal(storage));
+    let invalid = Ty::native_object(bare_nominal(string));
     let function = FnDecl {
         host_policy: None,
         method_policy: Default::default(),
@@ -197,7 +199,7 @@ fn structured_extras_validate_nominal_types_in_both_native_and_script_routes() {
             generic_params: vec![],
             bounds: vec![],
             params: vec![],
-            return_type: Ty::Trait(bare_nominal(interface.clone())),
+            return_type: Ty::interface(bare_nominal(interface.clone())),
         },
     };
     let mut declaration = NativeDeclaration {
@@ -217,6 +219,33 @@ fn structured_extras_validate_nominal_types_in_both_native_and_script_routes() {
         validate_native_declarations(slice::from_ref(item), &identity, &cancel)
     };
     assert_eq!(validate(&declaration), Ok(()));
+    let mut oversized = declaration.clone();
+    oversized.concrete_result = None;
+    // A small shared DAG whose expanded tree far exceeds the type-node limit.
+    oversized.function.signature.return_type = (0..26)
+        .fold(Ty::builtin(BuiltinType::I32), |ty, _| {
+            Ty::tuple(vec![ty.clone(), ty])
+        });
+    assert_eq!(
+        validate(&oversized),
+        Err(DeclarationValidationError::Invalid)
+    );
+    assert!(!function_valid(
+        &oversized.function,
+        &native,
+        &Parameters::new(),
+        None,
+        &cancel,
+    ));
+    for recovery in [Ty::infer(17), Ty::unknown(), Ty::error()] {
+        let mut unresolved = declaration.clone();
+        unresolved.callable_requirements[0].arguments[0] =
+            Ty::array(Box::new(Ty::tuple(vec![recovery])));
+        assert_eq!(
+            validate(&unresolved),
+            Err(DeclarationValidationError::Invalid)
+        );
+    }
     declaration.concrete_result = Some(invalid.clone());
     assert_eq!(
         validate(&declaration),
@@ -271,38 +300,38 @@ fn canonical_type_order_covers_nested_nominals_and_binders() {
     let last = declaration
         .child(DefinitionKind::AssociatedType, "Z", 0)
         .unwrap();
-    let i32_type = Ty::Builtin(BuiltinType::I32);
-    let bool_type = Ty::Builtin(BuiltinType::Bool);
+    let i32_type = Ty::builtin(BuiltinType::I32);
+    let bool_type = Ty::builtin(BuiltinType::Bool);
     let nominal = |a, z| NominalTy {
         declaration: declaration.clone(),
-        arguments: vec![Ty::Array(Box::new(i32_type.clone()))],
+        arguments: vec![Ty::array(Box::new(i32_type.clone()))],
         associated_types: [(first.clone(), a), (last.clone(), z)].into(),
     };
     let cases = vec![
-        Ty::Trait(nominal(i32_type.clone(), bool_type.clone())),
-        Ty::Trait(nominal(bool_type.clone(), i32_type.clone())),
-        Ty::Parameter {
+        Ty::interface(nominal(i32_type.clone(), bool_type.clone())),
+        Ty::interface(nominal(bool_type.clone(), i32_type.clone())),
+        Ty::parameter(GenericParam {
             owner: (&first).into(),
             position: 1,
-        },
-        Ty::Parameter {
+        }),
+        Ty::parameter(GenericParam {
             owner: (&last).into(),
             position: 0,
-        },
-        Ty::Function {
+        }),
+        Ty::new(TyKind::Function {
             params: vec![bool_type.clone()],
             result: Box::new(i32_type.clone()),
-        },
-        Ty::Function {
+        }),
+        Ty::new(TyKind::Function {
             params: vec![bool_type.clone(), i32_type.clone()],
             result: Box::new(bool_type.clone()),
-        },
-        Ty::Projection {
+        }),
+        Ty::new(TyKind::Projection {
             arguments: vec![i32_type.clone()],
             receiver: Box::new(i32_type.clone()),
             interface: Box::new(nominal(bool_type.clone(), bool_type)),
             member: first.clone(),
-        },
+        }),
     ];
     let merged = GenericBound::normalize(
         cases.iter().rev().map(|ty| GenericBound {
@@ -313,18 +342,20 @@ fn canonical_type_order_covers_nested_nominals_and_binders() {
     )
     .unwrap();
     let mut order = cases.clone();
-    order.sort_by_key(|ty| match ty {
-        Ty::Projection { .. } => (0, 0),
-        Ty::Parameter { owner, .. } => (1, u8::from(owner.authored() == Some(&last))),
-        Ty::Function { params, .. } => (2, params.len() as u8),
-        Ty::Trait(ty) => (3, u8::from(ty.associated_types[&first] == i32_type)),
+    order.sort_by_key(|ty| match ty.kind() {
+        TyKind::Projection { .. } => (0, 0),
+        TyKind::Parameter(GenericParam { owner, .. }) => {
+            (1, u8::from(owner.authored() == Some(&last)))
+        }
+        TyKind::Function { params, .. } => (2, params.len() as u8),
+        TyKind::Trait(ty) => (3, u8::from(ty.associated_types[&first] == i32_type)),
         _ => unreachable!(),
     });
     assert_eq!(
         merged.into_iter().map(|bound| bound.ty).collect::<Vec<_>>(),
         order
     );
-    let oversized = Ty::Tuple(vec![i32_type; MAX_TYPE_NODES]);
+    let oversized = Ty::tuple(vec![i32_type; MAX_TYPE_NODES]);
     assert_eq!(
         cases[0].canonical_cmp(&oversized, &cancel),
         Err(TypeTransformError::LimitExceeded)
@@ -345,10 +376,10 @@ fn native_declarations_validate_scoped_binders_and_canonical_constraints() {
     let z = root.child(DefinitionKind::Trait, "Z", 0).unwrap();
     let a = root.child(DefinitionKind::Trait, "A", 0).unwrap();
     let function = root.child(DefinitionKind::Function, "consume", 0).unwrap();
-    let argument = Ty::Parameter {
+    let argument = Ty::parameter(GenericParam {
         owner: (&function).into(),
         position: 0,
-    };
+    });
     let mut declaration = NativeDeclaration {
         path_operation: None,
         declaration: function.clone(),
@@ -519,8 +550,8 @@ fn trait_members_require_records_and_exact_parents() {
                 generic_params: vec![],
                 bounds: vec![],
                 params: vec![],
-                return_type: Ty::Projection {
-                    receiver: Box::new(Ty::SelfType(owner.clone())),
+                return_type: Ty::new(TyKind::Projection {
+                    receiver: Box::new(Ty::self_type(owner.clone())),
                     interface: Box::new(NominalTy {
                         declaration: owner.clone(),
                         arguments: vec![],
@@ -528,7 +559,7 @@ fn trait_members_require_records_and_exact_parents() {
                     }),
                     member: output.clone(),
                     arguments: vec![],
-                },
+                }),
             },
         }],
         conversion_adapter: None,
@@ -547,9 +578,9 @@ fn trait_members_require_records_and_exact_parents() {
                 trait_type: Some(NominalTy {
                     declaration: owner.clone(),
                     arguments: vec![],
-                    associated_types: [(output, Ty::Builtin(BuiltinType::I32))].into(),
+                    associated_types: [(output, Ty::builtin(BuiltinType::I32))].into(),
                 }),
-                for_type: Ty::Builtin(BuiltinType::I32),
+                for_type: Ty::builtin(BuiltinType::I32),
                 methods: vec![],
             },
             &[("read", binding.clone())],
@@ -557,7 +588,7 @@ fn trait_members_require_records_and_exact_parents() {
         .unwrap();
     assert_eq!(
         module.implementations[0].methods[0].signature.return_type,
-        Ty::Builtin(BuiltinType::I32)
+        Ty::builtin(BuiltinType::I32)
     );
     assert!(module.validate(&|_| None).is_ok());
     let declared = module.declared_definitions(&cancel).unwrap();
@@ -591,7 +622,7 @@ fn trait_members_require_records_and_exact_parents() {
             .starts_with("invalid native identities:")
     );
     let mut changed = module.clone();
-    changed.implementations[0].methods[0].signature.return_type = Ty::Builtin(BuiltinType::Bool);
+    changed.implementations[0].methods[0].signature.return_type = Ty::builtin(BuiltinType::Bool);
     assert!(changed.validate(&|_| None).is_err());
     let mut oversized = ModuleDecl::new(module.identity.clone());
     oversized.types = (0..4097)
@@ -627,7 +658,7 @@ fn trait_members_require_records_and_exact_parents() {
         .push(Param {
             name: "self".into(),
             mutable: false,
-            ty: Ty::Builtin(BuiltinType::Bool),
+            ty: Ty::builtin(BuiltinType::Bool),
         });
     assert_eq!(
         wrong_receiver.validate(&|_| None).unwrap_err().0,
@@ -637,7 +668,7 @@ fn trait_members_require_records_and_exact_parents() {
         .trait_type
         .as_mut()
         .unwrap()
-        .associated_types = [(other_output.clone(), Ty::Builtin(BuiltinType::I32))].into();
+        .associated_types = [(other_output.clone(), Ty::builtin(BuiltinType::I32))].into();
     assert_eq!(
         provider.validate(&|_| None).unwrap_err().0,
         "invalid native associated output identity"

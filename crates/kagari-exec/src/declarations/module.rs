@@ -13,7 +13,7 @@ use kagari_types::{
     names::NameNamespace,
     ownership::owns_inherent_methods,
     ty::{
-        GenericBound, GenericParam, NominalTy, Ty,
+        GenericBound, GenericParam, NominalTy, Ty, TyKind,
         validation::{Parameters, native_bounds_valid, nominal_identity_valid, types_in_scope},
     },
 };
@@ -468,7 +468,7 @@ impl ModuleDecl {
             {
                 return Err(fail());
             }
-            let interface = implementation.trait_type.clone().map(Ty::Trait);
+            let interface = implementation.trait_type.clone().map(Ty::interface);
             if !types_in_scope(
                 [&implementation.for_type].into_iter().chain(&interface),
                 &implementation.generic_params,
@@ -505,7 +505,7 @@ impl ModuleDecl {
                 }
                 if self.path_operations.get(&method_id).is_some_and(|op| {
                         implementation.trait_type.is_some()
-                            || !matches!(&implementation.for_type, Ty::Host(root) if root == &op.path.root)
+                            || !matches!((implementation.for_type).kind(), TyKind::Host(root) if root == &op.path.root)
                             || !implementation.generic_params.is_empty()
                     })
                     || !matches!(
@@ -597,7 +597,7 @@ impl ModuleDecl {
         for contract in &self.traits {
             functions.extend(&contract.methods);
             for parent in &contract.supertraits {
-                supported_type(&Ty::Trait(parent.clone()))?;
+                supported_type(&Ty::interface(parent.clone()))?;
             }
             for member in &contract.associated_types {
                 for bound in &member.bounds {
@@ -609,7 +609,7 @@ impl ModuleDecl {
             functions.extend(&implementation.methods);
             supported_type(&implementation.for_type)?;
             if let Some(trait_type) = &implementation.trait_type {
-                supported_type(&Ty::Trait(trait_type.clone()))?;
+                supported_type(&Ty::interface(trait_type.clone()))?;
             }
             for bound in &implementation.bounds {
                 supported_type(&bound.ty)?;
@@ -644,25 +644,26 @@ fn supported_type(ty: &Ty) -> Result<(), DeclarationError> {
     let nominal_valid = |id, kind| nominal_identity_valid(id, kind) && named(id);
     let mut pending = vec![ty];
     while let Some(ty) = pending.pop() {
-        match ty {
-            Ty::Builtin(_) | Ty::Parameter { .. } | Ty::SelfType(_) => {}
-            Ty::Host(id) => {
+        match ty.kind() {
+            TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => return Err(invalid()),
+            TyKind::Builtin(_) | TyKind::Parameter(_) | TyKind::SelfType(_) => {}
+            TyKind::Host(id) => {
                 if !nominal_valid(id, DefinitionKind::HostType) {
                     return Err(invalid());
                 }
             }
-            Ty::Array(item) | Ty::Range(item, _) => pending.push(item),
+            TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
 
-            Ty::Tuple(items) => {
+            TyKind::Tuple(items) => {
                 pending.extend(items);
             }
-            Ty::Function { params, result } => {
+            TyKind::Function { params, result } => {
                 for parameter in params {
                     supported_type(parameter)?;
                 }
                 pending.push(result);
             }
-            Ty::Projection {
+            TyKind::Projection {
                 receiver,
                 interface,
                 member,
@@ -672,9 +673,9 @@ fn supported_type(ty: &Ty) -> Result<(), DeclarationError> {
                     return Err(invalid());
                 }
                 pending.push(receiver);
-                supported_type(&Ty::Trait(*interface.clone()))?;
+                supported_type(&Ty::interface(*interface.clone()))?;
             }
-            Ty::Trait(nominal) => {
+            TyKind::Trait(nominal) => {
                 if !nominal_valid(&nominal.declaration, DefinitionKind::Trait)
                     || nominal.associated_types.keys().any(|id| !named(id))
                 {
@@ -683,10 +684,10 @@ fn supported_type(ty: &Ty) -> Result<(), DeclarationError> {
                 pending.extend(&nominal.arguments);
                 pending.extend(nominal.associated_types.values());
             }
-            Ty::Struct(nominal) | Ty::NativeObject(nominal) | Ty::Enum(nominal) => {
-                let kind = match ty {
-                    Ty::Struct(_) => DefinitionKind::Struct,
-                    Ty::NativeObject(_) => DefinitionKind::NativeType,
+            TyKind::Struct(nominal) | TyKind::NativeObject(nominal) | TyKind::Enum(nominal) => {
+                let kind = match ty.kind() {
+                    TyKind::Struct(_) => DefinitionKind::Struct,
+                    TyKind::NativeObject(_) => DefinitionKind::NativeType,
                     _ => DefinitionKind::Enum,
                 };
                 if !nominal_valid(&nominal.declaration, kind)
@@ -702,7 +703,7 @@ fn supported_type(ty: &Ty) -> Result<(), DeclarationError> {
 }
 
 fn supported_constraint(constraint: &NominalTy) -> Result<(), DeclarationError> {
-    supported_type(&Ty::Trait(constraint.clone()))
+    supported_type(&Ty::interface(constraint.clone()))
 }
 
 mod identity;

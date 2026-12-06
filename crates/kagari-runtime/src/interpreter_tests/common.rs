@@ -21,7 +21,7 @@ use kagari_compiler::{
     },
 };
 use kagari_exec::ids::FunctionRef;
-use kagari_hir::analysis::AnalysisDatabase;
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::iter;
 

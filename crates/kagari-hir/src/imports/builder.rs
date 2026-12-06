@@ -2,8 +2,9 @@
 
 use crate::{
     collections::HashMap,
-    declarations::{DeclarationBudget, SourceDeclarations},
     hir::item::{Item, function::FunctionKind},
+    imports::declared::{DeclarationBudget, SourceDeclarations},
+    imports::scope::NameTable,
     imports::{
         BindingCandidate, BindingOrigin, LocalName, ModuleGraph, ModuleImportFacts, ModuleNode,
         ModuleOrderError, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
@@ -13,7 +14,6 @@ use crate::{
         solver::{ImportSolveError, SolvedImports, SolverLimits, solve},
     },
     lower::LoweredModule,
-    resolver::table::NameTable,
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -36,7 +36,7 @@ impl ModuleGraph {
     ///
     /// Seeds declarations once, then solves observed namespace dependencies.
     /// No draft is returned on cancellation, exhaustion or non-convergence.
-    pub(crate) fn build<'a>(
+    pub fn build<'a>(
         sources: impl IntoIterator<Item = &'a LoweredModule>,
 
         cancel: &CancellationToken,
@@ -44,7 +44,7 @@ impl ModuleGraph {
         Self::build_with_limits(sources, &PackageEnvironment::default(), cancel, None)
     }
 
-    pub(crate) fn build_with_limits<'a>(
+    pub fn build_with_limits<'a>(
         sources: impl IntoIterator<Item = &'a LoweredModule>,
 
         packages: &PackageEnvironment,
@@ -59,7 +59,7 @@ impl ModuleGraph {
     }
 
     /// Returns facts for an exact source unit, retaining duplicate logical modules separately.
-    pub(crate) fn imports_for(&self, unit: &SourceUnit) -> Option<&Arc<ModuleImportFacts>> {
+    pub fn imports_for(&self, unit: &SourceUnit) -> Option<&Arc<ModuleImportFacts>> {
         self.source_facts.get(unit)
     }
 

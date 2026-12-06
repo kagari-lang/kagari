@@ -26,7 +26,7 @@ use kagari_exec::{
 };
 use kagari_types::{
     scalar::BuiltinType as B,
-    ty::{NominalTy, Ty, access, substitution::MAX_TYPE_NODES},
+    ty::{NominalTy, Ty, TyKind, access, substitution::MAX_TYPE_NODES},
 };
 use projections::{Projections, Shape};
 use std::{collections::BTreeMap, mem, sync::Arc};
@@ -454,8 +454,8 @@ pub(super) fn verify(
                                 _ => None,
                             };
                             let ty = if let Some(value) = number
-                                && let Some(Ty::Builtin(declared)) =
-                                    semantic.slots.get(&dst.index())
+                                && let Some(TyKind::Builtin(declared)) =
+                                    (semantic.slots.get(&dst.index())).map(Ty::kind)
                                 && declared
                                     .integer_bounds()
                                     .is_some_and(|(min, max)| (min..=max).contains(&value))
@@ -465,7 +465,7 @@ pub(super) fn verify(
                             } else {
                                 ty
                             };
-                            produced = Some((*dst, Fact::typed(Ty::Builtin(ty))));
+                            produced = Some((*dst, Fact::typed(Ty::builtin(ty))));
                         }
                         I::Move { dst, src } => {
                             if let Some(value) = get(*src) {
@@ -478,7 +478,7 @@ pub(super) fn verify(
                             end,
                             ty,
                         } => {
-                            let Ty::Range(item, _) = ty else {
+                            let TyKind::Range(item, _) = ty.kind() else {
                                 return Err(invalid());
                             };
                             for register in start.iter().chain(end) {
@@ -520,11 +520,11 @@ pub(super) fn verify(
                                 ) {
                                     return Err(invalid());
                                 }
-                                if !flows(&count, &Ty::Builtin(B::U64)) {
+                                if !flows(&count, &Ty::builtin(B::U64)) {
                                     return Err(invalid());
                                 }
                                 produced =
-                                    Some((*dst, Fact::typed(Ty::Array(Box::new(element.clone())))));
+                                    Some((*dst, Fact::typed(Ty::array(Box::new(element.clone())))));
                             }
                         }
                         I::MakeArray {
@@ -539,7 +539,7 @@ pub(super) fn verify(
                                     }
                                 }
                                 produced =
-                                    Some((*dst, Fact::typed(Ty::Array(Box::new(element.clone())))));
+                                    Some((*dst, Fact::typed(Ty::array(Box::new(element.clone())))));
                             }
                         }
                         I::MakeTuple { dst, elements } => {
@@ -551,7 +551,7 @@ pub(super) fn verify(
                                 produced = Some((
                                     *dst,
                                     members
-                                        .map(|m| Fact::typed(Ty::Tuple(m)))
+                                        .map(|m| Fact::typed(Ty::tuple(m)))
                                         .unwrap_or_default(),
                                 ));
                             }
@@ -561,7 +561,7 @@ pub(super) fn verify(
                                 .apply(&field.arguments, &Default::default())
                                 .ok_or_else(invalid)?;
                             let target = &layout.fields[field.slot as usize];
-                            let receiver = Ty::Struct(NominalTy {
+                            let receiver = Ty::structure(NominalTy {
                                 declaration: layout.declaration.clone(),
                                 arguments: layout.arguments.clone(),
                                 associated_types: Default::default(),
@@ -577,7 +577,7 @@ pub(super) fn verify(
                             let layout = module.structures[field.structure.index()]
                                 .apply(&field.arguments, &Default::default())
                                 .ok_or_else(invalid)?;
-                            let receiver = Ty::Struct(NominalTy {
+                            let receiver = Ty::structure(NominalTy {
                                 declaration: layout.declaration.clone(),
                                 arguments: layout.arguments.clone(),
                                 associated_types: Default::default(),
@@ -604,8 +604,9 @@ pub(super) fn verify(
                             let layout = module.enumerations[enumeration.index()]
                                 .apply(arguments, &Default::default())
                                 .ok_or_else(invalid)?;
-                            if let Some(Ty::Enum(ty)) =
-                                get(*value).and_then(|fact| fact.ty.as_deref().cloned())
+                            if let Some(TyKind::Enum(ty)) = (get(*value)
+                                .and_then(|fact| fact.ty.as_deref().cloned()))
+                            .map(Ty::into_kind)
                                 && (ty.declaration != layout.declaration
                                     || ty.arguments != layout.arguments)
                             {
@@ -621,9 +622,9 @@ pub(super) fn verify(
                         }
                         I::ReadAggregateIndex { dst, base, index } => {
                             if let Some(base) = get(*base) {
-                                let ty = match base.ty.as_deref().cloned() {
-                                    Some(Ty::Array(item)) => Some(*item),
-                                    Some(Ty::Tuple(items)) => {
+                                let ty = match (base.ty.as_deref().cloned()).map(Ty::into_kind) {
+                                    Some(TyKind::Array(item)) => Some(*item),
+                                    Some(TyKind::Tuple(items)) => {
                                         if let Some(index) = constants[index.index()] {
                                             items.get(index).cloned()
                                         } else if items.windows(2).all(|pair| pair[0] == pair[1]) {
@@ -639,8 +640,8 @@ pub(super) fn verify(
                         }
                         I::WriteAggregateIndex { base, value, .. } => {
                             if let Some(base) = get(*base)
-                                && let (Some(Ty::Array(item)), Some(value)) =
-                                    (base.ty.as_deref(), get(*value))
+                                && let (Some(TyKind::Array(item)), Some(value)) =
+                                    ((base.ty.as_deref()).map(Ty::kind), get(*value))
                                 && !flows(&value, item)
                             {
                                 return Err(invalid());
@@ -653,7 +654,7 @@ pub(super) fn verify(
                             {
                                 return Err(invalid());
                             }
-                            let Ty::NativeObject(nominal) = future else {
+                            let TyKind::NativeObject(nominal) = future.kind() else {
                                 return Err(invalid());
                             };
                             produced = Some((*dst, Fact::typed(nominal.arguments[0].clone())));
@@ -677,7 +678,7 @@ pub(super) fn verify(
                             }
                             produced = Some((
                                 *dst,
-                                Fact::typed(Ty::Struct(NominalTy {
+                                Fact::typed(Ty::structure(NominalTy {
                                     declaration: layout.declaration.clone(),
                                     arguments: layout.arguments.clone(),
                                     associated_types: Default::default(),
@@ -706,7 +707,7 @@ pub(super) fn verify(
                             }
                             produced = Some((
                                 *dst,
-                                Fact::typed(Ty::Enum(NominalTy {
+                                Fact::typed(Ty::enumeration(NominalTy {
                                     declaration: layout.declaration.clone(),
                                     arguments: layout.arguments.clone(),
                                     associated_types: Default::default(),
@@ -751,9 +752,11 @@ pub(super) fn verify(
                             let ty =
                                 params
                                     .zip(signature.result.clone())
-                                    .map(|(params, result)| Ty::Function {
-                                        params,
-                                        result: Box::new(result),
+                                    .map(|(params, result)| {
+                                        Ty::new(TyKind::Function {
+                                            params,
+                                            result: Box::new(result),
+                                        })
                                     });
                             produced = Some((*dst, ty.map(Fact::typed).unwrap_or_default()));
                         }
@@ -792,11 +795,11 @@ pub(super) fn verify(
                             target,
                         } => {
                             if let Some(value) = get(*value)
-                                && !flows(&value, &Ty::Trait(source.clone()))
+                                && !flows(&value, &Ty::interface(source.clone()))
                             {
                                 return Err(invalid());
                             }
-                            produced = Some((*dst, Fact::typed(Ty::Trait(target.clone()))));
+                            produced = Some((*dst, Fact::typed(Ty::interface(target.clone()))));
                         }
                         I::Convert {
                             dst,
@@ -878,16 +881,16 @@ pub(super) fn verify(
                                 CallTarget::RuntimePrimitive(intrinsic) => {
                                     if *intrinsic == S::StringPartsJoin {
                                         if facts[0].ty.as_deref().is_some_and(|ty| {
-                                            !matches!(ty,
-                                    Ty::Array(item) if **item == Ty::Builtin(B::String))
+                                            !matches!((ty).kind(),
+                                    TyKind::Array(item) if **item == Ty::builtin(B::String))
                                         }) {
                                             return Err(invalid());
                                         }
-                                        result = Fact::typed(Ty::Builtin(B::String));
+                                        result = Fact::typed(Ty::builtin(B::String));
                                     } else if matches!(intrinsic, S::ValueDebug | S::ValueDisplay) {
-                                        result = Fact::typed(Ty::Builtin(B::String));
+                                        result = Fact::typed(Ty::builtin(B::String));
                                     } else if *intrinsic == S::ValueHash {
-                                        result = Fact::typed(Ty::Builtin(B::I64));
+                                        result = Fact::typed(Ty::builtin(B::I64));
                                     }
                                 }
                                 CallTarget::Shared { contract, .. } => {
@@ -945,14 +948,16 @@ pub(super) fn verify(
                                     let params = signature.params;
                                     let output = signature.result;
                                     if contract.receiver.is_none() {
-                                        if let Some(Ty::Trait(actual)) = facts[0].ty.as_deref() {
+                                        if let Some(TyKind::Trait(actual)) =
+                                            (facts[0].ty.as_deref()).map(Ty::kind)
+                                        {
                                             let modules: Vec<_> = program.map_or_else(
                                                 || vec![module],
                                                 |program| program.modules.iter().collect(),
                                             );
                                             if !trait_bounds::interface_views(
                                                 actual,
-                                                &Ty::Trait(actual.clone()),
+                                                &Ty::interface(actual.clone()),
                                                 &modules,
                                             )
                                             .is_some_and(|parents| parents.contains(interface))
@@ -991,11 +996,12 @@ pub(super) fn verify(
                                     result = Fact::typed(target.signature.result.clone());
                                 }
                                 CallTarget::ClosureRegister { register, .. } => {
-                                    if let Some(Ty::Function {
+                                    if let Some(TyKind::Function {
                                         params,
                                         result: output,
-                                    }) =
-                                        get(*register).and_then(|fact| fact.ty.as_deref().cloned())
+                                    }) = (get(*register)
+                                        .and_then(|fact| fact.ty.as_deref().cloned()))
+                                    .map(Ty::into_kind)
                                     {
                                         for (value, expected) in facts.iter().zip(params) {
                                             if !flows(value, &expected) {

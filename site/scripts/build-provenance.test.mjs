@@ -150,7 +150,7 @@ test('product orchestration retains fresh source-free graph guards, not just cac
 
   const valid = 'kagari-web v0.0.0\nkagari-runtime v0.0.0\n';
   assertSourceFreeGraph(valid);
-  for (const dependency of ['kagari-core-source', 'kagari-source', 'kagari-syntax', 'kagari-hir', 'kagari-package', 'kagari-compiler', 'kagari-mir', 'kagari-codegen-cranelift', 'cranelift-codegen', 'libloading']) {
+  for (const dependency of ['kagari-core-source', 'kagari-source', 'kagari-syntax', 'kagari-hir', 'kagari-sema', 'kagari-package', 'kagari-compiler', 'kagari-mir', 'kagari-codegen-cranelift', 'cranelift-codegen', 'libloading']) {
     assert.throws(() => assertSourceFreeGraph(`${valid}${dependency} v0.0.0\n`), /frontend\/native tooling/u);
   }
   assert.throws(() => assertSourceFreeGraph('kagari-web v0.0.0'), /Incomplete/u);

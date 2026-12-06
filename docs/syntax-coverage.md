@@ -150,7 +150,7 @@ and execution are separate. Equivalent spellings and deliberate differences are 
 
 - **Where clauses:** ordinary struct, enum and trait headers accept trailing predicates, as do
   functions, methods, impls and aliases. Trait headers place `where` after any supertraits.
-  A bound on `Box<T>` is not a bound on `T`; the [header fixture](../crates/kagari-hir/tests/fixtures/typeck/traits/header-predicates.kgr)
+  A bound on `Box<T>` is not a bound on `T`; the [header fixture](../crates/kagari-sema/tests/fixtures/typeck/traits/header-predicates.kgr)
   exercises both concrete application and inherited predicates. Source publication preserves them.
 - **Data declarations:** named-field and empty braced structs exist, but not tuple structs
   (`struct PlayerId(i32);`) or unit structs (`struct Ready;`). Enum variants can be unit,
@@ -187,7 +187,7 @@ and execution are separate. Equivalent spellings and deliberate differences are 
   inside the body. Closure parameters support type annotations but not `|x| -> R { ... }`.
   See the [pattern grammar](../crates/kagari-syntax/src/parser/grammar/patterns.rs).
 - **Exhaustiveness is not syntax.** Kagari rejects `match s { State::Ready => 1 }` for
-  `enum State { Ready, Waiting }` during type checking. Its [coverage checker](../crates/kagari-hir/src/typeck/body/joins/exhaustiveness.rs)
+  `enum State { Ready, Waiting }` during type checking. Its [coverage checker](../crates/kagari-sema/src/typeck/body/joins/exhaustiveness.rs)
   also distinguishes payload cases and guards; this is not general exhaustiveness checking
   for every possible scrutinee type.
 

@@ -2,11 +2,14 @@ use crate::{
     AnalyzerQueries,
     query_tests::{common::assert_source_spelling, with_standard_sources},
 };
-use kagari_hir::{analysis::*, types::*};
+use kagari_sema::analysis::*;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 use kagari_base::identity::ModuleIdentity;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
-use kagari_types::scalar::BuiltinType;
 
 fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
     db.snapshot(sources.snapshot(), &Default::default())
@@ -72,7 +75,7 @@ fn core_type_annotations_resolve_aliases_and_qualified_source_declarations() {
 
     assert_eq!(
         file.queries().type_at(annotation("a: ")),
-        Some(TypeId::Builtin(BuiltinType::String))
+        Some(Ty::builtin(BuiltinType::String))
     );
 }
 
@@ -89,7 +92,12 @@ fn source_bindings_shadow_native_types_and_the_standard_namespace() {
         let file = snapshot.file(id).unwrap();
         assert!(file.result().diagnostics().is_empty(), "{text}");
         assert!(
-            matches!(file.queries().type_at(offset), Some(TypeId::Struct(_))),
+            matches!(
+                (file.queries().type_at(offset))
+                    .as_ref()
+                    .map(|ty| ty.kind()),
+                Some(TyKind::Struct(_))
+            ),
             "{text}"
         );
         assert_eq!(
@@ -132,7 +140,7 @@ fn source_bindings_shadow_native_types_and_the_standard_namespace() {
         let offset = text.find("value: ").unwrap() + "value: ".len();
         assert_eq!(
             snapshot.file(id).unwrap().queries().type_at(offset),
-            Some(TypeId::Error),
+            Some(Ty::error()),
             "{text}"
         );
         assert!(
@@ -199,8 +207,14 @@ fn nested_namespace_types_keep_distinct_declaration_identities() {
             .file,
         right
     );
-    assert!(matches!(file.queries().type_at(a), Some(TypeId::Struct(_))));
-    assert!(matches!(file.queries().type_at(b), Some(TypeId::Struct(_))));
+    assert!(matches!(
+        (file.queries().type_at(a)).as_ref().map(|ty| ty.kind()),
+        Some(TyKind::Struct(_))
+    ));
+    assert!(matches!(
+        (file.queries().type_at(b)).as_ref().map(|ty| ty.kind()),
+        Some(TyKind::Struct(_))
+    ));
     assert_ne!(file.queries().type_at(a), file.queries().type_at(b));
 }
 
@@ -278,7 +292,7 @@ fn invalid_imported_application_retains_base_and_all_argument_facts() {
     let base = file.queries().definition_at(start).unwrap();
     assert_eq!(base.name, "Map");
     assert_eq!(base.source_location().unwrap().file, library);
-    assert_eq!(file.queries().type_at(start), Some(TypeId::Error));
+    assert_eq!(file.queries().type_at(start), Some(Ty::error()));
     assert!(
         file.queries()
             .definition_at(text.find("Missing").unwrap())
@@ -295,8 +309,10 @@ fn invalid_imported_application_retains_base_and_all_argument_facts() {
         library
     );
     assert!(matches!(
-        file.queries().type_at(argument),
-        Some(TypeId::Struct(_))
+        (file.queries().type_at(argument))
+            .as_ref()
+            .map(|ty| ty.kind()),
+        Some(TyKind::Struct(_))
     ));
     assert_eq!(file.result().diagnostics().len(), 1);
     assert!(file.result().clone().into_codegen().is_err());
@@ -327,7 +343,7 @@ fn erroneous_applications_rebase_signature_targets_and_repair_without_stale_erro
     );
     assert_eq!(
         file.queries().type_at(edit.find("T<>").unwrap()),
-        Some(TypeId::Error)
+        Some(Ty::error())
     );
     let fresh = snapshot(&mut AnalysisDatabase::default(), &sources);
     let diagnostics = file.result().diagnostics();
@@ -344,6 +360,6 @@ fn erroneous_applications_rebase_signature_targets_and_repair_without_stale_erro
             .unwrap()
             .queries()
             .type_at(text.find("T<>").unwrap()),
-        Some(TypeId::Error)
+        Some(Ty::error())
     );
 }

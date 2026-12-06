@@ -34,10 +34,10 @@ fn typed_host_local_cannot_hide_path_provenance_at_retention_points() {
     let identity = ModuleIdentity::single_file("retention");
     let root = DefinitionId::root(identity.clone()).unwrap();
     let declaration = root.child(DefinitionKind::Function, "wait", 0).unwrap();
-    let host = Ty::Host(root.child(DefinitionKind::HostType, "Player", 0).unwrap());
+    let host = Ty::host(root.child(DefinitionKind::HostType, "Player", 0).unwrap());
     let core = DefinitionId::root(ModuleIdentity::single_file("core")).unwrap();
-    let unit = Ty::Builtin(BuiltinType::Unit);
-    let future = Ty::NativeObject(NominalTy {
+    let unit = Ty::builtin(BuiltinType::Unit);
+    let future = Ty::native_object(NominalTy {
         declaration: core.child(DefinitionKind::NativeType, "Future", 0).unwrap(),
         arguments: vec![unit.clone()],
         associated_types: Default::default(),

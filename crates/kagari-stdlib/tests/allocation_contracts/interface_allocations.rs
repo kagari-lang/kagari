@@ -12,7 +12,6 @@ use kagari_compiler::{
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
 use kagari_exec::call_contracts::witness::OperationWitness;
-use kagari_hir::analysis::AnalysisDatabase;
 use kagari_runtime::{
     Runtime, RuntimeConfig,
     module::{ExecutableModule, InstalledProgram},
@@ -22,6 +21,7 @@ use kagari_runtime::{
     },
     value::carriers::RootedValue,
 };
+use kagari_sema::analysis::AnalysisDatabase;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 use std::hint::black_box;

@@ -43,7 +43,7 @@ fn runtime_and_host_roots_can_transfer_between_threads() {
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
     let root = runtime
-        .alloc_array(&owner, Ty::Builtin(BuiltinType::I32), &[42i32.into()])
+        .alloc_array(&owner, Ty::builtin(BuiltinType::I32), &[42i32.into()])
         .unwrap();
     let retained = root.clone();
     drop(root);
@@ -73,7 +73,7 @@ fn runtime_and_host_roots_can_transfer_between_threads() {
         baseline.root_registrations
     );
     let orphan = runtime
-        .alloc_array(&owner, Ty::Builtin(BuiltinType::I32), &[])
+        .alloc_array(&owner, Ty::builtin(BuiltinType::I32), &[])
         .unwrap();
     drop(runtime);
     thread::spawn(move || drop(orphan)).join().unwrap();
@@ -86,17 +86,17 @@ fn foreign_values_and_invalid_payloads_preserve_targets_and_accounting() {
     let owner = first.select_program(&first_program).unwrap();
     let enumeration = layouts::enum_owner(
         &mut first,
-        vec![Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32)))],
+        vec![Ty::array(Box::new(Ty::builtin(BuiltinType::I32)))],
     );
     let variant = enumeration.enum_variant(EnumId::new(0), 0).unwrap();
     let own = first
-        .alloc_array(&owner, Ty::Builtin(BuiltinType::I32), &[1i32.into()])
+        .alloc_array(&owner, Ty::builtin(BuiltinType::I32), &[1i32.into()])
         .unwrap();
     let mut second = Runtime::default();
     let second_program = load_empty(&mut second, "second");
     let second_owner = second.select_program(&second_program).unwrap();
     let foreign = second
-        .alloc_array(&second_owner, Ty::Builtin(BuiltinType::I32), &[2i32.into()])
+        .alloc_array(&second_owner, Ty::builtin(BuiltinType::I32), &[2i32.into()])
         .unwrap();
     first.collect_garbage().unwrap();
     let before = first.gc_stats();
@@ -187,12 +187,12 @@ fn host_temporary_sources_retain_values_until_scope_retirement() {
     let foreign_program = load_empty(&mut foreign, "foreign");
     let foreign_owner = foreign.select_program(&foreign_program).unwrap();
     let other = foreign
-        .alloc_array(&foreign_owner, Ty::Builtin(BuiltinType::I32), &[])
+        .alloc_array(&foreign_owner, Ty::builtin(BuiltinType::I32), &[])
         .unwrap();
     runtime.collect_garbage().unwrap();
     let baseline = runtime.gc_stats();
     let array = runtime
-        .alloc_array(&owner, Ty::Builtin(BuiltinType::I32), &[7i32.into()])
+        .alloc_array(&owner, Ty::builtin(BuiltinType::I32), &[7i32.into()])
         .unwrap();
     let mut scope = runtime.host_scope(slice::from_ref(&array)).unwrap();
     let value = scope.import(&array).unwrap();
@@ -234,7 +234,7 @@ fn actual_host_callbacks_can_retain_checked_root_leases() {
     let program = load_empty(&mut runtime, "captured-root");
     let owner = runtime.select_program(&program).unwrap();
     let object = runtime
-        .alloc_array(&owner, Ty::Builtin(BuiltinType::I32), &[7i32.into()])
+        .alloc_array(&owner, Ty::builtin(BuiltinType::I32), &[7i32.into()])
         .unwrap();
     let mut builder = ModuleBuilder::new("host", &Default::default()).unwrap();
     let function_policy = HostCallPolicy {
@@ -340,11 +340,11 @@ fn interface_roots_trace_data_and_retain_old_dependency_versions() {
     let program = load_empty(&mut runtime, "interface-data");
     let owner = runtime.select_program(&program).unwrap();
     let array = runtime
-        .alloc_array(&owner, Ty::Builtin(BuiltinType::I32), &[7i32.into()])
+        .alloc_array(&owner, Ty::builtin(BuiltinType::I32), &[7i32.into()])
         .unwrap();
     let template = layouts::interface_value_with(
         &mut runtime,
-        Ty::Array(Box::new(Ty::Builtin(BuiltinType::I32))),
+        Ty::array(Box::new(Ty::builtin(BuiltinType::I32))),
         &array,
     );
     let code = runtime
