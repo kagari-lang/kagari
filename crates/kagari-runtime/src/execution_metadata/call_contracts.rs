@@ -78,7 +78,7 @@ impl Runtime {
         let invalid = || RuntimeError::module_validation("invalid linked interface contract");
         let links = self
             .modules
-            .linked_function(owner, site.function, Some(scope))
+            .linked_function(owner, site.function)
             .ok_or_else(invalid)?;
         let Some(LinkedCall::Interface { contract, .. }) = links.call_contract(site.ordinal) else {
             return Err(invalid());

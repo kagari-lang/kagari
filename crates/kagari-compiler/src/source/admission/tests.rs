@@ -1,6 +1,11 @@
 use super::{AdmissionError, CheckedCompilation};
 use crate::{
-    source::provenance::update::{FactKind, SourceBodyKind, TokenRange},
+    bytecode::lower_program_to_bytecode,
+    source::{
+        lower::MirLoweringError,
+        program::{SourceProgramError, lower_program_to_mir},
+        provenance::update::{FactKind, SourceBodyKind, TokenRange},
+    },
     tests::{
         common::{compilation, program_ok},
         provider::{document, with_dependency},
@@ -11,6 +16,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_bytecode::module::CallableTarget;
 use kagari_core_source::include_foundation;
 use kagari_exec::declarations::{
     FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
@@ -20,6 +26,8 @@ use kagari_exec::declarations::{
     path::{HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration},
     verify::validate_native_declarations,
 };
+use kagari_hir::hir::item::function::FunctionImplementation;
+use kagari_mir::program::construction::methods::{ConstructionModule, construction_methods};
 use kagari_sema::{db::SemanticDb, resolver::resolved::ResolvedName};
 use kagari_source::{
     source::SourceFile,
@@ -31,7 +39,7 @@ use kagari_types::{
     ty::{GenericParam, Ty, TyKind},
     visibility::Visibility,
 };
-use std::sync::Arc;
+use std::{slice, sync::Arc};
 
 const HOST_MARKER: &str = include_str!("../../../tests/fixtures/admission/host-marker.kgr");
 
@@ -310,6 +318,145 @@ fn host_evidence_matches_the_checked_schema_and_path_scope() {
             .err(),
             Some(AdmissionError::InvalidModule(reason)),
         );
+    }
+}
+
+#[test]
+fn foreign_native_slots_require_closed_bounds_but_static_calls_use_their_arguments() {
+    let cancel = CancellationToken::default();
+    let supplier = ModuleIdentity::new("pkg", ["provider"]).unwrap();
+    let root = ModuleIdentity::new("pkg", ["root"]).unwrap();
+    let fixtures = [
+        (
+            true,
+            include_str!("../../../tests/fixtures/admission/conditional-native-valid.kgr"),
+        ),
+        (
+            false,
+            include_str!("../../../tests/fixtures/admission/conditional-native-invalid.kgr"),
+        ),
+    ];
+    for (valid, root_source) in fixtures {
+        let mut sources = SourceDatabase::default();
+        let provider_file = document(
+            &mut sources,
+            "provider.kgr",
+            &supplier,
+            include_str!("../../../tests/fixtures/admission/conditional-native-provider.kgr"),
+        );
+        let root_file = document(&mut sources, "root.kgr", &root, root_source);
+        let snapshot = SemanticDb::default()
+            .snapshot(sources.snapshot(), &cancel)
+            .unwrap();
+        let checked = snapshot.check_program(root_file, &cancel).unwrap();
+        let provider = checked
+            .modules()
+            .iter()
+            .find(|module| module.lowered.source.id() == provider_file)
+            .unwrap();
+        let native_declarations = provider
+            .lowered
+            .module
+            .headers
+            .functions
+            .iter()
+            .filter(|function| {
+                matches!(function.name.as_str(), "read" | "echo")
+                    && function.implementation == FunctionImplementation::Native
+            })
+            .map(|function| {
+                let id = provider
+                    .declarations
+                    .definition(ResolvedName::Function(function.id))
+                    .unwrap();
+                NativeDeclaration {
+                    declaration: id.clone(),
+                    function: FnDecl {
+                        signature: provider
+                            .authored_native(id, &cancel)
+                            .unwrap()
+                            .declared_signature(&cancel)
+                            .unwrap()
+                            .signature,
+                        implementation: CallableImplementation::Native(id.clone()),
+                        host_policy: None,
+                        method_policy: Default::default(),
+                    },
+                    path_operation: None,
+                    concrete_result: None,
+                    callable_requirements: vec![],
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(native_declarations.len(), 2);
+        let evidence = ExecutableModule {
+            identity: supplier.clone(),
+            native_declarations,
+            native_storage: vec![],
+            host_schemas: vec![],
+            host_paths: vec![],
+        };
+        let input = CheckedCompilation::admit(&checked, [(&supplier, &evidence)], &cancel).unwrap();
+        let mir = lower_program_to_mir(&input, &Default::default());
+        if !valid {
+            let error = mir.unwrap_err();
+            assert!(
+                matches!(&error, SourceProgramError::Lowering {
+                module,
+                error: MirLoweringError::MissingBinding("conditional Native interface slot requires a closed bound proof"),
+            } if module.as_ref() == &supplier),
+                "{error:?}"
+            );
+            continue;
+        }
+
+        let mir = mir.unwrap();
+        let modules = mir
+            .modules()
+            .iter()
+            .map(|module| ConstructionModule::from(&**module))
+            .collect::<Vec<_>>();
+        let methods = construction_methods(&modules, &cancel).unwrap();
+        let bytecode = lower_program_to_bytecode(&mir, &cancel)
+            .unwrap()
+            .into_unverified();
+        let supplier_code = bytecode
+            .modules
+            .iter()
+            .find(|module| module.identity == supplier)
+            .unwrap();
+        let slot = supplier_code
+            .interface_tables
+            .iter()
+            .flat_map(|table| &table.methods)
+            .find(|slot| slot.method.name() == Some("read"))
+            .unwrap();
+        let CallableTarget::Native(id) = slot.target else {
+            panic!("read must link to the supplier's concrete Native target");
+        };
+        let integer = Ty::builtin(BuiltinType::I32);
+        let boolean = Ty::builtin(BuiltinType::Bool);
+        let target = &supplier_code.native_imports[id.index()];
+        assert_eq!(target.instance.arguments, slice::from_ref(&integer));
+        assert_eq!(target.signature.result, integer);
+        assert!(methods.iter().any(|method| method.body == target.instance
+            && method.parameters.is_empty()
+            && method.arguments.is_empty()));
+        assert!(
+            !supplier_code
+                .interface_tables
+                .iter()
+                .flat_map(|table| &table.methods)
+                .any(|slot| slot.method.name() == Some("echo"))
+        );
+        let caller = &bytecode.modules[bytecode.root.index()];
+        let target = caller
+            .native_imports
+            .iter()
+            .find(|import| import.instance.declaration.name() == Some("echo"))
+            .unwrap();
+        assert_eq!(target.instance.arguments, slice::from_ref(&boolean));
+        assert_eq!(target.signature.result, boolean);
     }
 }
 

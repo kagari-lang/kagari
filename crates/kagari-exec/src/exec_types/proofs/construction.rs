@@ -1,12 +1,10 @@
 //! Exact implementation admission for method-independent construction evidence.
 use crate::{
-    call_contracts::{
-        construction::{
-            evidence::{ConstructionRequirement, ConstructionSelection, ConstructionWitness},
-            requirements::constructions_valid,
-        },
-        witness::required_operations,
+    call_contracts::construction::{
+        evidence::{ConstructionRequirement, ConstructionSelection, ConstructionWitness},
+        requirements::constructions_valid,
     },
+    call_contracts::witness::required_operations,
     declarations::TraitDef,
     exec_types::{
         InterfaceTableApplication,
@@ -62,7 +60,7 @@ impl ProofCatalog<'_> {
             return Ok(false);
         }
         for operation in operations {
-            if !operation.valid(self, parameters, assumptions, cancel)? {
+            if !operation.valid(self, cancel)? {
                 return Ok(false);
             }
         }

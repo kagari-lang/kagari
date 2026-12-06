@@ -35,6 +35,7 @@ trait Compare {
             same(Vec::from([(a, 7)]), Vec::from([(b, 7)])) &&
             list_content_equal(Vec::from([(a, 7)]), Vec::from([(b, 7)]))
     }
+
     fn hashes<T: Eq + Hash>(self, a: T, b: T) -> bool {
         (a, 7).hash() == (b, 7).hash() && hashed((a, (7, a))) == hashed((b, (7, b))) &&
             hashed(Vec::from([(a, 7)])) == hashed(Vec::from([(b, 7)]))
@@ -46,7 +47,7 @@ struct Source {}
 impl Compare for Source {}
 
 fn main() -> i32 {
-    val source: Compare = Source {};
+    val source = Source {};
     val left = Item { value: 1 };
     val right = Item { value: 2 };
     if source.compare(left, right) && !source.compare(1, 2) && source.compare("same", "same") &&

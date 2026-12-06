@@ -8,9 +8,9 @@ import re
 from statistics import median
 
 ORIGINAL = ("entry", "arithmetic", "branches", "calls", "fibonacci", "arrays", "maps")
-FORMS = ("direct", "helper", "concrete_generic", "interface", "shared_generic",
-         "capture_cell", "field", "native", "byte_state", "host_callback",
-         "string_constants", "string_calls")
+FORMS = ("direct", "helper", "concrete_generic", "interface", "capture_cell", "field",
+         "native", "byte_state", "host_callback", "string_constants", "string_calls")
+MIGRATIONS = ("legacy", "fixed")
 CONTROLS = tuple(f"roots_{population}_{order}_{mode}"
                  for population, order in ((1, "tail"), (32, "tail"), (256, "forward"), (256, "random"))
                  for mode in ("complete", "cancel"))
@@ -34,6 +34,16 @@ def row_key(row: dict) -> tuple[str, str, str]:
     return row["phase"], row["workload"], row["engine"]
 
 
+def forms_fixtures(suite: str, migration: str | None = None) -> tuple[str, ...]:
+    if suite == "forms":
+        require(migration is None, "strict forms cannot select a migration fixture")
+        return "source_forms.kgr", "source_forms_numeric.kgr"
+    if suite == "forms-migration":
+        require(migration in MIGRATIONS, "missing or unknown migration variant")
+        return (f"source_forms_shared_generic_{migration}.kgr",)
+    return ()
+
+
 def expected_rows(metadata: dict) -> dict[tuple[str, str, str], int]:
     """Keep the finite timing schema explicit so an entirely absent row is detected."""
     require(metadata["interpreter_only"], "acceptance requires interpreter-only evidence")
@@ -54,13 +64,16 @@ def expected_rows(metadata: dict) -> dict[tuple[str, str, str], int]:
                 result["execute", name, engine] = samples
                 for phase in phases:
                     result[phase, name, engine] = setup
-    elif metadata["suite"] == "forms":
+    elif metadata["suite"] in ("forms", "forms-migration"):
         require(not metadata["workload"], "forms cannot select an original workload")
-        for name in FORMS:
+        migration = metadata["suite"] == "forms-migration"
+        require(not migration or not metadata["paired"], "migration is not a strict pair")
+        for name in (("shared_generic",) if migration else FORMS):
             for engine in ("kagari_vm", "lua54"):
                 result["execute", f"forms_{name}", engine] = samples
+        module = "forms_migration_module" if migration else "forms_module"
         for phase in ("source_to_artifact", "artifact_prepare", "runtime_init", "program_link"):
-            result[phase, "forms_module", "kagari_vm"] = 1
+            result[phase, module, "kagari_vm"] = setup
     elif metadata["suite"] == "controls":
         require(not metadata["workload"], "controls cannot select an original workload")
         for name in CONTROLS:
@@ -89,6 +102,7 @@ def validate_report(report: dict) -> dict[tuple[int, str, str, str], list[dict]]
                     f"missing absolute image path: {key}")
     schema = expected_rows(metadata)
     variants = 2 if metadata["paired"] else 1
+    validate_fixture_evidence(report, metadata["runs"] * variants)
     grouped = defaultdict(list)
     contracts = {}
     process_ids = set()
@@ -127,6 +141,22 @@ def validate_report(report: dict) -> dict[tuple[int, str, str, str], list[dict]]
     return dict(grouped)
 
 
+def validate_fixture_evidence(report: dict, runs: int) -> None:
+    metadata = report["metadata"]
+    names = forms_fixtures(metadata["suite"], metadata.get("migration"))
+    if not names:
+        return
+    expected = metadata.get("fixture_sha256")
+    require(isinstance(expected, dict) and expected.keys() == set(names), "wrong fixture manifest")
+    for digest in expected.values():
+        require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest),
+                "invalid fixture SHA-256 evidence")
+    observed = report.get("process_fixtures")
+    require(isinstance(observed, list) and len(observed) == runs, "missing process fixture evidence")
+    for run, fixtures in enumerate(observed):
+        require(fixtures == expected, f"fixture bytes differ in process {run}")
+
+
 def process_summary(report: dict) -> list[dict]:
     grouped = validate_report(report)
     result = []
@@ -139,6 +169,7 @@ def process_summary(report: dict) -> list[dict]:
 
 
 def validate_baseline(current: dict, baseline: dict) -> None:
+    require(current["suite"] != "forms-migration", "migration is not a strict pair")
     validate_report(baseline)
     require(not baseline["metadata"]["paired"], "baseline report must be a frozen single variant")
     for key in MATCHED_CONFIG:
@@ -146,6 +177,9 @@ def validate_baseline(current: dict, baseline: dict) -> None:
                 and current["workload"] in ORIGINAL and baseline["metadata"]["workload"] is None):
             continue  # A focused run can select a row from the validated full frozen matrix.
         require(current[key] == baseline["metadata"][key], f"baseline configuration mismatch: {key}")
+    if current["suite"] == "forms":
+        require(current.get("fixture_sha256") == baseline["metadata"]["fixture_sha256"],
+                "baseline fixture manifest differs")
     require(current["baseline_binary_sha256"] == baseline["metadata"]["binary_sha256"],
             "baseline binary does not match its frozen report")
 

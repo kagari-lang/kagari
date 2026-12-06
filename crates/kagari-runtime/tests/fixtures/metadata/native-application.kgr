@@ -9,6 +9,6 @@ impl Read for i32 {
 impl Repeat for i32 {}
 
 fn main() -> i32 {
-    val receiver: Repeat = 3;
+    val receiver = 3i32;
     receiver.twice(7)
 }

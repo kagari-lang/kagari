@@ -49,7 +49,7 @@ impl RootedInterfaceMethod {
     ) -> Result<FunctionSourceTarget, RuntimeError> {
         if let Some(route) = self.live_call_route(runtime)? {
             match route.kind() {
-                CallRouteKind::Named | CallRouteKind::Shared | CallRouteKind::Native => {
+                CallRouteKind::Named | CallRouteKind::Native => {
                     return Ok(FunctionSourceTarget::current(route));
                 }
                 CallRouteKind::BodyOwned => {}

@@ -15,8 +15,8 @@ use kagari_exec::{
     },
     exec_types::{ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication},
     updates::{
-        BodyApplication, BodyClassification, BodyRecord, BodyRequirement, CallRequirement,
-        CanonicalInstruction, CanonicalOperand, UnknownReason,
+        BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
+        CanonicalOperand, UnknownReason,
         limits::{Budget, UpdateError},
     },
 };
@@ -60,7 +60,6 @@ pub(super) fn extract(
     let mut body = BodyRecord {
         requirement: BodyRequirement {
             origin: function.instance.clone(),
-            generic: function.semantic.generic.clone(),
             calls: previous.map_or_else(Vec::new, |body| body.requirement.calls.clone()),
         },
         classification,
@@ -132,9 +131,6 @@ pub(super) fn extract(
                                 arguments: contract.arguments.clone(),
                             }))
                         }
-                        CallTarget::Shared(contract) => {
-                            Some(CallRequirement::Shared(contract.clone()))
-                        }
                         CallTarget::InterfaceMethod(contract) => {
                             Some(CallRequirement::Interface(contract.clone()))
                         }
@@ -156,8 +152,7 @@ pub(super) fn extract(
                     // byte record retains dynamic registers and physical signatures.
                     if matches!(
                         callee,
-                        CallTarget::Shared(_)
-                            | CallTarget::InterfaceMethod(_)
+                        CallTarget::InterfaceMethod(_)
                             | CallTarget::Native(_)
                             | CallTarget::SourceFunction(_)
                     ) {
@@ -180,16 +175,7 @@ pub(super) fn extract(
                     {
                         CallRequirement::Direct(application)
                     } else {
-                        CallRequirement::RetainedBody(BodyApplication {
-                            body: target_function.instance.clone(),
-                            arguments: target_function
-                                .semantic
-                                .generic
-                                .as_ref()
-                                .map_or_else(Vec::new, |body| {
-                                    body.parameters.iter().map(|p| p.as_type()).collect()
-                                }),
-                        })
+                        CallRequirement::RetainedBody(target_function.instance.clone())
                     };
                     add_call(&mut body, &mut operands, requirement, budget)?;
                     *target = InstanceId::new(0);
@@ -224,10 +210,6 @@ pub(super) fn extract(
             }
             if let Instruction::MakeInterface { dst, value, target } = instruction {
                 let witness = match target {
-                    ConstructionTarget::Bound(requirement) => ConstructionWitness {
-                        requirement: requirement.clone(),
-                        selection: ConstructionSelection::Forward,
-                    },
                     ConstructionTarget::Declared {
                         implementation,
                         arguments,
@@ -338,19 +320,7 @@ fn function_call(context: &Context<'_>, function: &MirFunction) -> CallRequireme
     if let Some(application) = context.named_application(&function.instance) {
         CallRequirement::Direct(application)
     } else {
-        CallRequirement::RetainedBody(BodyApplication {
-            body: function.instance.clone(),
-            arguments: function
-                .semantic
-                .generic
-                .as_ref()
-                .map_or_else(Vec::new, |body| {
-                    body.parameters
-                        .iter()
-                        .map(|parameter| parameter.as_type())
-                        .collect()
-                }),
-        })
+        CallRequirement::RetainedBody(function.instance.clone())
     }
 }
 

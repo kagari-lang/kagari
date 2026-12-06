@@ -240,7 +240,6 @@ impl NormalizeDefinitions for ConcreteFunctionIdentity {
                 ),
                 (Some(GeneratedEntry::ProtocolHelper(helper)), None) => Some(
                     GeneratedEntry::ProtocolHelper(match helper {
-                        ProtocolHelper::SharedTuple { .. } => helper.clone(),
                         ProtocolHelper::Closed {
                             protocol,
                             receiver,
@@ -349,7 +348,6 @@ impl NormalizeDefinitions for InterfaceTableKey {
         mapper.check()?;
         Ok(match self {
             Self::Authored(id) => Self::Authored(mapper.reference(id)?),
-            Self::SharedTuple { .. } => self.clone(),
             Self::Intrinsic(key) => Self::intrinsic(
                 key.module.clone(),
                 key.receiver.normalize_definitions(mapper)?,
@@ -376,10 +374,6 @@ impl DefinitionReferences for InterfaceTableKey {
                 key.receiver.visit_definition_ids(visit, cancel)?;
                 key.interface.visit_definition_ids(visit, cancel)
             }
-            Self::SharedTuple { module, .. } => visit(
-                &DefinitionId::root(module.clone())
-                    .map_err(|_| DefinitionReferenceError::InvalidContract)?,
-            ),
         }
     }
 }

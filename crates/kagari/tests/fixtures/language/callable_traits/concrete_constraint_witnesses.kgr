@@ -1,0 +1,22 @@
+pub trait Invoke<F: Fn (i32) -> i32> {
+    fn invoke(self, f: F) -> i32 {
+        f(21)
+    }
+}
+
+pub trait GenericInvoke {
+    fn invoke<F: Fn (i32) -> i32>(self, f: F) -> i32;
+}
+
+pub struct Unused {
+    pub val value: Invoke<fn(i32) -> i32>
+}
+
+struct Runner {}
+
+impl<F: Fn (i32) -> i32> Invoke<F> for Runner {}
+
+fn main() -> i32 {
+    val runner: Invoke<fn(i32) -> i32> = Runner {};
+    runner.invoke(|x| x * 2)
+}

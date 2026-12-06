@@ -1,0 +1,37 @@
+use core::cmp::{Eq, PartialEq};
+
+use core::hash::Hash;
+
+struct Key {
+    val id: i32,
+    val label: i32
+}
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Key {}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        self.id as i64
+    }
+}
+
+fn hash<T: Eq + Hash>(value: T) -> i64 {
+    val boxed: Hash = value;
+    boxed.hash()
+}
+
+fn main() -> bool {
+    val left = (Key { id: 7, label: 1 }, (true, 2));
+    val right = (Key { id: 7, label: 2 }, (true, 2));
+    val other = (Key { id: 8, label: 1 }, (true, 2));
+    val flag = (Key { id: 7, label: 2 }, (false, 2));
+    [left] == [right] && [left] != [other] && [left] != [flag] && hash(left) == hash(right) &&
+        hash(left) == left.hash() &&
+        hash((42, true)) == (42, true).hash()
+}

@@ -1,0 +1,9 @@
+use core::hash::Hash;
+
+pub fn boxed<T: Hash>(value: T) -> Hash {
+    (value, true)
+}
+
+pub fn fixed() -> Hash {
+    (8, true)
+}

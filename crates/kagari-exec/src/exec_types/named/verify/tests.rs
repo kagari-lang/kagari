@@ -1,6 +1,5 @@
 use crate::declarations::{FnDecl, callable::CallableImplementation};
 use crate::{
-    call_contracts::generic::GenericBody,
     exec_types::{
         ConcreteFunctionIdentity,
         named::{
@@ -95,121 +94,7 @@ fn unused_trait_headers_must_be_coherent_across_the_linked_inventory() {
 }
 
 #[test]
-fn executable_bounds_cannot_add_an_unauthored_witness_requirement() {
-    let root = DefinitionId::root(ModuleIdentity::single_file("bound-forgery")).unwrap();
-    let function = root.child(DefinitionKind::Function, "f", 0).unwrap();
-    let read = root.child(DefinitionKind::Trait, "Read", 0).unwrap();
-    let parameter = GenericParam {
-        owner: (&function).into(),
-        position: 0,
-    };
-    let mut record = NamedDeclaration {
-        declaration: function.clone(),
-        visibility: Visibility::Private,
-        ambiguous_local_body: None,
-        contract: NamedContract::Function(FnDecl {
-            implementation: CallableImplementation::Script,
-            host_policy: None,
-            method_policy: Default::default(),
-            signature: FnSignatureCore {
-                name: "f".into(),
-                generic_params: vec![parameter.clone()],
-                bounds: vec![],
-                params: vec![Param {
-                    name: "x".into(),
-                    ty: parameter.as_type(),
-                    mutable: false,
-                }],
-                return_type: Ty::builtin(BuiltinType::I32),
-            },
-        }),
-    };
-    let identity = ConcreteFunctionIdentity {
-        generated: None,
-        declaration: function,
-        arguments: vec![],
-    };
-    let mut semantic = SemanticSlots {
-        generic: Some(GenericBody {
-            parameters: vec![parameter.clone()],
-            bounds: vec![],
-        }),
-        params: [(0, parameter.as_type())].into(),
-        result: Some(Ty::builtin(BuiltinType::I32)),
-        ..Default::default()
-    };
-    assert!(signature_matches(
-        SignatureScope::Local,
-        slice::from_ref(&record),
-        &identity,
-        &semantic,
-        &Default::default()
-    ));
-    semantic
-        .generic
-        .as_mut()
-        .unwrap()
-        .bounds
-        .push(GenericBound {
-            ty: parameter.as_type(),
-            constraints: vec![NominalTy {
-                declaration: read.clone(),
-                arguments: vec![],
-                associated_types: Default::default(),
-            }],
-        });
-    assert!(semantic.types_valid(Some(&identity), &Default::default()));
-    assert!(!signature_matches(
-        SignatureScope::Local,
-        slice::from_ref(&record),
-        &identity,
-        &semantic,
-        &Default::default()
-    ));
-
-    let NamedContract::Function(function) = &mut record.contract else {
-        unreachable!()
-    };
-    function.signature.bounds = semantic.generic.as_ref().unwrap().bounds.clone();
-    let output = read
-        .child(DefinitionKind::AssociatedType, "Output", 0)
-        .unwrap();
-    function.signature.bounds[0].constraints[0]
-        .associated_types
-        .insert(output.clone(), Ty::builtin(BuiltinType::I32));
-    let matches = |semantic: &SemanticSlots| {
-        signature_matches(
-            SignatureScope::Local,
-            slice::from_ref(&record),
-            &identity,
-            semantic,
-            &Default::default(),
-        )
-    };
-    // Requiring only Read is weaker than the authored Read<Output = i32>.
-    assert!(matches(&semantic));
-    let bound = semantic.generic.as_ref().unwrap().bounds[0].clone();
-    semantic.generic.as_mut().unwrap().bounds.push(bound);
-    assert!(matches(&semantic));
-    semantic.generic.as_mut().unwrap().bounds[0].constraints[0]
-        .associated_types
-        .insert(output, Ty::builtin(BuiltinType::Bool));
-    assert!(!matches(&semantic));
-    semantic.generic.as_mut().unwrap().bounds.clear();
-    assert!(matches(&semantic));
-    let cancel = CancellationToken::default();
-    cancel.cancel();
-    assert!(!signature_matches(
-        SignatureScope::Local,
-        slice::from_ref(&record),
-        &identity,
-        &semantic,
-        &cancel
-    ));
-}
-
-#[test]
-fn signature_substitution_combines_specialized_receivers_and_shared_method_binders() {
+fn signature_substitution_applies_receiver_and_method_parameters_in_order() {
     let module = DefinitionId::root(ModuleIdentity::single_file("named-signatures")).unwrap();
     let owner = module.child(DefinitionKind::Impl, "", 0).unwrap();
     let method = owner.child(DefinitionKind::Method, "read", 0).unwrap();
@@ -270,34 +155,19 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
             },
         }),
     };
-    for specialized in [0, 1, 3] {
+    {
         let concrete = [
             Ty::builtin(BuiltinType::I32),
             Ty::builtin(BuiltinType::I64),
             Ty::builtin(BuiltinType::Bool),
         ];
-        let binders = (0..3 - specialized)
-            .map(|position| GenericParam {
-                owner: (&method).into(),
-                position,
-            })
-            .collect::<Vec<_>>();
         let identity = ConcreteFunctionIdentity {
             generated: None,
-            declaration: method.clone(),
-            arguments: concrete[..specialized].to_vec(),
+            declaration: method,
+            arguments: concrete.to_vec(),
         };
-        let arguments = identity
-            .arguments
-            .iter()
-            .cloned()
-            .chain(binders.iter().map(GenericParam::as_type))
-            .collect::<Vec<_>>();
+        let arguments = concrete.to_vec();
         let semantic = SemanticSlots {
-            generic: (!binders.is_empty()).then(|| GenericBody {
-                parameters: binders,
-                bounds: vec![],
-            }),
             params: [
                 (0, receiver(arguments[0].clone())),
                 (1, arguments[1].clone()),
@@ -317,7 +187,7 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
             )
         };
         assert!(semantic.types_valid(Some(&identity), &Default::default()));
-        assert!(matches(&semantic), "specialized prefix {specialized}");
+        assert!(matches(&semantic));
 
         let mut wrong_receiver = semantic.clone();
         wrong_receiver
@@ -343,33 +213,23 @@ fn signature_substitution_combines_specialized_receivers_and_shared_method_binde
             &semantic,
             &Default::default()
         ));
-        if specialized == 3 {
-            continue;
-        }
-        // Shared entry symbols are owned/numbered by the body, not by their
-        // ordinal position after the specialized prefix or by the receiver impl.
-        let mut wrong_owner = semantic.clone();
-        wrong_owner.params.insert(1, receiver_parameter.as_type());
-        assert!(!matches(&wrong_owner));
-        let mut wrong_position = semantic.clone();
-        wrong_position.params.insert(
-            1,
-            Ty::parameter(GenericParam {
-                owner: (&method).into(),
-                position: 9,
-            }),
-        );
-        assert!(!matches(&wrong_position));
-        let mut missing_binder = semantic.clone();
-        missing_binder.generic.as_mut().unwrap().parameters.pop();
-        assert!(!matches(&missing_binder));
-        let mut reordered_binders = semantic.clone();
-        reordered_binders
-            .generic
-            .as_mut()
-            .unwrap()
-            .parameters
-            .swap(0, 1);
-        assert!(!matches(&reordered_binders));
+        let mut reordered = identity.clone();
+        reordered.arguments.swap(0, 1);
+        assert!(!signature_matches(
+            SignatureScope::Local,
+            slice::from_ref(&record),
+            &reordered,
+            &semantic,
+            &Default::default()
+        ));
+        let mut missing = identity;
+        missing.arguments.pop();
+        assert!(!signature_matches(
+            SignatureScope::Local,
+            slice::from_ref(&record),
+            &missing,
+            &semantic,
+            &Default::default()
+        ));
     }
 }

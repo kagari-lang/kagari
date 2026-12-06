@@ -292,8 +292,8 @@ Call PCs eligible for scalar self-tail reuse. Each named site must directly call
 the same function in the same module, followed immediately by Return of precisely
 that call's destination (including the matching Unit form). Parameter/result
 contracts, initialization and ordinary instructions remain independently verified.
-The entire frame layout and result must be scalar; shared generic/protocol
-adapters, suspendable functions, closure/resume entries and static initializers
+The entire frame layout and result must be scalar; protocol adapters,
+suspendable functions, closure/resume entries and static initializers
 cannot carry these candidates. No actual control-flow edge may enter the following
 Return independently; an optional target summary cannot establish that condition.
 

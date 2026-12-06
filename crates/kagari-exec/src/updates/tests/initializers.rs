@@ -81,10 +81,9 @@ fn lexical_generated_bodies_are_local_but_retained_calls_do_not_establish_owners
     old.bodies[0]
         .requirement
         .calls
-        .push(CallRequirement::RetainedBody(BodyApplication {
-            body: helper_closure.requirement.origin.clone(),
-            arguments: vec![],
-        }));
+        .push(CallRequirement::RetainedBody(
+            helper_closure.requirement.origin.clone(),
+        ));
     old.bodies.push(helper_closure);
     validate_shape(&old, &mut f.budget()).unwrap();
     let mut candidate = old.clone();
@@ -167,7 +166,7 @@ fn new_statics_are_allowed_without_replacing_existing_recipes() {
     });
     candidate.sources.push(SourceRecord {
         declaration: declaration.clone(),
-        generic: None,
+
         tokens: vec![SourceToken {
             kind: 2,
             text: "1".into(),

@@ -49,7 +49,7 @@ impl InterfaceTableKey {
     ) -> Result<(), E> {
         visit(KeyResource::Record)?;
         match self {
-            Self::Authored(_) | Self::SharedTuple { .. } => Ok(()),
+            Self::Authored(_) => Ok(()),
             Self::Intrinsic(key) => {
                 visit(KeyResource::Type(&key.receiver))?;
                 visit_nominal(&key.interface, &mut visit)
@@ -110,8 +110,7 @@ pub(super) fn visit_node_resources<E: From<DefinitionReferenceError>>(
         | Some(
             GeneratedEntry::Closure { .. }
             | GeneratedEntry::AsyncResume { .. }
-            | GeneratedEntry::RelocatedLocal { .. }
-            | GeneratedEntry::ProtocolHelper(ProtocolHelper::SharedTuple { .. }),
+            | GeneratedEntry::RelocatedLocal { .. },
         ) => Ok(()),
     }
 }

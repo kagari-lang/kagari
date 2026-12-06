@@ -92,6 +92,15 @@ fn run<T: FromKagari>(text: &str) -> T {
 }
 
 #[test]
+fn list_equality_calls_selected_script_comparator_and_stops_at_first_difference() {
+    let source = concat!(
+        include_str!("../../../tests/fixtures/collections/selected-list-equality.kgr"),
+        include_str!("../../../tests/fixtures/native/authored-list-witness.kgr"),
+    );
+    assert_eq!(run::<(bool, bool, i32)>(source), (true, false, 21));
+}
+
+#[test]
 fn primitive_sort_and_supplied_comparator_preserve_shared_identity() {
     assert!(run::<bool>(include_str!(
         "../../../tests/fixtures/collections/sort-aliases.kgr"

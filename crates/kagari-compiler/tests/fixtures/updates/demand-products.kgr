@@ -20,8 +20,4 @@ fn retained<T>(x: T) -> T {
     x
 }
 
-fn shared<T>(x: T) -> T {
-    x
-}
-
 fn main() {}

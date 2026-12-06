@@ -5,7 +5,7 @@ use crate::{
     native::{
         arguments::CallArguments,
         binding::NativeResult,
-        context::{NativeCall, NativeEntry, ScriptCall, ScriptInvoker},
+        context::{NativeCall, ScriptCall, ScriptInvoker},
         conversion::{arguments::ArgumentValues, context::ConversionContext},
         scalar::NativeScalar,
         storage::initializer::NativeInit,
@@ -123,7 +123,7 @@ impl<'call> CallableHandle<'call> {
             let mut call = NativeCall::new(
                 conversion.runtime_mut(),
                 self.selected.owner(),
-                NativeEntry::Closed(&function),
+                &function,
                 self.selected.origin(),
                 arguments.reborrow(),
                 invoke,

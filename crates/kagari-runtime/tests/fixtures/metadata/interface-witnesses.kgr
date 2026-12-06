@@ -9,7 +9,7 @@ impl Read for i32 {
 }
 
 trait Forward {
-    fn forward<T: Read>(self, value: T) -> i32 {
+    fn forward(self, value: i32) -> i32 {
         value.read()
     }
 }

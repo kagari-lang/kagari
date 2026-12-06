@@ -22,7 +22,7 @@ impl PartialEq for Item {
     }
 }
 
-trait Boxer {
+trait Pack {
     fn one<T: PartialEq>(self, left: T, right: T) -> bool {
         val a = (Local {}, left);
         val b = (Local {}, right);
@@ -40,7 +40,17 @@ trait Boxer {
 
 struct Factory {}
 
-impl Boxer for Factory {}
+impl Pack for Factory {}
+
+trait Boxer {
+    fn factory(self) -> Factory;
+}
+
+impl Boxer for Factory {
+    fn factory(self) -> Factory {
+        self
+    }
+}
 
 trait Probe {
     fn check(self, factory: Boxer) -> bool;
@@ -50,7 +60,7 @@ struct Checker {}
 
 impl Probe for Checker {
     fn check(self, factory: Boxer) -> bool {
-        factory.one(Local {}, Local {})
+        factory.factory().one(Local {}, Local {})
     }
 }
 

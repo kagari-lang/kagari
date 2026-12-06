@@ -11,7 +11,7 @@ trait EraseReader {
 impl EraseReader for i32 {}
 
 pub fn boxed() -> Reader<Item = i32> {
-    val eraser: EraseReader = 0;
+    val eraser = 0;
     eraser.erase(make())
 }
 

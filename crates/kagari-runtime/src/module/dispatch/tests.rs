@@ -236,7 +236,7 @@ fn retained_generated_body_and_ordinary_inner_route_select_different_publication
 }
 
 #[test]
-fn semantic_impl_order_and_additions_preserve_original_binder_transport() {
+fn semantic_impl_order_and_additions_preserve_concrete_application_routes() {
     let source = r#"
         trait Tag {}
         struct Old { val n: i32 }
@@ -249,7 +249,7 @@ fn semantic_impl_order_and_additions_preserve_original_binder_transport() {
         impl Old { pub fn read(self) -> i32 { self.n } }
         impl Tag for Old {}
         fn main() -> i32 {
-            val reader: Reader = Old { n: 0 };
+            val reader = Old { n: 0 };
             val value = Wrapper { value: Old { n: 7 } };
             reader.unwrap(value).read()
         }
@@ -274,11 +274,12 @@ fn semantic_impl_order_and_additions_preserve_original_binder_transport() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    assert!(
-        bindings
-            .iter()
-            .any(|binding| binding.kind() == CallRouteKind::Shared)
-    );
+    assert!(bindings.iter().any(|binding| {
+        binding.kind() == CallRouteKind::Named
+            && binding
+                .application()
+                .is_some_and(|id| !id.arguments.is_empty())
+    }));
     let candidate = source
         .replace("impl Tag for Old {}", "")
         .replace("impl Old {", "impl Tag for Old {} impl Old {")
@@ -306,18 +307,5 @@ fn semantic_impl_order_and_additions_preserve_original_binder_transport() {
         let old_parent = binding.application().unwrap().declaration.parent().unwrap();
         let new_parent = fresh.application().unwrap().declaration.parent().unwrap();
         assert_eq!(selected.mapping().map(old_parent).unwrap(), *new_parent);
-        let old_selected = old
-            .program
-            .dispatch
-            .tables
-            .target(old.slot(), binding.inner.target)
-            .unwrap();
-        if let Some(generic) = &old_selected.generic {
-            let mapped = selected
-                .mapping()
-                .remap(generic, &Default::default())
-                .unwrap();
-            assert_eq!(Some(&mapped), selected.generic());
-        }
     }
 }

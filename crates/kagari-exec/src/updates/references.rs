@@ -2,17 +2,17 @@
 use crate::exec_types::named::correspondence::normalization::{
     DefinitionNormalization, NormalizeDefinitions,
 };
+use crate::native_import::callables::NativeCallableApplication;
 use crate::updates::{
-    BodyApplication, BodyClassification, BodyRecord, BodyRequirement, CallRequirement,
-    CanonicalInstruction, CanonicalOperand, CurrentTarget, DemandEnvelope, DemandRequests,
-    InterfaceRequest, SourceRecord, StaticInitializer, UpdateEvidence,
+    BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
+    CanonicalOperand, CurrentTarget, DemandEnvelope, DemandRequests, SourceRecord,
+    StaticInitializer, UpdateEvidence,
     admission::nested,
     limits::{Budget, Limits, MAX_APPLICATIONS, UpdateError},
 };
 use crate::{
     call_contracts::{
-        construction::evidence::ConstructionWitness, generic::GenericBody,
-        interface::InterfaceCallContract, shared::SharedCall, witness::OperationWitness,
+        construction::evidence::ConstructionWitness, interface::InterfaceCallContract,
     },
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::NativeImport,
@@ -25,10 +25,7 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
-use kagari_types::{
-    callable::Signature,
-    ty::{NominalTy, Ty},
-};
+use kagari_types::{callable::Signature, ty::Ty};
 
 trait Value: Sized {
     fn visit_value(
@@ -60,21 +57,16 @@ macro_rules! delegate {
 delegate!(
     SourceManifest,
     DemandRequests,
-    InterfaceRequest,
-    NominalTy,
     Ty,
     Signature,
     ConcreteFunctionIdentity,
     InterfaceTableApplication,
-    GenericBody,
-    SharedCall,
     InterfaceCallContract,
     NativeImport,
-    OperationWitness,
+    NativeCallableApplication,
     ConstructionWitness,
     UpdateEvidence,
     SourceRecord,
-    BodyApplication,
     BodyRecord,
     BodyRequirement,
     CanonicalInstruction,
@@ -322,16 +314,15 @@ macro_rules! variants {
 }
 
 record!(UpdateEvidence { source_manifest, sources, bodies, initializers, targets, selections; } guard evidence_guard);
-record!(SourceRecord { declaration, generic, inputs, calls, bodies; tokens } guard source_guard);
-record!(BodyApplication { body, arguments; });
+record!(SourceRecord { declaration, inputs, calls, bodies; tokens } guard source_guard);
+
 record!(BodyRecord { requirement, classification, signature, captures, instructions, actual_instructions; format, actual_format } guard body_guard);
-record!(BodyRequirement { origin, generic, calls; });
+record!(BodyRequirement { origin, calls; });
 record!(CanonicalInstruction { operands; opcode });
 record!(StaticInitializer { declaration; });
 record!(CurrentTarget { application, body; module, function });
 record!(DemandEnvelope { applications, bodies, requirements; });
-record!(DemandRequests { functions, shared, interfaces, constructions, layouts; });
-record!(InterfaceRequest { interface, receiver, arguments; method_slot });
+record!(DemandRequests { functions, constructions, layouts; });
 variants!(BodyClassification { Named, Closure, Async, Resume, Adapter, StaticInitializer, IntrinsicAdapter; });
 variants!(CanonicalOperand { Declaration, Type, Application, Table; Local, Block, Unsigned, Signed, Bytes, Call });
-variants!(CallRequirement { Direct, Shared, Interface, RetainedBody, Native, Operation, Construction, Layout; Unknown });
+variants!(CallRequirement { Direct, Interface, RetainedBody, Native, Operation, Construction, Layout; Unknown });

@@ -1,18 +1,14 @@
 //! A flat heterogeneous tree bounds method/construction dependencies before decoding.
-use crate::declarations::wire::native::NativeCallableRequirementRecord;
 use crate::{
     call_contracts::{
-        adapter::SharedAdapterWitness,
         construction::{
             evidence::{ConstructionSelection, ConstructionWitness},
             wire::ConstructionRequirementRecord,
         },
         evidence::EvidenceRef,
-        wire::{SharedCallEntryRecord, SharedMethodWitnessRecord},
-        witness::OperationWitness,
     },
     exec_types::wire::module::InterfaceTableApplicationRecord,
-    native_import::wire::NativeCallableApplicationRecord,
+    native_import::{callables::NativeCallableApplication, wire::NativeCallableApplicationRecord},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -34,18 +30,6 @@ pub struct EvidenceRecord {
 #[derive(Serialize, Deserialize)]
 enum Node {
     Selected(Box<NativeCallableApplicationRecord>),
-    SharedMethod {
-        entry: Box<SharedMethodWitnessRecord>,
-        operations: u32,
-        constructions: u32,
-    },
-    Forward(Box<NativeCallableRequirementRecord>),
-    SharedAdapter {
-        requirement: NativeCallableRequirementRecord,
-        entry: Box<SharedCallEntryRecord>,
-        operations: u32,
-        constructions: u32,
-    },
     Construction {
         requirement: ConstructionRequirementRecord,
         selection: Selection,
@@ -60,17 +44,16 @@ enum Selection {
         constructions: u32,
     },
     Interface,
-    Forward,
 }
 
 enum Evidence {
-    Operation(OperationWitness),
+    Operation(NativeCallableApplication),
     Construction(ConstructionWitness),
 }
 
 impl EvidenceRecord {
     pub fn encode_operation(
-        value: &OperationWitness,
+        value: &NativeCallableApplication,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
     ) -> Result<Self, DefinitionReferenceError> {
@@ -99,41 +82,9 @@ impl EvidenceRecord {
             pending.extend(constructions.iter().rev().map(EvidenceRef::Construction));
             pending.extend(operations.iter().rev().map(EvidenceRef::Operation));
             nodes.push(match value {
-                EvidenceRef::Operation(OperationWitness::Selected(value)) => {
-                    Node::Selected(Box::new(NativeCallableApplicationRecord::encode(
-                        value, encoding, cancel,
-                    )?))
-                }
-                EvidenceRef::Operation(OperationWitness::Forward(value)) => {
-                    Node::Forward(Box::new(NativeCallableRequirementRecord::encode(
-                        value, encoding, cancel,
-                    )?))
-                }
-                EvidenceRef::Operation(OperationWitness::SharedMethod(value)) => {
-                    Node::SharedMethod {
-                        entry: Box::new(SharedMethodWitnessRecord::encode(
-                            value, encoding, cancel,
-                        )?),
-                        operations: operations.len() as u32,
-                        constructions: constructions.len() as u32,
-                    }
-                }
-                EvidenceRef::Operation(OperationWitness::SharedAdapter(value)) => {
-                    Node::SharedAdapter {
-                        requirement: NativeCallableRequirementRecord::encode(
-                            &value.requirement,
-                            encoding,
-                            cancel,
-                        )?,
-                        entry: Box::new(SharedCallEntryRecord::encode(
-                            &value.call,
-                            encoding,
-                            cancel,
-                        )?),
-                        operations: operations.len() as u32,
-                        constructions: constructions.len() as u32,
-                    }
-                }
+                EvidenceRef::Operation(value) => Node::Selected(Box::new(
+                    NativeCallableApplicationRecord::encode(value, encoding, cancel)?,
+                )),
                 EvidenceRef::Construction(value) => Node::Construction {
                     requirement: ConstructionRequirementRecord::encode(
                         &value.requirement,
@@ -153,7 +104,6 @@ impl EvidenceRecord {
                             }
                         }
                         ConstructionSelection::Interface => Selection::Interface,
-                        ConstructionSelection::Forward => Selection::Forward,
                     },
                 },
             });
@@ -165,7 +115,7 @@ impl EvidenceRecord {
         self,
         decoding: &DefinitionDecoding,
         cancel: &CancellationToken,
-    ) -> Result<OperationWitness, DefinitionReferenceError> {
+    ) -> Result<NativeCallableApplication, DefinitionReferenceError> {
         match self.decode(decoding, cancel)? {
             Evidence::Operation(value) => Ok(value),
             _ => Err(DefinitionReferenceError::InvalidContract),
@@ -195,17 +145,7 @@ impl EvidenceRecord {
         for node in self.nodes.into_iter().rev() {
             check_cancel(cancel)?;
             let (operation_count, construction_count) = match &node {
-                Node::SharedMethod {
-                    operations,
-                    constructions,
-                    ..
-                }
-                | Node::SharedAdapter {
-                    operations,
-                    constructions,
-                    ..
-                }
-                | Node::Construction {
+                Node::Construction {
                     selection:
                         Selection::Declared {
                             operations,
@@ -240,45 +180,25 @@ impl EvidenceRecord {
                     _ => return Err(DefinitionReferenceError::InvalidContract),
                 }
             }
-            let value =
-                match node {
-                    Node::Selected(value) => Evidence::Operation(OperationWitness::Selected(
-                        Box::new(value.decode(decoding, cancel)?),
-                    )),
-                    Node::Forward(value) => Evidence::Operation(OperationWitness::Forward(
-                        Box::new(value.decode(decoding, cancel)?),
-                    )),
-                    Node::SharedMethod { entry, .. } => {
-                        Evidence::Operation(OperationWitness::SharedMethod(Box::new(
-                            entry.decode(operations, constructions, decoding, cancel)?,
-                        )))
-                    }
-                    Node::SharedAdapter {
-                        requirement, entry, ..
-                    } => Evidence::Operation(OperationWitness::SharedAdapter(Box::new(
-                        SharedAdapterWitness {
-                            requirement: requirement.decode(decoding, cancel)?,
-                            call: entry.decode(operations, constructions, decoding, cancel)?,
-                        },
-                    ))),
-                    Node::Construction {
-                        requirement,
-                        selection,
-                    } => Evidence::Construction(ConstructionWitness {
-                        requirement: requirement.decode(decoding, cancel)?,
-                        selection: match selection {
-                            Selection::Declared { implementation, .. } => {
-                                ConstructionSelection::Declared {
-                                    implementation: implementation.decode(decoding, cancel)?,
-                                    operations,
-                                    constructions,
-                                }
+            let value = match node {
+                Node::Selected(value) => Evidence::Operation(value.decode(decoding, cancel)?),
+                Node::Construction {
+                    requirement,
+                    selection,
+                } => Evidence::Construction(ConstructionWitness {
+                    requirement: requirement.decode(decoding, cancel)?,
+                    selection: match selection {
+                        Selection::Declared { implementation, .. } => {
+                            ConstructionSelection::Declared {
+                                implementation: implementation.decode(decoding, cancel)?,
+                                operations,
+                                constructions,
                             }
-                            Selection::Interface => ConstructionSelection::Interface,
-                            Selection::Forward => ConstructionSelection::Forward,
-                        },
-                    }),
-                };
+                        }
+                        Selection::Interface => ConstructionSelection::Interface,
+                    },
+                }),
+            };
             pending.push((value, depth));
         }
         if pending.len() != 1 {
@@ -290,9 +210,6 @@ impl EvidenceRecord {
             .0)
     }
 }
-
-#[cfg(test)]
-mod tests;
 
 #[cfg(test)]
 mod construction_tests;

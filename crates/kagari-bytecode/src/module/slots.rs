@@ -8,8 +8,7 @@ use kagari_base::{
     },
 };
 use kagari_types::ty::{
-    GenericParam, NominalTy, Ty, TyKind,
-    binder::{BinderOwner, TupleBinder},
+    NominalTy, Ty, TyKind,
     substitution::{MAX_TYPE_DEPTH, MAX_TYPE_NODES},
 };
 use std::mem;
@@ -72,10 +71,6 @@ impl TypeShape {
                     nominal = Some(interface.as_ref());
                     overhead += mem::size_of::<NominalTy>();
                 }
-                TyKind::Parameter(GenericParam {
-                    owner: BinderOwner::Tuple(_),
-                    ..
-                }) => overhead += mem::size_of::<TupleBinder>(),
                 TyKind::Host(_)
                 | TyKind::SelfType(_)
                 | TyKind::Parameter(_)
@@ -108,9 +103,6 @@ impl DefinitionReferences for BytecodeSemanticSlots {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        if let Some(value0) = self.generic.as_ref() {
-            (value0).visit_definition_ids(visit, cancel)?;
-        }
         if let Some(value0) = self.protocol_adapter.as_ref() {
             (value0).visit_definition_ids(visit, cancel)?;
         }

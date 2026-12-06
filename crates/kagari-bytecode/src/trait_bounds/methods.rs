@@ -1,13 +1,12 @@
-//! Validate entry argument mappings and signatures in each interface slot.
+//! Validate each slot against the exact applied declaration and target signature.
 use crate::module::{BytecodeModule, CallableTarget};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::exec_types::{ConcreteFunctionIdentity, PublicItem, proofs::ProofCatalog};
+use kagari_exec::exec_types::{PublicItem, proofs::ProofCatalog};
 use kagari_types::{
     callable::Signature,
     ty::{
         Ty,
         substitution::{TypeSubstitution, TypeTransformError},
-        validation::types_in_scope,
     },
 };
 
@@ -24,12 +23,9 @@ pub(super) fn valid(
             return Ok(false);
         };
         for slot in &table.methods {
-            let (identity, body, signature) = match slot.target {
+            let signature = match slot.target {
                 CallableTarget::Script(target) => {
                     let Some(function) = module.functions.get(target.index()) else {
-                        return Ok(false);
-                    };
-                    let Some(identity) = &function.identity else {
                         return Ok(false);
                     };
                     let semantic = &function.metadata.semantic;
@@ -42,21 +38,13 @@ pub(super) fn valid(
                     let Some(result) = semantic.result.clone() else {
                         return Ok(false);
                     };
-                    (
-                        identity,
-                        semantic.generic.as_ref(),
-                        Signature { params, result },
-                    )
+                    Signature { params, result }
                 }
                 CallableTarget::Native(target) => {
                     let Some(import) = module.native_imports.get(target.index()) else {
                         return Ok(false);
                     };
-                    (
-                        &import.instance,
-                        import.generic.as_ref(),
-                        import.signature.clone(),
-                    )
+                    import.signature.clone()
                 }
             };
             let Some(name) = slot.method.name() else {
@@ -69,22 +57,6 @@ pub(super) fn valid(
             else {
                 return Ok(false);
             };
-            let scope: Vec<_> = abi
-                .generic_params
-                .iter()
-                .chain(&method.signature.generic_params)
-                .cloned()
-                .collect();
-            let parameters = body.map_or(&[][..], |body| body.parameters.as_slice());
-            if slot.arguments.len() != parameters.len()
-                || !types_in_scope(&slot.arguments, &scope, cancel)
-            {
-                return Ok(false);
-            }
-            let mut entry = TypeSubstitution::default();
-            for (parameter, argument) in parameters.iter().zip(&slot.arguments) {
-                entry.bind(&parameter.owner, parameter.position, argument);
-            }
             let mut applied = TypeSubstitution::default();
             if table.arguments.len() != abi.generic_params.len() {
                 return Ok(false);
@@ -108,47 +80,11 @@ pub(super) fn valid(
                 params: signature
                     .params
                     .iter()
-                    .map(|ty| normalize(ty, &entry))
+                    .map(|ty| catalog.normalize(ty, cancel))
                     .collect::<Result<_, _>>()?,
-                result: normalize(&signature.result, &entry)?,
+                result: catalog.normalize(&signature.result, cancel)?,
             };
             if actual != expected {
-                return Ok(false);
-            }
-            let mut assumptions = applied.apply_bounds(&abi.bounds, cancel)?;
-            assumptions.extend(applied.apply_bounds(&method.signature.bounds, cancel)?);
-            if let Some(body) = body {
-                for bound in entry.apply_bounds(&body.bounds, cancel)? {
-                    if !catalog.constraints_hold(
-                        &bound.ty,
-                        &bound.constraints,
-                        &assumptions,
-                        cancel,
-                    )? {
-                        return Ok(false);
-                    }
-                }
-            }
-            let target = ConcreteFunctionIdentity {
-                generated: None,
-                declaration: identity.declaration.clone(),
-                arguments: identity
-                    .arguments
-                    .iter()
-                    .map(|ty| entry.apply(ty, cancel))
-                    .collect::<Result<_, _>>()?,
-            };
-            let expected_arguments: Vec<_> = table
-                .arguments
-                .iter()
-                .cloned()
-                .chain(method.signature.generic_params.iter().map(|p| p.as_type()))
-                .collect();
-            let mut actual_arguments = target.arguments;
-            if matches!(slot.target, CallableTarget::Script(_)) {
-                actual_arguments.extend(slot.arguments.iter().cloned());
-            }
-            if actual_arguments != expected_arguments {
                 return Ok(false);
             }
         }

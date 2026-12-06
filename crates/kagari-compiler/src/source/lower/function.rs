@@ -173,24 +173,8 @@ pub(crate) fn lower_protocol<'a>(
     } else {
         None
     };
-    let generic_params = match receiver.kind() {
-        TyKind::Tuple(members) if !receiver.is_concrete() => members
-            .iter()
-            .filter_map(|ty| {
-                let TyKind::Parameter(parameter) = ty.kind() else {
-                    return None;
-                };
-                Some(parameter.clone())
-            })
-            .collect::<Vec<_>>(),
-        _ => vec![],
-    };
-    let bounds = generic_params
-        .iter()
-        .map(|parameter| (parameter.as_type(), vec![interface.clone()]))
-        .collect();
     let typed = LoweringSignature {
-        bounds,
+        bounds: Default::default(),
         name: String::new(),
         params: Default::default(),
         return_type: match protocol {
@@ -256,10 +240,9 @@ pub(crate) fn lower_protocol<'a>(
     };
     // Direct derived equality also works without an installed protocol contract.
     // Only a checked, declared implicit application can be selected by native code.
-    if lowerer.function.semantic.generic.is_some()
-        || lowerer
-            .planner
-            .has_protocol_application(&required, &receiver, &interface)?
+    if lowerer
+        .planner
+        .has_protocol_application(&required, &receiver, &interface)?
     {
         lowerer.function.semantic.protocol_adapter = Some(required.clone());
     }

@@ -16,7 +16,7 @@ use crate::{
     },
     frame::types::{TypeEnvironment, operations::OperationBindings},
     module::{ExecutableModule, managed::revision::RevisionState},
-    native::{application::NativeApplication, future::storage::ColdObject},
+    native::future::storage::ColdObject,
     objects::interfaces::description::InterfaceDescription,
     resource::ResourceState,
     value::interfaces::InterfaceObject,
@@ -54,9 +54,6 @@ impl<'gc> ProtectedMetadata<'gc> {
                 }),
             (Self::Environment(actual), MetadataEdge::Environment(expected)) => {
                 cx.read(actual, |actual| actual.id() == expected)
-            }
-            (Self::Operations(actual), MetadataEdge::Group(expected)) => {
-                cx.read(actual, |actual| actual.record().id() == expected)
             }
             (Self::Operations(actual), MetadataEdge::Operation(expected)) => {
                 cx.read(actual, |actual| actual.record().get(expected).is_some())
@@ -185,15 +182,6 @@ impl<'gc> ProtectedGraph<'gc> {
         resources: &ResourceState,
     ) -> Result<Option<Vec<ExecutableModule>>, MetadataError> {
         self.dependency_programs(cx, resources, |visit| call.trace(visit))
-    }
-
-    pub(crate) fn native_dependencies(
-        &self,
-        cx: &Scope<'gc>,
-        application: &NativeApplication,
-        resources: &ResourceState,
-    ) -> Result<Option<Vec<ExecutableModule>>, MetadataError> {
-        self.dependency_programs(cx, resources, |visit| application.trace(visit))
     }
 
     fn dependency_programs<'facts>(
@@ -403,7 +391,6 @@ impl Dependencies {
                 MetadataEdge::Program(_)
                 | MetadataEdge::Environment(_)
                 | MetadataEdge::EnvironmentFacts(_)
-                | MetadataEdge::Group(_)
                 | MetadataEdge::Operation(_)
                 | MetadataEdge::Application(_)
                 | MetadataEdge::InterfaceDescription(_) => {}

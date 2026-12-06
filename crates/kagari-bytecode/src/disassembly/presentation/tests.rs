@@ -4,13 +4,9 @@ use crate::disassembly::presentation::{DisplayContext, effects, physical, quoted
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{abi::representation::ValueType, effects::EffectSet};
 use kagari_types::{
-    language::Protocol,
     range::RangeKind,
     scalar::BuiltinType,
-    ty::{
-        GenericParam, NominalTy, Ty, TyKind,
-        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
-    },
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 use std::collections::BTreeMap;
 
@@ -87,34 +83,6 @@ fn generic_projection_preserves_owner_receiver_interface_member_and_arguments() 
         display.ty(&ty),
         "<parameter<game::model::convert, 3> as game::model::Convert<String, game::model::Convert::Output = i32>>::game::model::Convert::Output<Self<game::model::Convert>, (i32,)>"
     );
-}
-
-#[test]
-fn tuple_parameter_rendering_distinguishes_generated_binder_roles() {
-    let member = Protocol::Hash
-        .definition()
-        .child(DefinitionKind::Method, "hash", 0)
-        .unwrap();
-    let display = DisplayContext;
-    for (role, label) in [
-        (TupleBinderRole::Helper, "helper"),
-        (TupleBinderRole::Table, "table"),
-        (
-            TupleBinderRole::Wrapper(member),
-            "wrapper<kagari-core::hash::Hash::hash>",
-        ),
-    ] {
-        let owner = BinderOwner::Tuple(Box::new(TupleBinder {
-            module: module(),
-            protocol: TupleProtocol::Hash,
-            arity: 2,
-            role,
-        }));
-        assert_eq!(
-            display.ty(&Ty::parameter(GenericParam { owner, position: 1 })),
-            format!("parameter<tuple_binder<game::model, Hash, 2, {label}>, 1>")
-        );
-    }
 }
 
 #[test]

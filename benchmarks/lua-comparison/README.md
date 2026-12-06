@@ -1,8 +1,8 @@
 # Kagari and Lua comparison
 
 Runtime detachment has withdrawn the concrete Kagari collection providers.
-Collection-dependent Kagari workloads below await [NC reconstruction](../../docs/native-collections-plan.md);
-historical measurements retain their recorded revision and are not current results.
+The original `arrays` and `maps` fixtures still depend on those providers.
+Historical measurements retain their recorded revision and are not current results.
 
 For a focused PUC Lua table-field access measurement, build and run the
 [lua_field_access example](examples/lua_field_access/main.rs):
@@ -87,20 +87,19 @@ The numeric, source-form and protocol matrices select named public exports;
 their internal helper functions remain private. All routes use the same verified
 Program entry boundary as ordinary SDK consumers.
 
-The VE00 follow-up also freezes `--source-forms`: direct/helper/concrete generic,
-interface/shared generic identity, captured cell, field, byte state, native,
-host_callback, string_constants and string_calls. The last three were added before
-the VE00 baseline executable was preserved. All use 5,000 iterations and checked
-reference results. String routes alternate 62-byte and 68-byte ASCII constants;
+The strict `--source-forms` suite measures eleven workloads: direct, helper,
+concrete generic, interface, captured cell, field, byte state, native,
+host callback, string constants and string calls. All use 5,000 iterations and
+checked reference results. String routes alternate 62-byte and 68-byte ASCII constants;
 string_calls additionally passes each value through a script identity function.
 The result is 325,000 bytes in both engines. These fixtures compare byte length,
 not Unicode character-count semantics or global string interning.
 
 `host_callback` calls the same checked Rust arithmetic helper through both engines'
 host adapters. The older `native` row compares a Kagari native callback with a Lua
-script helper and remains diagnostic only. Shared generic identity and interface
-dispatch compare observable algorithms, not equivalent language type systems.
-The shared generic Add default-body lowering failure remains separately tracked.
+script helper. Interface dispatch compares observable algorithms, not equivalent
+language type systems. The historical shared generic identity is now measured
+separately from this suite.
 The numeric matrix uses bounded exact inputs, with Kagari while and Lua numeric-for
 loops. Its ratios are diagnostic, outside the frozen matched parity gate; it does
 not claim Lua implements Kagari's entire integer/float domain or checked-overflow
@@ -148,9 +147,11 @@ measurement; do not overlap timing with other benchmark or profiling work.
 The checker validates complete rows, sample counts, pair identities, sizes, batches,
 checksums and matched build settings. One workload checksum covers the selected
 harness and fixtures; executable checksums identify the two images and are checked
-again after timing. Revision/status, dependency lock, machine, toolchain, features,
-profile and cache treatment are recorded once per run. Runtime source trees and
-per-worker provenance manifests are not fingerprinted.
+again after timing. For forms and migration, the runner also hashes the embedded
+fixture bytes reported by each process and requires them to match the selected
+manifest. Fixture evidence is emitted outside the timers. Revision/status,
+dependency lock, machine, toolchain, features, profile and cache treatment are
+recorded once per run. Runtime source trees are not fingerprinted.
 
 Only Kagari execution and the selected Kagari lifecycle controls affect the
 comparison's exit status. Kagari setup and all embedded Lua timings remain visible
@@ -222,6 +223,44 @@ executing a fallback as if it were native code. Currently only the entry workloa
 fits Cranelift's zero-argument, straight-line i32 scalar subset. The other entries
 call a script function and are rejected by the native compiler; their bodies also
 use control flow or collections outside the subset.
+
+### RE00 baseline and shared generic migration
+
+Run these commands from the candidate root in Git Bash. The detached copy gets
+only the benchmark harness and fixtures. It builds the runtime, compiler, lockfile
+and bundled images from `d8962fdd1`, without editing an existing worktree or
+moving a branch. Use a fresh scratch path for each freeze.
+
+```sh
+git clone --shared --no-checkout . target/re00-baseline-copy
+git -C target/re00-baseline-copy switch --detach d8962fdd1
+cp benchmarks/lua-comparison/src/{main,forms}.rs target/re00-baseline-copy/benchmarks/lua-comparison/src/
+cp benchmarks/lua-comparison/workloads/source_forms{,_numeric,_shared_generic_legacy,_shared_generic_fixed}.kgr target/re00-baseline-copy/benchmarks/lua-comparison/workloads/
+cp scripts/{benchmark_lua,benchmark_results}.py target/re00-baseline-copy/scripts/
+(
+  cd target/re00-baseline-copy
+  uv run python scripts/benchmark_lua.py --source-forms --freeze-baseline target/perf/re00-forms-before.exe
+  uv run python scripts/benchmark_lua.py --shared-generic-migration legacy --runs 7
+)
+uv run python scripts/benchmark_lua.py --source-forms --baseline-executable target/re00-baseline-copy/target/perf/re00-forms-before.exe
+uv run python scripts/benchmark_lua.py --shared-generic-migration fixed --runs 7
+```
+
+The strict pair uses byte-identical `source_forms.kgr` and
+`source_forms_numeric.kgr` on both revisions. The common fixture imports `String`
+explicitly and uses a fixed array for `byte_state`: the old `Vec` provider is
+unavailable at the baseline, but the 256 slots, recurrence and checksum are
+unchanged. Do not compare that row's timing to historical `Vec` timings.
+
+The migration runs compile only the selected `shared_generic` fixture. The legacy
+uses a method-generic dynamic `Forward`; the candidate uses a fixed-signature
+`Forward<i32>` interface. Both execute the same 5,000-step recurrence, call the
+identity method once per step and check `569840` against the Rust and Lua routes.
+Report their process medians as a **migration delta**, not a strict paired ratio
+or a regression gate: the changed source and dispatch are part of the delta.
+For a correctness smoke run on either tree, use `--check --runs 1` with a suite
+selector and omit the freeze and pairing options. Smoke reports are not
+acceptance evidence.
 
 ## Semantic limits
 

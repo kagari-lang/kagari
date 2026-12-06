@@ -2,8 +2,6 @@
 use crate::{
     Runtime,
     error::RuntimeError,
-    execution::roots::ExecutionRoots,
-    execution_metadata::{environments::AdmittedEnvironment, managed::sources::MetadataSource},
     frame::{
         factory::{FactoryEntry, QueuedFactory},
         types::arguments::TypeArgument,
@@ -107,31 +105,12 @@ impl<S> Interface<S> {
                 runtime.with_revision_origin(&member.owner, member.origin(), |slots, body| {
                     slots.push_dependency(invocation, body)
                 })?;
-            let environment = binding
-                .binding
-                .record
-                .application
-                .as_ref()
-                .map(|application| {
-                    runtime
-                        .memory
-                        .scope(&runtime.resources, |cx, roots| {
-                            ExecutionRoots::with(roots, cx, |slots| {
-                                let value = slots.scope().get(&application.environment)?;
-                                AdmittedEnvironment::publish(slots, invocation, value)
-                            })
-                        })
-                        .map_err(|error| runtime.managed_memory_error(error))
-                })
-                .transpose()?;
             let mut cx = ConversionContext::for_selected(
                 runtime,
                 &member.owner,
                 invocation,
                 RevisionSource::Execution(body),
-                environment
-                    .as_ref()
-                    .map(MetadataSource::AdmittedEnvironment),
+                None,
             )?;
             let receiver = cx.import(&method._root)?;
             async_protected(cx.runtime_mut(), slice::from_ref(&receiver))?;
@@ -141,7 +120,7 @@ impl<S> Interface<S> {
             let values = cx.queue_arguments(values)?;
             cx.poll()?;
             drop(cx);
-            completion = Some((invocation, body, environment));
+            completion = Some((invocation, body));
             Ok(QueuedFactory {
                 owner: member.owner.clone(),
                 future: binding.binding.record.signature.result.clone(),
@@ -153,7 +132,7 @@ impl<S> Interface<S> {
         })?;
         let owner = member.owner.clone();
         let output = binding.output.clone();
-        let (invocation, body, environment) = completion
+        let (invocation, body) = completion
             .ok_or_else(|| RuntimeError::module_validation("interface completion sources"))?;
         runtime.schedule_execution(execution, move |runtime, root| {
             if runtime
@@ -171,9 +150,7 @@ impl<S> Interface<S> {
                 &owner,
                 invocation,
                 RevisionSource::Execution(body),
-                environment
-                    .as_ref()
-                    .map(MetadataSource::AdmittedEnvironment),
+                None,
             )?;
             let value = conversion.import(root)?;
             conversion.decode_prepared(&output, &value)

@@ -7,7 +7,7 @@ use kagari_base::{identity::ModuleIdentity, span::Span};
 use kagari_exec::abi::representation::ValueType;
 
 use kagari_exec::{
-    call_contracts::{evidence::EvidenceRef, witness::OperationWitness},
+    call_contracts::evidence::EvidenceRef,
     declarations::TypeDeclaration,
     effects::EffectSet,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
@@ -16,7 +16,7 @@ use kagari_exec::{
     slots::SemanticSlots,
     statics::StaticDescriptor,
 };
-use kagari_types::ty::NominalTy;
+use kagari_types::ty::{NominalTy, Ty};
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, iter};
 
@@ -96,15 +96,6 @@ impl MirFunction {
 
 impl MirModule {
     pub fn selected_callables(&self) -> impl Iterator<Item = &NativeCallableApplication> {
-        self.operation_witnesses()
-            .filter_map(|operation| match operation {
-                OperationWitness::Selected(selected) => Some(selected.as_ref()),
-                _ => None,
-            })
-    }
-
-    /// Include nested structural operations in target verification and reachability.
-    pub fn operation_witnesses(&self) -> impl Iterator<Item = &OperationWitness> {
         self.native_applications()
             .flat_map(|import| import.callables.iter().map(EvidenceRef::Operation))
             .flat_map(EvidenceRef::operations)
@@ -122,7 +113,7 @@ impl MirModule {
                             }
                         )
                     })
-                    .flat_map(Instruction::operation_witnesses),
+                    .flat_map(Instruction::selected_callables),
             )
     }
 
@@ -146,16 +137,12 @@ impl MirModule {
 impl Instruction {
     /// Walk every selected operation, including nested construction evidence.
     /// This is shared by whole-module verification and per-body use discovery.
-    pub fn operation_witnesses(&self) -> impl Iterator<Item = &OperationWitness> {
+    pub fn selected_callables(&self) -> impl Iterator<Item = &NativeCallableApplication> {
         let (operations, constructions) = match self {
             Self::Call {
                 callee: CallTarget::Native(import),
                 ..
             } => (import.callables.as_slice(), [].as_slice()),
-            Self::Call {
-                callee: CallTarget::Shared(call),
-                ..
-            } => (call.operations.as_slice(), call.constructions.as_slice()),
             Self::Call {
                 callee: CallTarget::InterfaceMethod(call),
                 ..
@@ -181,12 +168,15 @@ impl Instruction {
 
 impl MirModule {
     pub fn structure(&self, instance: &NominalTy) -> Option<Cow<'_, StructLayout>> {
+        if !instance.arguments.iter().all(Ty::is_concrete) {
+            return None;
+        }
         self.structures
             .iter()
             .find(|layout| {
-                layout.declaration == instance.declaration && layout.accepts(&instance.arguments)
+                layout.declaration == instance.declaration && layout.arguments == instance.arguments
             })
-            .and_then(|layout| layout.apply(&instance.arguments, &Default::default()))
+            .map(Cow::Borrowed)
     }
 }
 

@@ -9,7 +9,6 @@ use kagari_bytecode::{
     program::verify_program,
 };
 use kagari_exec::{
-    call_contracts::witness::OperationWitness,
     exec_types::{PublicItem, proofs::ProofCatalog},
     native_import::callables::NativeCallableOrigin,
 };
@@ -21,7 +20,7 @@ use kagari_types::{
 };
 
 #[test]
-fn shared_associated_output_preserves_primitive_and_distinct_custom_results() {
+fn specialized_associated_output_preserves_primitive_and_distinct_custom_results() {
     let mut failures = vec![];
     for (name, source) in [
         (
@@ -29,7 +28,7 @@ fn shared_associated_output_preserves_primitive_and_distinct_custom_results() {
             r#"use std::ops::Neg;
             trait Runner { fn run<T: Neg>(self, value: T) -> T::Output { -value } }
             impl Runner for i32 {}
-            fn main() -> i8 { val runner: Runner = 0; runner.run(-42i8) }"#,
+            fn main() -> i8 { val runner = 0; runner.run(-42i8) }"#,
         ),
         (
             "bound and unbound primitive Neg in one program",
@@ -40,7 +39,7 @@ fn shared_associated_output_preserves_primitive_and_distinct_custom_results() {
             }
             impl Runner for i32 {}
             fn main() -> i8 {
-                val runner: Runner = 0;
+                val runner = 0;
                 runner.inferred(-21i8) + runner.fixed(-21i8)
             }"#,
         ),
@@ -55,7 +54,7 @@ fn shared_associated_output_preserves_primitive_and_distinct_custom_results() {
             trait Runner { fn run<T: Neg>(self, value: T) -> T::Output { -value } }
             impl Runner for i32 {}
             fn main() -> i32 {
-                val runner: Runner = 0;
+                val runner = 0;
                 runner.run(Number { value: -42 })
             }"#,
         ),
@@ -72,7 +71,7 @@ fn shared_associated_output_preserves_primitive_and_distinct_custom_results() {
             }
             impl Runner for i32 {}
             fn main() -> i32 {
-                val runner: Runner = 0;
+                val runner = 0;
                 runner.run(Number { value: 42 })
             }"#,
         ),
@@ -98,7 +97,7 @@ fn shared_associated_output_preserves_primitive_and_distinct_custom_results() {
 }
 
 #[test]
-fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
+fn fixed_slot_arithmetic_preserves_source_width_and_checks_callable_evidence() {
     for (protocol, operator, operation) in [
         (Protocol::Neg, "-", IntegerOp::CheckedSub),
         (Protocol::Add, "+", IntegerOp::CheckedAdd),
@@ -125,14 +124,14 @@ fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
         };
         let source = format!(
             "use std::ops::{};
-             trait Runner {{
-                 fn run<T: {bound}>(self, {parameters}) -> T {{ {expression} }}
-                 fn inferred<T: {inferred_bound}>(self, {parameters}) -> T::Output {{ {expression} }}
+             trait Runner<T: {bound}> {{
+                 fn run(self, {parameters}) -> T {{ {expression} }}
              }}
-             impl Runner for i32 {{}}
+             impl<T: {bound}> Runner<T> for i32 {{}}
+             fn inferred<T: {inferred_bound}>({parameters}) -> T::Output {{ {expression} }}
              fn main() -> i8 {{
-                 val runner: Runner = 0;
-                 runner.run({arguments}) + runner.inferred({arguments})
+                 val runner: Runner<i8> = 0;
+                 runner.run({arguments}) + inferred({arguments})
              }}",
             protocol.name(),
         );
@@ -276,10 +275,13 @@ fn shared_arithmetic_preserves_source_width_and_checks_callable_evidence() {
                 BytecodeInstruction::Call {
                     callee: CallTarget::InterfaceMethod { contract, .. },
                     ..
-                } if contract.operations.iter().any(|operation| matches!(
-                    operation,
-                    OperationWitness::Selected(call) if call.origin == NativeCallableOrigin::ProtocolAdapter
-                )) => Some(&mut contract.operations),
+                } if contract
+                    .operations
+                    .iter()
+                    .any(|operation| operation.origin == NativeCallableOrigin::ProtocolAdapter) =>
+                {
+                    Some(&mut contract.operations)
+                }
                 _ => None,
             })
             .unwrap();

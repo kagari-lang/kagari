@@ -5,7 +5,6 @@ pub mod construction;
 mod native;
 mod proofs;
 pub mod records;
-mod shared;
 #[cfg(test)]
 mod type_exports;
 pub mod updates;
@@ -26,9 +25,7 @@ use kagari_base::{
 };
 use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
-    contracts,
-    declarations::TypeDefKind,
-    exec_types as abi,
+    contracts, exec_types as abi,
     exec_types::{
         ConcreteFunctionIdentity, PublicItem, materialization,
         named::{correspondence::validate_inventory, origins},
@@ -406,20 +403,6 @@ pub fn verify_program(
                                 .map(|record| &record.definition)
                         })
                         .map(|record| (record.kind, record.generic_params.len()))
-                        .or_else(|| {
-                            owner
-                                .enumerations
-                                .iter()
-                                .find(|layout| &layout.declaration == id)
-                                .map(|layout| (TypeDefKind::Enum, layout.arguments.len()))
-                        })
-                        .or_else(|| {
-                            owner
-                                .structures
-                                .iter()
-                                .find(|layout| &layout.declaration == id)
-                                .map(|layout| (TypeDefKind::Struct, layout.arguments.len()))
-                        })
                 })
             },
         )
@@ -466,13 +449,11 @@ pub fn verify_program(
                 return Err(error(&module.identity, ProgramErrorKind::InvalidGraph));
             }
         }
-        for (function, instruction) in module.functions.iter().flat_map(|function| {
-            function
-                .blocks
-                .iter()
-                .flat_map(|block| &block.instructions)
-                .map(move |instruction| (function, instruction))
-        }) {
+        for instruction in module
+            .functions
+            .iter()
+            .flat_map(|function| function.blocks.iter().flat_map(|block| &block.instructions))
+        {
             cancel
                 .check()
                 .map_err(|_| error(&module.identity, ProgramErrorKind::Cancelled))?;
@@ -524,14 +505,7 @@ pub fn verify_program(
                             )
                             .ok()
                             .and_then(|signature| {
-                                signature.physical_types(
-                                    function
-                                        .semantic
-                                        .generic
-                                        .as_ref()
-                                        .map_or(&[], |body| body.parameters.as_slice()),
-                                    &Default::default(),
-                                )
+                                signature.physical_types(&[], &Default::default())
                             })
                     })
                     .is_some_and(|(params, return_type)| {
@@ -567,14 +541,7 @@ pub fn verify_program(
                             if let PublicItem::InterfaceTable(table) = item
                                 && table.key == *implementation
                             {
-                                table.instantiate(
-                                    arguments,
-                                    function
-                                        .semantic
-                                        .generic
-                                        .as_ref()
-                                        .map_or(&[], |body| &body.parameters),
-                                )
+                                table.instantiate(arguments, &[])
                             } else {
                                 None
                             }

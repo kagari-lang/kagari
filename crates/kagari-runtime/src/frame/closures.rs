@@ -6,12 +6,11 @@ use crate::{
     execution::roots::ExecutionRoots,
     execution_metadata::managed::sources::MetadataSource,
     frame::{
-        ExecutionFrame, FrameDispatch, FrameEntry, FrameEnvironment, FrameStack,
-        arguments::FrameArguments, driver::ExecutionAction,
+        FrameDispatch, FrameEntry, FrameEnvironment, FrameStack, arguments::FrameArguments,
+        driver::ExecutionAction,
     },
     module::{
-        execution::calls::{PreparedCall, PreparedClosureCall, PreparedClosureSignature},
-        linked_execution::calls::LinkedCall,
+        execution::calls::{PreparedCall, PreparedClosureCall},
         managed::source::RevisionSource,
     },
     native::conversion::{arguments::ArgumentValues, context::ConversionContext},
@@ -24,12 +23,9 @@ use crate::{
         scoped::{self, CheckError},
     },
 };
-use kagari_types::ty::{Ty, TyKind};
-
 use kagari_bytecode::{instruction::Slot, module::CallableTarget};
 use kagari_exec::{abi::representation::semantic_representation, ids::FunctionRef};
 use kagari_gc::error::GcError;
-use std::borrow::Cow;
 
 impl FrameStack {
     pub(crate) fn make_closure(
@@ -205,56 +201,14 @@ impl FrameStack {
     }
 }
 
-impl ExecutionFrame {
-    pub(super) fn validate_closure_call(
-        &self,
-        closure: &ClosureRecord,
-        contract: &PreparedClosureCall,
-        linked: Option<&LinkedCall>,
-    ) -> Result<(), RuntimeError> {
-        let matches = match &contract.signature {
-            PreparedClosureSignature::Physical { params, result } => {
-                closure.matches_physical_signature(params.iter().copied(), *result)
-            }
-            PreparedClosureSignature::Scoped => {
-                let Some(LinkedCall::Closure(semantic)) = linked else {
-                    return Err(RuntimeError::module_validation(
-                        "missing linked closure contract",
-                    ));
-                };
-                let semantic = semantic.as_ref().ok_or_else(|| {
-                    RuntimeError::module_validation("shared closure call signature")
-                })?;
-                // Physical closure validation needs shape, not installation-key
-                // adoption. Preserve the actual closure's checked scope below.
-                let resolved: Cow<'_, Ty> = if semantic.is_concrete() {
-                    Cow::Borrowed(semantic)
-                } else {
-                    Cow::Owned(
-                        self.environment
-                            .as_ref()
-                            .ok_or_else(|| {
-                                RuntimeError::module_validation("missing closure call environment")
-                            })?
-                            .facts()
-                            .types
-                            .resolve(semantic)?,
-                    )
-                };
-                let TyKind::Function { params, result } = resolved.as_ref().kind() else {
-                    return Err(RuntimeError::module_validation("shared closure call type"));
-                };
-                closure.matches_physical_signature(
-                    params.iter().map(semantic_representation),
-                    semantic_representation(result),
-                )
-            }
-        };
-        if !matches {
-            return Err(RuntimeError::from(TrapReason::ClosureCallContract));
-        }
-        Ok(())
+pub(super) fn validate_closure_call(
+    closure: &ClosureRecord,
+    contract: &PreparedClosureCall,
+) -> Result<(), RuntimeError> {
+    if !closure.matches_physical_signature(contract.params.iter().copied(), contract.result) {
+        return Err(TrapReason::ClosureCallContract.into());
     }
+    Ok(())
 }
 
 /// Captured cells are storage handles while their type describes the contained

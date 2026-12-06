@@ -159,14 +159,7 @@ impl FunctionLowerer<'_, '_> {
             self.function.debug.source_span,
         )?;
         let ty = &types[0];
-        if !ty.is_concrete()
-            && !self.function.semantic.generic.as_ref().is_some_and(|body| {
-                body.types_valid(
-                    [&self.planner.encode_type(ty)],
-                    &self.planner.options.cancel,
-                )
-            })
-        {
+        if !ty.is_concrete() {
             return Err(MirLoweringError::MissingBinding(
                 "concrete nominal instance",
             ));

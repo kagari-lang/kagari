@@ -16,13 +16,13 @@ use kagari_exec::{
             ConstructionRequirement, ConstructionSelection, ConstructionWitness,
         },
         evidence::EvidenceRef,
-        witness::OperationWitness,
     },
     declarations::{FnDecl, TypeDef, path::HostPathSegmentDeclaration},
     exec_types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, key_limits::KeyResource,
         named::NamedContract,
     },
+    native_import::callables::NativeCallableApplication,
 };
 use kagari_types::{
     declaration::AssociatedTypeDef,
@@ -108,25 +108,6 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
                 return false;
             }
             if let BytecodeInstruction::MakeInterface {
-                target: ConstructionTarget::Bound(required),
-                ..
-            } = instruction
-                && !add_construction_requirement(required, &mut add)
-            {
-                return false;
-            }
-            if let BytecodeInstruction::Call {
-                callee: CallTarget::Shared { contract, .. },
-                ..
-            } = instruction
-                && (!add(contract.arguments.len())
-                    || !add_identity(&contract.instance, &mut add)
-                    || !add(contract.signature.params.len())
-                    || !add_evidence(&contract.operations, &contract.constructions, &mut add))
-            {
-                return false;
-            }
-            if let BytecodeInstruction::MakeInterface {
                 target:
                     ConstructionTarget::Declared {
                         arguments,
@@ -153,12 +134,6 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
                 return false;
             }
         }
-        if let Some(body) = &function.metadata.semantic.generic
-            && (!add(body.parameters.len()) || !add_abi_bounds(&body.bounds, &mut add))
-        {
-            return false;
-        }
-
         if function
             .metadata
             .semantic
@@ -213,7 +188,6 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
                     || !add(parent.interface.associated_types.len())
                     || !add_table_application(&parent.implementation, &mut add)
             })
-            || table.methods.iter().any(|slot| !add(slot.arguments.len()))
         {
             return false;
         }
@@ -531,10 +505,6 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
                     .parents
                     .iter()
                     .all(|parent| valid(&Ty::interface(parent.interface.clone())))
-                && table
-                    .methods
-                    .iter()
-                    .all(|slot| slot.arguments.iter().all(&valid))
         })
         && module.structures.iter().all(|layout| {
             layout.arguments.iter().all(&valid)
@@ -832,7 +802,7 @@ fn add_construction_requirement(
 }
 
 fn add_evidence(
-    operations: &[OperationWitness],
+    operations: &[NativeCallableApplication],
     constructions: &[ConstructionWitness],
     add: &mut impl FnMut(usize) -> bool,
 ) -> bool {
@@ -847,22 +817,9 @@ fn add_evidence(
     while let Some(node) = pending.pop() {
         let valid = match node {
             EvidenceRef::Operation(operation) => {
-                add_callable_requirement(operation.requirement(), add)
-                    && match operation {
-                        OperationWitness::Selected(selected) => {
-                            add_identity(&selected.instance, add)
-                                && add(selected.signature.params.len())
-                        }
-                        OperationWitness::SharedAdapter(adapter) => {
-                            add(adapter.call.arguments.len())
-                                && add_identity(&adapter.call.instance, add)
-                                && add(adapter.call.signature.params.len())
-                        }
-                        OperationWitness::Forward(_) => true,
-                        OperationWitness::SharedMethod(selected) => {
-                            add_table_application(&selected.implementation, add)
-                        }
-                    }
+                add_callable_requirement(&operation.requirement, add)
+                    && add_identity(&operation.instance, add)
+                    && add(operation.signature.params.len())
             }
             EvidenceRef::Construction(witness) => {
                 add_construction_requirement(&witness.requirement, add)
@@ -870,7 +827,7 @@ fn add_evidence(
                         ConstructionSelection::Declared { implementation, .. } => {
                             add_table_application(implementation, add)
                         }
-                        ConstructionSelection::Interface | ConstructionSelection::Forward => true,
+                        ConstructionSelection::Interface => true,
                     }
             }
         };

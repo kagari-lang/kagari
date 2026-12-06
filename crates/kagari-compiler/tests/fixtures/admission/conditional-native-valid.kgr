@@ -1,0 +1,7 @@
+use pkg::provider::{Cell, Echo, Read};
+
+fn main() ->(i32, bool) {
+    val cell = Cell { value: 42 };
+    val erased: Read<i32> = cell;
+    (erased.read(), cell.echo(true))
+}

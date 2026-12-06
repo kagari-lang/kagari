@@ -1,6 +1,8 @@
 use super::{fixture, fixture_without_foundation};
 use crate::tests::{
-    execution::native_boundary::{publish_unused_version, support::round_trip_program},
+    execution::native_boundary::{
+        compile_program, publish_unused_version, support::round_trip_program,
+    },
     support::{
         bytecode::{load_bytecode, reload_bytecode},
         checked_provider,
@@ -10,6 +12,7 @@ use crate::{namespaces, test_library};
 
 use kagari_runtime::{
     RuntimeConfig,
+    error::RuntimeErrorKind,
     execution::memory::GcHeapConfig,
     native::{
         assembly::authoring::PendingBinding,
@@ -278,13 +281,26 @@ fn typed_generic_native_selected_member_keeps_applied_object_results_and_rejects
         )
         .unwrap();
     let module = module.finish().unwrap();
+    let provider = Some((
+        &module,
+        include_str!("../../../../../tests/fixtures/native/selected-generic-provider.kgr"),
+    ));
     let (mut vm, owner) = fixture(
         include_str!("../../../../../tests/fixtures/native/selected-generic-object-results.kgr"),
-        Some((
-            &module,
-            include_str!("../../../../../tests/fixtures/native/selected-generic-provider.kgr"),
-        )),
+        provider,
     );
+    let wrong = round_trip_program(compile_program(
+        include_str!("../../../../../tests/fixtures/native/selected-generic-wrong-shape.kgr"),
+        provider,
+    ));
+    let error = load_bytecode(&mut vm, "wrong-shape", wrong).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
+    assert!(
+        error
+            .to_string()
+            .contains("object conversion requires a script struct")
+    );
+    assert_eq!(effects.load(Ordering::Relaxed), 0);
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
     vm.collect_garbage().unwrap();
@@ -292,9 +308,6 @@ fn typed_generic_native_selected_member_keeps_applied_object_results_and_rejects
     {
         let run = vm
             .bind_function::<(), Object>(&_owner_program.root(), "run")
-            .unwrap();
-        let wrong = vm
-            .bind_function::<(), String>(&_owner_program.root(), "wrong")
             .unwrap();
         let item = vm.call(&run, ()).unwrap();
         let ty = vm.bind_type(&_owner_program.root(), "Item", &[]).unwrap();
@@ -304,7 +317,6 @@ fn typed_generic_native_selected_member_keeps_applied_object_results_and_rejects
             item.get(&mut vm.context(&owner).unwrap(), &value).unwrap(),
             43
         );
-        assert!(vm.call(&wrong, ()).is_err());
         assert_eq!(effects.load(Ordering::Relaxed), 1);
         assert_eq!(vm.resources().counters().current_call_depth, 0);
         drop(item);

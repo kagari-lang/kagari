@@ -39,7 +39,6 @@ pub(crate) fn certify(mut program: BytecodeProgram) -> BytecodeProgram {
             if !matches!(declaration.contract, NamedContract::Alias(_)) {
                 sources.push(SourceRecord {
                     declaration: declaration.declaration.clone(),
-                    generic: None,
                     tokens: vec![],
                     inputs: vec![],
                     calls: vec![],
@@ -54,7 +53,6 @@ pub(crate) fn certify(mut program: BytecodeProgram) -> BytecodeProgram {
         {
             sources.push(SourceRecord {
                 declaration: slot.contract.declaration.clone(),
-                generic: None,
                 tokens: vec![SourceToken {
                     kind: 0,
                     text: "source-free initializer recipe".into(),
@@ -130,17 +128,12 @@ fn prepare(
             .any(|declaration| declaration.declaration == identity.declaration)
         {
             let name = identity.declaration.name().unwrap().to_owned();
-            let parameters = semantic.generic.as_ref().map_or_else(
-                || {
-                    (0..identity.arguments.len())
-                        .map(|position| GenericParam {
-                            owner: (&identity.declaration).into(),
-                            position,
-                        })
-                        .collect()
-                },
-                |body| body.parameters.clone(),
-            );
+            let parameters = (0..identity.arguments.len())
+                .map(|position| GenericParam {
+                    owner: (&identity.declaration).into(),
+                    position,
+                })
+                .collect();
             module.named_declarations.push(NamedDeclaration {
                 declaration: identity.declaration.clone(),
                 visibility: Visibility::Private,
@@ -152,10 +145,7 @@ fn prepare(
                     signature: FnSignatureCore {
                         name,
                         generic_params: parameters,
-                        bounds: semantic
-                            .generic
-                            .as_ref()
-                            .map_or_else(Vec::new, |body| body.bounds.clone()),
+                        bounds: vec![],
                         params: semantic
                             .params
                             .values()

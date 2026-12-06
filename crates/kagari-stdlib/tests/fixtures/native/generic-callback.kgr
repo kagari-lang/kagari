@@ -10,7 +10,7 @@ trait Keep {
 impl Keep for i32 {}
 
 pub fn make() -> fn() -> bool {
-    val keeper: Keep = 0;
+    val keeper = 0i32;
     keeper.keep(1, 2)
 }
 

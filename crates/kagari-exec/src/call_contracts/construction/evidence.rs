@@ -1,11 +1,9 @@
 //! Portable construction selections; a method list is not a conformance proof.
 use crate::{
-    call_contracts::{
-        construction::requirements::required_constructions, evidence::EvidenceRef,
-        interface::dynamic_interface_valid, witness::OperationWitness,
-    },
+    call_contracts::{evidence::EvidenceRef, interface::dynamic_interface_valid},
     declarations::TraitDef,
     exec_types::{InterfaceTableApplication, proofs::ProofCatalog},
+    native_import::callables::NativeCallableApplication,
 };
 use kagari_base::{
     cancellation::CancellationToken, identity::references::DefinitionReferenceError,
@@ -26,36 +24,6 @@ pub struct ConstructionRequirement {
 }
 
 impl ConstructionRequirement {
-    /// Prove a symbolic construction from the current body's declared bounds.
-    /// A retained program or unrelated table never grants this capability.
-    pub fn bound_valid(
-        &self,
-        catalog: &ProofCatalog<'_>,
-        parameters: &[GenericParam],
-        assumptions: &[GenericBound],
-        cancel: &CancellationToken,
-    ) -> Result<bool, TypeTransformError> {
-        if parameters.is_empty()
-            || !self.structurally_valid(parameters, cancel)
-            || !dynamic_interface_valid(
-                parameters,
-                &self.interface,
-                &|id| catalog.trait_contract(id),
-                cancel,
-            )?
-        {
-            return Ok(false);
-        }
-        let available = required_constructions(assumptions, parameters, catalog, cancel)?;
-        let required = self.normalize(catalog, cancel)?;
-        for available in available {
-            if available == required {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     /// Normalize selected associated outputs using the supplying executable catalog.
     pub fn normalize(
         &self,
@@ -118,13 +86,11 @@ pub enum ConstructionSelection {
     /// selected implementation's receiver bounds, not an arbitrary trait method.
     Declared {
         implementation: InterfaceTableApplication,
-        operations: Vec<OperationWitness>,
+        operations: Vec<NativeCallableApplication>,
         constructions: Vec<ConstructionWitness>,
     },
     /// Retain/copy or upcast an already boxed interface through its checked view.
     Interface,
-    /// Retain the caller's selected capability, including supplying generations.
-    Forward,
 }
 
 impl ConstructionWitness {
@@ -141,7 +107,7 @@ impl ConstructionWitness {
         parameters: &[GenericParam],
         cancel: &CancellationToken,
     ) -> bool {
-        if self.check_shape(cancel).is_err() {
+        if !parameters.is_empty() || self.check_shape(cancel).is_err() {
             return false;
         }
         let mut pending = vec![(self, 0)];
@@ -168,7 +134,7 @@ impl ConstructionWitness {
                         || !types_in_scope(&implementation.arguments, parameters, cancel)
                         || operations
                             .iter()
-                            .any(|operation| !operation.structurally_valid(parameters))
+                            .any(|operation| !operation.structurally_valid_with(cancel))
                     {
                         return false;
                     }
@@ -179,17 +145,12 @@ impl ConstructionWitness {
                         return false;
                     }
                 }
-                ConstructionSelection::Forward => {
-                    if parameters.is_empty() {
-                        return false;
-                    }
-                }
             }
         }
         true
     }
 
-    /// Validate against checked declarations; no source inference or runtime search.
+    /// Validate against checked declarations, without caller binders or assumptions.
     pub fn valid(
         &self,
         catalog: &ProofCatalog<'_>,
@@ -198,7 +159,8 @@ impl ConstructionWitness {
         cancel: &CancellationToken,
     ) -> Result<bool, TypeTransformError> {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        if !self.structurally_valid(parameters, cancel)
+        if !assumptions.is_empty()
+            || !self.structurally_valid(parameters, cancel)
             || !dynamic_interface_valid(
                 parameters,
                 &self.requirement.interface,
@@ -206,6 +168,7 @@ impl ConstructionWitness {
                 cancel,
             )?
         {
+            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             return Ok(false);
         }
         match &self.selection {
@@ -222,10 +185,6 @@ impl ConstructionWitness {
                     })?
                     .contains(&self.requirement.interface),
                 )
-            }
-            ConstructionSelection::Forward => {
-                self.requirement
-                    .bound_valid(catalog, parameters, assumptions, cancel)
             }
         }
     }

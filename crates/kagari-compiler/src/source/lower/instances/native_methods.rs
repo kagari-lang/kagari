@@ -26,25 +26,10 @@ impl InstancePlanner<'_> {
         result: &Ty,
         span: Span,
     ) -> Result<MethodPlan, MirLoweringError> {
-        let target = if import.instance.arguments.iter().any(|ty| !ty.is_concrete()) {
-            CallTarget::Shared(Box::new(self.shared_call(
-                &import.instance.declaration,
-                &import.instance.arguments.to_vec(),
-                import.signature,
-                span,
-            )?))
-        } else {
-            import.callables = self.native_callables(&mut import, span)?;
-            if !import.structurally_valid() {
-                return Err(MirLoweringError::MissingBinding(
-                    "concrete native entry application",
-                ));
-            }
-            CallTarget::Native(Box::new(import))
-        };
+        self.complete_native_import(&mut import, span)?;
         Ok(MethodPlan {
             result: result.clone(),
-            operation: MethodOperation::Call(target),
+            operation: MethodOperation::Call(CallTarget::Native(Box::new(import))),
         })
     }
 
@@ -131,7 +116,6 @@ impl InstancePlanner<'_> {
             NativeImport {
                 receiver_access: None,
                 result_adapter: None,
-                generic: None,
                 callables: vec![],
                 instance: ConcreteFunctionIdentity {
                     generated: None,

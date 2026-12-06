@@ -7,22 +7,17 @@ use crate::{
     execution::roots::{ExecutionRoots, LocalMark},
     execution_metadata::{call_contracts::InterfaceCallSite, managed::sources::MetadataSource},
     frame::{
-        FrameDispatch, FrameEntry, FrameEnvironment, FrameStack,
-        arguments::FrameArguments,
-        driver::ExecutionAction,
-        native::NativeCallSite,
-        types::{bindings::TypeBindings, compatibility::TypeView},
+        FrameDispatch, FrameEntry, FrameStack, arguments::FrameArguments,
+        closures::validate_closure_call, driver::ExecutionAction, native::NativeCallSite,
     },
     module::{
-        ExecutableModule, execution::calls::PreparedCallTarget,
-        linked_execution::calls::LinkedCall, managed::source::RevisionSource,
+        execution::calls::PreparedCallTarget, linked_execution::calls::LinkedCall,
+        managed::source::RevisionSource,
     },
     native::{context::ScriptInvoker, conversion::context::ConversionContext},
-    value_check::scoped::{self, CheckError},
 };
 
 use kagari_bytecode::module::CallableTarget;
-use kagari_exec::call_contracts::shared::SharedCall;
 use kagari_gc::error::GcError;
 
 pub(super) enum PreparedCallOutcome {
@@ -155,7 +150,7 @@ impl FrameStack {
                     .resources()
                     .quarantine(EngineFault::MissingPreparedCall)
             })?;
-        let (route, shared) = match &call.target {
+        let route = match &call.target {
             PreparedCallTarget::Static { .. } => {
                 let Some(route) = links
                     .as_ref()
@@ -166,18 +161,7 @@ impl FrameStack {
                         .resources()
                         .quarantine(EngineFault::MissingLinkedDirectRoute));
                 };
-                (route, None)
-            }
-            PreparedCallTarget::Shared { .. } => {
-                self.begin_call_preparation(runtime, preparation)?;
-                let Some(LinkedCall::Shared { route, contract }) =
-                    links.as_ref().and_then(|links| links.call_contract(index))
-                else {
-                    return Err(runtime
-                        .resources()
-                        .quarantine(EngineFault::MissingLinkedSharedContract));
-                };
-                (route, Some(contract.as_ref()))
+                route
             }
             PreparedCallTarget::Closure(contract) => {
                 self.begin_call_preparation(runtime, preparation)?;
@@ -190,11 +174,7 @@ impl FrameStack {
                     .inspect(&runtime.memory, location)
                     .map_err(|error| runtime.managed_memory_error(error))?;
                 let closure = runtime.resolve_closure(&value)?;
-                self.current(runtime)?.validate_closure_call(
-                    &closure,
-                    contract,
-                    links.as_ref().and_then(|links| links.call_contract(index)),
-                )?;
+                validate_closure_call(&closure, contract)?;
                 let selected = runtime.select_closure_call(self.session, &value)?;
                 return self
                     .push_selected_closure(
@@ -299,10 +279,6 @@ impl FrameStack {
                 view.validate_arguments(runtime, arguments)?;
                 let loaded = view.implementation().clone();
                 let target = view.target();
-                let environment = view.environment().map(|facts| FrameEnvironment {
-                    facts: facts.clone(),
-                    source: metadata,
-                });
                 return self
                     .push_admitted_arguments(
                         runtime,
@@ -316,66 +292,21 @@ impl FrameStack {
                             prepared: Some(call),
                             entry: FrameEntry::Call,
                             invocation: Some(invocation.clone()),
-                            environment,
+                            environment: None,
                         },
                     )
                     .map(PreparedCallOutcome::Frame);
             }
         };
         let arguments = FrameArguments::frame(slots, &call.arguments);
-        let (loaded, target, environment) = if let Some(contract) = shared {
-            let selected = runtime.select_prepared_call(&route.selected)?;
-            let mut protected = Vec::new();
-            protected
-                .try_reserve(3)
-                .map_err(|_| RuntimeError::resource_limit("shared call sources"))?;
-            protected.push(MetadataSource::Revision {
-                owner: &owner,
-                source: RevisionSource::Execution(slots.body),
-            });
-            protected.push(MetadataSource::Revision {
-                owner: selected.owner(),
-                source: runtime.selection_origin(selected.owner())?,
-            });
-            if let Some(environment) = &environment {
-                protected.push(MetadataSource::AdmittedEnvironment(environment));
-            }
-            let prepared = runtime.prepare_selected_shared_environment(
-                self.session,
-                &owner,
-                environment
-                    .as_ref()
-                    .map(|environment| environment.facts().clone()),
-                &selected,
-                contract,
-                &mut protected,
-            )?;
-            if !shared_arguments(
-                runtime,
-                arguments,
-                &owner,
-                environment
-                    .as_ref()
-                    .map(|environment| environment.facts().types.as_ref()),
-                contract,
-            )? {
-                return Err(RuntimeError::module_validation("invalid shared call entry"));
-            }
-            drop(protected);
-            let (loaded, target) = selected.into_entry();
-            (loaded, target, Some(prepared))
-        } else {
-            let (loaded, target) = runtime.select_prepared_entry(&route.selected)?;
-            (loaded, target, None)
-        };
+        let (loaded, target) = runtime.select_prepared_entry(&route.selected)?;
         let origin = runtime.selection_origin(&loaded)?;
         if let CallableTarget::Native(import) = target
-            && environment.is_none()
             && !self.session_state(runtime).observer_attached.get()
             && loaded
                 .execution()
                 .callee(target)
-                .is_some_and(|callee| !callee.generic && !callee.may_suspend)
+                .is_some_and(|callee| !callee.may_suspend)
         {
             self.invoke_selected_native(
                 runtime,
@@ -402,50 +333,9 @@ impl FrameStack {
                 prepared: Some(call),
                 entry: FrameEntry::Call,
                 invocation: None,
-                environment: environment.map(FrameEnvironment::admitted),
+                environment: None,
             },
         )
         .map(PreparedCallOutcome::Frame)
     }
-}
-
-/// Shared-entry policy stays outside the generic bank copy loop. The matcher
-/// consumes original protected values and lexical caller scopes in one closed read.
-fn shared_arguments(
-    runtime: &mut Runtime,
-    arguments: FrameArguments<'_, '_>,
-    owner: &ExecutableModule,
-    environment: Option<&TypeBindings>,
-    contract: &SharedCall,
-) -> Result<bool, RuntimeError> {
-    if arguments.len() != contract.signature.params.len() {
-        return Ok(false);
-    }
-    let Runtime {
-        memory,
-        host,
-        resources,
-        ..
-    } = runtime;
-    let checked = memory.scope(resources, |cx, roots| {
-        ExecutionRoots::with(roots, cx, |slots| {
-            Ok((|| -> Result<bool, CheckError> {
-                arguments.check_bounds(slots)?;
-                for (index, expected) in contract.signature.params.iter().enumerate() {
-                    let value = arguments.get(slots, index)?;
-                    let expected = TypeView::new(expected, owner, environment);
-                    if !scoped::matches(slots.scope(), value, expected, host, resources)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            })())
-        })
-    });
-    checked
-        .map_err(|error| runtime.managed_memory_error(error))?
-        .map_err(|error| {
-            let error = error.into_runtime(runtime);
-            runtime.resources.admit_execution_error(error)
-        })
 }

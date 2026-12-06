@@ -235,53 +235,41 @@ fn nested_inherent_arguments_retain_nominal_results_and_selected_bounds() {
 fn repeated_impl_parameters_reject_mixed_nominal_layout_scopes() {
     let source =
         include_str!("../../../../../tests/fixtures/native/function-pair-nominal-layout.kgr");
-    let shared =
-        include_str!("../../../../../tests/fixtures/native/function-pair-shared-layout.kgr");
-    for (source, shared_layout) in [(source, false), (shared, true)] {
-        let (mut vm, old) = fixture(source, None);
-        let _old_program = old;
-        let old = vm.select_program(&_old_program).unwrap();
-        assert_eq!(
-            old.bytecode
-                .structures
-                .iter()
-                .any(|layout| layout.arguments.iter().any(|ty| !ty.is_concrete())),
-            shared_layout
-        );
-        let old_item = vm.bind_type(&_old_program.root(), "Item", &[]).unwrap();
-        let new = load_bytecode(
-            &mut vm,
-            "independent",
-            compile_program(&source.replace("value: i32", "value: i64"), None),
+    let (mut vm, old) = fixture(source, None);
+    let _old_program = old;
+    let old_item = vm.bind_type(&_old_program.root(), "Item", &[]).unwrap();
+    let new = load_bytecode(
+        &mut vm,
+        "independent",
+        compile_program(&source.replace("value: i32", "value: i64"), None),
+    )
+    .unwrap();
+    let _new_program = new;
+    let runtime = &mut vm;
+    let new_item = runtime
+        .bind_type(&_new_program.root(), "Item", &[])
+        .unwrap();
+    assert_eq!(old_item.type_argument().ty(), new_item.type_argument().ty());
+    let pair = runtime
+        .bind_type(
+            &_old_program.root(),
+            "Pair",
+            &[
+                old_item.type_argument().clone(),
+                old_item.type_argument().clone(),
+            ],
         )
         .unwrap();
-        let _new_program = new;
-        let runtime = &mut vm;
-        let new_item = runtime
-            .bind_type(&_new_program.root(), "Item", &[])
-            .unwrap();
-        assert_eq!(old_item.type_argument().ty(), new_item.type_argument().ty());
-        let pair = runtime
-            .bind_type(
-                &_old_program.root(),
-                "Pair",
-                &[
-                    old_item.type_argument().clone(),
-                    old_item.type_argument().clone(),
-                ],
-            )
-            .unwrap();
-        runtime.bind_method::<(), i32>(&pair, "same").unwrap();
-        let mixed = runtime
-            .bind_type(
-                &_old_program.root(),
-                "Pair",
-                &[
-                    old_item.type_argument().clone(),
-                    new_item.type_argument().clone(),
-                ],
-            )
-            .and_then(|mixed| runtime.bind_method::<(), i32>(&mixed, "same"));
-        assert!(mixed.is_err());
-    }
+    runtime.bind_method::<(), i32>(&pair, "same").unwrap();
+    let mixed = runtime
+        .bind_type(
+            &_old_program.root(),
+            "Pair",
+            &[
+                old_item.type_argument().clone(),
+                new_item.type_argument().clone(),
+            ],
+        )
+        .and_then(|mixed| runtime.bind_method::<(), i32>(&mixed, "same"));
+    assert!(mixed.is_err());
 }

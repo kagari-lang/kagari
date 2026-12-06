@@ -31,13 +31,6 @@ impl DefinitionReferences for CallTarget {
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         match self {
-            Self::Shared {
-                module: _,
-                target: _,
-                contract,
-            } => {
-                ((contract).as_ref()).visit_definition_ids(visit, cancel)?;
-            }
             Self::ModuleFunction {
                 module: _,
                 function: _,
@@ -290,7 +283,6 @@ impl DefinitionReferences for BytecodeConstruction {
                     construction.visit_definition_ids(visit, cancel)?;
                 }
             }
-            Self::Bound(required) => required.visit_definition_ids(visit, cancel)?,
         }
         Ok(())
     }

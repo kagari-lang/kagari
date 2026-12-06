@@ -62,7 +62,6 @@ impl NormalizeDefinitions for ConstructionWitness {
                     })?,
                 },
                 ConstructionSelection::Interface => ConstructionSelection::Interface,
-                ConstructionSelection::Forward => ConstructionSelection::Forward,
             },
         })
     }

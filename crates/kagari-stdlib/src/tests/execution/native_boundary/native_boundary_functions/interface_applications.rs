@@ -6,24 +6,20 @@ use crate::tests::{
 };
 
 use kagari_runtime::native::{
-    binding::NativeResult, builder::ModuleBuilder, conversion::context::ConversionContext,
-    declarations::FunctionDecl, function_handle::Function, interfaces::Interface, objects::Object,
-    typed::NativeContext,
+    binding::NativeResult, builder::ModuleBuilder, declarations::FunctionDecl,
+    function_handle::Function, interfaces::Interface, objects::Object, typed::NativeContext,
 };
 
-use std::{
-    slice,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 const IDENTITY: &str =
     include_str!("../../../../../tests/fixtures/native/interface-inherited-applications.kgr");
 
 #[test]
-fn inherited_generic_interface_bindings_require_checked_applications_and_keep_returns_alive() {
+fn inherited_fixed_slots_check_typed_signatures_and_keep_returns_alive() {
     let (mut vm, owner) = fixture(IDENTITY, None);
     let _owner_program = owner;
     let owner = vm.select_program(&_owner_program).unwrap();
@@ -35,51 +31,27 @@ fn inherited_generic_interface_bindings_require_checked_applications_and_keep_re
     let item: Object = vm
         .execute_typed(&_owner_program, "item", (), &Default::default())
         .unwrap();
-    let mut conversion = ConversionContext::new(&mut vm, &owner).unwrap();
-    let integer = conversion.type_for::<i32>().unwrap();
-    let boolean = conversion.type_for::<bool>().unwrap();
-    let identity_member = target.member(conversion.runtime_mut(), "identity").unwrap();
+    let identity_member = target.member(&mut vm, "identity").unwrap();
+    let object_member = target.member(&mut vm, "identity_item").unwrap();
+    let delayed_member = target.member(&mut vm, "delayed").unwrap();
     assert!(
-        conversion
-            .runtime_mut()
-            .bind_interface_method::<(i32,), i32>(&identity_member)
+        vm.bind_interface_method::<(bool,), bool>(&identity_member)
             .is_err()
     );
     assert!(
-        conversion
-            .runtime_mut()
-            .bind_interface_method_application::<(bool,), bool>(&identity_member, &[boolean])
+        vm.bind_interface_method::<(i32,), bool>(&identity_member)
             .is_err()
     );
-    assert!(
-        conversion
-            .runtime_mut()
-            .bind_interface_method_application::<(i32,), bool>(
-                &identity_member,
-                slice::from_ref(&integer)
-            )
-            .is_err()
-    );
-    let scalar = conversion
-        .runtime_mut()
-        .bind_interface_method_application::<(i32,), i32>(&identity_member, &[integer])
+    let scalar = vm
+        .bind_interface_method::<(i32,), i32>(&identity_member)
         .unwrap();
-    let object = conversion
-        .runtime_mut()
-        .bind_interface_method_application::<(Object,), Object>(
-            &identity_member,
-            slice::from_ref(item.object_type().type_argument()),
-        )
+    let object = vm
+        .bind_interface_method::<(Object,), Object>(&object_member)
         .unwrap();
-    let delayed_member = target.member(conversion.runtime_mut(), "delayed").unwrap();
-    let delayed = conversion
-        .runtime_mut()
-        .bind_interface_method_application::<(Object,), Function<(), Object>>(
-            &delayed_member,
-            slice::from_ref(item.object_type().type_argument()),
-        )
+    let delayed = vm
+        .bind_interface_method::<(Object,), Function<(), Object>>(&delayed_member)
         .unwrap();
-    let mut cx = conversion.runtime_mut().context(&owner).unwrap();
+    let mut cx = vm.context(&owner).unwrap();
     cx.runtime_mut().collect_garbage().unwrap();
     assert_eq!(target.call(&mut cx, &scalar, (42,)).unwrap(), 42);
     let returned = target.call(&mut cx, &object, (item.clone(),)).unwrap();
@@ -101,11 +73,10 @@ fn inherited_generic_interface_bindings_require_checked_applications_and_keep_re
     drop(object);
     drop(delayed);
     drop(field);
-    drop(identity_member);
+    drop((identity_member, object_member));
     drop(delayed_member);
     drop(cx);
-    drop(conversion);
-    // Generic operation descriptions belong to the actual receiver revision.
+    // The retained interface and closure own their lexical revisions.
     // Retire that warmed owner before comparing the cold publication baseline.
     publish_unused_version(&mut vm, &_owner_program);
     vm.collect_garbage().unwrap();
@@ -117,7 +88,7 @@ fn inherited_generic_interface_bindings_require_checked_applications_and_keep_re
 }
 
 #[test]
-fn generic_interface_constraints_keep_selected_operations_alive_through_gc_and_reload() {
+fn fixed_interface_dispatch_keeps_concrete_constraint_calls_live_through_gc_and_reload() {
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
     let mut builder =
@@ -157,18 +128,8 @@ fn generic_interface_constraints_keep_selected_operations_alive_through_gc_and_r
         .execute_typed(&_old_program, "key", (), &Default::default())
         .unwrap();
     let member = target.member(&mut vm, "invoke").unwrap();
-    let invoke = vm
-        .bind_interface_method_application::<(Object,), i32>(
-            &member,
-            slice::from_ref(key.object_type().type_argument()),
-        )
-        .unwrap();
-    let duplicate = vm
-        .bind_interface_method_application::<(Object,), i32>(
-            &member,
-            slice::from_ref(key.object_type().type_argument()),
-        )
-        .unwrap();
+    let invoke = vm.bind_interface_method::<(Object,), i32>(&member).unwrap();
+    let duplicate = vm.bind_interface_method::<(Object,), i32>(&member).unwrap();
     drop(member);
     vm.collect_garbage().unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -201,10 +162,7 @@ fn generic_interface_constraints_keep_selected_operations_alive_through_gc_and_r
         .unwrap();
     let new_member = new_target.member(&mut vm, "invoke").unwrap();
     let new_invoke = vm
-        .bind_interface_method_application::<(Object,), i32>(
-            &new_member,
-            slice::from_ref(new_key.object_type().type_argument()),
-        )
+        .bind_interface_method::<(Object,), i32>(&new_member)
         .unwrap();
     let mut cx = vm.context(&new).unwrap();
     let wrong_key: Object = cx

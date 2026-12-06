@@ -25,18 +25,8 @@ fn rooted_application_keeps_its_actual_environment_edges_until_last_lease() {
     let mut runtime = Runtime::default();
     let owner = detached_metadata_owner(&mut runtime);
     let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let group = runtime
-        .alloc_operation_group(execution, vec![], &[])
-        .unwrap();
-    let mut record = EnvironmentRecord::new(&owner, vec![], vec![]).unwrap();
-    record.add_receiver(group.record()).unwrap();
-    let environment = runtime
-        .alloc_environment(
-            execution,
-            record,
-            &[MetadataSource::AdmittedOperations(&group)],
-        )
-        .unwrap();
+    let record = EnvironmentRecord::new(&owner, vec![], vec![]).unwrap();
+    let environment = runtime.alloc_environment(execution, record, &[]).unwrap();
     let prepared = runtime
         .alloc_application(
             execution,
@@ -59,7 +49,7 @@ fn rooted_application_keeps_its_actual_environment_edges_until_last_lease() {
         .retire_execution(&runtime.resources, execution)
         .unwrap();
     runtime.collect_garbage().unwrap();
-    assert_eq!(runtime.gc_stats().objects, 3);
+    assert_eq!(runtime.gc_stats().objects, 2);
     assert_eq!(runtime.gc_stats().root_registrations, 1);
     assert_eq!(
         runtime.application_record(&prepared).unwrap_err().kind(),
@@ -83,21 +73,19 @@ fn rooted_application_keeps_its_actual_environment_edges_until_last_lease() {
             environment.facts(),
         )
         .unwrap();
-    assert_eq!(detached.groups.len(), 1);
-    assert!(Arc::ptr_eq(
-        &detached.groups[&group.record().id()],
-        group.record()
-    ));
     drop(root);
     runtime.collect_garbage().unwrap();
-    assert_eq!(runtime.gc_stats().objects, 3);
+    assert_eq!(runtime.gc_stats().objects, 2);
     assert_eq!(runtime.gc_stats().root_registrations, 1);
     drop(last_lease);
     runtime.collect_garbage().unwrap();
     assert_eq!(runtime.gc_stats().objects, 0);
     assert_eq!(runtime.gc_stats().root_registrations, 0);
     // Pure descriptor snapshots retain values/types, never the managed graph.
-    assert_eq!(detached.groups.len(), 1);
+    assert!(Arc::ptr_eq(
+        &detached.record.types,
+        &facts.environment.as_ref().unwrap().types
+    ));
     assert!(!runtime.is_quarantined());
 }
 
@@ -216,7 +204,7 @@ fn admitted_application_retains_exact_body_without_using_current_as_an_old_sourc
         .unwrap();
     let description = runtime.interface_description(&interface).unwrap();
     let selected_method = runtime
-        .resolve_interface_method_slot(&interface, description.interface_type(), 0, &[])
+        .resolve_interface_method_slot(&interface, description.interface_type(), 0)
         .unwrap();
     let method = selected_method.admit(&mut runtime).unwrap();
     drop(selected_method);

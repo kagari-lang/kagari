@@ -1,7 +1,6 @@
 use super::*;
 use crate::test_support::{bytecode::load_bytecode, native::program::ProgramFixture};
 use crate::{
-    error::RuntimeErrorKind,
     execution::roots::ExecutionRoots,
     execution_metadata::managed::sources::MetadataSource,
     frame::types::{EnvironmentRecord, TypeEnvironment, operations::OperationBindings},
@@ -14,16 +13,12 @@ use crate::{
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
 use kagari_exec::{
-    call_contracts::generic::GenericBody,
     declarations::{TypeDef, TypeDefKind},
     exec_types::PublicItem,
 };
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{
-        GenericParam, NominalTy,
-        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
-    },
+    ty::{GenericParam, NominalTy},
 };
 use std::thread;
 
@@ -92,15 +87,7 @@ fn scoped_frame_binders_preserve_parent_scope_after_runtime_drop() {
     )
     .unwrap();
     child.include(Some(parent.clone())).unwrap();
-    let body = GenericBody {
-        parameters: vec![child_parameter, parent_parameter],
-        bounds: vec![],
-    };
-    assert!(child.matches(&body));
-    let mut reversed = body.clone();
-    reversed.parameters.reverse();
-    assert!(!child.matches(&reversed));
-    let expression = Ty::tuple(body.parameters.iter().map(GenericParam::as_type).collect());
+    let expression = Ty::tuple(vec![child_parameter.as_type(), parent_parameter.as_type()]);
     let expected = Ty::tuple(vec![
         Ty::builtin(BuiltinType::String),
         Ty::builtin(BuiltinType::I32),
@@ -140,25 +127,6 @@ fn environments_reject_duplicate_binders_and_foreign_publication_parents() {
     )
     .unwrap();
     assert!(child.include(Some(parent)).is_err());
-
-    let tuple = GenericParam {
-        owner: BinderOwner::Tuple(Box::new(TupleBinder {
-            module: owner.bytecode.identity.clone(),
-            protocol: TupleProtocol::PartialEq,
-            arity: 1,
-            role: TupleBinderRole::Helper,
-        })),
-        position: 0,
-    };
-    assert!(tuple.as_type().within_wire_limits());
-    let error = TypeBindings::new(
-        &owner,
-        vec![tuple],
-        vec![argument(&runtime, &owner, BuiltinType::I32)],
-    )
-    .unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
-    assert!(error.to_string().contains("unadmitted generic binder"));
 }
 
 #[test]
@@ -179,19 +147,9 @@ fn nominal_type_origins_keep_bindings_without_retaining_execution_parents() {
     runtime.collect_garbage().unwrap();
     let before = runtime.memory.stats().objects;
     let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let group = runtime
-        .alloc_operation_group(execution, vec![], &[])
-        .unwrap();
-    let mut parent =
+    let parent =
         EnvironmentRecord::new(layout.module(), vec![parameter.clone()], vec![argument]).unwrap();
-    parent.add_receiver(group.record()).unwrap();
-    let parent = runtime
-        .alloc_environment(
-            execution,
-            parent,
-            &[MetadataSource::AdmittedOperations(&group)],
-        )
-        .unwrap();
+    let parent = runtime.alloc_environment(execution, parent, &[]).unwrap();
     let parent_source = parent.source();
     let mut child = EnvironmentRecord::new(layout.module(), vec![], vec![]).unwrap();
     child.include(Some(parent.facts().clone())).unwrap();
@@ -215,8 +173,8 @@ fn nominal_type_origins_keep_bindings_without_retaining_execution_parents() {
         .unwrap();
     assert!(retained.has_origin());
     let cached_element = retained.parameter(&runtime, layout.module(), 0).unwrap();
-    assert_eq!(runtime.memory.stats().objects, before + 3);
-    drop((child, parent, group));
+    assert_eq!(runtime.memory.stats().objects, before + 2);
+    drop((child, parent));
     runtime
         .memory
         .retire_execution(&runtime.resources, execution)

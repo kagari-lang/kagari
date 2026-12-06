@@ -56,7 +56,6 @@ pub(super) fn verify(
             })
             || !initializer.metadata.params.is_empty()
             || initializer.parameter_count != 0
-            || initializer.metadata.semantic.generic.is_some()
             || initializer.metadata.semantic.protocol_adapter.is_some()
             || initializer.metadata.semantic.result.as_ref() != Some(&contract.ty)
             || initializer.metadata.return_type != semantic_representation(&contract.ty)
@@ -152,15 +151,6 @@ pub(super) fn verify(
                 } => hidden(module, *function),
                 BytecodeInstruction::Call {
                     callee: CallTarget::ModuleFunction { module, function },
-                    ..
-                } => external(module.index(), *function),
-                BytecodeInstruction::Call {
-                    callee:
-                        CallTarget::Shared {
-                            module,
-                            target: CallableTarget::Script(function),
-                            ..
-                        },
                     ..
                 } => external(module.index(), *function),
                 _ => false,

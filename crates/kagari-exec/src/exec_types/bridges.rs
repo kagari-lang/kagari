@@ -9,20 +9,15 @@ use kagari_base::{
 };
 use kagari_types::{
     language::{Protocol, operation::NativeCallableRequirement},
-    ty::{NominalTy, Ty, binder::TupleProtocol, substitution::TypeTransformError},
+    ty::{NominalTy, Ty, substitution::TypeTransformError},
 };
-use std::{cmp::Ordering, num::NonZeroU32, sync::Arc};
+use std::{cmp::Ordering, sync::Arc};
 
 /// A declaration-backed table or the exact placement of generated evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum InterfaceTableKey {
     Authored(DefinitionId),
     Intrinsic(Arc<IntrinsicTableKey>),
-    SharedTuple {
-        module: ModuleIdentity,
-        protocol: TupleProtocol,
-        arity: NonZeroU32,
-    },
 }
 
 /// Shared by the table, its wrapper and independent checked construction routes.
@@ -70,7 +65,6 @@ impl InterfaceTableKey {
                             .chain(interface.associated_types.values())
                             .all(|ty| ty.is_concrete() && ty.within_wire_limits())
                 }
-                Self::SharedTuple { arity, .. } => arity.get() as usize <= MAX_NESTED_RECORDS,
             }
     }
 
@@ -85,7 +79,6 @@ impl InterfaceTableKey {
         match self {
             Self::Authored(id) => id.module(),
             Self::Intrinsic(key) => &key.module,
-            Self::SharedTuple { module, .. } => module,
         }
     }
 
@@ -98,7 +91,6 @@ impl InterfaceTableKey {
         let role = |key: &Self| match key {
             Self::Authored(_) => 0,
             Self::Intrinsic(_) => 1,
-            Self::SharedTuple { .. } => 2,
         };
         let leading = self
             .module()
@@ -109,16 +101,6 @@ impl InterfaceTableKey {
         }
         Ok(match (self, other) {
             (Self::Authored(left), Self::Authored(right)) => left.cmp(right),
-            (
-                Self::SharedTuple {
-                    protocol, arity, ..
-                },
-                Self::SharedTuple {
-                    protocol: right,
-                    arity: right_arity,
-                    ..
-                },
-            ) => protocol.cmp(right).then(arity.cmp(right_arity)),
             (Self::Intrinsic(left), Self::Intrinsic(right)) => {
                 let receiver = left.receiver.canonical_cmp(&right.receiver, cancel)?;
                 if receiver.is_eq() {
@@ -168,20 +150,6 @@ impl BridgeWrapper {
             && match &self.table {
                 InterfaceTableKey::Authored(_) => false,
                 InterfaceTableKey::Intrinsic(key) => &key.interface.declaration == parent,
-                InterfaceTableKey::SharedTuple {
-                    protocol, arity, ..
-                } => {
-                    arity.get() as usize <= MAX_NESTED_RECORDS
-                        && match protocol {
-                            TupleProtocol::PartialEq => {
-                                Protocol::from_definition(parent) == Some(Protocol::PartialEq)
-                            }
-                            TupleProtocol::Hash => {
-                                Protocol::from_definition(parent) == Some(Protocol::Hash)
-                            }
-                            TupleProtocol::Eq => false,
-                        }
-                }
             }
     }
 }
@@ -190,10 +158,6 @@ impl BridgeWrapper {
 /// no authored declaration or enclosing executable instance.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ProtocolHelper {
-    SharedTuple {
-        protocol: TupleProtocol,
-        arity: NonZeroU32,
-    },
     Closed {
         protocol: Protocol,
         receiver: Ty,
@@ -220,10 +184,6 @@ impl ProtocolHelper {
 
     pub(super) fn valid(&self) -> bool {
         match self {
-            Self::SharedTuple { protocol, arity } => {
-                matches!(protocol, TupleProtocol::PartialEq | TupleProtocol::Hash)
-                    && arity.get() as usize <= MAX_NESTED_RECORDS
-            }
             Self::Closed {
                 protocol,
                 receiver,

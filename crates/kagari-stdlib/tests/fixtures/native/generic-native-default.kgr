@@ -11,13 +11,13 @@ struct Item {
 impl Identity<i32> for Number {}
 
 fn main() -> i32 {
-    val source: Identity<i32> = Number {};
+    val source = Number {};
     val value: Item = source.identity(Item { value: 21 });
     value.value + source.identity(21)
 }
 
 pub fn overridden() -> i32 {
-    val source: Identity<i32> = 1;
+    val source = 1i32;
     source.identity(42)
 }
 
@@ -31,15 +31,14 @@ trait Relay {
     fn relay<T>(self, value: T) -> T {
         val concrete = Holder { value };
         val first = concrete.identity(value);
-        val source: Identity<Option<T>> = concrete;
-        source.identity(first)
+        concrete.identity(first)
     }
 }
 
 impl Relay for i32 {}
 
 pub fn nested() -> i32 {
-    val relay: Relay = 0;
+    val relay = 0i32;
     relay.relay(Item { value: 42 }).value
 }
 
@@ -52,7 +51,7 @@ trait BoundedRelay {
 impl BoundedRelay for i32 {}
 
 pub fn bounded() -> i32 {
-    val relay: BoundedRelay = 0;
+    val relay = 0i32;
     val value = relay.invoke(Number {}, Item { value: 21 });
     relay.invoke(0, value).value * 2
 }

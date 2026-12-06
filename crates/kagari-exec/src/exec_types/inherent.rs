@@ -151,17 +151,12 @@ pub fn executable_signature_matches(
         .iter()
         .chain(&method.signature.generic_params)
         .collect::<Vec<_>>();
-    let arguments = match semantic.generic() {
-        Some(body) if identity.arguments.is_empty() => {
-            body.parameters.iter().map(GenericParam::as_type).collect()
-        }
-        _ => identity.arguments.clone(),
-    };
+    let arguments = &identity.arguments;
     if parameters.len() != arguments.len() {
         return false;
     }
     let mut substitution = TypeSubstitution::default();
-    for (parameter, argument) in parameters.into_iter().zip(&arguments) {
+    for (parameter, argument) in parameters.into_iter().zip(arguments) {
         substitution.bind(&parameter.owner, parameter.position, argument);
     }
     let apply = |ty| substitution.apply(ty, &CancellationToken::default()).ok();

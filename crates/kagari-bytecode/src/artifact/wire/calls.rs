@@ -1,7 +1,6 @@
 //! File-local bytecode call targets and aggregate field references.
 use crate::{
     instruction::{CallTarget, FieldRef, NativeImportId, RuntimeHelper, Slot, StructId},
-    module::CallableTarget,
     program::ModuleRef,
 };
 use kagari_base::{
@@ -12,12 +11,9 @@ use kagari_base::{
     },
 };
 use kagari_exec::{
-    abi::representation::ValueType,
-    builtin_bridges::RuntimePrimitive,
-    call_contracts::wire::{InterfaceCallContractRecord, SharedCallRecord},
-    decode_limits::ReservedZero,
-    ids::FunctionRef,
-    type_wire::WireType,
+    abi::representation::ValueType, builtin_bridges::RuntimePrimitive,
+    call_contracts::wire::InterfaceCallContractRecord, decode_limits::ReservedZero,
+    ids::FunctionRef, type_wire::WireType,
 };
 use serde::{Deserialize, Serialize};
 
@@ -78,11 +74,6 @@ impl FieldRefRecord {
 /// File-local CallTarget facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 pub(in crate::artifact) enum CallTargetRecord {
-    Shared {
-        module: ModuleRef,
-        target: CallableTarget,
-        contract: Box<SharedCallRecord>,
-    },
     ModuleFunction {
         module: ModuleRef,
         function: FunctionRef,
@@ -128,19 +119,6 @@ impl CallTargetRecord {
     ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match value {
-            CallTarget::Shared {
-                module,
-                target,
-                contract,
-            } => Self::Shared {
-                module: *module,
-                target: *target,
-                contract: Box::new(SharedCallRecord::encode(
-                    contract.as_ref(),
-                    encoding,
-                    cancel,
-                )?),
-            },
             CallTarget::ModuleFunction { module, function } => Self::ModuleFunction {
                 module: *module,
                 function: *function,
@@ -181,15 +159,6 @@ impl CallTargetRecord {
     ) -> Result<CallTarget, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match self {
-            Self::Shared {
-                module,
-                target,
-                contract,
-            } => CallTarget::Shared {
-                module,
-                target,
-                contract: Box::new((*contract).decode(decoding, cancel)?),
-            },
             Self::ModuleFunction { module, function } => {
                 CallTarget::ModuleFunction { module, function }
             }
@@ -237,12 +206,12 @@ mod tests {
         let target = CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall);
         let record = CallTargetRecord::encode(&target, &encoding, &cancel).unwrap();
         let decoding = encoding.table.decode().unwrap();
-        let bytes = [8, 0, 0, 0, 4, 0, 0, 0];
+        let bytes = [7, 0, 0, 0, 4, 0, 0, 0];
         assert_eq!(codec().serialize(&record).unwrap(), bytes);
         let decoded: CallTargetRecord = codec().deserialize(&bytes).unwrap();
         assert_eq!(decoded.decode(&decoding, &cancel).unwrap(), target);
 
-        let retired: CallTargetRecord = codec().deserialize(&[8, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        let retired: CallTargetRecord = codec().deserialize(&[7, 0, 0, 0, 0, 0, 0, 0]).unwrap();
         assert!(codec().serialize(&retired).is_err());
         assert!(matches!(
             retired.decode(&decoding, &cancel),

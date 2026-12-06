@@ -26,9 +26,13 @@ fn erase<T: Read>(value: T) -> Read {
     value
 }
 
+fn project<S: Source>(source: S, value: S::Item) -> Read {
+    erase(value)
+}
+
 trait Boxer {
-    fn one<S: Source>(self, source: S, value: S::Item) -> Read {
-        erase(value)
+    fn one(self, source: Tag, value: Item) -> Read {
+        project(source, value)
     }
 }
 

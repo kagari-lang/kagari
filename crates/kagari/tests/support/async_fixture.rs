@@ -256,7 +256,6 @@ fn synthetic_program(
                 result: future,
             },
             result_adapter: None,
-            generic: None,
             requirements: vec![],
             callables: vec![],
         }],

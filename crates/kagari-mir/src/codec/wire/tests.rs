@@ -35,7 +35,7 @@ use kagari_types::{
     declaration::VariantDef,
     range::RangeKind,
     scalar::BuiltinType,
-    ty::{GenericParam, Ty},
+    ty::{GenericParam, NominalTy, Ty},
     visibility::Visibility,
 };
 use std::collections::HashSet;
@@ -170,7 +170,7 @@ fn dynamic_call_wire_tag_survives_retired_reflection_helpers() {
     let target = CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall);
     let record = CallTargetRecord::encode(&target, &encoding, &cancel).unwrap();
     let decoding = encoding.table.decode().unwrap();
-    let bytes = [8, 0, 0, 0, 4, 0, 0, 0];
+    let bytes = [7, 0, 0, 0, 4, 0, 0, 0];
     assert_eq!(options().serialize(&record).unwrap(), bytes);
     let decoded: CallTargetRecord = options().deserialize(&bytes).unwrap();
     assert!(matches!(
@@ -178,7 +178,7 @@ fn dynamic_call_wire_tag_survives_retired_reflection_helpers() {
         CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall)
     ));
 
-    let retired: CallTargetRecord = options().deserialize(&[8, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let retired: CallTargetRecord = options().deserialize(&[7, 0, 0, 0, 0, 0, 0, 0]).unwrap();
     assert!(options().serialize(&retired).is_err());
     assert!(matches!(
         retired.decode(&decoding, &cancel),
@@ -216,6 +216,12 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
         owner: (&choice).into(),
         position: 0,
     };
+    let cell = root.child(DefinitionKind::Struct, "Cell", 0).unwrap();
+    let payload = Ty::structure(NominalTy {
+        declaration: cell.clone(),
+        arguments: vec![parameter.as_type()],
+        associated_types: Default::default(),
+    });
     module.abi.private_types.push(TypeDeclaration {
         declaration: choice.clone(),
         definition: TypeDef {
@@ -228,9 +234,23 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
                 name: "Value".into(),
                 reports_failure: false,
                 shape: Default::default(),
-                payload: vec![parameter.as_type()],
+                payload: vec![payload.clone()],
             }],
         },
+    });
+    module.abi.private_types.push(TypeDeclaration {
+        definition: TypeDef {
+            name: "Cell".into(),
+            kind: TypeDefKind::Struct,
+            generic_params: vec![GenericParam {
+                owner: (&cell).into(),
+                position: 0,
+            }],
+            bounds: vec![],
+            fields: vec![],
+            variants: vec![],
+        },
+        declaration: cell,
     });
     module.enumerations.push(EnumLayout {
         declaration: choice.clone(),
@@ -239,7 +259,7 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
             declaration: variant,
             reports_failure: false,
             shape: Default::default(),
-            payload: vec![parameter.as_type()],
+            payload: vec![payload.clone()],
         }],
     });
     let bytes = forged(&[module.clone()]);
@@ -247,16 +267,15 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
     let owner = &decoded.modules()[0];
     assert!(owner.abi.public_items.is_empty());
     assert!(owner.external_types.is_empty());
-    assert_eq!(owner.abi.private_types.len(), 1);
+    assert!(owner.structures.is_empty());
+    assert_eq!(owner.abi.private_types.len(), 2);
     let definition = &owner.abi.private_types[0];
     assert_eq!(
         definition.definition.generic_params[0].owner.authored(),
         Some(&definition.declaration)
     );
-    assert_eq!(
-        definition.definition.variants[0].payload[0],
-        owner.enumerations[0].variants[0].payload[0]
-    );
+    assert_eq!(definition.definition.variants[0].payload[0], payload);
+    assert_eq!(owner.enumerations[0].variants[0].payload[0], payload);
     assert_eq!(
         encode_program(&decoded, &Default::default()).unwrap(),
         bytes

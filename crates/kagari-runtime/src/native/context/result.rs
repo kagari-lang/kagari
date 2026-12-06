@@ -3,10 +3,6 @@ use crate::{
     Runtime,
     error::{RuntimeError, fault::EngineFault},
     execution::roots::{DependencyId, ExecutionRoots, NativeSourceMark, SessionId},
-    execution_metadata::{
-        applications::AdmittedApplication,
-        managed::{ProtectedMetadata, applications::ApplicationObject, sources::MetadataSource},
-    },
     module::{
         ExecutableModule,
         managed::{revision::RevisionState, source::RevisionSource},
@@ -71,7 +67,6 @@ enum StagedValue {
 pub(crate) struct PendingReturn {
     native: Option<NativeSourceMark>,
     body: DependencyId<RevisionState>,
-    application: Option<DependencyId<ApplicationObject>>,
     staged: StagedValue,
     invoked: bool,
 }
@@ -82,7 +77,6 @@ impl PendingReturn {
         owner: &ExecutableModule,
         body: RevisionSource<'_>,
         arguments: ArgumentValues<'_>,
-        application: Option<&AdmittedApplication>,
     ) -> NativeResult<Self> {
         let execution = runtime
             .resources
@@ -115,17 +109,6 @@ impl PendingReturn {
                 // Admit the original body coordinate before growth could reuse
                 // a stale dependency slot. Metadata alone grants no GC access.
                 let revision = body.resolve(modules, slots, owner)?;
-                let application = application
-                    .map(|application| {
-                        let ProtectedMetadata::Application(value) =
-                            MetadataSource::AdmittedApplication(application)
-                                .resolve(modules, slots)?
-                        else {
-                            return Err(GcError::Representation);
-                        };
-                        Ok(value)
-                    })
-                    .transpose()?;
                 // A synchronous same-execution caller keeps its admitted prefix
                 // through this nested call. Reuse that protection, as for its
                 // argument views; independent executions need their own edge.
@@ -150,20 +133,9 @@ impl PendingReturn {
                     slots.retire_native(native)?;
                     return Err(error);
                 }
-                let application = match application {
-                    Some(value) => match slots.push_dependency(execution, value) {
-                        Ok(source) => Some(source),
-                        Err(error) => {
-                            slots.retire_native(native)?;
-                            return Err(error);
-                        }
-                    },
-                    None => None,
-                };
                 Ok(Ok(Self {
                     native: Some(native),
                     body,
-                    application,
                     staged: StagedValue::Unset,
                     invoked: false,
                 }))
@@ -196,10 +168,6 @@ impl PendingReturn {
 
     pub(in crate::native) fn body(&self) -> DependencyId<RevisionState> {
         self.body
-    }
-
-    pub(in crate::native) fn application(&self) -> Option<DependencyId<ApplicationObject>> {
-        self.application
     }
 
     pub(super) fn retire(&mut self, runtime: &mut Runtime) {

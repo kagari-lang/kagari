@@ -95,7 +95,6 @@ pub(crate) struct Resolution<'a> {
     natives: HashMap<NativeKey<'a>, Slot>,
     native_declarations: HashMap<DefinitionId, (usize, &'a NativeDeclaration)>,
     interfaces: HashMap<InterfaceKey<'a>, Slot>,
-    symbolic_interfaces: HashMap<InterfaceTableKey, Slot>,
     interface_declarations: HashMap<InterfaceTableKey, &'a InterfaceTable>,
     traits: HashMap<(usize, DefinitionId), TraitReference>,
     structures: LayoutIndex<'a>,
@@ -111,7 +110,6 @@ impl<'a> Resolution<'a> {
             natives: HashMap::new(),
             native_declarations: HashMap::new(),
             interfaces: HashMap::new(),
-            symbolic_interfaces: HashMap::new(),
             interface_declarations: HashMap::new(),
             traits: HashMap::new(),
             structures: LayoutIndex::default(),
@@ -184,19 +182,6 @@ impl<'a> Resolution<'a> {
                     .interfaces
                     .entry((table.key.clone(), table.arguments.as_slice()))
                     .or_insert((owner, slot));
-                let template = result.interface_declaration(&table.key);
-                if template.generic_params.len() == table.arguments.len()
-                    && template
-                        .generic_params
-                        .iter()
-                        .zip(&table.arguments)
-                        .all(|(parameter, argument)| parameter.as_type() == *argument)
-                {
-                    result
-                        .symbolic_interfaces
-                        .entry(table.key.clone())
-                        .or_insert((owner, slot));
-                }
             }
             for (slot, layout) in module.structures.iter().enumerate() {
                 result.structures.insert(
@@ -250,13 +235,10 @@ impl<'a> Resolution<'a> {
 
     pub(super) fn interface(&self, application: &InterfaceTableApplication) -> Slot {
         let InterfaceTableApplication { key, arguments } = application;
-        if arguments.iter().all(Ty::is_concrete) {
-            self.interfaces.get(&(key.clone(), arguments.as_slice()))
-        } else {
-            self.symbolic_interfaces.get(key)
-        }
-        .copied()
-        .expect("verified preselected interface table")
+        self.interfaces
+            .get(&(key.clone(), arguments.as_slice()))
+            .copied()
+            .expect("verified preselected interface table")
     }
 
     pub(super) fn interface_declaration(&self, key: &InterfaceTableKey) -> &'a InterfaceTable {

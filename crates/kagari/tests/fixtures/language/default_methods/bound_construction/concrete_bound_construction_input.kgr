@@ -1,0 +1,17 @@
+trait Read {
+    fn read(self) -> i32;
+}
+
+impl Read for i32 {
+    fn read(self) -> i32 {
+        self
+    }
+}
+
+fn erase<T: Read>(value: T, other: bool) -> Read {
+    value
+}
+
+fn main() -> i32 {
+    erase(42, true).read()
+}

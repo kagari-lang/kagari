@@ -1,8 +1,6 @@
 //! Interface receiver identity and fixed executable metadata share one provider.
 use crate::{
-    execution_metadata::managed::{
-        Dependencies, ProtectedMetadata, groups::OperationGroupObject, sources::MetadataError,
-    },
+    execution_metadata::managed::{Dependencies, ProtectedMetadata, sources::MetadataError},
     objects::interfaces::description::InterfaceDescription,
     resource::{ResourceState, candidate::CandidateOrigin},
     value::{
@@ -26,7 +24,6 @@ pub(crate) struct InterfaceObject {
     data: StoredValue,
     parents: Vec<Option<Edge<Self>>>,
     dependencies: Dependencies,
-    receiver_operations: Option<Edge<OperationGroupObject>>,
 }
 
 impl InterfaceObject {
@@ -55,7 +52,6 @@ impl InterfaceObject {
                 Ok(Self {
                     origin: resources.candidate_origin(),
                     description,
-                    receiver_operations: None,
                     data: StoredValue::initialize(&mut init, data)?,
                     parents,
                     dependencies: Dependencies::empty(dependencies.len())?,
@@ -157,38 +153,6 @@ impl InterfaceObject {
         }
     }
 
-    pub(crate) fn receiver_operations<'gc>(
-        cx: &Scope<'gc>,
-        object: Gc<'gc, Self>,
-    ) -> Option<Gc<'gc, OperationGroupObject>> {
-        cx.follow(object, |object| object.receiver_operations.as_ref())
-    }
-
-    /// Install the dictionary prepared from this exact checked description.
-    /// The policy caller binds its table and authenticates every dependency first.
-    pub(crate) fn publish_receiver_operations<'gc>(
-        cx: &mut Scope<'gc>,
-        object: Gc<'gc, Self>,
-        expected: &Arc<InterfaceDescription>,
-        dictionary: Gc<'gc, OperationGroupObject>,
-    ) -> Result<(), GcError> {
-        if !cx.read(object, |object| {
-            Arc::ptr_eq(&object.description, expected) && object.receiver_operations.is_none()
-        }) {
-            return Err(GcError::Representation);
-        }
-        // SAFETY: the dictionary is same-scope protected and the fixed optional
-        // position is scanned. Shade before commit, including after a prior hole.
-        unsafe {
-            cx.with_object_mut(object, |object, mutation| {
-                let edge = mutation.edge_scoped(dictionary)?;
-                object.receiver_operations = Some(edge);
-                mutation.continue_scan();
-                Ok(())
-            })
-        }
-    }
-
     /// Metadata lookup follows only fixed relationships and receiver-specific
     /// parent views. It never searches the arbitrary mutable receiver graph.
     pub(crate) fn metadata<'gc>(
@@ -199,10 +163,7 @@ impl InterfaceObject {
         let mut children =
             Dependencies::follow(cx, object, |object| &object.dependencies, resources)?;
         let count = cx.read(object, |object| object.parents.len());
-        children.try_reserve(count.checked_add(1).ok_or(GcError::Allocation)?)?;
-        if let Some(dictionary) = Self::receiver_operations(cx, object) {
-            children.push(ProtectedMetadata::Operations(dictionary));
-        }
+        children.try_reserve(count)?;
         for index in 0..count {
             if index.is_multiple_of(1024) {
                 resources.poll_closed()?;
@@ -258,18 +219,6 @@ unsafe impl GcObject for InterfaceObject {
             }
             next.0 += 1;
         }
-        if next.0 == self.parents.len() + 1 {
-            if !budget.take(1) {
-                return Ok(ScanStatus::Pending);
-            }
-            if let Some(dictionary) = &self.receiver_operations {
-                // SAFETY: this provider owns the initialized dictionary edge.
-                if unsafe { visitor.try_visit_stored(dictionary, budget)? } == ScanStatus::Pending {
-                    return Ok(ScanStatus::Pending);
-                }
-            }
-            next.0 += 1;
-        }
         // SAFETY: the admitted object retains this complete metadata container.
         unsafe { self.dependencies.scan(&mut next.1, budget, visitor) }
     }
@@ -277,7 +226,7 @@ unsafe impl GcObject for InterfaceObject {
     fn charge(&self) -> ObjectCharge {
         let mut charge = self.dependencies.charge();
         charge.bytes += self.parents.capacity() * size_of::<Option<Edge<Self>>>();
-        charge.units += self.parents.len() + 2;
+        charge.units += self.parents.len() + 1;
         charge
     }
 }

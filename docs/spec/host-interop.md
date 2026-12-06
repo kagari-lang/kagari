@@ -755,8 +755,8 @@ implementation after the host explicitly declares or references a Kagari trait,
 registers its impl and binds each required member through the ordinary module API.
 Registering a DTO schema supplies neither those members nor Rust reference access.
 
-A generic bound may forward an installed Kagari implementation into an interface
-construction, including through a shared generic method. The
+A specialized function or method may use a generic bound to select the installed
+Kagari implementation for an interface construction. The
 [host interface example](../../examples/host-interfaces.kgr) demonstrates this with
 Reader<Item = i32>. The capability retains the selected native table, associated
 outputs and supplying generation. It uses ordinary payload admission and scoped

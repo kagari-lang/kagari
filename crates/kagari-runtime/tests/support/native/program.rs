@@ -87,7 +87,6 @@ fn evidence(modules: &mut [BytecodeModule]) -> UpdateEvidence {
             if !matches!(declaration.contract, NamedContract::Alias(_)) {
                 sources.push(SourceRecord {
                     declaration: declaration.declaration.clone(),
-                    generic: None,
                     tokens: vec![],
                     inputs: vec![],
                     calls: vec![],
@@ -102,7 +101,6 @@ fn evidence(modules: &mut [BytecodeModule]) -> UpdateEvidence {
         {
             sources.push(SourceRecord {
                 declaration: slot.contract.declaration.clone(),
-                generic: None,
                 // These fixtures author bytecode, not Kagari source. Retain the
                 // authored recipe; build() independently extracts its canonical body.
                 tokens: vec![SourceToken {
@@ -237,7 +235,7 @@ fn prepare(
             .any(|record| record.declaration == identity.declaration)
         {
             assert!(
-                identity.arguments.is_empty() && semantic.generic.is_none(),
+                identity.arguments.is_empty(),
                 "generic fixtures must supply their authored declaration, not infer it from an instance"
             );
             module.named_declarations.push(NamedDeclaration {
@@ -314,7 +312,6 @@ pub fn free_function_program(module: &ModuleDecl) -> BytecodeProgram {
             NativeImport {
                 receiver_access: function.method_policy.receiver_access,
                 result_adapter: None,
-                generic: None,
                 instance: ConcreteFunctionIdentity {
                     generated: None,
                     declaration: declaration.declaration.clone(),

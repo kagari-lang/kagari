@@ -113,9 +113,9 @@ Both candidate and retained records receive final generational target entries.
 The candidate's ordinary Direct path starts with normal links. Retained A call
 sites point directly to B; another publication points A and B directly to C, without
 an A-to-B-to-C forwarding chain. Publication resolves declaration/application/binder
-correspondence once. Shared generic calls transport checked prepared metadata;
-actual supplied values, witnesses, receiver dispatch and loans still require their
-normal checks. There is no runtime type inference or per-call correspondence search.
+correspondence once. Generic calls link to concrete application identities;
+actual supplied values, selected callbacks, receiver dispatch and loans still
+require their normal checks. There is no runtime type inference or per-call correspondence search.
 
 A parked execution releases function-link views for its entire stack before ending
 the activation. Resume refreshes every frame's views, including parents waiting on

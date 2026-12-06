@@ -46,11 +46,7 @@ pub(super) fn write(
     parameters(writer, context, "    template ", &template.generic_params)?;
     bounds(writer, context, "    template ", &template.bounds)?;
     for (index, method) in methods.iter().enumerate() {
-        let InterfaceMethodSlot {
-            method,
-            target,
-            arguments: types,
-        } = method;
+        let InterfaceMethodSlot { method, target } = method;
         write!(
             writer,
             "    member#{index} {} target=",
@@ -60,7 +56,7 @@ pub(super) fn write(
             CallableTarget::Script(function) => write!(writer, "@{owner}:{}", function.index())?,
             CallableTarget::Native(import) => write!(writer, "@{owner}:native#{}", import.index())?,
         }
-        writeln!(writer, " arguments={}", arguments(context, types))?;
+        writeln!(writer)?;
     }
     for (index, parent) in parents.iter().enumerate() {
         let InterfaceParentRecord {

@@ -21,18 +21,12 @@ use kagari_exec::{
         },
         proofs::{ProofCatalog, implementation::Implementation},
     },
-    updates::{BodyApplication, DemandEnvelope, DemandRequests, InterfaceRequest},
+    updates::{DemandEnvelope, DemandRequests},
 };
 use kagari_mir::verify::VerifiedMirModule;
-use kagari_sema::{
-    aggregates::{CatalogView, implementations::ImplementationSearchLimits},
-    types::{TyExt, TypeSubstitution},
-};
+
 use kagari_types::ty::{Ty, TyKind, substitution::TypeTransformError};
-use std::{
-    cmp::Ordering,
-    collections::{HashMap, HashSet},
-};
+use std::collections::HashMap;
 
 /// Borrow candidate proof facts only; historical declarations are not proof authority.
 pub(super) fn proof_catalog<'a>(
@@ -152,9 +146,7 @@ struct ModuleRequests {
 struct RequestCursor {
     functions: usize,
     constructions: usize,
-    shared: usize,
     layouts: usize,
-    interfaces: usize,
 }
 
 impl RequestCursor {
@@ -162,18 +154,14 @@ impl RequestCursor {
         Self {
             functions: requests.functions.len(),
             constructions: requests.constructions.len(),
-            shared: requests.shared.len(),
             layouts: requests.layouts.len(),
-            interfaces: requests.interfaces.len(),
         }
     }
 
     fn has_pending(&self, requests: &DemandRequests) -> bool {
         self.functions < requests.functions.len()
             || self.constructions < requests.constructions.len()
-            || self.shared < requests.shared.len()
             || self.layouts < requests.layouts.len()
-            || self.interfaces < requests.interfaces.len()
     }
 }
 
@@ -198,7 +186,7 @@ impl RequestQueue {
         self.modules.get(owner).map(|module| &module.requests)
     }
 
-    /// Deliver only newly appended requests; retain the complete receiver inventory.
+    /// Deliver only newly appended requests; retain the inventory for deduplication.
     pub fn take_pending(
         &mut self,
         owner: &ModuleIdentity,
@@ -209,9 +197,7 @@ impl RequestQueue {
         let delta = DemandRequests {
             functions: requests.functions[cursor.functions..].to_vec(),
             constructions: requests.constructions[cursor.constructions..].to_vec(),
-            shared: requests.shared[cursor.shared..].to_vec(),
             layouts: requests.layouts[cursor.layouts..].to_vec(),
-            interfaces: requests.interfaces[cursor.interfaces..].to_vec(),
         };
         *cursor = RequestCursor::at(requests);
         Ok(delta)
@@ -256,11 +242,6 @@ impl RequestQueue {
         Ok(insert(&mut requests.constructions, instance))
     }
 
-    pub fn shared(&mut self, application: BodyApplication) -> Result<bool, MirLoweringError> {
-        let requests = &mut self.module_mut(application.body.module())?.requests;
-        Ok(insert(&mut requests.shared, application))
-    }
-
     pub fn layout(&mut self, ty: Ty) -> Result<bool, MirLoweringError> {
         let (TyKind::Struct(nominal) | TyKind::Enum(nominal)) = ty.kind() else {
             return Err(MirLoweringError::MissingBinding(
@@ -274,8 +255,6 @@ impl RequestQueue {
     pub fn apply(
         &mut self,
         batch: DemandRequests,
-        catalog: &CatalogView<'_>,
-        root: &ModuleIdentity,
         cancel: &CancellationToken,
     ) -> Result<bool, MirLoweringError> {
         let mut changed = false;
@@ -287,116 +266,11 @@ impl RequestQueue {
             check_cancel(cancel)?;
             changed |= self.construction(instance)?;
         }
-        for application in batch.shared {
-            check_cancel(cancel)?;
-            changed |= self.shared(application)?;
-        }
         for ty in batch.layouts {
             check_cancel(cancel)?;
             changed |= self.layout(ty)?;
         }
-        for request in batch.interfaces {
-            check_cancel(cancel)?;
-            changed |= self.interface(request, catalog, root, cancel)?;
-        }
-        Ok(changed)
-    }
 
-    fn interface(
-        &mut self,
-        request: InterfaceRequest,
-        catalog: &CatalogView<'_>,
-        root: &ModuleIdentity,
-        cancel: &CancellationToken,
-    ) -> Result<bool, MirLoweringError> {
-        let mut receivers = HashSet::new();
-        if let Some(receiver) = &request.receiver {
-            receivers.insert(receiver.clone());
-        } else {
-            // Dynamic requests cover every currently admitted concrete receiver,
-            // not an arbitrary specialization of an unused generic implementation.
-            for implementation in catalog.implementations() {
-                check_cancel(cancel)?;
-                if implementation.generic_params.is_empty() {
-                    receivers.insert(implementation.for_type.clone());
-                }
-            }
-            for instance in self
-                .modules
-                .values()
-                .flat_map(|module| &module.requests.constructions)
-            {
-                check_cancel(cancel)?;
-                if let Some(implementation) = instance
-                    .key
-                    .authored()
-                    .and_then(|id| catalog.implementation_signature(id))
-                {
-                    let bindings: TypeSubstitution = implementation
-                        .generic_params
-                        .iter()
-                        .cloned()
-                        .zip(instance.arguments.iter().cloned())
-                        .collect();
-                    receivers.insert(implementation.for_type.substitute(&bindings));
-                }
-            }
-        }
-        let interface = request.interface.clone();
-        let mut changed = false;
-        let mut found = false;
-        let mut receivers = receivers.into_iter().collect::<Vec<_>>();
-        // Deterministic module queues preserve function placement across hash seeds.
-        let mut order_error = None;
-        receivers.sort_by(|left, right| {
-            left.canonical_cmp(right, cancel).unwrap_or_else(|error| {
-                order_error = Some(error);
-                Ordering::Equal
-            })
-        });
-        if let Some(error) = order_error {
-            return Err(match error {
-                TypeTransformError::Cancelled => MirLoweringError::Cancelled,
-                _ => MirLoweringError::MissingBinding("retained receiver ordering"),
-            });
-        }
-        for receiver in receivers {
-            check_cancel(cancel)?;
-            let source_receiver = receiver.clone();
-            let selected = catalog.concrete_interface_implementation(
-                &interface,
-                &source_receiver,
-                &Default::default(),
-                ImplementationSearchLimits {
-                    max_checks: 100_000,
-                    max_depth: 64,
-                },
-                cancel,
-            )?;
-            let requests = if let Some((declaration, _)) = selected {
-                self.declaration_requests(&declaration)?
-            } else if catalog.intrinsic_implementation(
-                &interface,
-                &source_receiver,
-                &Default::default(),
-                cancel,
-            ) {
-                &mut self.module_mut(root)?.requests
-            } else {
-                continue;
-            };
-            found = true;
-            let concrete = InterfaceRequest {
-                receiver: Some(receiver),
-                ..request.clone()
-            };
-            changed |= insert(&mut requests.interfaces, concrete);
-        }
-        if !found {
-            return Err(MirLoweringError::MissingBinding(
-                "retained interface implementation",
-            ));
-        }
         Ok(changed)
     }
 }

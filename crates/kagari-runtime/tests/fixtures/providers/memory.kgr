@@ -1,3 +1,0 @@
-pub native fn read() -> i32;
-
-pub native fn pass<T>(value: T) -> T;

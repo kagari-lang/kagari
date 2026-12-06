@@ -3,19 +3,20 @@ pub(crate) mod group;
 use crate::{
     Runtime,
     error::RuntimeError,
-    execution::roots::{DependencyId, ExecutionRoots, SessionId, Slots},
+    execution::roots::{DependencyId, ExecutionRoots, SessionId},
     execution_metadata::{
-        MetadataEdge,
         groups::group::OperationGroup,
         identity::MetadataIdentity,
         managed::{
-            ProtectedMetadata,
             groups::OperationGroupObject,
             sources::{MetadataError, MetadataSource},
         },
         operation::BoundOperation,
     },
 };
+#[cfg(test)]
+use crate::{execution::roots::Slots, execution_metadata::managed::ProtectedMetadata};
+#[cfg(test)]
 use kagari_gc::{error::GcError, object::Gc};
 use std::sync::Arc;
 
@@ -39,16 +40,6 @@ pub(crate) struct AdmittedOperationGroup {
 }
 
 impl AdmittedOperationGroup {
-    pub(crate) fn publish<'gc>(
-        slots: &mut Slots<'_, 'gc>,
-        execution: SessionId,
-        value: Gc<'gc, OperationGroupObject>,
-    ) -> Result<Self, GcError> {
-        let record = slots.scope().read(value, |value| value.record().clone());
-        let source = slots.push_dependency(execution, value)?;
-        Ok(Self { record, source })
-    }
-
     pub(crate) fn record(&self) -> &Arc<OperationGroup> {
         &self.record
     }
@@ -57,6 +48,7 @@ impl AdmittedOperationGroup {
         self.source
     }
 
+    #[cfg(test)]
     pub(crate) fn resolve<'gc>(
         &self,
         slots: &mut Slots<'_, 'gc>,
@@ -75,25 +67,6 @@ impl AdmittedOperationGroup {
 impl Runtime {
     /// Copy an actual dictionary selected inside the caller's fixed graph.
     /// The semantic ID selects among those targets and cannot recover one alone.
-    pub(crate) fn operation_group_in(
-        &mut self,
-        execution: SessionId,
-        id: OperationGroupId,
-        protected: &[MetadataSource<'_>],
-    ) -> Result<AdmittedOperationGroup, RuntimeError> {
-        self.with_metadata_slots(protected, |slots, graph, resources| {
-            let Some(ProtectedMetadata::Operations(group)) =
-                graph.find(slots.scope(), MetadataEdge::Group(id), resources)?
-            else {
-                return Err(RuntimeError::module_validation(
-                    "operation dictionary is not protected",
-                )
-                .into());
-            };
-            Ok(AdmittedOperationGroup::publish(slots, execution, group)?)
-        })
-    }
-
     /// Allocate one dictionary and publish it into the destination execution's
     /// dependency suffix. Its preparation/frame/Native owner must retire it.
     /// Sources are authenticated before any fallible construction or slot growth.
@@ -136,7 +109,7 @@ impl Runtime {
                         targets.push(source.resolve(modules, slots)?);
                     }
                     let id = OperationGroupId(metadata_ids.fresh()?);
-                    let record = Arc::new(OperationGroup::new(entries, id, resources)?);
+                    let record = Arc::new(OperationGroup::new(entries, id));
                     let value = OperationGroupObject::alloc(
                         slots.scope(),
                         record.clone(),
@@ -157,6 +130,7 @@ impl Runtime {
     }
 
     /// Read pure facts only after authenticating the actual source and descriptor.
+    #[cfg(test)]
     pub(crate) fn operation_group_record(
         &mut self,
         group: &AdmittedOperationGroup,

@@ -2,23 +2,18 @@ use crate::{
     RootedInterfaceMethod, Runtime,
     error::{RuntimeError, trap::TrapReason},
     execution_metadata::managed::{ProtectedMetadata, sources::MetadataSource},
-    frame::types::arguments::TypeArgument,
     module::ExecutableModule,
     native::{
         conversion::context::{ConversionContext, inputs::ValueInput},
         storage_type::StorageType,
     },
-    objects::{
-        application::MethodApplicationInput,
-        interfaces::{InterfaceRequest, description::InterfaceDescription},
-    },
+    objects::interfaces::{InterfaceRequest, description::InterfaceDescription},
     value::{carriers::RootedValue, interfaces::InterfaceObject},
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_gc::error::GcError;
 use kagari_types::ty::{NominalTy, Ty};
 use std::sync::Arc;
-mod adapters;
 mod aggregates;
 pub(crate) mod application;
 mod calls;
@@ -27,7 +22,6 @@ pub(crate) mod interfaces;
 pub(crate) mod invocation;
 pub(crate) mod method;
 pub(crate) mod method_view;
-mod operations;
 
 impl Runtime {
     /// Construct a fixed array from genuine Host roots and return independent
@@ -107,12 +101,7 @@ impl Runtime {
                 .is_some_and(|binding| &binding.method == method)
         });
         if let Some(slot) = slot {
-            return self.prepare_interface_method_slot(
-                value,
-                description.interface_type(),
-                slot,
-                MethodApplicationInput::plain(&[]),
-            );
+            return self.resolve_interface_method_slot(value, description.interface_type(), slot);
         }
         let declaration = method
             .parent()
@@ -134,12 +123,7 @@ impl Runtime {
                     .is_some_and(|binding| &binding.method == method)
             })
             .ok_or_else(|| RuntimeError::module_validation("interface method unavailable"))?;
-        self.prepare_interface_method_slot(
-            &parent,
-            description.interface_type(),
-            slot,
-            MethodApplicationInput::plain(&[]),
-        )
+        self.resolve_interface_method_slot(&parent, description.interface_type(), slot)
     }
 
     pub(crate) fn interface_description(
@@ -186,34 +170,17 @@ impl Runtime {
         conversion.retain(&parent)
     }
 
-    /// Resolves a trait declaration's verified method ordinal without a
-    /// name or declaration search during script dispatch.
+    /// Resolve a fixed interface slot on this receiver or its checked parent view.
     pub fn resolve_interface_method_slot(
         &mut self,
         value: &RootedValue,
         interface: &NominalTy,
         slot: usize,
-        arguments: &[TypeArgument],
-    ) -> Result<RootedInterfaceMethod, RuntimeError> {
-        self.prepare_interface_method_slot(
-            value,
-            interface,
-            slot,
-            MethodApplicationInput::plain(arguments),
-        )
-    }
-
-    pub(crate) fn prepare_interface_method_slot(
-        &mut self,
-        value: &RootedValue,
-        interface: &NominalTy,
-        slot: usize,
-        application: MethodApplicationInput<'_>,
     ) -> Result<RootedInterfaceMethod, RuntimeError> {
         let description = self.interface_description(value)?;
         let parent = self.upcast_interface(value, description.interface_type(), interface)?;
         let method = RootedInterfaceMethod::from_interface(self, parent, slot)?;
-        self.apply_interface_method(method, application)
+        self.prepare_fixed_interface_method(method)
     }
 
     pub fn validate_interface_method_arguments(

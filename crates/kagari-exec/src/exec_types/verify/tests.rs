@@ -3,7 +3,6 @@ use crate::declarations::{
     callable::CallableImplementation, native::NativeStorageLayout, verify::type_definition_valid,
 };
 use crate::exec_types::identity::last_segment;
-use crate::exec_types::named::correspondence::DeclarationCorrespondence;
 use crate::exec_types::verify::*;
 use kagari_base::identity::definition::DefinitionId;
 use kagari_types::{
@@ -12,133 +11,13 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{
         GenericBound, GenericParam, Ty, TyKind,
-        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
         matching::{ImplementationPattern, projection_output},
     },
 };
 
-use std::slice;
-
 fn owner(module: &ModuleIdentity, kind: DefinitionKind, name: &str) -> DefinitionId {
     let root = DefinitionId::root(module.clone()).unwrap();
     root.child(kind, name, 0).unwrap()
-}
-
-#[test]
-fn tuple_table_requires_its_own_binder_and_derives_the_authored_wrapper_member() {
-    let module = ModuleIdentity::single_file("tuple-bridge.kgr");
-    let declaration = owner(&module, DefinitionKind::Impl, "");
-    let interface = NominalTy {
-        declaration: Protocol::Hash.definition(),
-        arguments: vec![],
-        associated_types: Default::default(),
-    };
-    let member = interface
-        .declaration
-        .child(DefinitionKind::Method, "hash", 0)
-        .unwrap();
-    let tuple = TupleBinder {
-        module: module.clone(),
-        protocol: TupleProtocol::Hash,
-        arity: 1,
-        role: TupleBinderRole::Table,
-    };
-    let table = |owner| {
-        let param = GenericParam { owner, position: 0 };
-        let receiver = Ty::tuple(vec![param.as_type()]);
-        InterfaceTable {
-            method_origins: vec![],
-            associated_type_families: vec![],
-            associated_consts: vec![],
-            key: InterfaceTableKey::SharedTuple {
-                module: module.clone(),
-                protocol: TupleProtocol::Hash,
-                arity: 1.try_into().unwrap(),
-            },
-            name: "tuple Hash bridge".into(),
-            generic_params: vec![param.clone()],
-            bounds: vec![GenericBound {
-                ty: param.as_type(),
-                constraints: vec![interface.clone()],
-            }],
-            trait_type: Ty::interface(interface.clone()),
-            for_type: receiver.clone(),
-            methods: vec![FnDecl {
-                host_policy: None,
-                method_policy: Default::default(),
-                implementation: CallableImplementation::Script,
-                signature: FnSignatureCore {
-                    name: "hash".into(),
-                    generic_params: vec![],
-                    bounds: vec![],
-                    params: vec![Param {
-                        name: "self".into(),
-                        mutable: false,
-                        ty: receiver,
-                    }],
-                    return_type: Ty::builtin(BuiltinType::I64),
-                },
-            }],
-        }
-    };
-    let cancel = CancellationToken::default();
-    let validate_table = |table: &InterfaceTable| {
-        validate(
-            &[PublicItem::InterfaceTable(Box::new(table.clone()))],
-            &module,
-            &cancel,
-        )
-    };
-    let canonical = table(BinderOwner::Tuple(Box::new(tuple.clone())));
-    assert_eq!(validate_table(&canonical), Ok(()));
-    let mut wrong_key = canonical.clone();
-    wrong_key.key = InterfaceTableKey::SharedTuple {
-        module: module.clone(),
-        protocol: TupleProtocol::Hash,
-        arity: 2.try_into().unwrap(),
-    };
-    assert!(wrong_key.key.valid());
-    assert_eq!(
-        validate_table(&wrong_key),
-        Err(LayoutValidationError::Invalid)
-    );
-    let wrapper = BinderOwner::Tuple(Box::new(TupleBinder {
-        role: TupleBinderRole::Wrapper(member.clone()),
-        ..tuple
-    }));
-    assert_eq!(canonical.wrapper_binder(&member), Some(wrapper.clone()));
-    let legacy_method = declaration
-        .child(DefinitionKind::Method, "hash", 0)
-        .unwrap();
-    assert_eq!(canonical.wrapper_binder(&legacy_method), None);
-
-    // Both forgeries keep the receiver, bound and method types in scope.
-    for wrong in [BinderOwner::from(&declaration), wrapper.clone()] {
-        let forged = table(wrong);
-        assert_eq!(validate_table(&forged), Err(LayoutValidationError::Invalid));
-        assert_eq!(forged.wrapper_binder(&member), None);
-    }
-
-    let element = Ty::builtin(BuiltinType::I32);
-    let applied = canonical
-        .instantiate(slice::from_ref(&element), &[])
-        .unwrap();
-    let receiver = Ty::tuple(vec![element.clone()]);
-    assert_eq!(applied.for_type, receiver);
-    assert_eq!(applied.methods[0].signature.params[0].ty, receiver);
-    assert_eq!(applied.bounds[0].ty, element);
-    assert_eq!(applied.wrapper_binder(&member), None);
-
-    let wrapper_param = GenericParam {
-        owner: wrapper,
-        position: 0,
-    };
-    assert_eq!(
-        DeclarationCorrespondence::default()
-            .import(&wrapper_param, [], &cancel)
-            .unwrap(),
-        wrapper_param
-    );
 }
 
 #[test]

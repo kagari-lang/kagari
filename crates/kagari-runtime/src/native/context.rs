@@ -20,7 +20,6 @@ use crate::{
     execution::roots::{DependencyId, ExecutionRoots, LocalMark, SessionId},
     execution_metadata::{
         MetadataEdge,
-        applications::{AdmittedApplication, ApplicationRecord},
         managed::{environments::EnvironmentObject, sources::MetadataSource},
     },
     frame::types::{
@@ -47,7 +46,7 @@ use crate::{
 use kagari_bytecode::{module::CallableTarget, program::ModuleRef};
 use kagari_exec::builtin_bridges::RuntimePrimitive;
 use kagari_gc::{error::GcError, heap::CollectionReport};
-use kagari_types::{language::operation::NativeCallableRequirement, ty::Ty};
+use kagari_types::ty::Ty;
 use std::{
     marker::PhantomData,
     rc::Rc,
@@ -76,7 +75,6 @@ pub(crate) enum CallableOwner {
 
 impl LinkedCallable {
     /// Prepare closed lexical facts once for this immutable linked record.
-    /// Dynamic applications initialize the same field with their applied facts.
     pub(crate) fn prepare_signature(
         &self,
         runtime: &Runtime,
@@ -196,24 +194,6 @@ impl CallSelection {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum LinkedOperation {
-    Ready(LinkedCallable),
-    Forward(NativeCallableRequirement),
-}
-
-impl LinkedOperation {
-    pub(crate) fn ready(&self) -> Option<&LinkedCallable> {
-        match self {
-            Self::Ready(callable) => Some(callable),
-            Self::Forward(_) => None,
-        }
-    }
-}
-
-/// One ordinary call already selected under the enclosing synchronous activation.
-/// It borrows checked metadata and its actual origin; it creates no Host root.
-/// Backends must enter this sealed selection before publishing a callee frame.
 pub struct SelectedCall<'target> {
     owner: &'target ExecutableModule,
     target: &'target LinkedCallable,
@@ -283,13 +263,6 @@ pub struct NativeCall<'call> {
     pub(crate) invoke_script: ScriptInvoker,
 }
 
-/// Closed bindings need no application object. Applied bindings borrow the
-/// checked record while the Native source owns its actual managed dependency.
-pub(crate) enum NativeEntry<'entry> {
-    Closed(&'entry LinkedNativeFunction),
-    Applied(&'entry AdmittedApplication),
-}
-
 impl<'call> NativeCall<'call> {
     /// Admit one synchronous logical Native suffix without a script frame or
     /// copied argument roots. Body state comes from its explicit current/retained
@@ -297,27 +270,11 @@ impl<'call> NativeCall<'call> {
     pub(crate) fn new(
         runtime: &'call mut Runtime,
         owner: &'call ExecutableModule,
-        entry: NativeEntry<'call>,
+        function: &'call LinkedNativeFunction,
         body: RevisionSource<'_>,
         arguments: ArgumentValues<'call>,
         invoke_script: ScriptInvoker,
     ) -> NativeResult<Self> {
-        let (function, application) = match entry {
-            NativeEntry::Closed(function) => (function, None),
-            NativeEntry::Applied(application) => {
-                let ApplicationRecord::Native(facts) = application.record().as_ref() else {
-                    return Err(RuntimeError::module_validation(
-                        "Native entry application kind",
-                    ));
-                };
-                if facts.owner.key() != owner.key() {
-                    return Err(RuntimeError::module_validation(
-                        "Native entry application owner",
-                    ));
-                }
-                (&facts.function, Some(application))
-            }
-        };
         runtime.resources.ensure_synchronous_thread()?;
         runtime.resources.poll_execution()?;
         if arguments.len() != function.signature.params.len() {
@@ -326,7 +283,7 @@ impl<'call> NativeCall<'call> {
             ));
         }
         runtime.validate_executable_module(owner)?;
-        let pending = PendingReturn::new(runtime, owner, body, arguments, application)?;
+        let pending = PendingReturn::new(runtime, owner, body, arguments)?;
         Ok(Self {
             _thread: Default::default(),
             pending: ReturnSource::Owned(pending),
@@ -523,7 +480,6 @@ impl<'call> NativeCall<'call> {
         self.function
             .selected
             .get(slot)
-            .and_then(LinkedOperation::ready)
             .ok_or_else(|| RuntimeError::module_validation("native selected callable slot"))
     }
 

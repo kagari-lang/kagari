@@ -13,7 +13,7 @@ struct Item {
 impl Capture for Number {}
 
 fn main() -> i32 {
-    val source: Capture = Number {};
+    val source = Number {};
     val get = source.capture(Item { value: 42 });
     get().value
 }

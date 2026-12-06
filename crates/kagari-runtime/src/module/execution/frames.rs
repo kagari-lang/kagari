@@ -11,7 +11,6 @@ pub(crate) struct CalleeLayout {
     pub slot_layout: Arc<FrameLayout>,
     pub parameter_slots: Box<[usize]>,
     pub parameter_count: usize,
-    pub generic: bool,
     pub may_suspend: bool,
 }
 
@@ -26,7 +25,6 @@ impl CalleeLayout {
                 .map(|slot| slot.index())
                 .collect(),
             parameter_count: usize::from(function.parameter_count),
-            generic: function.metadata.semantic.generic.is_some(),
             may_suspend: function.metadata.effects.may_suspend,
         }
     }
@@ -36,7 +34,6 @@ impl CalleeLayout {
             slot_layout: Arc::new(FrameLayout::native(import)),
             parameter_slots: (1..=import.signature.params.len()).collect(),
             parameter_count: import.signature.params.len(),
-            generic: import.generic.is_some(),
             may_suspend: false,
         }
     }

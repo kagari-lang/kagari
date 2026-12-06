@@ -1,16 +1,19 @@
 //! Select a method recipe after substituting the caller's checked arguments.
 //!
 //! Recipes contain no MIR values. Emission owns operand evaluation and control flow;
-//! this planner owns implementation search, native/default selection and shared evidence.
+//! this planner owns implementation search, native/default selection and call evidence.
 
 use crate::source::{
-    lower::{MirLoweringError, instances::InstancePlanner},
+    lower::{
+        MirLoweringError,
+        instances::{InstancePlanner, constructions::BoundEvidence},
+    },
     types,
 };
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::{
     builtin_bridges::RuntimePrimitive,
-    call_contracts::interface::InterfaceCallContract,
+    call_contracts::interface::{InterfaceCallContract, TypeNormalization},
     numeric_exec::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
 };
@@ -20,6 +23,7 @@ use kagari_sema::{
     aggregates::traits::MethodDefault,
     callable::AppliedCallSignature,
     language::semantics as traits,
+    resolver::resolved::ResolvedName,
     typeck::GenericBounds,
     types::{TyExt, TypeSubstitution},
 };
@@ -65,6 +69,181 @@ pub(crate) enum MethodOperation {
 }
 
 impl InstancePlanner<'_> {
+    pub(super) fn enqueue_interface_method(
+        &mut self,
+        declaration: &DefinitionId,
+        arguments: &[Ty],
+        span: Span,
+    ) -> Result<(), MirLoweringError> {
+        let invalid = || MirLoweringError::MissingBinding("concrete interface slot application");
+        if !arguments.iter().all(Ty::is_concrete) {
+            return Err(invalid());
+        }
+        let implementation = declaration
+            .parent()
+            .and_then(|owner| self.catalog.implementation_signature(owner));
+        let parameters =
+            if let Some((implementation, method)) = self.catalog.default_method(declaration) {
+                let contract = self.catalog.trait_(&method.owner).ok_or_else(invalid)?;
+                implementation.generic_params.len() + method.generic_params.len()
+                    - contract.generic_params.len()
+            } else if let Some(function) = self.native_function(declaration) {
+                function.generic_params.len()
+            } else {
+                let Some(ResolvedName::Function(function)) = self
+                    .module
+                    .environment()
+                    .declarations()
+                    .definition_target(declaration)
+                else {
+                    return Err(invalid());
+                };
+                self.module
+                    .environment()
+                    .signatures()
+                    .function(function)
+                    .ok_or(MirLoweringError::MissingTypedFunction(function))?
+                    .generic_params
+                    .len()
+            };
+        if arguments.len() != parameters {
+            if arguments.len() < parameters
+                && implementation.is_some_and(|implementation| {
+                    arguments.len() == implementation.generic_params.len()
+                })
+            {
+                // Method-local binders belong to static calls, not table applications.
+                return Ok(());
+            }
+            return Err(invalid());
+        }
+        if self.native_declaration(declaration).is_some() {
+            self.prepare_native_slot(declaration, arguments, span)?;
+        } else {
+            self.enqueue_declaration(declaration, arguments.to_vec(), span)?;
+        }
+        Ok(())
+    }
+
+    /// Preserve associated projections that disappear while applying a method's
+    /// checked signature. Executable verification rechecks these equalities.
+    fn method_normalizations(
+        &self,
+        method: &DefinitionId,
+        interface: &NominalTy,
+        receiver: &Ty,
+        arguments: &[Ty],
+    ) -> Result<Vec<TypeNormalization>, MirLoweringError> {
+        let invalid = || MirLoweringError::MissingBinding("interface signature normalization");
+        let signature = self.catalog.trait_method(method).ok_or_else(invalid)?;
+        if signature.generic_params.len() != interface.arguments.len() + arguments.len() {
+            return Err(invalid());
+        }
+        let mut substitution: TypeSubstitution = signature
+            .generic_params
+            .iter()
+            .cloned()
+            .zip(interface.arguments.iter().chain(arguments).cloned())
+            .collect();
+        substitution.insert_receiver(interface.declaration.clone(), receiver.clone());
+        let mut facts = Vec::new();
+        for ty in signature
+            .params
+            .iter()
+            .filter(|param| param.name != "self")
+            .map(|param| &param.ty)
+            .chain([&signature.return_type])
+        {
+            let source = ty
+                .substitute(&substitution)
+                .with_associated_types(interface, receiver);
+            let result = self.encode_type(&self.catalog.normalize_type(&source));
+            let source = self.encode_type(&source);
+            if source != result
+                && !facts
+                    .iter()
+                    .any(|fact: &TypeNormalization| fact.source == source)
+            {
+                facts.push(TypeNormalization { source, result });
+            }
+        }
+        Ok(facts)
+    }
+
+    /// Supply the member operations promised by receiver and method bounds.
+    /// Receiver implementations may differ, so this follows the declaration's
+    /// bounds rather than inspecting one selected default body.
+    fn method_evidence(
+        &mut self,
+        method: &DefinitionId,
+        interface: &NominalTy,
+        receiver: &Ty,
+        arguments: &[Ty],
+        span: Span,
+    ) -> Result<BoundEvidence, MirLoweringError> {
+        let invalid = || MirLoweringError::MissingBinding("generic method operation environment");
+        let signature = self.catalog.trait_method(method).ok_or_else(invalid)?;
+        let trait_ = self
+            .catalog
+            .trait_(&interface.declaration)
+            .ok_or_else(invalid)?;
+        let mut substitution: TypeSubstitution = signature
+            .generic_params
+            .iter()
+            .cloned()
+            .zip(interface.arguments.iter().chain(arguments).cloned())
+            .collect();
+        substitution.insert_receiver(trait_.id.clone(), receiver.clone());
+        let mut bounds = trait_.bounds.clone();
+        for (ty, constraints) in &signature.bounds {
+            bounds
+                .entry(ty.clone())
+                .or_default()
+                .extend(constraints.iter().cloned());
+        }
+        if matches!((receiver).kind(), TyKind::Trait(_))
+            && let Some(targets) = bounds.get_mut(&Ty::self_type(interface.declaration.clone()))
+        {
+            targets.retain(|required| {
+                let TyKind::Trait(required) = Ty::interface(required.clone())
+                    .substitute(&substitution)
+                    .with_associated_types(interface, receiver)
+                    .into_kind()
+                else {
+                    unreachable!()
+                };
+                !interface.satisfies(&required)
+            });
+        }
+        let bounds = bounds
+            .into_iter()
+            .map(|(ty, targets)| {
+                (
+                    ty.with_associated_types(
+                        interface,
+                        &Ty::self_type(interface.declaration.clone()),
+                    ),
+                    targets
+                        .into_iter()
+                        .map(|required| {
+                            let TyKind::Trait(required) = Ty::interface(required)
+                                .with_associated_types(
+                                    interface,
+                                    &Ty::self_type(interface.declaration.clone()),
+                                )
+                                .into_kind()
+                            else {
+                                unreachable!()
+                            };
+                            required
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        self.bound_evidence(&bounds, &substitution, span)
+    }
+
     pub(crate) fn method_plan(
         &mut self,
         application: MethodApplication<'_>,
@@ -102,6 +281,18 @@ impl InstancePlanner<'_> {
         span: Span,
     ) -> Result<MethodPlan, MirLoweringError> {
         self.check()?;
+        if !receiver.is_concrete()
+            || !interface
+                .arguments
+                .iter()
+                .chain(interface.associated_types.values())
+                .chain(arguments)
+                .all(Ty::is_concrete)
+        {
+            return Err(MirLoweringError::MissingBinding(
+                "concrete method application",
+            ));
+        }
 
         let protocol = Protocol::from_definition(&interface.declaration);
         if protocol == Some(Protocol::Fn)
@@ -165,7 +356,12 @@ impl InstancePlanner<'_> {
             .collect::<Vec<_>>();
         // An interface value can itself implement another trait (e.g. identity
         // Iterable for Iterator). Only its own inherited slots use its vtable.
-        if matches!((receiver).kind(), TyKind::Parameter(_)) || parents.contains(&interface) {
+        if parents.contains(&interface) {
+            if !arguments.is_empty() {
+                return Err(MirLoweringError::MissingBinding(
+                    "fixed interface method slot",
+                ));
+            }
             let evidence = self.method_evidence(method, &interface, &receiver, arguments, span)?;
             let normalizations =
                 self.method_normalizations(method, &interface, &receiver, arguments)?;
@@ -175,10 +371,9 @@ impl InstancePlanner<'_> {
                     InterfaceCallContract {
                         constructions: evidence.constructions,
                         normalizations,
-                        receiver: matches!((receiver).kind(), TyKind::Parameter(_))
-                            .then(|| self.encode_type(&receiver)),
+                        receiver: None,
                         operations: evidence.operations,
-                        arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
+                        arguments: vec![],
                         interface: self.encode_nominal(&interface),
                         method_slot: signature.slot as u32,
                     },

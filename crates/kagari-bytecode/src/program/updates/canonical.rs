@@ -6,7 +6,7 @@ use crate::{
         BytecodeInstruction, CallTarget, ConstantId, ConstructionTarget, EnumId, InterfaceTableRef,
         ModuleSlot, PathId, RuntimeHelper, ScalarOperand, StructId,
     },
-    module::{BytecodeFunction, BytecodeModule, CallableTarget},
+    module::{BytecodeFunction, BytecodeModule},
     program::{
         ModuleRef,
         updates::{call, context::Context, reference_error},
@@ -26,8 +26,8 @@ use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication},
     ids::FunctionRef,
     updates::{
-        BodyApplication, BodyClassification, BodyRecord, BodyRequirement, CallRequirement,
-        CanonicalInstruction, CanonicalOperand, UnknownReason,
+        BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
+        CanonicalOperand, UnknownReason,
         limits::{Budget, UpdateError},
     },
 };
@@ -78,7 +78,6 @@ pub(super) fn extract(
     let mut body = BodyRecord {
         requirement: BodyRequirement {
             origin: identity.clone(),
-            generic: function.metadata.semantic.generic.clone(),
             calls: previous.map_or_else(Vec::new, |body| body.requirement.calls.clone()),
         },
         classification,
@@ -135,9 +134,6 @@ pub(super) fn extract(
                             .ok_or(UpdateError::InvalidEvidence)?,
                         *target,
                     )?),
-                    CallTarget::Shared { contract, .. } => {
-                        Some(CallRequirement::Shared(contract.clone()))
-                    }
                     CallTarget::InterfaceMethod { contract, .. } => {
                         Some(CallRequirement::Interface(contract.clone()))
                     }
@@ -162,31 +158,6 @@ pub(super) fn extract(
                     add_call(&mut body, &mut operands, requirement, budget)?;
                 }
                 match callee {
-                    CallTarget::Shared {
-                        module: owner,
-                        target,
-                        ..
-                    } => {
-                        let owner = modules
-                            .get(owner.index())
-                            .ok_or(UpdateError::InvalidEvidence)?;
-                        let application = match target {
-                            CallableTarget::Script(target) => {
-                                let identity = target_identity(owner, *target)?;
-                                context
-                                    .named_application(identity)
-                                    .unwrap_or_else(|| identity.clone())
-                            }
-                            CallableTarget::Native(target) => owner
-                                .native_imports
-                                .get(target.index())
-                                .ok_or(UpdateError::InvalidEvidence)?
-                                .instance
-                                .clone(),
-                        };
-                        operands.push(CanonicalOperand::Application(application));
-                        *callee = CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall);
-                    }
                     CallTarget::Function(_)
                     | CallTarget::ModuleFunction { .. }
                     | CallTarget::InterfaceMethod { .. }
@@ -212,20 +183,12 @@ pub(super) fn extract(
                 {
                     CallRequirement::Direct(application)
                 } else {
-                    CallRequirement::RetainedBody(BodyApplication {
-                        body: target_function
+                    CallRequirement::RetainedBody(
+                        target_function
                             .identity
                             .clone()
                             .ok_or(UpdateError::InvalidEvidence)?,
-                        arguments: target_function
-                            .metadata
-                            .semantic
-                            .generic
-                            .as_ref()
-                            .map_or_else(Vec::new, |body| {
-                                body.parameters.iter().map(|p| p.as_type()).collect()
-                            }),
-                    })
+                    )
                 };
                 add_call(&mut body, &mut operands, requirement, budget)?;
                 *target = FunctionRef::new(0);
@@ -365,10 +328,6 @@ pub(super) fn extract(
         }
         if let BytecodeInstruction::MakeInterface { dst, value, target } = instruction {
             let witness = match target {
-                ConstructionTarget::Bound(requirement) => ConstructionWitness {
-                    requirement: requirement.clone(),
-                    selection: ConstructionSelection::Forward,
-                },
                 ConstructionTarget::Declared {
                     module: owner,
                     implementation,
@@ -554,23 +513,12 @@ fn function_call(
         .functions
         .get(target.index())
         .ok_or(UpdateError::InvalidEvidence)?;
-    Ok(CallRequirement::RetainedBody(BodyApplication {
-        body: function
+    Ok(CallRequirement::RetainedBody(
+        function
             .identity
             .clone()
             .ok_or(UpdateError::InvalidEvidence)?,
-        arguments: function
-            .metadata
-            .semantic
-            .generic
-            .as_ref()
-            .map_or_else(Vec::new, |body| {
-                body.parameters
-                    .iter()
-                    .map(|parameter| parameter.as_type())
-                    .collect()
-            }),
-    }))
+    ))
 }
 
 fn add_call(

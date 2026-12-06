@@ -186,7 +186,6 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         } else {
             &signature.bounds
         };
-        function.semantic.generic = instance.shared_body(scope_bounds, planner.catalog);
         for (index, param) in signature.params.iter().enumerate() {
             function.semantic.params.insert(index, concrete(&param.ty)?);
             function.semantic.locals.insert(index, concrete(&param.ty)?);

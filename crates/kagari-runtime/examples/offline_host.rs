@@ -106,7 +106,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let import = NativeImport {
         receiver_access: None,
         result_adapter: None,
-        generic: None,
         instance: ConcreteFunctionIdentity {
             generated: None,
             declaration: limit.declaration.clone(),
@@ -128,7 +127,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let source = SourceRecord {
         declaration: limit.declaration.clone(),
-        generic: None,
         tokens: vec![],
         inputs: vec![],
         calls: vec![],

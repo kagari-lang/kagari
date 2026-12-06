@@ -1,0 +1,31 @@
+trait Read<K> {
+    type Item;
+
+    fn read(self) -> Self::Item;
+}
+
+trait ReadExt: Read<bool, Item = i32> {
+    fn pair<T>(self, value: T) ->(i32, T) {
+        (self.read(), value)
+    }
+}
+
+impl<R: Read<bool, Item = i32>> ReadExt for R {}
+
+struct Counter {}
+
+impl Read<bool> for Counter {
+    type Item = i32;
+
+    fn read(self) -> i32 {
+        42
+    }
+}
+
+fn concrete(receiver: Counter) ->(i32, bool) {
+    receiver.pair(true)
+}
+
+fn bounded<R: Read<bool, Item = i32>>(receiver: R) ->(i32, bool) {
+    receiver.pair(true)
+}

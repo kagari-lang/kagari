@@ -12,8 +12,8 @@ use kagari_bytecode::{
         StructId, UnaryOp,
     },
     module::{
-        BytecodeFunction, BytecodeModule, BytecodeSemanticSlots, CallableTarget, FunctionMetadata,
-        FunctionRecord, InstructionOrigin, PathRecord, RootSlotLayout,
+        BytecodeFunction, BytecodeModule, BytecodeSemanticSlots, FunctionMetadata, FunctionRecord,
+        InstructionOrigin, PathRecord, RootSlotLayout,
     },
     program::{BytecodeProgram, ModuleRef, updates, verified::VerifiedBytecodeProgram},
     verifier::{BytecodeVerificationError, verify_module},
@@ -22,7 +22,7 @@ use kagari_exec::abi::representation::ValueType;
 
 use kagari_exec::{
     abi::representation::semantic_representation,
-    declarations::{callable::CallableImplementation, path::HostPathDeclaration},
+    declarations::path::HostPathDeclaration,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, bridges::InterfaceTableKey},
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout},
@@ -81,10 +81,6 @@ pub fn lower_to_bytecode(ir: &VerifiedMirModule) -> Result<BytecodeModule, Bytec
                     callee: MirCallTarget::InterfaceMethod(contract),
                     ..
                 } => contract.interface.declaration.module() != &ir.identity,
-                Instruction::Call {
-                    callee: MirCallTarget::Shared(contract),
-                    ..
-                } => contract.instance.declaration.module() != &ir.identity,
                 Instruction::MakeInterface {
                     target: MirConstruction::Declared { implementation, .. },
                     ..
@@ -265,23 +261,42 @@ impl BytecodeLoweringContext<'_> {
         id
     }
 
-    fn structure_id(&self, id: &NominalTy) -> StructId {
-        StructId::new(
-            self.structures
-                .iter()
-                .position(|layout| {
-                    layout.declaration == id.declaration && layout.accepts(&id.arguments)
-                })
-                .expect("verified struct layout"),
-        )
+    fn structure_id(&self, id: &NominalTy) -> Result<StructId, BytecodeLoweringError> {
+        self.structures
+            .iter()
+            .position(|layout| {
+                layout.declaration == id.declaration
+                    && layout.arguments == id.arguments
+                    && layout.arguments.iter().all(Ty::is_concrete)
+            })
+            .map(StructId::new)
+            .ok_or(BytecodeLoweringError::Verification(
+                BytecodeVerificationError::InvalidStructLayout,
+            ))
     }
 
-    fn field_ref(&self, field: &AggregateFieldRef) -> FieldRef {
-        FieldRef {
-            structure: self.structure_id(&field.owner),
+    fn enum_id(&self, id: &NominalTy) -> Result<EnumId, BytecodeLoweringError> {
+        // Native/Host application can use a declaration schema; an instruction
+        // must name the exact closed layout emitted for its enum application.
+        self.enumerations
+            .iter()
+            .position(|layout| {
+                layout.declaration == id.declaration
+                    && layout.arguments == id.arguments
+                    && layout.arguments.iter().all(Ty::is_concrete)
+            })
+            .map(EnumId::new)
+            .ok_or(BytecodeLoweringError::Verification(
+                BytecodeVerificationError::InvalidEnumLayout,
+            ))
+    }
+
+    fn field_ref(&self, field: &AggregateFieldRef) -> Result<FieldRef, BytecodeLoweringError> {
+        Ok(FieldRef {
+            structure: self.structure_id(&field.owner)?,
             arguments: field.owner.arguments.clone(),
             slot: field.slot as u32,
-        }
+        })
     }
 
     fn path_id(&mut self, path: &PathRef) -> PathId {
@@ -331,7 +346,6 @@ fn lower_function(
         )?;
     }
     let mut semantic = BytecodeSemanticSlots {
-        generic: function.semantic.generic.clone(),
         protocol_adapter: function.semantic.protocol_adapter.clone(),
         params: function.semantic.params.clone(),
         result: function.semantic.result.clone(),
@@ -424,6 +438,9 @@ fn collect_type_table(module: &BytecodeModule) -> Vec<ValueType> {
         }
     }
     for layout in &module.enumerations {
+        if !layout.arguments.iter().all(Ty::is_concrete) {
+            continue;
+        }
         for variant in &layout.variants {
             for ty in &variant.payload {
                 push_type(&mut types, semantic_representation(ty));
@@ -515,7 +532,7 @@ fn lower_block(
     spans: &mut Vec<Span>,
 ) -> Result<(), BytecodeLoweringError> {
     for (index, instruction) in block.instructions.iter().enumerate() {
-        out.push(lower_instruction(instruction, context));
+        out.push(lower_instruction(instruction, context)?);
         spans.push(
             block
                 .instruction_spans
@@ -536,8 +553,8 @@ fn lower_block(
 fn lower_instruction(
     instruction: &Instruction,
     context: &mut BytecodeLoweringContext,
-) -> BytecodeInstruction {
-    match instruction {
+) -> Result<BytecodeInstruction, BytecodeLoweringError> {
+    Ok(match instruction {
         Instruction::LoadConst { dst, constant } => BytecodeInstruction::LoadConst {
             dst: context.value(*dst),
             constant: context.constant_id(lower_constant(constant)),
@@ -592,51 +609,6 @@ fn lower_instruction(
                     CallTarget::ModuleFunction {
                         module: ModuleRef::new(target.module),
                         function: FunctionRef::new(target.function.index()),
-                    }
-                }
-                MirCallTarget::Shared(contract) => {
-                    let ir = context.ir.expect("shared call owner");
-                    let (module, target) = match &contract.implementation {
-                        CallableImplementation::Script => {
-                            if let Some(program) = context.program {
-                                let target = program
-                                    .function(&contract.instance)
-                                    .expect("verified shared function");
-                                (
-                                    ModuleRef::new(target.module),
-                                    CallableTarget::Script(FunctionRef::new(
-                                        target.function.index(),
-                                    )),
-                                )
-                            } else {
-                                let target = ir
-                                    .functions
-                                    .iter()
-                                    .find(|function| function.instance == contract.instance)
-                                    .expect("verified shared function");
-                                (
-                                    ModuleRef::new(0),
-                                    CallableTarget::Script(FunctionRef::new(target.id.index())),
-                                )
-                            }
-                        }
-                        CallableImplementation::Native(_) => {
-                            let import = ir
-                                .native_targets
-                                .iter()
-                                .find(|import| import.instance == contract.instance)
-                                .expect("verified shared native target");
-                            (
-                                context.owner_ref(&ir.identity),
-                                CallableTarget::Native(context.native_import(import)),
-                            )
-                        }
-                        _ => unreachable!("verified shared callable kind"),
-                    };
-                    CallTarget::Shared {
-                        module,
-                        target,
-                        contract: contract.clone(),
                     }
                 }
                 MirCallTarget::Function(id) => CallTarget::Function(FunctionRef::new(id.index())),
@@ -759,15 +731,6 @@ fn lower_instruction(
         Instruction::MakeInterface {
             dst,
             value,
-            target: MirConstruction::Bound(required),
-        } => BytecodeInstruction::MakeInterface {
-            dst: context.value(*dst),
-            value: context.value(*value),
-            target: BytecodeConstruction::Bound(required.clone()),
-        },
-        Instruction::MakeInterface {
-            dst,
-            value,
             target:
                 MirConstruction::Declared {
                     implementation,
@@ -822,16 +785,7 @@ fn lower_instruction(
             fields,
         } => BytecodeInstruction::MakeEnum {
             dst: context.value(*dst),
-            enumeration: EnumId::new(
-                context
-                    .enumerations
-                    .iter()
-                    .position(|layout| {
-                        layout.declaration == enumeration.declaration
-                            && layout.accepts(&enumeration.arguments)
-                    })
-                    .expect("verified enum layout"),
-            ),
+            enumeration: context.enum_id(enumeration)?,
             arguments: enumeration.arguments.clone(),
             variant: *variant as u32,
             fields: fields.iter().map(|value| context.value(*value)).collect(),
@@ -844,16 +798,7 @@ fn lower_instruction(
         } => BytecodeInstruction::TestEnumVariant {
             dst: context.value(*dst),
             value: context.value(*value),
-            enumeration: EnumId::new(
-                context
-                    .enumerations
-                    .iter()
-                    .position(|layout| {
-                        layout.declaration == enumeration.declaration
-                            && layout.accepts(&enumeration.arguments)
-                    })
-                    .expect("verified enum layout"),
-            ),
+            enumeration: context.enum_id(enumeration)?,
             arguments: enumeration.arguments.clone(),
             variant: *variant as u32,
         },
@@ -866,16 +811,7 @@ fn lower_instruction(
         } => BytecodeInstruction::ReadEnumPayload {
             dst: context.value(*dst),
             value: context.value(*value),
-            enumeration: EnumId::new(
-                context
-                    .enumerations
-                    .iter()
-                    .position(|layout| {
-                        layout.declaration == enumeration.declaration
-                            && layout.accepts(&enumeration.arguments)
-                    })
-                    .expect("verified enum layout"),
-            ),
+            enumeration: context.enum_id(enumeration)?,
             arguments: enumeration.arguments.clone(),
             variant: *variant as u32,
             index: *index as u32,
@@ -889,7 +825,7 @@ fn lower_instruction(
             ordered.sort_by_key(|field| field.slot);
             BytecodeInstruction::MakeStruct {
                 dst: context.value(*dst),
-                structure: context.structure_id(structure),
+                structure: context.structure_id(structure)?,
                 arguments: structure.arguments.clone(),
                 fields: ordered
                     .into_iter()
@@ -901,13 +837,13 @@ fn lower_instruction(
             BytecodeInstruction::ReadAggregateField {
                 dst: context.value(*dst),
                 base: context.value(*base),
-                field: context.field_ref(field),
+                field: context.field_ref(field)?,
             }
         }
         Instruction::WriteAggregateField { base, field, value } => {
             BytecodeInstruction::WriteAggregateField {
                 base: context.value(*base),
-                field: context.field_ref(field),
+                field: context.field_ref(field)?,
                 value: context.value(*value),
             }
         }
@@ -973,7 +909,7 @@ fn lower_instruction(
             path: context.path_id(path),
             dynamic_args: dynamic_args.iter().map(|arg| context.value(*arg)).collect(),
         },
-    }
+    })
 }
 
 fn lower_terminator(

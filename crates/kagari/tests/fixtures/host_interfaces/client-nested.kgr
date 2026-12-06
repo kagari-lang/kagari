@@ -3,7 +3,7 @@ use demo::{Counter, make};
 use interfaces::Reader;
 
 fn read<R: Reader<Item = (Counter, i32)>>(value: R) -> R::Item {
-    val eraser: EraseReader = 0;
+    val eraser = 0;
     eraser.erase(value).read(20)
 }
 

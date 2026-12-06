@@ -98,7 +98,6 @@ impl DefinitionReferences for CallTarget {
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         match self {
-            Self::Shared(call) => call.visit_definition_ids(visit, cancel),
             Self::SourceFunction(call) => call.visit_definition_ids(visit, cancel),
             Self::InterfaceMethod(call) => call.visit_definition_ids(visit, cancel),
             Self::Native(call) => call.visit_definition_ids(visit, cancel),
@@ -148,7 +147,6 @@ impl DefinitionReferences for ConstructionTarget {
                     construction.visit_definition_ids(visit, cancel)?;
                 }
             }
-            Self::Bound(required) => required.visit_definition_ids(visit, cancel)?,
         }
         Ok(())
     }

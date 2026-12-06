@@ -4,26 +4,23 @@ use crate::{
     abi::representation::semantic_representation,
     call_contracts::{
         construction::{evidence::ConstructionWitness, requirements::constructions_valid},
-        witness::{OperationWitness, required_operations},
+        witness::required_operations,
     },
     declarations::TraitDef,
     exec_types::{
         PublicItem, TraitContract, identity::last_segment, proofs::ProofCatalog, trait_contract,
     },
-    native_import::callables::normalize_requirement,
+    native_import::callables::{NativeCallableApplication, normalize_requirement},
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_types::{
-    language::operation::NativeCallableRequirement,
-    ty::{
-        GenericBound, GenericParam, NominalTy, Ty, TyKind,
-        inheritance::{interface_views, trait_closure},
-        substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
-        validation::types_in_scope,
-    },
+use kagari_types::ty::{
+    GenericBound, GenericParam, NominalTy, Ty, TyKind,
+    inheritance::{interface_views, trait_closure},
+    substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
+    validation::types_in_scope,
 };
 use std::slice;
 
@@ -34,14 +31,14 @@ pub struct InterfaceCallContract {
     /// Associated projections resolved by the compiler for this application.
     /// Linked verification checks every fact against the supplying declarations.
     pub normalizations: Vec<TypeNormalization>,
-    /// None dispatches a boxed interface; Some selects the caller's checked
-    /// constraint operation owned by this type. Only a declared `self` parameter
-    /// consumes a receiver value; static methods do not.
+    /// Executable calls dispatch a boxed interface and require `None`. A raw
+    /// receiver is used only when deriving a concrete member application signature.
     pub receiver: Option<Ty>,
-    pub operations: Vec<OperationWitness>,
+    pub operations: Vec<NativeCallableApplication>,
     pub interface: NominalTy,
     pub method_slot: u32,
-    /// Arguments for this method only. The interface owns its trait arguments.
+    /// Method-only arguments for member signature derivation. Executable dynamic
+    /// calls have none; the interface still owns its trait arguments.
     pub arguments: Vec<Ty>,
 }
 
@@ -100,9 +97,9 @@ impl InterfaceCallContract {
         self.signature(contract, cancel)
     }
 
-    /// Apply a validated declaration without resolving any implementation. A
-    /// shared caller may forward its own parameters; check() verifies their scope
-    /// and required bounds independently of this substitution.
+    /// Apply a validated declaration without resolving any implementation.
+    /// This also derives explicit member signatures for Native dependencies;
+    /// `check` independently admits only closed dynamic calls.
     pub fn signature(
         &self,
         contract: &TraitDef,
@@ -181,7 +178,8 @@ impl InterfaceCallContract {
             parameter.name == "self" && parameter.ty == Ty::self_type(interface.declaration.clone())
         });
         if method.signature.generic_params.len() != self.arguments.len()
-            || (self.receiver.is_none() && !has_receiver)
+            || (self.receiver.is_none()
+                && (!has_receiver || !method.signature.generic_params.is_empty()))
         {
             return Err(invalid);
         }
@@ -243,8 +241,8 @@ impl InterfaceCallContract {
         })
     }
 
-    /// The caller's scope and assumptions come from its verified body contract.
-    /// A type argument is never accepted merely because it has a slot layout.
+    /// Verify a fixed dynamic call against linked declarations. Parameters and
+    /// assumptions must both be empty; no executable body lends proof authority.
     pub fn check(
         &self,
         contract: &TraitDef,
@@ -253,8 +251,12 @@ impl InterfaceCallContract {
         assumptions: &[GenericBound],
         cancel: &CancellationToken,
     ) -> Result<bool, TypeTransformError> {
-        if self.receiver.is_none()
-            && !dynamic_interface_valid(
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        if !parameters.is_empty()
+            || !assumptions.is_empty()
+            || self.receiver.is_some()
+            || !self.arguments.is_empty()
+            || !dynamic_interface_valid(
                 parameters,
                 &self.interface,
                 &|id| {
@@ -276,11 +278,7 @@ impl InterfaceCallContract {
             }
         }
         if !types_in_scope(
-            self.arguments
-                .iter()
-                .chain(self.receiver.iter())
-                .chain(signature.params.iter())
-                .chain([&signature.result]),
+            signature.params.iter().chain([&signature.result]),
             parameters,
             cancel,
         ) {
@@ -302,11 +300,6 @@ impl InterfaceCallContract {
             {
                 return Ok(false);
             }
-        }
-        if let Some(receiver) = &self.receiver
-            && !catalog.holds(&self.interface, receiver, assumptions, cancel)?
-        {
-            return Ok(false);
         }
         if !constructions_valid(
             &self.constructions,
@@ -334,28 +327,8 @@ impl InterfaceCallContract {
         {
             return Ok(false);
         }
-        if let Some(receiver) = &self.receiver {
-            let required = NativeCallableRequirement {
-                receiver: receiver.clone(),
-                interface: self.interface.clone(),
-                member: (self.interface.declaration)
-                    .child(
-                        DefinitionKind::Method,
-                        &contract.methods[self.method_slot as usize].signature.name,
-                        0,
-                    )
-                    .ok()
-                    .ok_or(TypeTransformError::InvalidContract)?,
-                arguments: vec![],
-            };
-            let available =
-                required_operations(assumptions, &|id| catalog.trait_contract(id), cancel)?;
-            if !available.contains(&required) {
-                return Ok(false);
-            }
-        }
         for operation in &self.operations {
-            if !operation.valid(catalog, parameters, assumptions, cancel)? {
+            if !operation.valid(catalog, cancel)? {
                 return Ok(false);
             }
         }
@@ -369,7 +342,8 @@ mod tests;
 mod references;
 
 /// Validate every applied member and parent before admitting a dynamic value or call.
-/// Caller parameters remain valid output bindings; an erased receiver never does.
+/// Trait arguments and caller parameters remain valid; dynamic methods cannot
+/// introduce their own parameters or use an erased receiver outside its slot.
 /// Static constraint dispatch does not use this admission check. `lookup` supplies
 /// the complete declaration closure; `parameters` is the caller's binder scope.
 ///
@@ -430,11 +404,12 @@ pub fn dynamic_interface_valid<'a>(
             return Ok(false);
         }
         for (slot, method) in contract.methods.iter().enumerate() {
-            // Static methods remain valid bounds, but have no interface receiver.
-            // Capability enumeration must skip them rather than reject the caller.
-            if !method.signature.params.first().is_some_and(|parameter| {
-                parameter.name == "self" && parameter.ty == Ty::self_type(view.declaration.clone())
-            }) {
+            if !method.signature.generic_params.is_empty()
+                || !method.signature.params.first().is_some_and(|parameter| {
+                    parameter.name == "self"
+                        && parameter.ty == Ty::self_type(view.declaration.clone())
+                })
+            {
                 return Ok(false);
             }
             let call = InterfaceCallContract {
@@ -444,21 +419,11 @@ pub fn dynamic_interface_valid<'a>(
                 operations: vec![],
                 interface: view.clone(),
                 method_slot: slot as u32,
-                arguments: method
-                    .signature
-                    .generic_params
-                    .iter()
-                    .map(GenericParam::as_type)
-                    .collect(),
+                arguments: vec![],
             };
             let signature = call.declared_signature(contract, cancel)?;
-            let scope = parameters
-                .iter()
-                .chain(&method.signature.generic_params)
-                .cloned()
-                .collect::<Vec<_>>();
-            if !signature.value_types_valid(&scope, cancel)
-                || !bounds_in_scope(&signature.bounds, &scope, cancel)
+            if !signature.value_types_valid(parameters, cancel)
+                || !bounds_in_scope(&signature.bounds, parameters, cancel)
             {
                 return Ok(false);
             }

@@ -257,7 +257,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     };
     let inherited = get_import(&default);
     assert_ne!(inherited.instance.declaration, default);
-    assert_eq!(inherited.callables[0].requirement().member, baseline);
+    assert_eq!(inherited.callables[0].requirement.member, baseline);
     for direct in [overridden, inherent, read_hp] {
         assert_eq!(get_import(&direct).instance.declaration, direct);
     }
@@ -266,11 +266,11 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
         adapted
             .callables
             .iter()
-            .map(|call| call.requirement().member.clone())
+            .map(|call| call.requirement.member.clone())
             .collect::<Vec<_>>(),
         [default.clone(), baseline, default]
     );
     let result = adapted.result_adapter.as_ref().unwrap();
     assert_eq!(result.receiver, adapted.instance.arguments[0]);
-    assert_eq!(result.receiver, adapted.callables[0].requirement().receiver);
+    assert_eq!(result.receiver, adapted.callables[0].requirement.receiver);
 }

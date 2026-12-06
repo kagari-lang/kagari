@@ -26,7 +26,6 @@ pub(in crate::source::lower) struct InstanceState {
 
     pub(super) lexical_sites: LexicalSites,
     pub generic_count: usize,
-    pub closed_bridge_instances: HashSet<usize>,
     pub interfaces: HashSet<(DefinitionId, Vec<Ty>)>,
     pub instruction_count: usize,
     pub failure: Option<Diagnostic>,

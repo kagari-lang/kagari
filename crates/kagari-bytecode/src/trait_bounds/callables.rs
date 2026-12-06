@@ -2,7 +2,7 @@
 use crate::module::BytecodeModule;
 use kagari_exec::{
     abi::representation::semantic_representation,
-    call_contracts::witness::OperationWitness,
+    call_contracts::{construction::evidence::ConstructionWitness, evidence::EvidenceRef},
     declarations::callable::CallableImplementation,
     native_import::{
         callables::{NativeCallableApplication, NativeCallableOrigin},
@@ -10,65 +10,19 @@ use kagari_exec::{
     },
 };
 
-pub(super) fn witness_valid(operation: &OperationWitness, closure: &[&BytecodeModule]) -> bool {
-    operation
-        .walk()
-        .all(|operation| witness_target_valid(operation, closure))
-}
-
-fn witness_target_valid(operation: &OperationWitness, closure: &[&BytecodeModule]) -> bool {
-    match operation {
-        OperationWitness::SharedAdapter(adapter) => {
-            let Some((body, required, signature)) = adapter.template() else {
-                return false;
-            };
-            closure
+pub(super) fn evidence_valid(
+    operations: &[NativeCallableApplication],
+    constructions: &[ConstructionWitness],
+    closure: &[&BytecodeModule],
+) -> bool {
+    operations
+        .iter()
+        .chain(
+            constructions
                 .iter()
-                .find(|owner| adapter.call.instance.module() == &owner.identity)
-                .and_then(|owner| {
-                    owner
-                        .functions
-                        .iter()
-                        .find(|function| function.identity.as_ref() == Some(&adapter.call.instance))
-                })
-                .is_some_and(|function| {
-                    let semantic = &function.metadata.semantic;
-                    semantic.generic.as_ref() == Some(&body)
-                        && semantic.protocol_adapter.as_ref() == Some(&required)
-                        && semantic.params.len() == signature.params.len()
-                        && signature
-                            .params
-                            .iter()
-                            .enumerate()
-                            .all(|(index, ty)| semantic.params.get(&index) == Some(ty))
-                        && semantic.result.as_ref() == Some(&signature.result)
-                })
-        }
-        OperationWitness::Forward(_) => true,
-        OperationWitness::Selected(call) => target_valid(call, closure),
-        OperationWitness::SharedMethod(selected) => closure
-            .iter()
-            .find(|owner| selected.implementation.key.module() == &owner.identity)
-            .is_some_and(|owner| {
-                owner.interface_tables.iter().any(|table| {
-                    table.key == selected.implementation.key
-                        && if selected
-                            .implementation
-                            .arguments
-                            .iter()
-                            .any(|ty| !ty.is_concrete())
-                        {
-                            table.arguments.iter().any(|ty| !ty.is_concrete())
-                        } else {
-                            table.arguments == selected.implementation.arguments
-                        }
-                        && table
-                            .methods
-                            .iter()
-                            .any(|slot| slot.method == selected.requirement.member)
-                })
-            }),
-    }
+                .flat_map(|witness| EvidenceRef::Construction(witness).operations()),
+        )
+        .all(|operation| target_valid(operation, closure))
 }
 
 pub(super) fn target_valid(call: &NativeCallableApplication, closure: &[&BytecodeModule]) -> bool {

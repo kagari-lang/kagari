@@ -2,20 +2,13 @@
 use crate::declarations::callable::CallableImplementation;
 use crate::exec_types::identity::last_segment;
 use crate::{
-    call_contracts::{
-        construction::requirements::constructions_valid,
-        witness::{
-            SharedMethodWitness, is_generic_member, required_operations,
-            requirement_signature_in_scope,
-        },
-    },
     effects::EffectSet,
     exec_types::{
         ConcreteFunctionIdentity,
-        proofs::{Budget, ProofCatalog, satisfies, search::Search},
+        proofs::{Budget, ProofCatalog, search::Search},
     },
     native_import::{
-        callables::{NativeCallableApplication, NativeCallableOrigin, normalize_requirement},
+        callables::{NativeCallableApplication, NativeCallableOrigin},
         result::NativeResultAdapter,
     },
 };
@@ -24,7 +17,7 @@ use kagari_types::{
     callable::Signature,
     language::operation::NativeCallableRequirement,
     ty::{
-        GenericBound, GenericParam, Ty,
+        GenericBound, Ty,
         substitution::{TypeSubstitution, TypeTransformError},
     },
 };
@@ -73,101 +66,6 @@ impl ProofCatalog<'_> {
             }
         }
         Ok(true)
-    }
-
-    pub fn shared_method_matches(
-        &self,
-        selected: &SharedMethodWitness,
-        parameters: &[GenericParam],
-        assumptions: &[GenericBound],
-        cancel: &CancellationToken,
-    ) -> Result<bool, TypeTransformError> {
-        let required = &selected.requirement;
-        if !is_generic_member(required, self)
-            && requirement_signature_in_scope(required, self, parameters, assumptions, cancel)?
-                .is_none()
-        {
-            return Ok(false);
-        }
-        let Some(table) = self
-            .implementations
-            .iter()
-            .find(|table| table.matches_key(&selected.implementation.key))
-        else {
-            return Ok(false);
-        };
-        if table.parameters().len() != selected.implementation.arguments.len() {
-            return Ok(false);
-        }
-        let mut substitution = TypeSubstitution::default();
-        for (parameter, argument) in table
-            .parameters()
-            .iter()
-            .zip(&selected.implementation.arguments)
-        {
-            substitution.bind(&parameter.owner, parameter.position, argument);
-        }
-        let Some(interface) = table.interface() else {
-            return Ok(false);
-        };
-        if !satisfies(
-            &substitution.apply_nominal(interface, cancel)?,
-            &required.interface,
-        ) || substitution.apply(table.receiver(), cancel)? != required.receiver
-        {
-            return Ok(false);
-        }
-        let bounds = substitution.apply_bounds(table.bounds(), cancel)?;
-        for bound in &bounds {
-            if !self.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)? {
-                return Ok(false);
-            }
-        }
-        if !constructions_valid(
-            &selected.constructions,
-            &bounds,
-            self,
-            parameters,
-            assumptions,
-            cancel,
-        )? {
-            return Ok(false);
-        }
-        let requirements = required_operations(&bounds, &|id| self.trait_contract(id), cancel)?
-            .iter()
-            .map(|required| normalize_requirement(required, self, cancel))
-            .collect::<Result<Vec<_>, _>>()?;
-        if requirements.len() != selected.operations.len()
-            || requirements.iter().any(|required| {
-                selected
-                    .operations
-                    .iter()
-                    .filter(|operation| operation.requirement() == required)
-                    .count()
-                    != 1
-            })
-        {
-            return Ok(false);
-        }
-        for operation in &selected.operations {
-            if !operation.valid(self, parameters, assumptions, cancel)? {
-                return Ok(false);
-            }
-        }
-        let Some(member) = last_segment(&required.member) else {
-            return Ok(false);
-        };
-        Ok(table
-            .method_in(
-                member.name,
-                &selected.implementation.arguments,
-                self.trait_contract(&required.interface.declaration),
-                parameters,
-                cancel,
-            )?
-            .is_some_and(|method| {
-                !matches!(method.implementation, CallableImplementation::Required)
-            }))
     }
 
     pub fn callable_requirement_valid(&self, requirement: &NativeCallableRequirement) -> bool {

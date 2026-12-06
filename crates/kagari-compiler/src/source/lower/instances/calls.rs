@@ -1,26 +1,18 @@
-//! Plan ordinary calls into canonical shared entries when caller types are symbolic.
+//! Plan concrete calls from checked declaration applications.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_base::{identity::definition::DefinitionId, span::Span};
-use kagari_exec::{
-    call_contracts::shared::SharedCall, declarations::callable::CallableImplementation,
-    exec_types::ConcreteFunctionIdentity,
-};
+
 use kagari_mir::instruction::{CallTarget, SourceFunctionContract};
 use kagari_sema::{
-    aggregates::traits::MethodDefault,
-    callable::AppliedCallSignature,
-    resolver::resolved::ResolvedName,
-    semantic::signatures::FunctionImplementation,
-    types::{TyExt, TypeSubstitution},
+    aggregates::traits::MethodDefault, callable::AppliedCallSignature,
+    resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation,
+    types::TypeSubstitution,
 };
-use kagari_types::{
-    callable::Signature,
-    ty::{GenericParam, Ty, TyKind},
-};
+use kagari_types::ty::Ty;
 use std::slice;
 
 impl InstancePlanner<'_> {
-    /// Plan a canonical direct call after substituting the caller's type arguments.
+    /// Plan a direct call after substituting the caller's type arguments.
     /// Applied parameter/result facts remain authoritative for native projections.
     pub(crate) fn direct_call(
         &mut self,
@@ -39,20 +31,18 @@ impl InstancePlanner<'_> {
                 span,
             )?
             .remove(0);
-        if arguments.iter().any(|ty| !ty.is_concrete()) {
-            let signature = Signature {
-                params: params.iter().map(|ty| self.encode_type(ty)).collect(),
-                result: self.encode_type(&result),
-            };
-            return Ok(CallTarget::Shared(Box::new(self.shared_call(
-                &declaration,
-                &arguments,
-                signature,
-                span,
-            )?)));
+        if !arguments
+            .iter()
+            .chain(&params)
+            .chain([&result])
+            .all(Ty::is_concrete)
+        {
+            return Err(MirLoweringError::MissingBinding(
+                "concrete direct call application",
+            ));
         }
         if self.native_declaration(&declaration).is_some() {
-            let import = self.native_target_import(&declaration, &arguments, span)?;
+            let mut import = self.native_target_import(&declaration, &arguments, span)?;
             if import.signature.params
                 != params
                     .iter()
@@ -64,8 +54,7 @@ impl InstancePlanner<'_> {
                     "checked Native call signature",
                 ));
             }
-            let mut import = import;
-            import.callables = self.native_callables(&mut import, span)?;
+            self.complete_native_import(&mut import, span)?;
             return Ok(CallTarget::Native(Box::new(import)));
         }
 
@@ -115,118 +104,5 @@ impl InstancePlanner<'_> {
                 },
             )))
         }
-    }
-
-    pub(crate) fn shared_call(
-        &mut self,
-        declaration: &DefinitionId,
-        arguments: &[Ty],
-        signature: Signature,
-        span: Span,
-    ) -> Result<SharedCall, MirLoweringError> {
-        let invalid = || MirLoweringError::MissingBinding("shared function declaration");
-        let module = self.declaration_module(declaration).ok_or_else(invalid)?;
-        let (parameters, bounds) = if let Some(ResolvedName::Function(id)) = module
-            .environment()
-            .declarations()
-            .definition_target(declaration)
-        {
-            let function = module
-                .environment()
-                .signatures()
-                .function(id)
-                .ok_or_else(invalid)?;
-            (function.generic_params.clone(), function.bounds.clone())
-        } else {
-            let (implementation, method) = self
-                .catalog
-                .default_method(declaration)
-                .ok_or_else(invalid)?;
-            match method.default {
-                Some(MethodDefault::Script) => {}
-                Some(MethodDefault::Native) if self.native_declaration(declaration).is_some() => {}
-                _ => return Err(invalid()),
-            }
-            let contract = self.catalog.trait_(&method.owner).ok_or_else(invalid)?;
-            let mut parameters = implementation.generic_params.clone();
-            parameters.extend_from_slice(&method.generic_params[contract.generic_params.len()..]);
-            let mut inherited: TypeSubstitution = contract
-                .generic_params
-                .iter()
-                .cloned()
-                .zip(implementation.trait_type.arguments.iter().cloned())
-                .collect();
-            inherited.insert_receiver(method.owner.clone(), implementation.for_type.clone());
-            let mut bounds = implementation.bounds.clone();
-            for (ty, constraints) in &method.bounds {
-                let apply = |ty: &Ty| {
-                    ty.substitute(&inherited)
-                        .with_associated_types(&implementation.trait_type, &implementation.for_type)
-                };
-                let constraints = constraints
-                    .iter()
-                    .map(|constraint| {
-                        let TyKind::Trait(interface) =
-                            apply(&Ty::interface(constraint.clone())).into_kind()
-                        else {
-                            unreachable!("checked trait bound")
-                        };
-                        interface
-                    })
-                    .collect::<Vec<_>>();
-                bounds.entry(apply(ty)).or_default().extend(constraints);
-            }
-            (parameters, bounds)
-        };
-        if arguments.len() != parameters.len() || arguments.is_empty() {
-            return Err(invalid());
-        }
-        let canonical: Vec<_> = parameters
-            .iter()
-            .enumerate()
-            .map(|(position, _parameter)| {
-                Ty::parameter(GenericParam {
-                    owner: declaration.into(),
-                    position,
-                })
-            })
-            .collect();
-        let substitution: TypeSubstitution = parameters
-            .iter()
-            .cloned()
-            .zip(arguments.iter().cloned())
-            .collect();
-        let evidence = self.bound_evidence(&bounds, &substitution, span)?;
-        let (instance, implementation, receiver_access) =
-            if self.prepare_native_target(declaration, &canonical, span)? {
-                let import = self.native_target_import(declaration, &canonical, span)?;
-                (
-                    import.instance,
-                    CallableImplementation::Native(import.binding),
-                    import.receiver_access,
-                )
-            } else {
-                if self.owns(declaration) {
-                    self.enqueue_declaration(declaration, canonical, span)?;
-                }
-                (
-                    ConcreteFunctionIdentity {
-                        generated: None,
-                        declaration: declaration.clone(),
-                        arguments: vec![],
-                    },
-                    CallableImplementation::Script,
-                    None,
-                )
-            };
-        Ok(SharedCall {
-            constructions: evidence.constructions,
-            receiver_access,
-            instance,
-            implementation,
-            signature,
-            operations: evidence.operations,
-            arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
-        })
     }
 }

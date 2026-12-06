@@ -12,16 +12,12 @@ use kagari_exec::{
     contracts::{self, ContractError},
     effects::EffectSet,
     exec_types::{
-        InterfaceTableApplication, PublicItem,
         inherent::executable_signature_matches,
         named::verify::{SignatureScope, signature_matches},
     },
 };
-use kagari_types::ty::{GenericParam, Ty, TyKind};
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Deref,
-};
+use kagari_types::ty::Ty;
+use std::{collections::HashSet, ops::Deref};
 
 mod analysis;
 mod debug;
@@ -31,9 +27,6 @@ mod operation;
 pub(crate) mod ownership;
 pub(crate) mod statics;
 mod suspension;
-
-#[cfg(test)]
-mod interface_arguments_tests;
 
 /// Owns a checked module. Mutating a copy requires verifying it again.
 ///
@@ -221,22 +214,11 @@ pub(crate) fn verify_with_budget(
         4096,
         "interface instances",
     )?;
-    let bridges: HashMap<_, _> = module
-        .abi
-        .public_items
-        .iter()
-        .filter_map(|item| match item {
-            PublicItem::InterfaceTable(table) if table.key.is_bridge() => {
-                Some((&table.key, table.generic_params.as_slice()))
-            }
-            _ => None,
-        })
-        .collect();
     let mut interfaces = HashSet::new();
     for instance in &module.interface_instances {
         context.check_cancel()?;
         if !interfaces.insert(instance.clone())
-            || !interface_arguments_valid(instance, bridges.get(&instance.key).copied())
+            || !instance.arguments.iter().all(Ty::is_concrete)
             || !instance.key.valid()
         {
             return Err(context.error(MirVerificationErrorKind::InvalidInterfaceTable));
@@ -394,31 +376,6 @@ impl Context<'_> {
     }
 }
 
-fn interface_arguments_valid(
-    instance: &InterfaceTableApplication,
-    bridge_parameters: Option<&[GenericParam]>,
-) -> bool {
-    if let Some(parameters) = bridge_parameters {
-        // Generated binders belong to the validated local template, not to the
-        // authored namespace of the table's lookup key.
-        return instance.arguments.iter().all(Ty::is_concrete)
-            || (parameters.len() == instance.arguments.len()
-                && parameters
-                    .iter()
-                    .zip(&instance.arguments)
-                    .all(|(parameter, ty)| {
-                        matches!((ty).kind(), TyKind::Parameter(GenericParam { owner, position })
-                        if owner == &parameter.owner && *position == parameter.position)
-                    }));
-    }
-
-    instance.arguments.iter().enumerate().all(|(position, ty)| {
-        ty.is_concrete()
-            || matches!((ty).kind(), TyKind::Parameter(GenericParam { owner, position: index })
-                if owner.authored().is_some_and(|id| Some(id) == instance.key.authored()) && *index == position)
-    })
-}
-
 fn verify_function(
     module: &MirModule,
     function: &MirFunction,
@@ -441,12 +398,19 @@ fn verify_function(
         || !function
             .semantic
             .types_valid(Some(&function.instance), context.cancel)
-        || !function.semantic.generic_layout_valid(
-            function.params.iter().map(|param| param.ty),
-            function.locals.iter().map(|local| local.ty),
-            function.temps.iter().map(|temp| temp.ty),
-            function.return_type,
-        )
+        || function.return_type == ValueType::Generic
+        || function
+            .params
+            .iter()
+            .any(|param| param.ty == ValueType::Generic)
+        || function
+            .locals
+            .iter()
+            .any(|local| local.ty == ValueType::Generic)
+        || function
+            .temps
+            .iter()
+            .any(|temp| temp.ty == ValueType::Generic)
     {
         return Err(context.error(MirVerificationErrorKind::InvalidParameterLayout));
     }

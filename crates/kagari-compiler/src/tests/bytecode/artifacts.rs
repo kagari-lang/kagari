@@ -3,7 +3,6 @@ use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_bytecode::{
     artifact::KBC_ARTIFACT_FORMAT_VERSION,
     disassembly::PreparedDisassembly,
-    module::CallableTarget,
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_exec::{
@@ -268,11 +267,6 @@ fn main(flag: bool) -> (i32, bool) {
                         CallTarget::ModuleFunction { module, function } => {
                             Some((module.index(), *function, "module_function"))
                         }
-                        CallTarget::Shared {
-                            module,
-                            target: CallableTarget::Script(target),
-                            ..
-                        } => Some((module.index(), *target, "shared.script")),
                         _ => None,
                     };
                     if let Some((target_owner, target, kind)) = target {

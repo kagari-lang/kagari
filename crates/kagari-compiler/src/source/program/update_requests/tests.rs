@@ -1,6 +1,8 @@
-use crate::tests::common::{compilation, lower_root, program_ok};
+use crate::{
+    source::program::lower_program_to_mir,
+    tests::common::{bare_compilation as compilation, bare_program as checked},
+};
 use kagari_types::{
-    callable::Signature,
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
@@ -13,25 +15,20 @@ use crate::source::lower::{
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
     call_contracts::{
-        construction::evidence::{
-            ConstructionRequirement, ConstructionSelection, ConstructionWitness,
+        construction::{
+            ConstructionMethod,
+            evidence::{ConstructionRequirement, ConstructionSelection, ConstructionWitness},
         },
         interface::InterfaceCallContract,
-        shared::SharedCall,
     },
-    declarations::callable::CallableImplementation,
     exec_types::named::NamedContract,
     updates::{
-        BodyApplication, CallRequirement, UpdateEvidence,
+        CallRequirement, UpdateEvidence,
         demands::{Coverage, expand_requests},
         limits::Budget,
     },
 };
 use kagari_sema::program::CheckedProgram;
-
-fn checked(source: &str) -> CheckedProgram {
-    program_ok(source)
-}
 
 fn inventory(module: &CheckedProgram) -> Vec<NamedDeclaration> {
     let input = compilation(module);
@@ -65,7 +62,7 @@ fn named(module: &CheckedProgram, name: &str) -> DefinitionId {
 }
 
 #[test]
-fn contract_batches_materialize_all_five_products_without_specializing_shared_bodies() {
+fn contract_batches_materialize_each_concrete_demand_product() {
     let checked = checked(include_str!(
         "../../../../tests/fixtures/updates/demand-products.kgr"
     ));
@@ -85,11 +82,12 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
         declaration: named(&checked, "retained"),
         arguments: vec![i32_ty.clone()],
     };
-    let shared_id = named(&checked, "shared");
-    let shared = ConcreteFunctionIdentity {
+    let read = ConcreteFunctionIdentity {
         generated: None,
-        declaration: shared_id.clone(),
-        arguments: vec![],
+        declaration: implementation
+            .child(DefinitionKind::Method, "read", 0)
+            .unwrap(),
+        arguments: vec![i32_ty.clone()],
     };
     let construction = InterfaceTableApplication {
         key: implementation.into(),
@@ -103,9 +101,17 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
         targets: vec![],
         selections: vec![],
     };
+    let method = ConstructionMethod {
+        interface: interface.clone(),
+        receiver: receiver.clone(),
+        slot: 0,
+        body: read.clone(),
+        parameters: vec![],
+        arguments: vec![],
+    };
     let coverage = Coverage {
         evidence: &evidence,
-        methods: &[],
+        methods: slice::from_ref(&method),
         constructions: &[],
         layouts: &[],
         natives: &[],
@@ -113,21 +119,9 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
     let envelope = DemandEnvelope {
         requirements: vec![
             CallRequirement::Direct(function.clone()),
-            CallRequirement::Shared(Box::new(SharedCall {
-                instance: shared.clone(),
-                implementation: CallableImplementation::Script,
-                arguments: vec![i64_ty.clone()],
-                signature: Signature {
-                    params: vec![i64_ty.clone()],
-                    result: i64_ty.clone(),
-                },
-                receiver_access: None,
-                operations: vec![],
-                constructions: vec![],
-            })),
             CallRequirement::Interface(Box::new(InterfaceCallContract {
                 interface: interface.clone(),
-                receiver: Some(receiver.clone()),
+                receiver: None,
                 method_slot: 0,
                 arguments: vec![],
                 operations: vec![],
@@ -136,7 +130,7 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
             })),
             CallRequirement::Construction(Box::new(ConstructionWitness {
                 requirement: ConstructionRequirement {
-                    receiver,
+                    receiver: receiver.clone(),
                     interface,
                 },
                 selection: ConstructionSelection::Declared {
@@ -151,34 +145,23 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
     };
     let cancel = CancellationToken::default();
     let mut budget = Budget::new(Default::default(), &cancel).unwrap();
-    let initial = lower_root(&checked, &Default::default()).unwrap();
-    let proofs = proof_catalog(slice::from_ref(&initial), &cancel).unwrap();
+    let input = compilation(&checked);
+    let initial = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let proofs = proof_catalog(initial.modules(), &cancel).unwrap();
     let batch = expand_requests(&envelope, &coverage, &proofs, &mut budget).unwrap();
-    assert_eq!(batch.functions.as_slice(), slice::from_ref(&function));
-    assert_eq!(
-        batch.shared,
-        [BodyApplication {
-            body: shared.clone(),
-            arguments: vec![i64_ty]
-        }]
-    );
-    assert_eq!(batch.interfaces.len(), 1);
+    assert_eq!(batch.functions, [function.clone(), read.clone()]);
+
     assert_eq!(
         batch.constructions.as_slice(),
         slice::from_ref(&construction)
     );
     assert_eq!(batch.layouts.as_slice(), slice::from_ref(&layout));
-    let input = compilation(&checked);
     let module = input.module(input.root()).unwrap();
     let owner = input.root();
     let mut queue = RequestQueue::new(&input);
     let options = MirLoweringOptions::default();
     let inputs = ModuleLoweringInputs::new(&input, &cancel).unwrap();
-    assert!(
-        queue
-            .apply(batch, inputs.catalog(), owner, &cancel)
-            .unwrap()
-    );
+    assert!(queue.apply(batch, &cancel).unwrap());
     let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
     state
         .process(queue.module(owner).unwrap(), &inputs, &options)
@@ -190,24 +173,6 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
             .functions
             .iter()
             .any(|body| body.instance == function)
-    );
-    let bodies = result
-        .module
-        .functions
-        .iter()
-        .filter(|body| body.instance.declaration == shared_id)
-        .collect::<Vec<_>>();
-    assert_eq!(bodies.len(), 1);
-    assert_eq!(bodies[0].instance, shared);
-    assert_eq!(
-        bodies[0]
-            .semantic
-            .generic
-            .as_ref()
-            .unwrap()
-            .parameters
-            .len(),
-        1
     );
     assert_eq!(
         result
@@ -223,15 +188,10 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
         .module
         .functions
         .iter()
-        .find(|body| {
-            body.instance
-                .declaration
-                .name()
-                .is_some_and(|name| name == "read")
-        })
+        .find(|body| body.instance == read)
         .unwrap();
-    assert_eq!(read.instance.arguments, [i32_ty]);
-    assert!(read.semantic.generic.is_none());
+    assert_eq!(read.semantic.params[&0], receiver);
+    assert_eq!(read.semantic.result.as_ref(), Some(&i32_ty));
     let TyKind::Struct(layout) = layout.kind() else {
         unreachable!()
     };
@@ -287,9 +247,9 @@ fn requests_route_exact_names_only_to_admitted_modules() {
 }
 
 #[test]
-fn shared_receiver_and_method_binder_identity_remains_exact() {
+fn retained_methods_specialize_receiver_and_method_binders_independently() {
     let checked = checked(include_str!(
-        "../../../../tests/fixtures/updates/shared-binders.kgr"
+        "../../../../tests/fixtures/updates/concrete-method-binders.kgr"
     ));
     let method = inventory(&checked)
         .into_iter()
@@ -302,16 +262,20 @@ fn shared_receiver_and_method_binder_identity_remains_exact() {
         })
         .unwrap()
         .declaration;
-    let identity = ConcreteFunctionIdentity {
-        generated: None,
-        declaration: method.clone(),
-        arguments: vec![Ty::builtin(BuiltinType::I32)],
-    };
+    let receiver_argument = Ty::builtin(BuiltinType::I32);
+    let method_arguments = [
+        Ty::builtin(BuiltinType::I64),
+        Ty::builtin(BuiltinType::Bool),
+    ];
+    let identities = method_arguments
+        .each_ref()
+        .map(|argument| ConcreteFunctionIdentity {
+            generated: None,
+            declaration: method.clone(),
+            arguments: vec![receiver_argument.clone(), argument.clone()],
+        });
     let requests = DemandRequests {
-        shared: vec![BodyApplication {
-            body: identity.clone(),
-            arguments: vec![Ty::builtin(BuiltinType::I64)],
-        }],
+        functions: identities.to_vec(),
         ..Default::default()
     };
     let input = compilation(&checked);
@@ -321,21 +285,25 @@ fn shared_receiver_and_method_binder_identity_remains_exact() {
     let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
     state.process(&requests, &inputs, &options).unwrap();
     let lowered = state.snapshot(&inputs, &options).unwrap();
-    let method = lowered
+    let methods = lowered
         .module
         .functions
         .iter()
-        .find(|body| body.instance.declaration == method)
-        .unwrap();
-    assert_eq!(method.instance, identity);
-    assert_eq!(
-        method.semantic.generic.as_ref().unwrap().parameters.len(),
-        1
-    );
-    assert_eq!(
-        method.semantic.params[&1],
-        method.semantic.generic.as_ref().unwrap().parameters[0].as_type()
-    );
+        .filter(|body| body.instance.declaration == method)
+        .collect::<Vec<_>>();
+    assert_eq!(methods.len(), identities.len());
+    for (identity, argument) in identities.iter().zip(method_arguments) {
+        let body = methods
+            .iter()
+            .find(|body| &body.instance == identity)
+            .unwrap();
+        let TyKind::Struct(receiver) = body.semantic.params[&0].kind() else {
+            panic!("expected applied receiver layout");
+        };
+        assert_eq!(receiver.arguments, slice::from_ref(&receiver_argument));
+        assert_eq!(body.semantic.params[&1], argument);
+        assert_eq!(body.semantic.result.as_ref(), Some(&argument));
+    }
 }
 
 #[test]

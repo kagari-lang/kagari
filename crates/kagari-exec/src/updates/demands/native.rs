@@ -2,13 +2,12 @@
 use crate::{
     exec_types::ConcreteFunctionIdentity,
     updates::{
-        BodyApplication, DemandEnvelope,
-        demands::{Walker, apply, apply_instance, parameters},
+        DemandEnvelope,
+        demands::Walker,
         limits::{Budget, UpdateError},
     },
 };
 use kagari_base::identity::definition::DefinitionId;
-use kagari_types::ty::{Ty, substitution::TypeSubstitution};
 
 impl Walker<'_> {
     /// Return every checked importing environment, never an arbitrary representative.
@@ -47,7 +46,6 @@ impl Walker<'_> {
                 // callable/result witnesses and trusted callback closures may differ.
                 if previous.binding != native.import.binding
                     || previous.signature != native.import.signature
-                    || previous.generic != native.import.generic
                     || previous.requirements != native.import.requirements
                     || previous.receiver_access != native.import.receiver_access
                 {
@@ -60,70 +58,30 @@ impl Walker<'_> {
         Ok(found)
     }
 
-    pub(super) fn native_arguments(
-        &mut self,
-        index: usize,
-        arguments: &[Ty],
-        envelope: &DemandEnvelope,
-        budget: &mut Budget<'_>,
-    ) -> Result<(), UpdateError> {
-        let native = &self.coverage.natives[index];
-        let params = native
-            .import
-            .generic
-            .as_ref()
-            .map_or(&[][..], |generic| generic.parameters.as_slice());
-        if params.len() != arguments.len() {
-            return Err(UpdateError::InvalidEvidence);
-        }
-        let mut bindings = TypeSubstitution::default();
-        for (parameter, argument) in params.iter().zip(arguments) {
-            bindings.bind(&parameter.owner, parameter.position, argument);
-        }
-        self.native(index, &bindings, envelope, budget)
-    }
-
     pub(super) fn native(
         &mut self,
         index: usize,
-        bindings: &TypeSubstitution<'_>,
         envelope: &DemandEnvelope,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
         let native = &self.coverage.natives[index];
         let import = native.import;
-        let arguments = apply(&parameters(import.generic.as_ref()), bindings, budget)?;
-        let symbolic = !arguments.iter().all(Ty::is_concrete);
-        let key = BodyApplication {
-            body: if symbolic {
-                import.instance.clone()
-            } else {
-                apply_instance(&import.instance, bindings, budget)?
-            },
-            arguments: if symbolic {
-                parameters(import.generic.as_ref())
-            } else {
-                arguments
-            },
-        };
-        budget.application(&key)?;
-        // The index belongs to this immutable candidate view, not to wire identity.
-        // Equal applications must not suppress another import's distinct witnesses.
-        if !self.native_seen.insert((index, key)) {
+        budget.application(&import.instance)?;
+        // Distinct imports of the same application can carry different selected callbacks.
+        if !self.native_seen.insert(index) {
             return Ok(());
         }
-        let scope = import.generic.as_ref();
         if let Some(callbacks) = native.callbacks {
             for callback in callbacks {
-                self.call(callback, bindings, scope, envelope, budget)?;
+                self.call(callback, envelope, budget)?;
             }
         }
         // None remains unknown. This traversal proves coverage, not sealed closure.
         for operation in &import.callables {
-            self.operation(operation, bindings, scope, envelope, budget)?;
+            self.operation(operation, envelope, budget)?;
         }
         if let Some(adapter) = &import.result_adapter {
-            self.construction(&adapter.implementation, bindings, scope, budget)?;
+            self.construction(&adapter.implementation, budget)?;
         }
         Ok(())
     }

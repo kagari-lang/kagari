@@ -3,16 +3,13 @@ use crate::{
     RootedInterfaceMethod, Runtime,
     error::RuntimeError,
     execution_metadata::managed::{ProtectedMetadata, sources::MetadataSource},
-    frame::types::construction::ConstructionScope,
     module::{
         ExecutableModule,
         dispatch::{CallRoute, SelectedTarget},
         managed::source::RevisionSource,
     },
     native::conversion::context::ConversionContext,
-    objects::{
-        application::MethodApplicationInput, invocation::MethodInvocation, method_view::MethodView,
-    },
+    objects::{invocation::MethodInvocation, method_view::MethodView},
     value::{carriers::RootedValue, interfaces::InterfaceObject},
 };
 use kagari_bytecode::module::CallableTarget;
@@ -162,33 +159,16 @@ impl RootedInterfaceMethod {
 }
 
 impl Runtime {
-    pub(super) fn apply_interface_method(
+    pub(super) fn prepare_fixed_interface_method(
         &mut self,
         mut method: RootedInterfaceMethod,
-        application: MethodApplicationInput<'_>,
     ) -> Result<RootedInterfaceMethod, RuntimeError> {
-        let MethodApplicationInput {
-            arguments,
-            operations,
-            mut constructions,
-            sources: supplied,
-        } = application;
-        let mut sources = method.sources()?;
-        sources
-            .try_reserve(supplied.len())
-            .map_err(|_| RuntimeError::resource_limit("Host method witness sources"))?;
-        sources.extend_from_slice(supplied);
+        let sources = method.sources()?;
         let view = method.invocation.facts(self, &sources)?;
-        constructions.extend(&ConstructionScope::new(view.proof_implementation()));
         let owner = view.proof_implementation().clone();
         let mut conversion = ConversionContext::new(self, &owner)?;
-        let (invocation, root) = conversion.apply_interface_method(
-            method.invocation.clone(),
-            arguments,
-            operations,
-            constructions,
-            sources,
-        )?;
+        let (invocation, root) =
+            conversion.prepare_fixed_interface_method(method.invocation.clone(), sources)?;
         drop(conversion);
         method.invocation = invocation;
         method.application_root = root;

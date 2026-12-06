@@ -29,10 +29,10 @@ use kagari_exec::{
     effects::EffectSet,
     exec_types::{PublicItem, TraitContract},
     ids::FunctionRef,
-    layout::{StructFieldLayout, StructLayout},
+    layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
 };
 use kagari_types::{
-    declaration::FnSignatureCore,
+    declaration::{FnSignatureCore, VariantDef},
     range::RangeKind,
     scalar::BuiltinType,
     ty::{GenericBound, GenericParam, NominalTy, Ty},
@@ -240,6 +240,159 @@ fn private_types_round_trip_preserves_bounds_and_rejects_forged_authority() {
             );
         }
     }
+}
+
+#[test]
+fn enum_blueprint_links_nested_generic_payload_against_its_declaration() {
+    let cancel = CancellationToken::default();
+    let identity = ModuleIdentity::single_file("packet");
+    let packet = DefinitionId::root(identity.clone())
+        .unwrap()
+        .child(DefinitionKind::Enum, "Packet", 0)
+        .unwrap();
+    let supplier = ModuleIdentity::single_file("supplier");
+    let cell = DefinitionId::root(supplier.clone())
+        .unwrap()
+        .child(DefinitionKind::Struct, "Cell", 0)
+        .unwrap();
+    let parameter = GenericParam {
+        owner: (&packet).into(),
+        position: 0,
+    };
+    let cell_type = |arguments| {
+        Ty::structure(NominalTy {
+            declaration: cell.clone(),
+            arguments,
+            associated_types: Default::default(),
+        })
+    };
+    let payload = cell_type(vec![parameter.as_type()]);
+    let blueprint = EnumLayout {
+        declaration: packet.clone(),
+        arguments: vec![parameter.as_type()],
+        variants: vec![EnumVariantLayout {
+            declaration: packet.child(DefinitionKind::Variant, "Data", 0).unwrap(),
+            reports_failure: false,
+            shape: Default::default(),
+            payload: vec![payload.clone()],
+        }],
+    };
+    let artifact = KbcArtifact::from_program(
+        BytecodeProgram {
+            update_evidence: updates::empty(),
+            exports: Default::default(),
+            root: ModuleRef::new(0),
+            modules: vec![
+                BytecodeModule {
+                    identity,
+                    dependencies: vec![ModuleRef::new(1)],
+                    enumerations: vec![blueprint.clone()],
+                    public_items: vec![PublicItem::Type(TypeDef {
+                        name: "Packet".into(),
+                        kind: TypeDefKind::Enum,
+                        generic_params: vec![parameter.clone()],
+                        bounds: vec![],
+                        fields: vec![],
+                        variants: vec![VariantDef {
+                            name: "Data".into(),
+                            reports_failure: false,
+                            shape: Default::default(),
+                            payload: vec![payload],
+                        }],
+                    })],
+                    ..Default::default()
+                },
+                BytecodeModule {
+                    identity: supplier,
+                    public_items: vec![PublicItem::Type(TypeDef {
+                        name: "Cell".into(),
+                        kind: TypeDefKind::Struct,
+                        generic_params: vec![GenericParam {
+                            owner: (&cell).into(),
+                            position: 0,
+                        }],
+                        bounds: vec![],
+                        fields: vec![],
+                        variants: vec![],
+                    })],
+                    ..Default::default()
+                },
+            ],
+        },
+        Default::default(),
+        &cancel,
+    )
+    .unwrap();
+    let round_trip =
+        |artifact: &KbcArtifact| KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+    let decoded = round_trip(&artifact);
+    assert!(decoded.source.is_none() && decoded.portable_mir.is_none());
+    let verified = decoded.into_verified(&Default::default(), &cancel).unwrap();
+    let program = verified.bytecode().program();
+    assert!(
+        program
+            .modules
+            .iter()
+            .all(|module| module.structures.is_empty())
+    );
+    let root = program.root.index();
+    let applied = program.modules[root].enumerations[0]
+        .apply(&[Ty::builtin(BuiltinType::I32)], &cancel)
+        .unwrap()
+        .into_owned();
+    assert_eq!(
+        applied.variants[0].payload,
+        [cell_type(vec![Ty::builtin(BuiltinType::I32)])]
+    );
+
+    let reject = |forged: KbcArtifact| {
+        round_trip(&forged)
+            .into_verified(&Default::default(), &cancel)
+            .expect_err("malformed enum layout was admitted")
+    };
+    let mut wrong_arity = artifact.clone();
+    let declaring_module = &mut wrong_arity.program.modules[root];
+    let PublicItem::Type(declaration) = &mut declaring_module.public_items[0] else {
+        unreachable!();
+    };
+    // A matching enum declaration and blueprint cannot supply Cell's arity.
+    let invalid = cell_type(vec![parameter.as_type(), parameter.as_type()]);
+    declaration.variants[0].payload[0] = invalid.clone();
+    declaring_module.enumerations[0].variants[0].payload[0] = invalid;
+    assert!(matches!(
+        reject(wrong_arity),
+        ArtifactValidationError::Bytecode(BytecodeVerificationError::InvalidHostInterface(_))
+    ));
+
+    let mut missing_dependency = artifact.clone();
+    missing_dependency.program.modules[root]
+        .dependencies
+        .clear();
+    assert!(matches!(
+        reject(missing_dependency),
+        ArtifactValidationError::Bytecode(BytecodeVerificationError::InvalidPublicAbi)
+    ));
+
+    let mut copied_blueprint = artifact.clone();
+    copied_blueprint.program.modules.push(BytecodeModule {
+        identity: ModuleIdentity::single_file("consumer"),
+        dependencies: vec![ModuleRef::new(root)],
+        enumerations: vec![blueprint],
+        ..Default::default()
+    });
+    assert!(matches!(
+        reject(copied_blueprint),
+        ArtifactValidationError::Bytecode(BytecodeVerificationError::InvalidEnumLayout)
+    ));
+
+    let mut missing_closed_layout = artifact;
+    missing_closed_layout.program.modules[root]
+        .enumerations
+        .push(applied);
+    assert!(matches!(
+        reject(missing_closed_layout),
+        ArtifactValidationError::Bytecode(BytecodeVerificationError::InvalidEnumLayout)
+    ));
 }
 
 #[test]
@@ -559,7 +712,6 @@ fn artifact_preserves_portable_virtual_path_declarations() {
             params: vec![Ty::host(root)],
             result: function.signature.return_type.clone(),
         },
-        generic: None,
         receiver_access: None,
         result_adapter: None,
         requirements: vec![],

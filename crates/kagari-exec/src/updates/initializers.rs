@@ -145,7 +145,6 @@ pub fn compare_initializers(
             .ok_or(UpdateError::InvalidEvidence)?;
         let replacement_source = new.sources.get(&declaration).ok_or_else(changed)?;
         if !new.initializers.contains(&declaration)
-            || source.generic != replacement_source.generic
             || source.tokens != replacement_source.tokens
             || source.inputs != replacement_source.inputs
             || source.calls != replacement_source.calls

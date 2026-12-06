@@ -199,9 +199,6 @@ impl<'a> ProgramDeclarations<'a> {
             let visible = |owner| scope.binary_search(&owner).is_ok();
             self.check_reference(&source.declaration, visible, cancel)
                 .map_err(error)?;
-            if let Some(generic) = &source.generic {
-                self.validate(generic, visible, cancel).map_err(error)?;
-            }
             self.validate(&source.inputs, visible, cancel)
                 .map_err(error)?;
             self.validate(&source.calls, visible, cancel)

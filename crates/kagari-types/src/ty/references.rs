@@ -1,8 +1,6 @@
 //! Reference traversal of semantic types and generic constraints.
 use crate::ty::{
-    GenericBound, GenericParam, NominalTy, Ty, TyKind,
-    binder::{BinderOwner, TupleBinderRole},
-    shape,
+    GenericBound, GenericParam, NominalTy, Ty, TyKind, binder::BinderOwner, shape,
     substitution::TypeTransformError,
 };
 use kagari_base::{
@@ -112,19 +110,8 @@ impl DefinitionReferences for BinderOwner {
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         self.validate()?;
-        match self {
-            Self::Authored(id) => visit(id),
-            Self::Tuple(tuple) => {
-                let root = DefinitionId::root(tuple.module.clone())
-                    .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
-                visit(&root)?;
-                if let TupleBinderRole::Wrapper(member) = &tuple.role {
-                    check_cancel(cancel)?;
-                    visit(member)?;
-                }
-                Ok(())
-            }
-        }
+        let Self::Authored(id) = self;
+        visit(id)
     }
 }
 
@@ -135,7 +122,6 @@ impl DefinitionReferences for GenericParam {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        self.owner.validate_position(self.position)?;
         self.owner.visit_definition_ids(visit, cancel)
     }
 }

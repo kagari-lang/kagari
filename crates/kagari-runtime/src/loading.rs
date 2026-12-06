@@ -164,15 +164,11 @@ impl Runtime {
         // Exact program provenance now exists, but the candidate is not published.
         // On failure the lease drops; normal abandoned-candidate collection owns cleanup.
         for owner in staged.module().members() {
-            for (index, import) in owner.bytecode.native_imports.iter().enumerate() {
-                if import.generic.is_none() {
-                    self.modules
-                        .native_binding(&owner, NativeImportId::new(index))
-                        .ok_or_else(|| {
-                            RuntimeError::module_validation("unlinked native signature")
-                        })?
-                        .prepare_signature(self, &owner)?;
-                }
+            for index in 0..owner.bytecode.native_imports.len() {
+                self.modules
+                    .native_binding(&owner, NativeImportId::new(index))
+                    .ok_or_else(|| RuntimeError::module_validation("unlinked native signature"))?
+                    .prepare_signature(self, &owner)?;
             }
         }
         self.link_staged_execution(&staged)?;

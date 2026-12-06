@@ -2,13 +2,9 @@
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::{
-    call_contracts::{
-        adapter::SharedAdapterWitness,
-        witness::{OperationWitness, SharedMethodWitness},
-    },
     declarations::{NativeDeclaration, callable::CallableImplementation},
     effects::EffectSet,
-    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+    exec_types::ConcreteFunctionIdentity,
     native_import::{
         NativeImport,
         callables::{NativeCallableApplication, NativeCallableOrigin},
@@ -36,7 +32,7 @@ impl InstancePlanner<'_> {
         &mut self,
         import: &mut NativeImport,
         span: Span,
-    ) -> Result<Vec<OperationWitness>, MirLoweringError> {
+    ) -> Result<Vec<NativeCallableApplication>, MirLoweringError> {
         import.result_adapter = self.native_result_adapter(import, span)?;
         let declaration = self
             .native_declaration(&import.instance.declaration)
@@ -71,130 +67,16 @@ impl InstancePlanner<'_> {
         &mut self,
         requirements: Vec<NativeCallableRequirement>,
         span: Span,
-    ) -> Result<Vec<OperationWitness>, MirLoweringError> {
+    ) -> Result<Vec<NativeCallableApplication>, MirLoweringError> {
         if self.operation_depth >= 64 {
             return Err(MirLoweringError::MissingBinding(
                 "operation composition depth",
             ));
         }
         self.operation_depth += 1;
-        let result = self.bind_operations_inner(requirements, span);
+        let result = self.select_callables(requirements, span);
         self.operation_depth -= 1;
         result
-    }
-
-    fn bind_operations_inner(
-        &mut self,
-        requirements: Vec<NativeCallableRequirement>,
-        span: Span,
-    ) -> Result<Vec<OperationWitness>, MirLoweringError> {
-        let mut operations = vec![];
-        for mut required in requirements {
-            required = self.normalize_callable_requirement(required)?;
-            if !required.receiver.is_concrete()
-                && matches!((required.receiver).kind(), TyKind::Tuple(items) if !items.is_empty())
-                && let Some(protocol @ (Protocol::PartialEq | Protocol::Hash)) =
-                    Protocol::from_definition(&required.interface.declaration)
-            {
-                let function = self.enqueue_selected_protocol(
-                    protocol,
-                    &required.receiver,
-                    &required.interface,
-                    span,
-                    true,
-                )?;
-                let call = self.tuple_protocol_call(function, required.clone(), span)?;
-                operations.push(OperationWitness::SharedAdapter(Box::new(
-                    SharedAdapterWitness {
-                        requirement: required,
-                        call,
-                    },
-                )));
-                continue;
-            }
-
-            // A nominal receiver containing binders can still have a selected
-            // implementation. Forward only when that table is unavailable.
-            let needs_shared_method_selection = required.arguments.is_empty()
-                && (!required.receiver.is_concrete()
-                    || self.method_has_own_generic_parameters(&required));
-            if needs_shared_method_selection {
-                let invalid =
-                    || MirLoweringError::MissingBinding("shared constraint method implementation");
-                let implementation = self
-                    .catalog
-                    .concrete_interface_implementation(
-                        &required.interface,
-                        &required.receiver,
-                        &Default::default(),
-                        ImplementationSearchLimits {
-                            max_checks: 100_000,
-                            max_depth: 64,
-                        },
-                        &self.options.cancel,
-                    )
-                    .map_err(|_| invalid())?;
-                let implementation = match implementation {
-                    Some(implementation) => Some(implementation),
-                    None if !required.receiver.is_concrete() => {
-                        self.implementation_candidate(&required.receiver, &required.interface)?
-                    }
-                    None => None,
-                };
-                let Some((declaration, arguments)) = implementation else {
-                    if !required.receiver.is_concrete() {
-                        operations.push(OperationWitness::Forward(Box::new(required)));
-                        continue;
-                    }
-                    return Err(invalid());
-                };
-                let dependencies = self.implementation_evidence(&declaration, &arguments, span)?;
-                self.record_interface(&declaration, &arguments, span)?;
-                operations.push(OperationWitness::SharedMethod(Box::new(
-                    SharedMethodWitness {
-                        constructions: dependencies.constructions,
-                        operations: dependencies.operations,
-                        requirement: required,
-                        implementation: InterfaceTableApplication {
-                            key: declaration.into(),
-                            arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
-                        },
-                    },
-                )));
-            } else if !required.receiver.is_concrete()
-                || !required
-                    .interface
-                    .arguments
-                    .iter()
-                    .all(|ty| ty.is_concrete())
-                || !required
-                    .interface
-                    .associated_types
-                    .values()
-                    .all(|ty| ty.is_concrete())
-                || !required.arguments.iter().all(|ty| ty.is_concrete())
-            {
-                operations.push(OperationWitness::Forward(Box::new(required)));
-            } else {
-                operations.extend(
-                    self.select_callables(vec![required], span)?
-                        .into_iter()
-                        .map(|selected| OperationWitness::Selected(Box::new(selected))),
-                );
-            }
-        }
-        Ok(operations)
-    }
-
-    /// Distinguishes method-owned parameters from the enclosing trait's parameters.
-    fn method_has_own_generic_parameters(&self, required: &NativeCallableRequirement) -> bool {
-        let Some(method) = self.catalog.trait_method(&required.member) else {
-            return false;
-        };
-        let Some(contract) = self.catalog.trait_(&required.interface.declaration) else {
-            return false;
-        };
-        method.generic_params.len() > contract.generic_params.len()
     }
 
     pub(super) fn normalize_callable_requirement(
@@ -268,6 +150,18 @@ impl InstancePlanner<'_> {
             required = self.normalize_callable_requirement(required)?;
             let receiver = required.receiver.clone();
             let interface = required.interface.clone();
+            if !receiver.is_concrete()
+                || !interface
+                    .arguments
+                    .iter()
+                    .chain(interface.associated_types.values())
+                    .chain(&required.arguments)
+                    .all(Ty::is_concrete)
+            {
+                return Err(MirLoweringError::MissingBinding(
+                    "closed callable application",
+                ));
+            }
             let implementation = self
                 .catalog
                 .concrete_interface_implementation(
@@ -292,13 +186,8 @@ impl InstancePlanner<'_> {
                     )
                     .map_err(|_| invalid())?
                     .ok_or_else(invalid)?;
-                let id = self.enqueue_selected_protocol(
-                    application.kind,
-                    &receiver,
-                    &interface,
-                    span,
-                    false,
-                )?;
+                let id =
+                    self.enqueue_selected_protocol(application.kind, &receiver, &interface, span)?;
                 let instance =
                     self.instances[id.index()].lower(self.catalog, self.options, span)?;
                 selected.push(NativeCallableApplication {

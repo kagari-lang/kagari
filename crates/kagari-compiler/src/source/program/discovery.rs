@@ -12,11 +12,7 @@ use crate::source::{
 };
 use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
-    call_contracts::{
-        construction::{ConstructionBody, closed_constructions, native_construction},
-        evidence::EvidenceRef,
-        witness::OperationWitness,
-    },
+    call_contracts::construction::{ConstructionBody, closed_constructions, native_construction},
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::NativeImport,
 };
@@ -147,11 +143,6 @@ impl Discovery {
                 let uses = function
                     .callable_uses(&options.cancel)
                     .map_err(|cause| error(construction_error(cause, options)))?;
-                for application in uses.shared {
-                    if !self.materialized.contains(&application.body) {
-                        requests.shared(application).map_err(error)?;
-                    }
-                }
                 for instance in uses.functions {
                     if !self.materialized.contains(&instance) {
                         requests.function(instance).map_err(error)?;
@@ -196,19 +187,12 @@ impl Discovery {
                     .cancel
                     .check()
                     .map_err(|_| error(MirLoweringError::Cancelled))?;
-                for operation in import
-                    .callables
-                    .iter()
-                    .map(EvidenceRef::Operation)
-                    .flat_map(EvidenceRef::operations)
-                {
+                for call in &import.callables {
                     options
                         .cancel
                         .check()
                         .map_err(|_| error(MirLoweringError::Cancelled))?;
-                    if let OperationWitness::Selected(call) = operation
-                        && !self.materialized.contains(&call.instance)
-                    {
+                    if !self.materialized.contains(&call.instance) {
                         requests.function(call.instance.clone()).map_err(error)?;
                     }
                 }
@@ -322,7 +306,7 @@ fn construction_error(error: TypeTransformError, options: &MirLoweringOptions) -
             .with_span(Default::default()),
         ),
         TypeTransformError::InvalidContract => {
-            MirLoweringError::MissingBinding("shared construction contract")
+            MirLoweringError::MissingBinding("concrete construction contract")
         }
     }
 }

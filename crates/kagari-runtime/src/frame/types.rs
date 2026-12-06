@@ -1,6 +1,6 @@
-//! Reified type arguments retained by a shared frame or closure.
+//! Scoped type and proof facts retained by executable relationships.
 #[cfg(test)]
-use crate::execution_metadata::groups::OperationId;
+use crate::execution_metadata::groups::{OperationId, group::OperationGroup};
 
 pub mod arguments;
 pub(crate) mod bindings;
@@ -10,9 +10,7 @@ pub(crate) mod operations;
 use crate::module::ExecutableModule;
 use crate::{
     error::RuntimeError,
-    execution_metadata::{
-        MetadataEdge, environments::EnvironmentId, groups::group::OperationGroup,
-    },
+    execution_metadata::{MetadataEdge, environments::EnvironmentId},
     frame::types::{
         arguments::TypeArgument, bindings::TypeBindings, construction::ConstructionScope,
         operations::OperationBindings,
@@ -87,12 +85,6 @@ impl EnvironmentRecord {
         id: OperationId,
     ) -> Result<(), RuntimeError> {
         self.operations.push(group, id)?;
-        self.refresh_types();
-        Ok(())
-    }
-
-    pub(crate) fn add_receiver(&mut self, group: &OperationGroup) -> Result<(), RuntimeError> {
-        self.operations.receiver(group)?;
         self.refresh_types();
         Ok(())
     }

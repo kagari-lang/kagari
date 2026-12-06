@@ -5,7 +5,6 @@ use crate::{
     module::dispatch::CallRoute,
     native::{
         binding::NativeResult,
-        context::LinkedOperation,
         conversion::{
             FromKagari, KagariType,
             arguments::{IntoKagariArguments, KagariArguments},
@@ -48,13 +47,9 @@ impl NativeContext<'_> {
         })?;
         let owner = self.conversion.owner();
         function.check_requirement(required)?;
-        let target = function
-            .selected
-            .get(required.slot)
-            .and_then(LinkedOperation::ready)
-            .ok_or_else(|| {
-                RuntimeError::module_validation("native callable requirement is not ready")
-            })?;
+        let target = function.selected.get(required.slot).ok_or_else(|| {
+            RuntimeError::module_validation("native callable requirement is not ready")
+        })?;
         let mut scratch = self.conversion.scratch()?;
         let environment = match &target.environment {
             Some(facts) => {

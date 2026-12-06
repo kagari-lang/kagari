@@ -1,4 +1,4 @@
-//! Linked programs own applied calls, selected witnesses and shared environments.
+//! Linked programs own applied calls, selected operations.
 use crate::{
     Runtime,
     error::RuntimeError,
@@ -10,15 +10,10 @@ use crate::{
         environments::EnvironmentId,
         managed::{ProtectedGraph, ProtectedMetadata, sources::MetadataSource},
     },
-    frame::types::{TypeEnvironment, operations::OperationBindings},
-    module::{
-        ExecutableModule, ModuleKey, ModuleStore, ModuleStoreInner,
-        descriptor_index::DescriptorIndex,
-    },
-    native::application::NativeApplication,
+    frame::types::operations::OperationBindings,
+    module::{ExecutableModule, ModuleStore, ModuleStoreInner, descriptor_index::DescriptorIndex},
 };
-use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
-use kagari_exec::call_contracts::{shared::SharedCall, witness::OperationWitness};
+use kagari_exec::native_import::callables::NativeCallableApplication;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -35,25 +30,17 @@ impl<T> Published<T> {
     }
 }
 
-type WitnessIndex =
-    DescriptorIndex<Option<EnvironmentId>, Arc<[OperationWitness]>, Published<OperationBindings>>;
-type SharedIndex = DescriptorIndex<SharedScope, Arc<SharedCall>, Published<TypeEnvironment>>;
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct SharedScope {
-    pub(crate) environment: Option<EnvironmentId>,
-    pub(crate) target_owner: ModuleKey,
-    pub(crate) target: CallableTarget,
-}
-
+type WitnessIndex = DescriptorIndex<
+    Option<EnvironmentId>,
+    Arc<[NativeCallableApplication]>,
+    Published<OperationBindings>,
+>;
 #[derive(Debug, Default)]
 pub(super) struct LinkedDescriptors {
     interface_calls:
         DescriptorIndex<EnvironmentId, InterfaceCallSite, Published<Arc<ScopedInterfaceCall>>>,
     applications: DescriptorIndex<(), ApplicationKey, Published<ApplicationId>>,
     witnesses: WitnessIndex,
-    shared: SharedIndex,
-    native: DescriptorIndex<EnvironmentId, NativeImportId, Published<Arc<NativeApplication>>>,
 }
 
 impl ModuleStore {
@@ -69,21 +56,6 @@ impl ModuleStore {
             .descriptors
             .interface_calls
             .get(&environment, &site)?;
-        entry.is_available(&records).then(|| entry.value.clone())
-    }
-
-    pub(crate) fn native_application(
-        &self,
-        owner: &ExecutableModule,
-        import: NativeImportId,
-        environment: EnvironmentId,
-    ) -> Option<Arc<NativeApplication>> {
-        let records = self.inner.try_borrow().ok()?;
-        let entry = records
-            .resolve(owner)?
-            .descriptors
-            .native
-            .get(&environment, &import)?;
         entry.is_available(&records).then(|| entry.value.clone())
     }
 
@@ -105,7 +77,7 @@ impl ModuleStore {
         &self,
         owner: &ExecutableModule,
         environment: Option<EnvironmentId>,
-        witnesses: &[OperationWitness],
+        witnesses: &[NativeCallableApplication],
     ) -> Option<OperationBindings> {
         let records = self.inner.try_borrow().ok()?;
         let entry = records
@@ -113,21 +85,6 @@ impl ModuleStore {
             .descriptors
             .witnesses
             .get(&environment, witnesses)?;
-        entry.is_available(&records).then(|| entry.value.clone())
-    }
-
-    pub(crate) fn shared_environment(
-        &self,
-        owner: &ExecutableModule,
-        scope: &SharedScope,
-        contract: &SharedCall,
-    ) -> Option<TypeEnvironment> {
-        let records = self.inner.try_borrow().ok()?;
-        let entry = records
-            .resolve(owner)?
-            .descriptors
-            .shared
-            .get(scope, contract)?;
         entry.is_available(&records).then(|| entry.value.clone())
     }
 }
@@ -194,64 +151,6 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn publish_native_application(
-        &mut self,
-        owner: &ExecutableModule,
-        import: NativeImportId,
-        prepared: Arc<NativeApplication>,
-        protected: &[MetadataSource<'_>],
-    ) -> Result<(), RuntimeError> {
-        self.validate_executable_module(owner)?;
-        let environment = prepared.environment.id;
-        let previous = self.modules.native_application(owner, import, environment);
-        let dependencies = self
-            .with_metadata_graph(protected, |cx, graph, resources| {
-                if let Some(previous) = &previous
-                    && graph
-                        .native_dependencies(cx, previous, resources)?
-                        .is_some()
-                {
-                    return Err(
-                        RuntimeError::module_validation("duplicate prepared descriptor").into(),
-                    );
-                }
-                graph.native_dependencies(cx, &prepared, resources)
-            })?
-            .ok_or_else(|| {
-                RuntimeError::module_validation("native cache providers are not protected")
-            })?;
-        let mut records = self.modules.inner.try_borrow_mut().map_err(|_| {
-            RuntimeError::module_validation("module store is borrowed during native publication")
-        })?;
-        let record = records
-            .resolve_mut(owner)
-            .ok_or_else(|| RuntimeError::module_validation("invalid native cache owner"))?;
-        let value = Published {
-            value: prepared,
-            dependencies,
-        };
-        match record
-            .descriptors
-            .native
-            .replace(&environment, &import, value)
-        {
-            Ok(_) => Ok(()),
-            Err(value) => record.descriptors.native.insert(environment, import, value),
-        }
-    }
-
-    pub(crate) fn native_application_is_protected(
-        &mut self,
-        protected: &[MetadataSource<'_>],
-        application: &NativeApplication,
-    ) -> Result<bool, RuntimeError> {
-        self.with_metadata_graph(protected, |cx, graph, resources| {
-            Ok(graph
-                .native_dependencies(cx, application, resources)?
-                .is_some())
-        })
-    }
-
     pub(crate) fn publish_method_application(
         &mut self,
         owner: &ExecutableModule,
@@ -306,7 +205,7 @@ impl Runtime {
         &mut self,
         owner: &ExecutableModule,
         environment: Option<EnvironmentId>,
-        witnesses: &[OperationWitness],
+        witnesses: &[NativeCallableApplication],
         prepared: OperationBindings,
         protected: &[MetadataSource<'_>],
     ) -> Result<(), RuntimeError> {
@@ -365,53 +264,5 @@ impl Runtime {
                 .operation_dependencies(cx, operations, resources)?
                 .is_some())
         })
-    }
-
-    pub(crate) fn publish_shared_environment(
-        &mut self,
-        owner: &ExecutableModule,
-        scope: SharedScope,
-        contract: &SharedCall,
-        prepared: TypeEnvironment,
-        protected: &[MetadataSource<'_>],
-    ) -> Result<(), RuntimeError> {
-        self.validate_executable_module(owner)?;
-        let previous = self.modules.shared_environment(owner, &scope, contract);
-        let dependencies = self.with_metadata_graph(protected, |cx, graph, resources| {
-            if let Some(previous) = &previous
-                && graph.environment(cx, previous, resources)?.is_some()
-            {
-                return Err(
-                    RuntimeError::module_validation("duplicate prepared descriptor").into(),
-                );
-            }
-            let value = graph
-                .environment(cx, &prepared, resources)?
-                .ok_or_else(|| {
-                    RuntimeError::module_validation("shared cache environment is not protected")
-                })?;
-            let dependencies =
-                ProtectedGraph::new(cx, &[ProtectedMetadata::Environment(value)], resources)?;
-            dependencies.programs(cx, resources)
-        })?;
-        let mut records = self.modules.inner.try_borrow_mut().map_err(|_| {
-            RuntimeError::module_validation("module store is borrowed during shared publication")
-        })?;
-        let record = records
-            .resolve_mut(owner)
-            .ok_or_else(|| RuntimeError::module_validation("invalid shared cache owner"))?;
-        let value = Published {
-            value: prepared,
-            dependencies,
-        };
-        match record.descriptors.shared.replace(&scope, contract, value) {
-            Ok(_) => Ok(()),
-            Err(value) => {
-                record
-                    .descriptors
-                    .shared
-                    .insert(scope, Arc::new(contract.clone()), value)
-            }
-        }
     }
 }

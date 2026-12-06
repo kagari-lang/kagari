@@ -81,7 +81,6 @@ static val CALLBACK: fn() -> i32 = || helper();
             .iter()
             .any(|initializer| initializer.declaration == source.declaration)
         {
-            assert!(source.generic.is_none());
             assert!(source.tokens.is_empty());
             assert!(source.inputs.is_empty());
             assert!(source.calls.is_empty());
@@ -93,7 +92,6 @@ static val CALLBACK: fn() -> i32 = || helper();
         .iter()
         .find(|source| local(&source.declaration) && source.declaration.name().unwrap() == "unused")
         .unwrap();
-    assert!(unused.generic.is_none());
     assert!(unused.inputs.is_empty());
     let initializer = inputs
         .sources
@@ -378,7 +376,7 @@ fn callable_adapters_at_one_site_keep_distinct_generic_parent_instances() {
             // A real reference from the parent distinguishes ownership from a swapped label.
             assert!(parent_body.requirement.calls.iter().any(|call| matches!(
                 call,
-                CallRequirement::RetainedBody(target) if target.body == adapter.requirement.origin
+                CallRequirement::RetainedBody(target) if target == &adapter.requirement.origin
             )));
             let [receiver, parameter] = adapter.signature.params.as_slice() else {
                 panic!(
@@ -634,8 +632,8 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
                 .iter()
                 .find(|body| &body.requirement.origin == pair[0])
                 .unwrap();
-            assert!(creator.requirement.calls.iter().any(|call|
-                matches!(call, CallRequirement::RetainedBody(application) if &application.body == pair[1])
+            assert!(creator.requirement.calls.iter().any(
+                |call| matches!(call, CallRequirement::RetainedBody(body) if body == pair[1])
             ));
         }
         assert!(

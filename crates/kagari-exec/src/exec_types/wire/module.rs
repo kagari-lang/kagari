@@ -25,12 +25,9 @@ use kagari_base::{
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_types::{
-    language::Protocol,
-    ty::{Ty, binder::TupleProtocol},
-};
+use kagari_types::{language::Protocol, ty::Ty};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::{num::NonZeroU32, sync::Arc};
+use std::sync::Arc;
 
 /// File-local ModuleContract facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
@@ -223,10 +220,7 @@ enum GeneratedRoleRecord {
         table: InterfaceTableKeyRecord,
         member: PortableDefinitionRef,
     },
-    SharedTupleHelper {
-        protocol: TupleProtocol,
-        arity: NonZeroU32,
-    },
+
     ClosedProtocolHelper {
         protocol: Protocol,
         receiver: WireType,
@@ -261,12 +255,6 @@ impl GeneratedRoleRecord {
                 table: InterfaceTableKeyRecord::encode(&wrapper.table, encoding, cancel)?,
                 member: encoding.reference(&wrapper.member).map_err(wire_error)?,
             },
-            GeneratedEntry::ProtocolHelper(ProtocolHelper::SharedTuple { protocol, arity }) => {
-                Self::SharedTupleHelper {
-                    protocol: *protocol,
-                    arity: *arity,
-                }
-            }
             GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
                 protocol,
                 receiver,
@@ -318,9 +306,6 @@ impl GeneratedRoleRecord {
                     table: table.decode(decoding, cancel)?,
                     member: decoding.resolve(member).map_err(wire_error)?,
                 })
-            }
-            (Self::SharedTupleHelper { protocol, arity }, None) => {
-                GeneratedEntry::ProtocolHelper(ProtocolHelper::SharedTuple { protocol, arity })
             }
             (
                 Self::ClosedProtocolHelper {
@@ -548,7 +533,7 @@ mod tests {
     };
     use kagari_types::{
         scalar::BuiltinType,
-        ty::{GenericParam, NominalTy, Ty, binder::TupleProtocol},
+        ty::{NominalTy, Ty},
     };
     use std::sync::Arc;
 
@@ -743,23 +728,14 @@ mod tests {
     }
 
     #[test]
-    fn table_application_round_trips_a_structural_key_and_ordered_arguments() {
+    fn table_application_round_trips_the_owner_and_ordered_concrete_arguments() {
         let root = DefinitionId::root(ModuleIdentity::single_file("table-wire.kgr")).unwrap();
-        let owner = root.child(DefinitionKind::Function, "build", 0).unwrap();
-        let argument = GenericParam {
-            owner: (&owner).into(),
-            position: 0,
-        }
-        .as_type();
+        let owner = root.child(DefinitionKind::Impl, "Read", 0).unwrap();
         let application = InterfaceTableApplication {
-            key: InterfaceTableKey::SharedTuple {
-                module: root.module().clone(),
-                protocol: TupleProtocol::PartialEq,
-                arity: 2.try_into().unwrap(),
-            },
-            arguments: vec![argument, Ty::builtin(BuiltinType::I32)],
+            key: InterfaceTableKey::Authored(owner.clone()),
+            arguments: vec![Ty::builtin(BuiltinType::I64), Ty::builtin(BuiltinType::I32)],
         };
-        let encoding = PortableDefinitionTable::encode(&[root, owner]).unwrap();
+        let encoding = PortableDefinitionTable::encode([&owner]).unwrap();
         let decoding = encoding.table.decode().unwrap();
         let cancel = CancellationToken::default();
         let codec = DefaultOptions::new().with_fixint_encoding();

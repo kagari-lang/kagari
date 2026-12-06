@@ -87,6 +87,10 @@ pub fn enum_abi_matches(
         cancel.check()?;
         let declaration = &layout.declaration;
         if declaration.module() != identity {
+            // Only the defining module carries the Native/Host blueprint.
+            if !layout.arguments.iter().all(Ty::is_concrete) {
+                return Ok(false);
+            }
             continue;
         }
         let Some(template) = last_segment(declaration).and_then(|part| templates.get(part.name))
@@ -166,6 +170,8 @@ fn result_payloads_valid(layout: &EnumLayout) -> bool {
         && err.payload.as_slice() == slice::from_ref(failure)
 }
 
+/// Check nominal layout shape and concrete layout dependencies. An open enum's
+/// payload applications are checked against declarations by the linked verifier.
 pub fn validate_enum_layouts(
     layouts: &[EnumLayout],
     structures: &[StructLayout],
@@ -220,6 +226,7 @@ pub fn validate_enum_layouts(
                 .chain(s.fields.iter().map(|field| &field.ty))
         })
         .chain(layouts.iter().flat_map(|e| &e.arguments))
+        .map(|ty| (ty, false))
         .collect::<Vec<_>>();
     let mut identities = HashSet::new();
     let result = Some(binding::result_declaration());
@@ -233,6 +240,7 @@ pub fn validate_enum_layouts(
         {
             return Err(LayoutValidationError::Invalid);
         }
+        let schema = layout.arguments.iter().any(|ty| !ty.is_concrete());
         let is_result = Some(id.clone()) == result;
         if is_result && !result_payloads_valid(layout) {
             return Err(LayoutValidationError::Invalid);
@@ -262,10 +270,10 @@ pub fn validate_enum_layouts(
             {
                 return Err(LayoutValidationError::Invalid);
             }
-            pending.extend(&variant.payload);
+            pending.extend(variant.payload.iter().map(|ty| (ty, schema)));
         }
     }
-    while let Some(ty) = pending.pop() {
+    while let Some((ty, schema)) = pending.pop() {
         cancel
             .check()
             .map_err(|_| LayoutValidationError::Cancelled)?;
@@ -279,19 +287,24 @@ pub fn validate_enum_layouts(
             }
 
             TyKind::Builtin(_) | TyKind::Host(_) | TyKind::Parameter(_) => {}
-            TyKind::Tuple(types) => pending.extend(types),
+            TyKind::Tuple(types) => pending.extend(types.iter().map(|ty| (ty, schema))),
             TyKind::Function { params, result } => {
-                pending.extend(params);
-                pending.push(result);
+                pending.extend(params.iter().map(|ty| (ty, schema)));
+                pending.push((result, schema));
             }
-            TyKind::Array(ty) | TyKind::Range(ty, _) => pending.push(ty),
+            TyKind::Array(ty) | TyKind::Range(ty, _) => pending.push((ty, schema)),
 
             TyKind::Struct(instance)
             | TyKind::NativeObject(instance)
             | TyKind::Enum(instance)
             | TyKind::Trait(instance) => {
-                pending.extend(&instance.arguments);
-                pending.extend(instance.associated_types.values());
+                pending.extend(
+                    instance
+                        .arguments
+                        .iter()
+                        .chain(instance.associated_types.values())
+                        .map(|ty| (ty, schema)),
+                );
                 let id = &instance.declaration;
                 let kind = match ty.kind() {
                     TyKind::Struct(_) => DefinitionKind::Struct,
@@ -302,13 +315,24 @@ pub fn validate_enum_layouts(
                 if !top_level(id.clone(), kind, None) {
                     return Err(LayoutValidationError::Invalid);
                 }
+                // An open payload application belongs to the enum's declaration, not
+                // its executable layout closure. Its exact declaration and arity are
+                // checked when linking, even when no matching runtime layout is emitted.
+                let concrete = ty.is_concrete();
+                if schema && !concrete {
+                    continue;
+                }
                 if (kind == DefinitionKind::Struct
                     && !structures.iter().any(|layout| {
-                        &layout.declaration == id && layout.accepts(&instance.arguments)
+                        &layout.declaration == id
+                            && (layout.arguments == instance.arguments
+                                || (!concrete && layout.accepts(&instance.arguments)))
                     }))
                     || (kind == DefinitionKind::Enum
                         && !layouts.iter().any(|layout| {
-                            &layout.declaration == id && layout.accepts(&instance.arguments)
+                            &layout.declaration == id
+                                && (layout.arguments == instance.arguments
+                                    || (!concrete && layout.accepts(&instance.arguments)))
                         }))
                 {
                     return Err(LayoutValidationError::Invalid);

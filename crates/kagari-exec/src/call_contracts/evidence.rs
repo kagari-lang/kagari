@@ -1,8 +1,6 @@
 //! One bounded traversal for mutually dependent method and construction evidence.
-use crate::call_contracts::{
-    construction::evidence::{ConstructionSelection, ConstructionWitness},
-    witness::OperationWitness,
-};
+use crate::call_contracts::construction::evidence::{ConstructionSelection, ConstructionWitness};
+use crate::native_import::callables::NativeCallableApplication;
 use std::iter;
 
 use kagari_base::{
@@ -14,19 +12,13 @@ use kagari_base::{
 /// File aggregate accounting uses the same child edges as codecs and admission.
 #[derive(Clone, Copy)]
 pub enum EvidenceRef<'a> {
-    Operation(&'a OperationWitness),
+    Operation(&'a NativeCallableApplication),
     Construction(&'a ConstructionWitness),
 }
 
 impl<'a> EvidenceRef<'a> {
-    pub fn children(self) -> (&'a [OperationWitness], &'a [ConstructionWitness]) {
+    pub fn children(self) -> (&'a [NativeCallableApplication], &'a [ConstructionWitness]) {
         match self {
-            Self::Operation(OperationWitness::SharedMethod(method)) => {
-                (&method.operations, &method.constructions)
-            }
-            Self::Operation(OperationWitness::SharedAdapter(adapter)) => {
-                (&adapter.call.operations, &adapter.call.constructions)
-            }
             Self::Construction(ConstructionWitness {
                 selection:
                     ConstructionSelection::Declared {
@@ -41,7 +33,7 @@ impl<'a> EvidenceRef<'a> {
     }
 
     /// Visit all member operations, including those nested below constructions.
-    pub fn operations(self) -> impl Iterator<Item = &'a OperationWitness> {
+    pub fn operations(self) -> impl Iterator<Item = &'a NativeCallableApplication> {
         let mut pending = vec![self];
         iter::from_fn(move || {
             while let Some(node) = pending.pop() {

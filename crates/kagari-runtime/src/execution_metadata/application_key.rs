@@ -1,10 +1,7 @@
 //! Applied executable identity contains checked metadata identities, never receivers.
 use crate::{
     error::RuntimeError,
-    execution_metadata::{
-        environments::EnvironmentId,
-        groups::{OperationGroupId, OperationId},
-    },
+    execution_metadata::{environments::EnvironmentId, groups::OperationId},
     frame::types::{
         arguments::TypeArgument,
         compatibility::TypeIdentity,
@@ -87,7 +84,6 @@ pub(crate) struct ApplicationKey {
     method: MethodIdentity,
     arguments: Arc<[Arc<TypeIdentity>]>,
     constructions: Arc<ConstructionIdentity>,
-    receiver_operations: Option<OperationGroupId>,
     operations: Option<Arc<Vec<OperationSegment>>>,
 }
 
@@ -95,14 +91,12 @@ impl ApplicationKey {
     pub(crate) fn new(
         method: MethodIdentity,
         arguments: &ApplicationArguments,
-        receiver_operations: Option<OperationGroupId>,
         operations: &OperationBindings,
     ) -> Self {
         Self {
             method,
             arguments: arguments.identities.clone(),
             constructions: arguments.construction_identity.clone(),
-            receiver_operations,
             operations: operations.identity(),
         }
     }

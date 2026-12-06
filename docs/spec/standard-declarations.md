@@ -109,9 +109,9 @@ to its Rust storage descriptor, validating exact declaration/layout agreement an
 rejecting duplicate or foreign bindings. Compiler declarations contain no Rust
 factory, payload or completion endpoint.
 
-The authored
-`core::iter::Iterator` trait owns all seventeen defaults, including lazy
-transformations, paired traversal and terminal consumption.
+The authored `core::iter::Iterator` trait owns the fixed-signature cursor
+defaults. The blanket `core::iter::IteratorExt` trait supplies generic
+combinators, including mapping, paired traversal and typed reductions.
 
 These interface declarations do not restore a concrete collection constructor.
 For example, a scalar-only program needs no stdlib to use a core integer policy:
@@ -123,8 +123,8 @@ fn main() -> i32 {
 }
 ```
 
-The generic iterator defaults do not depend on the deferred List edit algorithms.
-`Iterator.map<U>` accepts `fn(Self::Item) -> U` and returns
+The iterator combinators do not depend on the deferred List edit algorithms.
+`IteratorExt::map<U>` accepts `fn(Self::Item) -> U` and returns
 `core::iter::MapIterator<Self::Item, U>`. Filter, take, filter_map, skip,
 enumerate, zip and chain return element-only adapters in the same module; the full signatures and consumption rules are in
 [builtins](builtins.md#iteration-protocols). An `Iterable` supplies only `iter`: a collection or generic iterable calls
@@ -257,8 +257,8 @@ kind, arity, member ownership and binder scope. Source operators use the same
 
 A bound is not a callable dependency. For example, a hash key requires Eq + Hash,
 while a selected equality callback names PartialEq::eq. Native declarations keep
-both the admission requirement and the exact executable dependency; shared callers
-forward checked operations without runtime trait lookup.
+both the admission requirement and the exact concrete executable dependency.
+Runtime invokes the checked application without trait lookup.
 
 Collection interfaces use ordinary methods and parent traits. There is no
 storage-access marker on trait declarations. Installed implementations can supply
@@ -772,7 +772,7 @@ navigates to its ordinary Script implementation in `core::iter`.
 For [authored core API docs](../../library/core/), use the trait or type as the
 place to explain when to choose it, what its caller observes, and which choices
 belong to the implementer. Keep a member's hover useful on its own: for example,
-`Iterator::zip` says which cursor advances when only one side has an item. It
+`IteratorExt::zip` says which cursor advances when only one side has an item. It
 need not repeat the trait tutorial. Show the implementation and a caller with an
 observable result when the signature alone cannot explain the operation. Core
 examples should include their own imports and run without stdlib unless they

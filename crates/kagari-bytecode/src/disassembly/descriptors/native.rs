@@ -6,7 +6,6 @@ use crate::disassembly::{
     resolution::Resolution,
 };
 use kagari_exec::{
-    call_contracts::generic::GenericBody,
     declarations::{
         FnDecl, NativeDeclaration,
         callable::MethodPolicy,
@@ -27,7 +26,6 @@ pub(super) fn write(
     let NativeImport {
         receiver_access,
         result_adapter,
-        generic,
         instance,
         binding,
         signature,
@@ -46,14 +44,6 @@ pub(super) fn write(
         "    signature {}",
         contracts::signature(context, signature)
     )?;
-    match generic {
-        None => writeln!(writer, "    generic=none")?,
-        Some(body) => {
-            let GenericBody { parameters, bounds } = body;
-            contracts::parameters(writer, context, "    generic ", parameters)?;
-            contracts::bounds(writer, context, "    generic ", bounds)?;
-        }
-    }
     contracts::bounds(writer, context, "    ", requirements)?;
     match result_adapter {
         None => writeln!(writer, "    result_adapter=none")?,

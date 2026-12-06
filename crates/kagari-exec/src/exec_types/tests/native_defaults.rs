@@ -257,7 +257,7 @@ fn inherited_script_defaults_require_the_canonical_ordinary_materialization() {
     };
     let mut source = crate::updates::SourceRecord {
         declaration: fixture.table.method_origins[0].authored.clone(),
-        generic: None,
+
         tokens: vec![],
         inputs: vec![],
         calls: vec![],

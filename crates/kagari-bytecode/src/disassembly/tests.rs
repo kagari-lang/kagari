@@ -591,7 +591,6 @@ fn custom_native_calls_render_verified_offline_contracts_without_providers() {
     let import = NativeImport {
         receiver_access: None,
         result_adapter: None,
-        generic: None,
         instance: ConcreteFunctionIdentity {
             generated: None,
             declaration: required[0].declaration.clone(),

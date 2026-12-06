@@ -66,8 +66,8 @@ pub(super) fn validate_type(
 impl CatalogView<'_> {
     /// Explain why an applied trait cannot erase its receiver, or admit its whole surface.
     ///
-    /// Static trait references remain legal. This checks all associated outputs,
-    /// constraints and parents; cancellation or bounded traversal errors propagate.
+    /// Static trait references remain legal. This checks all methods, constraints,
+    /// associated outputs and parents; cancellation or bounded traversal errors propagate.
     pub fn interface_incompatibility(
         &self,
 
@@ -137,6 +137,17 @@ impl CatalogView<'_> {
                 cancel
                     .check()
                     .map_err(|_| ImplementationSearchError::Cancelled)?;
+                // Sema's method binder list includes the declaring trait's parameters.
+                if method
+                    .generic_params
+                    .iter()
+                    .any(|parameter| parameter.owner.authored() != Some(&contract.id))
+                {
+                    return Ok(Some(format!(
+                        "method `{owner}.{}` has method-local type parameters and only supports static dispatch",
+                        method.name
+                    )));
+                }
                 if !method
                     .params
                     .first()

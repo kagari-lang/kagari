@@ -1,16 +1,13 @@
 use crate::exec_types::identity::wire_error;
+use crate::native_import::{
+    callables::NativeCallableApplication, wire::NativeCallableApplicationRecord,
+};
 use crate::updates::wire::shape::LeafShape;
 use crate::{
     call_contracts::{
         construction::evidence::ConstructionWitness,
-        generic::GenericBody,
         interface::InterfaceCallContract,
-        shared::SharedCall,
-        wire::{
-            GenericBodyRecord, InterfaceCallContractRecord, SharedCallRecord,
-            evidence::EvidenceRecord,
-        },
-        witness::OperationWitness,
+        wire::{InterfaceCallContractRecord, evidence::EvidenceRecord},
     },
     exec_types::{
         ConcreteFunctionIdentity, InterfaceTableApplication,
@@ -279,8 +276,6 @@ leaf!(
     encode,
     decode
 );
-leaf!(GenericBody, GenericBodyRecord, encode, decode);
-leaf!(SharedCall, SharedCallRecord, encode, decode);
 leaf!(
     InterfaceCallContract,
     InterfaceCallContractRecord,
@@ -289,10 +284,10 @@ leaf!(
 );
 leaf!(NativeImport, NativeImportRecord, encode, decode);
 leaf!(
-    OperationWitness,
-    EvidenceRecord,
-    encode_operation,
-    decode_operation
+    NativeCallableApplication,
+    NativeCallableApplicationRecord,
+    encode,
+    decode
 );
 leaf!(
     ConstructionWitness,

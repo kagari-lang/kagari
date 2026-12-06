@@ -1,0 +1,44 @@
+use core::iter::{Iterable, Iterator, IteratorExt, Product, Sum};
+
+use core::option::{Option, Option::{None, Some}};
+
+struct Cursor {
+    val values: [i32],
+    var index: u64,
+}
+
+impl Iterator for Cursor {
+    type Item = i32;
+
+    fn next(self) -> Option<i32> {
+        if self.index == self.values.len() {
+            None
+        } else {
+            val value = self.values[self.index];
+            self.index += 1;
+            Some(value)
+        }
+    }
+}
+
+struct Factors {
+    val values: [i32],
+}
+
+impl Iterable for Factors {
+    type Item = i32;
+    type Iter = Cursor;
+
+    fn iter(self) -> Cursor {
+        Cursor { values: self.values, index: 0 }
+    }
+}
+
+fn main() ->(i32, i32, i32, i32) {
+    (
+        <i32 as Sum<i32>>::sum(Factors { values: [20, 22] }),
+        <i32 as Product<i32>>::product(Factors { values: [2, 3, 4] }),
+        Cursor { values: [], index: 0 }.sum::<i32>(),
+        Cursor { values: [], index: 0 }.product::<i32>(),
+    )
+}

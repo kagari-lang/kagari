@@ -163,7 +163,7 @@ fn canonical_before(cancel: &CancellationToken) -> impl Fn(&Ty, &Ty) -> bool {
     }
 }
 
-/// Check type expressions against explicit authored or generated generic binders.
+/// Check type expressions against explicit authored generic binders.
 pub fn types_in_scope<'a>(
     types: impl IntoIterator<Item = &'a Ty>,
     parameters: &[GenericParam],
@@ -190,13 +190,8 @@ fn scoped_parameters<'a>(
     parameters
         .iter()
         .map(|parameter| {
-            (cancel.check().is_ok()
-                && parameter.owner.within_limits()
-                && parameter
-                    .owner
-                    .validate_position(parameter.position)
-                    .is_ok())
-            .then_some((&parameter.owner, parameter.position))
+            (cancel.check().is_ok() && parameter.owner.within_limits())
+                .then_some((&parameter.owner, parameter.position))
         })
         .collect()
 }

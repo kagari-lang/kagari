@@ -20,7 +20,7 @@ use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
     instruction::Instruction, program::VerifiedMirProgram, verify::VerifiedMirModule,
 };
-use kagari_types::ty::{GenericParam, Ty, TyKind};
+use kagari_types::ty::{Ty, TyKind};
 use std::slice;
 
 pub(super) fn interface_instances(
@@ -122,25 +122,18 @@ pub(super) fn collect_interface_tables(
                 unreachable!("verified interface type");
             };
             let mut methods = vec![];
-            let shared_receiver = instance.arguments.iter().any(|ty| !ty.is_concrete())
-                || abi.key.is_bridge() && !abi.generic_params.is_empty();
+            if !instance.arguments.iter().all(Ty::is_concrete) {
+                return Err(BytecodeLoweringError::InvalidNativeInterface);
+            }
             for method in &abi.methods {
                 let signature = &method.signature;
-                if instance.arguments.is_empty() && !abi.generic_params.is_empty() {
+                if (instance.arguments.is_empty() && !abi.generic_params.is_empty())
+                    || !signature.generic_params.is_empty()
+                {
+                    // Proof declarations retain the generic signature. Only a
+                    // checked static call can request one of its applications.
                     continue;
                 }
-                let conditional =
-                    matches!(method.implementation, CallableImplementation::Native(_))
-                        && signature.bounds.iter().any(|bound| {
-                            bound.constraints.iter().any(|constraint| {
-                                !abi.bounds.iter().any(|assumed| {
-                                    assumed.ty == bound.ty
-                                        && assumed.constraints.contains(constraint)
-                                })
-                            })
-                        });
-                let shared_receiver =
-                    shared_receiver || (conditional && !abi.generic_params.is_empty());
                 let segment = DefinitionSegment {
                     kind: DefinitionKind::Method,
                     name: &signature.name,
@@ -152,58 +145,12 @@ pub(super) fn collect_interface_tables(
                     .authored()
                     .map(|id| child(id, segment))
                     .transpose()?;
-                let entry_arguments: Vec<_> = if shared_receiver {
-                    instance
-                        .arguments
-                        .iter()
-                        .cloned()
-                        .chain(signature.generic_params.iter().map(|p| p.as_type()))
-                        .collect()
-                } else {
-                    signature
-                        .generic_params
-                        .iter()
-                        .map(|p| p.as_type())
-                        .collect()
-                };
                 if matches!(method.implementation, CallableImplementation::Native(_)) {
-                    if !signature.generic_params.is_empty()
-                        && signature
-                            .params
-                            .first()
-                            .is_none_or(|parameter| parameter.name != "self")
-                    {
-                        continue;
-                    }
                     let declaration =
                         declaration.ok_or(BytecodeLoweringError::InvalidNativeInterface)?;
                     let target = ConcreteFunctionIdentity {
                         generated: None,
-                        arguments: if shared_receiver {
-                            entry_arguments
-                                .iter()
-                                .enumerate()
-                                .map(|(position, _)| {
-                                    GenericParam {
-                                        owner: (&declaration).into(),
-                                        position,
-                                    }
-                                    .as_type()
-                                })
-                                .collect()
-                        } else {
-                            instance
-                                .arguments
-                                .iter()
-                                .cloned()
-                                .chain(
-                                    signature
-                                        .generic_params
-                                        .iter()
-                                        .map(|parameter| parameter.as_type()),
-                                )
-                                .collect()
-                        },
+                        arguments: instance.arguments.clone(),
                         declaration,
                     };
                     let contract = ir
@@ -223,18 +170,13 @@ pub(super) fn collect_interface_tables(
                     methods.push(InterfaceMethodSlot {
                         method: member,
                         target: CallableTarget::Native(NativeImportId::new(index)),
-                        arguments: entry_arguments,
                     });
                 } else {
                     let identity = if let Some(declaration) = declaration {
                         ConcreteFunctionIdentity {
                             generated: None,
                             declaration,
-                            arguments: if shared_receiver {
-                                vec![]
-                            } else {
-                                instance.arguments.clone()
-                            },
+                            arguments: instance.arguments.clone(),
                         }
                     } else {
                         abi.key
@@ -248,7 +190,6 @@ pub(super) fn collect_interface_tables(
                                 target: CallableTarget::Script(FunctionRef::new(
                                     function.id.index(),
                                 )),
-                                arguments: entry_arguments.clone(),
                             });
                         }
                     }

@@ -1,14 +1,11 @@
 use super::*;
 use crate::declarations::{
-    FnDecl, NativeDeclaration, TraitDef,
+    FnDecl, NativeDeclaration,
     callable::{CallableImplementation, MethodPolicy},
 };
 use crate::{
-    call_contracts::{
-        construction::evidence::{
-            ConstructionRequirement, ConstructionSelection, ConstructionWitness,
-        },
-        shared::SharedCall,
+    call_contracts::construction::evidence::{
+        ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
     exec_types::{
         InterfaceTableApplication,
@@ -17,7 +14,7 @@ use crate::{
     },
     updates::admission::validate_semantics,
 };
-use kagari_types::{declaration::FnSignatureCore, ty::GenericBound, visibility::Visibility};
+use kagari_types::{declaration::FnSignatureCore, visibility::Visibility};
 use std::slice;
 
 #[test]
@@ -118,7 +115,6 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     let f = Fixture::new();
     let mut candidate = f.evidence();
     let function = f.identity("requested");
-    let shared = f.identity("shared");
     let implementation = InterfaceTableApplication {
         key: (f
             .root
@@ -133,28 +129,15 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
         associated_types: Default::default(),
     };
     let ty = Ty::builtin(BuiltinType::I32);
-    let call = SharedCall {
-        constructions: vec![],
-        receiver_access: None,
-        instance: shared.clone(),
-        implementation: CallableImplementation::Script,
-        arguments: vec![ty.clone()],
-        signature: Signature {
-            params: vec![],
-            result: ty.clone(),
-        },
-        operations: vec![],
-    };
     let mut envelope = publication_demands(&candidate, &mut f.budget()).unwrap();
     envelope.requirements.extend([
         CallRequirement::Unknown(UnknownReason::FunctionValue),
         CallRequirement::Direct(function.clone()),
         CallRequirement::Direct(function.clone()),
-        CallRequirement::Shared(Box::new(call)),
         CallRequirement::Interface(Box::new(InterfaceCallContract {
             constructions: vec![],
             normalizations: vec![],
-            receiver: Some(ty.clone()),
+            receiver: None,
             operations: vec![],
             interface: interface.clone(),
             method_slot: 0,
@@ -177,22 +160,7 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     let requests =
         expand_requests(&envelope, &coverage(&candidate), &f.catalog(), &mut budget).unwrap();
     assert_eq!(requests.functions, slice::from_ref(&function));
-    assert_eq!(
-        requests.shared,
-        [BodyApplication {
-            body: shared.clone(),
-            arguments: vec![ty.clone()]
-        }]
-    );
-    assert_eq!(
-        requests.interfaces,
-        [InterfaceRequest {
-            interface: interface.clone(),
-            receiver: Some(ty.clone()),
-            method_slot: 0,
-            arguments: vec![]
-        }]
-    );
+
     assert_eq!(requests.constructions, slice::from_ref(&implementation));
     assert_eq!(requests.layouts, slice::from_ref(&ty));
     assert_eq!(
@@ -222,7 +190,6 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
     let imported = DeclarationCorrespondence::new()
         .import(&requests, [header], &f.cancel)
         .unwrap();
-    assert_eq!(imported.interfaces[0].method_slot, 0);
     assert_eq!(imported.functions[0].declaration, function.declaration);
     assert_eq!(
         imported.constructions,
@@ -239,15 +206,6 @@ fn one_walker_batches_all_missing_products_then_strictly_revalidates() {
         module: 0,
         function: FunctionRef::new(10),
     });
-    let mut body = f.body("shared", vec![]);
-    body.requirement.generic = Some(GenericBody {
-        parameters: vec![GenericParam {
-            owner: shared.declaration.into(),
-            position: 0,
-        }],
-        bounds: vec![],
-    });
-    candidate.bodies.push(body);
     let next = publication_demands(&candidate, &mut budget).unwrap();
     let envelope = union_demands(&envelope, &next, &mut budget).unwrap();
     let methods = [ConstructionMethod {
@@ -334,7 +292,7 @@ fn unknown_preserves_uncalled_published_targets_without_freezing_bodies() {
 }
 
 #[test]
-fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
+fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
     let f = Fixture::new();
     let mut candidate = f.evidence();
     let identity = f.identity("native");
@@ -350,14 +308,10 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
     let native = NativeImport {
         receiver_access: None,
         result_adapter: None,
-        generic: Some(GenericBody {
-            parameters: vec![parameter.clone()],
-            bounds: vec![],
-        }),
         instance: ConcreteFunctionIdentity {
             generated: None,
             declaration: identity.declaration.clone(),
-            arguments: vec![parameter.as_type()],
+            arguments: vec![Ty::builtin(BuiltinType::I32)],
         },
         binding: binding.clone(),
         signature: signature.clone(),
@@ -386,15 +340,7 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
     candidate.bodies[2]
         .requirement
         .calls
-        .push(CallRequirement::Shared(Box::new(SharedCall {
-            constructions: vec![],
-            receiver_access: None,
-            instance: native.instance.clone(),
-            implementation: CallableImplementation::Native(binding),
-            arguments: vec![Ty::builtin(BuiltinType::I32)],
-            signature,
-            operations: vec![],
-        })));
+        .push(CallRequirement::Native(Box::new(native.clone())));
     let catalog = ProofCatalog::new(vec![], [], [], [&declaration], &f.cancel).unwrap();
     let direct_declarations = f.direct_declarations();
     validate_semantics(
@@ -464,8 +410,7 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
     // A retained concrete import must be requested even when current source only
     // calls a different application. Supplying the request never proves coverage.
     let mut concrete = native.clone();
-    concrete.generic = None;
-    concrete.instance.arguments = vec![Ty::builtin(BuiltinType::I32)];
+    concrete.instance.arguments = vec![Ty::builtin(BuiltinType::Bool)];
     let mut retained = publication_demands(&candidate, &mut f.budget()).unwrap();
     retained
         .requirements
@@ -499,91 +444,6 @@ fn checked_shared_native_registration_and_unknown_callbacks_are_supported() {
         expand_requests(&retained, &available, &catalog, &mut f.budget())
             .unwrap()
             .is_empty()
-    );
-}
-
-#[test]
-fn symbolic_forwarding_uses_verified_binder_authority_not_an_empty_dependency_claim() {
-    let f = Fixture::new();
-    let mut candidate = f.evidence();
-    let mut body = f.body("erase", vec![]);
-    let parameter = GenericParam {
-        owner: (&body.requirement.origin.declaration).into(),
-        position: 0,
-    };
-    let interface = NominalTy {
-        declaration: f.root.child(DefinitionKind::Trait, "Tag", 0).unwrap(),
-        arguments: vec![],
-        associated_types: Default::default(),
-    };
-    let bound = GenericBound {
-        ty: parameter.as_type(),
-        constraints: vec![interface.clone()],
-    };
-    body.requirement.generic = Some(GenericBody {
-        parameters: vec![parameter.clone()],
-        bounds: vec![bound],
-    });
-    body.requirement
-        .calls
-        .push(CallRequirement::Construction(Box::new(
-            ConstructionWitness {
-                requirement: ConstructionRequirement {
-                    receiver: parameter.as_type(),
-                    interface: interface.clone(),
-                },
-                selection: ConstructionSelection::Forward,
-            },
-        )));
-    candidate.bodies.push(body);
-    let contract = TraitDef {
-        name: "Tag".into(),
-        conversion_adapter: None,
-        generic_params: vec![],
-        bounds: vec![],
-        supertraits: vec![],
-        associated_types: vec![],
-        associated_consts: vec![],
-        methods: vec![],
-    };
-    let catalog = ProofCatalog::new(
-        vec![],
-        [],
-        [(interface.declaration, &contract)],
-        [],
-        &f.cancel,
-    )
-    .unwrap();
-    let direct_declarations = f.direct_declarations();
-    validate_semantics(
-        &candidate,
-        &direct_declarations,
-        [],
-        &catalog,
-        &mut f.budget(),
-    )
-    .unwrap();
-    let envelope = publication_demands(&candidate, &mut f.budget()).unwrap();
-    check_coverage(&envelope, &coverage(&candidate), &catalog, &mut f.budget()).unwrap();
-    candidate
-        .bodies
-        .last_mut()
-        .unwrap()
-        .requirement
-        .generic
-        .as_mut()
-        .unwrap()
-        .bounds
-        .clear();
-    assert_eq!(
-        validate_semantics(
-            &candidate,
-            &direct_declarations,
-            [],
-            &catalog,
-            &mut f.budget()
-        ),
-        Err(UpdateError::InvalidEvidence)
     );
 }
 

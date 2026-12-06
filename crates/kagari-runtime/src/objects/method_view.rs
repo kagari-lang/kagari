@@ -14,7 +14,10 @@ use crate::{
     frame::types::compatibility::TypeView,
     frame::{
         arguments::FrameArguments,
-        types::{TypeEnvironment, arguments::ScopedSignature},
+        types::{
+            TypeEnvironment,
+            arguments::{ScopedSignature, TypeArgument},
+        },
     },
     module::{ExecutableModule, dispatch::SelectedTarget},
     objects::interfaces::description::{InterfaceDescription, InterfaceResultBinding},
@@ -23,7 +26,7 @@ use crate::{
 };
 
 use kagari_bytecode::module::CallableTarget;
-use kagari_types::ty::{GenericParam, Ty};
+use kagari_types::ty::Ty;
 use std::{ops::Deref, sync::Arc};
 
 #[derive(Debug, Clone)]
@@ -48,7 +51,6 @@ pub(crate) struct MethodFacts {
 pub(crate) struct MethodView {
     pub(super) facts: MethodFacts,
     pub(super) selected: SelectedTarget,
-    pub(super) selected_environment: Option<TypeEnvironment>,
 }
 
 impl Deref for MethodView {
@@ -60,10 +62,6 @@ impl Deref for MethodView {
 }
 
 impl MethodView {
-    pub(crate) fn environment(&self) -> Option<&TypeEnvironment> {
-        self.selected_environment.as_ref()
-    }
-
     pub(crate) fn implementation(&self) -> &ExecutableModule {
         self.selected.owner()
     }
@@ -273,71 +271,27 @@ impl MethodFacts {
         }
     }
 
-    pub(crate) fn type_parameters(&self) -> &[GenericParam] {
+    pub(super) fn accepts_application(&self, arguments: &[TypeArgument]) -> bool {
         match &self.selection {
-            SelectionView::Interface { description, slot } => {
-                &description.methods[*slot]
-                    .as_ref()
-                    .expect("checked interface slot")
-                    .parameters
+            SelectionView::Interface { .. } => arguments.is_empty(),
+            SelectionView::Operation { operation, .. } => {
+                let expected = &operation.requirement.arguments;
+                expected.len() == arguments.len()
+                    && expected.iter().zip(arguments).all(|(expected, argument)| {
+                        argument.view(&operation.owner).compatible(TypeView::new(
+                            expected,
+                            &operation.owner,
+                            None,
+                        ))
+                    })
             }
-            SelectionView::Operation { operation, .. } => operation
-                .generic
-                .as_ref()
-                .map(|generic| generic.parameters.as_slice())
-                .unwrap_or_default(),
-        }
-    }
-
-    pub(crate) fn entry_parameters(&self) -> &[GenericParam] {
-        match &self.selection {
-            SelectionView::Interface { description, slot } => {
-                &description.methods[*slot]
-                    .as_ref()
-                    .expect("checked interface slot")
-                    .entry_parameters
-            }
-            SelectionView::Operation { operation, .. } => operation
-                .generic
-                .as_ref()
-                .map(|generic| generic.entry_parameters.as_slice())
-                .unwrap_or_default(),
-        }
-    }
-
-    pub(crate) fn entry_arguments(&self) -> &[Ty] {
-        match &self.selection {
-            SelectionView::Interface { description, slot } => {
-                &description.methods[*slot]
-                    .as_ref()
-                    .expect("checked interface slot")
-                    .entry_arguments
-            }
-            SelectionView::Operation { operation, .. } => operation
-                .generic
-                .as_ref()
-                .map(|generic| generic.entry_arguments.as_slice())
-                .unwrap_or_default(),
         }
     }
 
     pub(crate) fn receiver_environment(&self) -> Option<&TypeEnvironment> {
         match &self.selection {
             SelectionView::Interface { description, .. } => description.environment.as_ref(),
-            SelectionView::Operation { operation, .. } => operation
-                .generic
-                .as_ref()
-                .and_then(|generic| generic.receiver_environment.as_ref()),
-        }
-    }
-
-    pub(crate) fn receiver_table(&self) -> Option<&InterfaceResultBinding> {
-        match &self.selection {
-            SelectionView::Interface { description, .. } => Some(&description.receiver_table),
-            SelectionView::Operation { operation, .. } => operation
-                .generic
-                .as_ref()
-                .map(|generic| &generic.receiver_table),
+            SelectionView::Operation { .. } => None,
         }
     }
 

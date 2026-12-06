@@ -1,16 +1,14 @@
-//! Reachable concrete layouts and declaration-scoped aggregate templates share the function instantiation budget.
+//! Collect closed executable layouts and declaration-owned enum schemas.
 use crate::source::{
     admission::CheckedModule,
     lower::{MirLoweringError, instances::InstancePlanner},
 };
-use kagari_exec::{
-    call_contracts::witness::OperationWitness,
-    layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
-};
+use kagari_base::span::Span;
+use kagari_exec::layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout};
 use kagari_mir::function::MirFunction;
-use kagari_sema::types::TypeSubstitution;
+use kagari_sema::{aggregates::EnumSignature, types::TypeSubstitution};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::ty::{GenericParam, NominalTy, Ty, TyKind, validation::types_in_scope};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 use std::{
     collections::{HashSet, VecDeque},
     mem, slice,
@@ -21,7 +19,6 @@ pub(super) struct Layouts {
     pub structures: Vec<StructLayout>,
     pub enumerations: Vec<EnumLayout>,
     seen: HashSet<Ty>,
-    scope: Vec<GenericParam>,
     seeded: bool,
     functions: usize,
     bridges: usize,
@@ -70,38 +67,31 @@ impl Layouts {
                 .collect();
             enumerations.sort_by(|left, right| left.id.cmp(&right.id));
             for enumeration in enumerations {
-                pending.push_back((
-                    Ty::enumeration(NominalTy {
-                        associated_types: Default::default(),
-                        declaration: enumeration.id.clone(),
-                        arguments: enumeration
-                            .generic_params
-                            .iter()
-                            .map(|param| param.as_type())
-                            .collect(),
-                    }),
-                    enumeration
-                        .declaration
-                        .source_location()
-                        .map(|location| location.range)
-                        .unwrap_or_default(),
-                ));
-            }
-            {
-                self.scope.extend(
-                    catalog
-                        .enumerations()
-                        .filter(|item| item.id.module() == module.source().module_identity())
-                        .flat_map(|enumeration| {
-                            enumeration
-                                .generic_params
-                                .iter()
-                                .map(|parameter| GenericParam {
-                                    owner: parameter.owner.clone(),
-                                    position: parameter.position,
-                                })
-                        }),
-                );
+                let nominal = NominalTy {
+                    associated_types: Default::default(),
+                    declaration: enumeration.id.clone(),
+                    arguments: enumeration
+                        .generic_params
+                        .iter()
+                        .map(|param| param.as_type())
+                        .collect(),
+                };
+                let span = enumeration
+                    .declaration
+                    .source_location()
+                    .map(|location| location.range)
+                    .unwrap_or_default();
+                if nominal.arguments.is_empty() {
+                    pending.push_back((Ty::enumeration(nominal), span));
+                } else {
+                    self.enumerations.push(enum_layout(
+                        planner,
+                        enumeration,
+                        &nominal,
+                        span,
+                        &mut pending,
+                    )?);
+                }
             }
             self.seeded = true;
         }
@@ -110,16 +100,6 @@ impl Layouts {
                 .iter()
                 .chain(&bridges[self.bridges..])
         };
-        self.scope.extend(
-            new_functions()
-                .filter_map(|function| function.semantic.generic.as_ref())
-                .chain(
-                    planner.native_targets[self.native_targets..]
-                        .iter()
-                        .filter_map(|import| import.generic.as_ref()),
-                )
-                .flat_map(|body| body.parameters.iter().cloned()),
-        );
         // Synthesized adapters and closure bodies have their own closed signature.
         // Their source-context function is not their executable type contract.
         for function in new_functions() {
@@ -133,7 +113,7 @@ impl Layouts {
                 pending.push_back(((ty).clone(), function.debug.source_span));
             }
         }
-        // A shared native adapter can mention the caller's private nominal types
+        // A concrete native adapter can mention the caller's private nominal types
         // only in its checked import signature or selected callable contracts.
         // Carry their layouts here instead of requiring a reverse module dependency.
         for import in &planner.native_targets[self.native_targets..] {
@@ -146,43 +126,24 @@ impl Layouts {
                     .chain(slice::from_ref(&import.signature.result))
                     .map(|ty| ((ty).clone(), Default::default())),
             );
-            for operation in import.callables.iter().flat_map(OperationWitness::walk) {
-                let required = operation.requirement();
-                pending.push_back((required.receiver.clone(), Default::default()));
+            for call in &import.callables {
+                planner.check()?;
                 pending.extend(
-                    required
-                        .arguments
-                        .iter()
-                        .map(|ty| ((ty).clone(), Default::default())),
+                    [&call.requirement.receiver]
+                        .into_iter()
+                        .chain(&call.requirement.arguments)
+                        .chain(&call.signature.params)
+                        .chain([&call.signature.result])
+                        .map(|ty| (ty.clone(), Default::default())),
                 );
-                if let OperationWitness::Selected(call) = operation {
-                    pending.extend(
-                        call.signature
-                            .params
-                            .iter()
-                            .chain(slice::from_ref(&call.signature.result))
-                            .map(|ty| ((ty).clone(), Default::default())),
-                    );
-                }
             }
         }
-        for (index, instance) in planner
-            .interface_instances
-            .iter()
-            .enumerate()
-            .skip(self.interface_instances)
-        {
-            // Program closure used to append these records after module lowering.
-            // Their concrete arguments are not layout obligations in this module.
-            if planner.closed_bridge_instances.contains(&index) {
-                continue;
-            }
+        for instance in &planner.interface_instances[self.interface_instances..] {
             pending.extend(
                 instance
                     .arguments
                     .iter()
-                    .filter(|ty| ty.is_concrete())
-                    .map(|ty| ((ty).clone(), Default::default())),
+                    .map(|ty| (ty.clone(), Default::default())),
             );
         }
         // Expression roots are recorded only when lowering visits reachable code.
@@ -195,15 +156,9 @@ impl Layouts {
         // Reuse a defining scope across adjacent layouts without pinning a row
         // for every module visited by the worklist.
         let mut defining_scope = None;
-        while let Some((mut ty, span)) = pending.pop_front() {
+        while let Some((ty, span)) = pending.pop_front() {
             planner.check()?;
-            if !ty.is_concrete()
-                && !types_in_scope(
-                    [&planner.encode_type(&ty)],
-                    &self.scope,
-                    &planner.options.cancel,
-                )
-            {
+            if !ty.is_concrete() {
                 return Err(MirLoweringError::diagnostic(
                     Diagnostic::error(DiagnosticKind::UnresolvedConcreteType {
                         type_name: ty.display_name(),
@@ -228,44 +183,6 @@ impl Layouts {
                 }
                 _ => None,
             };
-            let parameters = if ty.is_concrete() {
-                None
-            } else {
-                match ty.kind() {
-                    TyKind::Struct(nominal) => catalog
-                        .and_then(|view| view.structure(&nominal.declaration))
-                        .map(|template| template.generic_params.clone()),
-                    TyKind::Enum(nominal) => catalog
-                        .and_then(|view| view.enumeration(&nominal.declaration))
-                        .map(|template| template.generic_params.clone()),
-                    _ => None,
-                }
-            };
-            if let Some(parameters) = parameters {
-                let (mut nominal, complete) = match ty.into_kind() {
-                    TyKind::Struct(nominal) => (nominal, Ty::structure as fn(NominalTy) -> Ty),
-                    TyKind::Enum(nominal) => (nominal, Ty::enumeration as fn(NominalTy) -> Ty),
-                    _ => unreachable!("aggregate parameters"),
-                };
-                if parameters.len() != nominal.arguments.len() {
-                    return Err(MirLoweringError::MissingBinding(
-                        "aggregate layout type arguments",
-                    ));
-                }
-                pending.extend(
-                    mem::take(&mut nominal.arguments)
-                        .into_iter()
-                        .map(|ty| (ty, span)),
-                );
-                for parameter in parameters {
-                    self.scope.push(GenericParam {
-                        owner: parameter.owner.clone(),
-                        position: parameter.position,
-                    });
-                    nominal.arguments.push(parameter.as_type());
-                }
-                ty = complete(nominal);
-            }
             if !self.seen.insert(ty.clone()) {
                 continue;
             }
@@ -318,41 +235,13 @@ impl Layouts {
                     let template = catalog
                         .and_then(|view| view.enumeration(&nominal.declaration))
                         .ok_or(MirLoweringError::MissingBinding("enum layout template"))?;
-                    if template.generic_params.len() != nominal.arguments.len() {
-                        return Err(MirLoweringError::MissingBinding(
-                            "enum layout type arguments",
-                        ));
-                    }
-                    if !nominal.arguments.is_empty() {
-                        planner.charge_layout_instance(span)?;
-                    }
-                    let substitution: TypeSubstitution = template
-                        .generic_params
-                        .iter()
-                        .cloned()
-                        .zip(nominal.arguments.iter().cloned())
-                        .collect();
-                    let mut variants = Vec::new();
-                    for variant in &template.variants {
-                        let types = planner.arguments(&variant.payload, &substitution, span)?;
-                        for ty in &types {
-                            planner.value_type(ty, &substitution, span)?;
-                        }
-                        let payload = types.iter().map(|ty| planner.encode_type(ty)).collect();
-                        variants.push(EnumVariantLayout {
-                            reports_failure: variant.reports_failure,
-                            shape: variant.shape.clone(),
-                            declaration: variant.id.clone(),
-                            payload,
-                        });
-                        pending.extend(types.into_iter().map(|ty| (ty, span)));
-                    }
-                    let identity = planner.encode_nominal(&nominal);
-                    self.enumerations.push(EnumLayout {
-                        declaration: identity.declaration,
-                        arguments: identity.arguments,
-                        variants,
-                    });
+                    self.enumerations.push(enum_layout(
+                        planner,
+                        template,
+                        &nominal,
+                        span,
+                        &mut pending,
+                    )?);
                     pending.extend(nominal.arguments.into_iter().map(|ty| (ty, span)));
                 }
                 TyKind::Tuple(types) => pending.extend(types.into_iter().map(|ty| (ty, span))),
@@ -373,4 +262,72 @@ impl Layouts {
         }
         Ok(())
     }
+}
+
+fn enum_layout(
+    planner: &mut InstancePlanner<'_>,
+    template: &EnumSignature,
+    nominal: &NominalTy,
+    span: Span,
+    pending: &mut VecDeque<(Ty, Span)>,
+) -> Result<EnumLayout, MirLoweringError> {
+    if template.generic_params.len() != nominal.arguments.len() {
+        return Err(MirLoweringError::MissingBinding(
+            "enum layout type arguments",
+        ));
+    }
+    if !nominal.arguments.is_empty() {
+        planner.charge_layout_instance(span)?;
+    }
+    let substitution = template
+        .generic_params
+        .iter()
+        .cloned()
+        .zip(nominal.arguments.iter().cloned())
+        .collect();
+    let schema = !nominal.arguments.iter().all(Ty::is_concrete);
+    let mut variants = Vec::new();
+    for variant in &template.variants {
+        planner.check()?;
+        let payload = planner.arguments(&variant.payload, &substitution, span)?;
+        variants.push(EnumVariantLayout {
+            reports_failure: variant.reports_failure,
+            shape: variant.shape.clone(),
+            declaration: variant.id.clone(),
+            payload: payload.iter().map(|ty| planner.encode_type(ty)).collect(),
+        });
+        for ty in payload {
+            if schema {
+                // Only closed dependencies of Native/Host schemas are executable roots.
+                closed_dependencies(planner, &ty, span, pending)?;
+            } else {
+                planner.value_type(&ty, &substitution, span)?;
+                pending.push_back((ty, span));
+            }
+        }
+    }
+    let identity = planner.encode_nominal(nominal);
+    Ok(EnumLayout {
+        declaration: identity.declaration,
+        arguments: identity.arguments,
+        variants,
+    })
+}
+
+fn closed_dependencies(
+    planner: &InstancePlanner<'_>,
+    ty: &Ty,
+    span: Span,
+    pending: &mut VecDeque<(Ty, Span)>,
+) -> Result<(), MirLoweringError> {
+    let mut children = VecDeque::from([ty]);
+    while let Some(ty) = children.pop_front() {
+        planner.check()?;
+        if ty.is_concrete() {
+            pending.push_back((ty.clone(), span));
+        } else {
+            ty.for_each_child(|child| children.push_back(child));
+        }
+    }
+    Ok(())
 }

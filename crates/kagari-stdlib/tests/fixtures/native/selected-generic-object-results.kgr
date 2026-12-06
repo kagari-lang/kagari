@@ -24,14 +24,9 @@ pub struct Item {
 }
 
 pub fn run() -> Item {
-    val relay: Relay = 0;
+    val relay = 0i32;
     val item = Item { value: 42 };
     val result = relay.relay(Source { calls: 0 }, item);
     result.value = 43;
     item
-}
-
-pub fn wrong() -> String {
-    val relay: Relay = 0;
-    relay.relay(Source { calls: 0 }, "wrong")
 }

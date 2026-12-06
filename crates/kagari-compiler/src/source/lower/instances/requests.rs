@@ -1,25 +1,19 @@
 //! Retained update products enter the same bounded queues as checked source calls.
 
-use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
+use crate::source::lower::{
+    MirLoweringError,
+    instances::{InstancePlanner, is_bare_tuple_protocol},
+};
 use kagari_base::span::Span;
 use kagari_exec::{
     exec_types::{
         ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
         bridges::{InterfaceTableKey, ProtocolHelper},
     },
-    updates::{DemandRequests, InterfaceRequest},
+    updates::DemandRequests,
 };
-use kagari_sema::{
-    aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
-    language::semantics::ProtocolSemantics,
-};
-use kagari_types::{
-    language::Protocol,
-    ty::{
-        GenericParam, Ty,
-        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
-    },
-};
+
+use kagari_types::ty::TyKind;
 
 impl InstancePlanner<'_> {
     pub(in crate::source::lower) fn request_products(
@@ -33,7 +27,9 @@ impl InstancePlanner<'_> {
         }
         for request in &requests.functions {
             self.check()?;
-            if self.request_protocol_helper(request, None, span)? {
+            if self.request_protocol_helper(request, span)?
+                || self.request_tuple_wrapper(request, span)?
+            {
                 continue;
             }
             if !self.owns(&request.declaration) {
@@ -47,46 +43,13 @@ impl InstancePlanner<'_> {
         for request in &requests.constructions {
             self.request_construction(request, span)?;
         }
-        for application in &requests.shared {
-            self.check()?;
-            let body = &application.body;
-            if self.request_protocol_helper(body, Some(application.arguments.len()), span)? {
-                continue;
-            }
-            if !self.owns(&body.declaration) {
-                return Err(MirLoweringError::MissingBinding(
-                    "requested shared body owner",
-                ));
-            }
-            // Identity arguments specialize the receiver. Entry arguments describe
-            // binders erased from that identity; request their canonical symbols,
-            // never their concrete values, so the body stays shared.
-            let arguments = body
-                .arguments
-                .iter()
-                .cloned()
-                .chain((0..application.arguments.len()).map(|position| {
-                    GenericParam {
-                        owner: (&body.declaration).into(),
-                        position,
-                    }
-                    .as_type()
-                }))
-                .collect::<Vec<_>>();
-            if !self.prepare_native_target(&body.declaration, &arguments, span)? {
-                self.enqueue_declaration(&body.declaration, arguments, span)?;
-            }
-        }
-        for request in &requests.interfaces {
-            self.request_interface(request, span)?;
-        }
+
         Ok(())
     }
 
     fn request_protocol_helper(
         &mut self,
         request: &ConcreteFunctionIdentity,
-        shared_arity: Option<usize>,
         span: Span,
     ) -> Result<bool, MirLoweringError> {
         let Some(GeneratedEntry::ProtocolHelper(helper)) = request.generated.as_deref() else {
@@ -97,57 +60,52 @@ impl InstancePlanner<'_> {
         if !request.valid_placement(module) {
             return Err(invalid());
         }
-        let (protocol, receiver, interface, shared) = match helper {
-            ProtocolHelper::Closed {
-                protocol,
-                receiver,
-                interface,
-            } if shared_arity.is_none() => (
-                *protocol,
-                (receiver).clone(),
-                interface.as_ref().cloned(),
-                false,
-            ),
-            ProtocolHelper::SharedTuple { protocol, arity }
-                if shared_arity == Some(arity.get() as usize) =>
-            {
-                let owner = BinderOwner::Tuple(Box::new(TupleBinder {
-                    module: module.clone(),
-                    protocol: *protocol,
-                    arity: arity.get(),
-                    role: TupleBinderRole::Helper,
-                }));
-                let receiver = Ty::tuple(
-                    (0..arity.get() as usize)
-                        .map(|position| {
-                            GenericParam {
-                                owner: owner.clone(),
-                                position,
-                            }
-                            .as_type()
-                        })
-                        .collect(),
-                );
-                let protocol = match protocol {
-                    TupleProtocol::PartialEq => Protocol::PartialEq,
-                    TupleProtocol::Hash => Protocol::Hash,
-                    TupleProtocol::Eq => return Err(invalid()),
-                };
-                (protocol, receiver.clone(), None, true)
-            }
-            _ => return Err(invalid()),
-        };
+        let ProtocolHelper::Closed {
+            protocol,
+            receiver,
+            interface,
+        } = helper;
         let id = self.enqueue_protocol_body(
             module.clone(),
-            protocol,
-            &receiver,
+            *protocol,
+            receiver,
             span,
             interface.as_ref(),
-            shared,
         )?;
         if self.instances[id.index()].lower(self.catalog, self.options, span)? != *request {
             return Err(invalid());
         }
+        Ok(true)
+    }
+
+    fn request_tuple_wrapper(
+        &mut self,
+        request: &ConcreteFunctionIdentity,
+        span: Span,
+    ) -> Result<bool, MirLoweringError> {
+        let Some(GeneratedEntry::BridgeWrapper(wrapper)) = request.generated.as_deref() else {
+            return Ok(false);
+        };
+        let InterfaceTableKey::Intrinsic(key) = &wrapper.table else {
+            return Ok(false);
+        };
+        if !matches!(key.receiver.kind(), TyKind::Tuple(_))
+            || !is_bare_tuple_protocol(&key.interface)
+        {
+            return Ok(false);
+        }
+        if !request.valid_placement(self.owner_identity())
+            || self.catalog.trait_method(&wrapper.member).is_none()
+        {
+            return Err(MirLoweringError::MissingBinding("retained tuple wrapper"));
+        }
+        self.request_construction(
+            &InterfaceTableApplication {
+                key: wrapper.table.clone(),
+                arguments: vec![],
+            },
+            span,
+        )?;
         Ok(true)
     }
 
@@ -164,37 +122,32 @@ impl InstancePlanner<'_> {
         let declaration = match &request.key {
             InterfaceTableKey::Authored(id) => id,
             InterfaceTableKey::Intrinsic(key) if request.arguments.is_empty() => {
+                if matches!(key.receiver.kind(), TyKind::Tuple(_))
+                    && is_bare_tuple_protocol(&key.interface)
+                {
+                    let applies = self.catalog.intrinsic_implementation(
+                        &key.interface,
+                        &key.receiver,
+                        &Default::default(),
+                        &self.options.cancel,
+                    );
+                    self.check()?;
+                    if !applies {
+                        return Err(invalid());
+                    }
+                    self.require_parent_interfaces(
+                        &key.receiver,
+                        &key.interface,
+                        &Default::default(),
+                        span,
+                    )?;
+                }
                 let key = self.intrinsic_interface_bridge(&key.receiver, &key.interface, span)?;
                 return if key == request.key {
                     Ok(())
                 } else {
                     Err(invalid())
                 };
-            }
-            InterfaceTableKey::SharedTuple {
-                protocol, arity, ..
-            } if request.arguments.len() == arity.get() as usize
-                && request.arguments.iter().all(Ty::is_concrete) =>
-            {
-                let protocol = match protocol {
-                    TupleProtocol::PartialEq => Protocol::PartialEq,
-                    TupleProtocol::Eq => Protocol::Eq,
-                    TupleProtocol::Hash => Protocol::Hash,
-                };
-                let interface = protocol.nominal(self.catalog).ok_or_else(invalid)?;
-                let arguments = request.arguments.to_vec();
-                if self.tuple_interface_bridge(&arguments, &interface, span)? != *request {
-                    return Err(invalid());
-                }
-                // The shared wrapper already exists. As in program closure, this
-                // concrete table adds an output debit, not a local admission charge
-                // or new layout roots in the provider of the shared body.
-                if !self.interface_instances.contains(request) {
-                    self.closed_bridge_instances
-                        .insert(self.interface_instances.len());
-                    self.interface_instances.push(request.clone());
-                }
-                return Ok(());
             }
             _ => return Err(invalid()),
         };
@@ -205,83 +158,5 @@ impl InstancePlanner<'_> {
         }
         let arguments = request.arguments.to_vec();
         self.record_interface(declaration, &arguments, span)
-    }
-
-    fn request_interface(
-        &mut self,
-        request: &InterfaceRequest,
-        span: Span,
-    ) -> Result<(), MirLoweringError> {
-        self.check()?;
-        let invalid = || MirLoweringError::MissingBinding("retained interface method");
-        let receiver = request.receiver.as_ref().ok_or_else(invalid)?;
-        let receiver = (receiver).clone();
-        let interface = request.interface.clone();
-        let contract = self
-            .catalog
-            .trait_(&interface.declaration)
-            .ok_or_else(invalid)?;
-        let method = contract
-            .methods
-            .get(request.method_slot as usize)
-            .ok_or_else(invalid)?;
-        if method.generic_params.len() != interface.arguments.len() + request.arguments.len() {
-            return Err(invalid());
-        }
-        let member = &method.id.clone();
-        let limits = ImplementationSearchLimits {
-            max_checks: 100_000,
-            max_depth: 64,
-        };
-        if let Some((declaration, arguments)) = self.catalog.concrete_interface_implementation(
-            &interface,
-            &receiver,
-            &Default::default(),
-            limits,
-            &self.options.cancel,
-        )? {
-            if !self.owns(&declaration) {
-                return Err(invalid());
-            }
-            self.record_interface(&declaration, &arguments, span)?;
-            let (method, mut arguments) = self
-                .catalog
-                .implementation_method(
-                    member,
-                    &interface,
-                    &receiver,
-                    ImplementationSearchContext {
-                        assumptions: &Default::default(),
-                        limits,
-                        cancel: &self.options.cancel,
-                    },
-                )?
-                .ok_or_else(invalid)?;
-            arguments.extend(request.arguments.iter().cloned());
-            if !self.prepare_native_target(&method, &arguments, span)? {
-                // Receiver methods already have their canonical shared entry from
-                // record_interface. Static methods need their requested application.
-                let is_static = self.catalog.trait_method(member).is_some_and(|method| {
-                    method
-                        .params
-                        .first()
-                        .is_none_or(|parameter| parameter.name != "self")
-                });
-                if is_static {
-                    self.enqueue_declaration(&method, arguments, span)?;
-                }
-            }
-        } else if self.catalog.intrinsic_implementation(
-            &interface,
-            &receiver,
-            &Default::default(),
-            &self.options.cancel,
-        ) {
-            self.intrinsic_interface_bridge(&receiver, &interface, span)?;
-        } else {
-            return Err(invalid());
-        }
-        self.layout_roots.push((receiver, span));
-        Ok(())
     }
 }

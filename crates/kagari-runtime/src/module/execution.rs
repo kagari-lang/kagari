@@ -333,22 +333,20 @@ mod tests {
         },
         module::linked_execution::{
             LinkedFunction,
-            layouts::{AggregateLayout, AppliedLayouts, FunctionLayouts},
+            layouts::{AggregateLayout, FunctionLayouts},
         },
         value::{carriers::StoredValue, place::PublishedResult},
     };
-    use std::{mem::size_of, sync::OnceLock};
+    use std::mem::size_of;
 
     #[test]
     fn physical_instruction_budget() {
         assert!(size_of::<ExecutionInstruction>() <= 24);
         assert!(size_of::<ExecutionFrame>() <= 320);
         eprintln!(
-            "layout metadata bytes: function={}, application={}, operand={}, application_cell={}",
+            "layout metadata bytes: function={}, operand={}",
             size_of::<FunctionLayouts>(),
-            size_of::<AppliedLayouts>(),
-            size_of::<AggregateLayout>(),
-            size_of::<OnceLock<AggregateLayout>>()
+            size_of::<AggregateLayout>()
         );
         eprintln!(
             "call publication bytes: operand={}, result={}",

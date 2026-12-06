@@ -8,6 +8,7 @@ use crate::{
     test_library,
 };
 mod applications;
+mod concrete_application;
 mod interface_applications;
 mod interface_handles;
 mod interface_methods;
@@ -18,7 +19,6 @@ mod primitives;
 mod resource_termination;
 mod script_values;
 mod selected_methods;
-mod shared_application;
 use super::{compile_program, compile_without_foundation};
 use kagari_runtime::{
     Runtime, RuntimeConfig,
@@ -411,8 +411,11 @@ fn typed_reentry_traps_cancellation_and_depth_exhaustion_release_execution_state
         .bind_function::<(), i32>(&_owner_program.root(), "healthy")
         .unwrap();
     assert!(vm.call(&divide, (0,)).is_err());
-    assert!(
-        matches!(vm.call(&recurse, (1,)), Err(error) if error.kind() == RuntimeErrorKind::ResourceLimitExceeded)
+    let exhausted = vm.call(&recurse, (1,)).unwrap_err();
+    assert_eq!(
+        exhausted.kind(),
+        RuntimeErrorKind::StackOverflow,
+        "{exhausted}"
     );
     assert_eq!(vm.resources().counters().current_call_depth, 0);
     assert!(vm.execution_root().is_none());

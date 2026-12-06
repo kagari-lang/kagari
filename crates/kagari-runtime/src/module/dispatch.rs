@@ -33,8 +33,7 @@ use crate::{
 use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::{module::CallableTarget, program::ModuleRef};
 use kagari_exec::{
-    call_contracts::generic::GenericBody, exec_types::ConcreteFunctionIdentity,
-    native_import::NativeImport, updates::BodyClassification,
+    exec_types::ConcreteFunctionIdentity, native_import::NativeImport, updates::BodyClassification,
 };
 use kagari_types::callable::Signature;
 use std::{collections::HashMap, sync::Arc};
@@ -75,7 +74,6 @@ impl PublicationToken {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallRouteKind {
     Named,
-    Shared,
     Native,
     BodyOwned,
 }
@@ -91,8 +89,7 @@ pub struct CallRoute {
 impl CallRoute {
     pub fn kind(&self) -> CallRouteKind {
         match self.inner.selection.as_ref() {
-            RouteSelection::Named { shared: false, .. } => CallRouteKind::Named,
-            RouteSelection::Named { shared: true, .. } => CallRouteKind::Shared,
+            RouteSelection::Named { .. } => CallRouteKind::Named,
             RouteSelection::Native { .. } => CallRouteKind::Native,
             RouteSelection::BodyOwned => CallRouteKind::BodyOwned,
         }
@@ -111,8 +108,7 @@ impl CallRoute {
         self.inner.scope.stable_declaration(id).map(Some)
     }
 
-    /// Original checked application. Shared entry arguments/witnesses are separate
-    /// call-site evidence; these identity arguments must not be used as an environment.
+    /// Original checked application identity, not an execution environment.
     pub fn application(&self) -> Option<&ConcreteFunctionIdentity> {
         match self.inner.selection.as_ref() {
             RouteSelection::Named { application, .. } => Some(application),
@@ -122,9 +118,8 @@ impl CallRoute {
     }
 }
 
-/// Exact selection plus transport from the binding's original declaration scope.
-/// Signature/binders remain in the selected owner's lexical scope. Environment construction
-/// consumes caller/receiver evidence separately and must retain its original origins.
+/// Exact selection plus correspondence from the binding's original declaration scope.
+/// The signature belongs to the selected owner; scoped values retain their own origins.
 #[derive(Debug, Clone)]
 pub struct SelectedTarget {
     owner: ExecutableModule,
@@ -133,10 +128,6 @@ pub struct SelectedTarget {
 }
 
 impl SelectedTarget {
-    pub(crate) fn into_entry(self) -> (ExecutableModule, CallableTarget) {
-        (self.owner, self.target)
-    }
-
     pub fn owner(&self) -> &ExecutableModule {
         &self.owner
     }
@@ -155,10 +146,6 @@ impl SelectedTarget {
 
     pub fn signature(&self) -> &Signature {
         &self.record().signature
-    }
-
-    pub fn generic(&self) -> Option<&GenericBody> {
-        self.record().generic.as_ref()
     }
 
     pub fn classification(&self) -> Option<&BodyClassification> {

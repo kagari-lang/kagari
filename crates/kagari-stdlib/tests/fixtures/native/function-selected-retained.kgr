@@ -10,6 +10,7 @@ impl<T> Read for Counter<T> {
         tick();
         self.amount / divisor
     }
+
     fn base() -> i32 {
         20
     }
@@ -32,6 +33,6 @@ pub fn wrong_receiver() -> Counter<bool> {
 }
 
 pub fn run() -> i32 {
-    val relay: Relay = 0;
+    val relay = 0i32;
     relay.relay(make())
 }

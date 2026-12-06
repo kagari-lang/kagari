@@ -1,6 +1,8 @@
 trait Factory {
     fn make() -> Self;
+
     fn shift(value: Self, by: i32) -> Self;
+
     fn read(self) -> i32;
 }
 
@@ -12,9 +14,11 @@ impl Factory for Item {
     fn make() -> Self {
         Item { value: 20 }
     }
+
     fn shift(value: Self, by: i32) -> Self {
         Item { value: value.value + by }
     }
+
     fn read(self) -> i32 {
         self.value
     }
@@ -29,6 +33,6 @@ trait Relay {
 impl Relay for i32 {}
 
 fn main() -> i32 {
-    val relay: Relay = 0;
+    val relay = 0i32;
     relay.relay(Item { value: 20 })
 }

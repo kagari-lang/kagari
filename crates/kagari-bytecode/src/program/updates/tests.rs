@@ -115,7 +115,6 @@ fn fixture() -> BytecodeProgram {
         EvidenceInputs {
             sources: vec![SourceRecord {
                 declaration: declaration.clone(),
-                generic: None,
                 tokens: vec![],
                 inputs: vec![],
                 calls: vec![],
@@ -510,7 +509,7 @@ fn static_child_cannot_forge_lexical_owner_without_a_creation_instruction() {
     let child = program.modules[0].functions[2].identity.clone().unwrap();
     assert!(matches!(
         program.update_evidence.bodies[1].requirement.calls.as_slice(),
-        [CallRequirement::RetainedBody(application)] if application.body == child
+        [CallRequirement::RetainedBody(body)] if body == &child
     ));
     let unrelated = program.modules[0].functions[0].identity.clone().unwrap();
     let nested = program.modules[0].functions[3].identity.as_ref().unwrap();
@@ -683,7 +682,7 @@ fn update_evidence_capture_free_closure_remains_body_owned_and_cannot_drop_its_e
     .unwrap();
     verify_program(&program, &Default::default()).unwrap();
     assert!(
-        matches!(&program.update_evidence.bodies[0].requirement.calls[0], CallRequirement::RetainedBody(application) if application.body == child)
+        matches!(&program.update_evidence.bodies[0].requirement.calls[0], CallRequirement::RetainedBody(body) if body == &child)
     );
     assert_eq!(program.update_evidence.targets.len(), 1);
     let mut omitted = program.clone();

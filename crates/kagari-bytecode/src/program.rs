@@ -343,10 +343,6 @@ fn verify_graph_inner(
                     ..
                 }
                 | BytecodeInstruction::Call {
-                    callee: CallTarget::Shared { module: target, .. },
-                    ..
-                }
-                | BytecodeInstruction::Call {
                     callee: CallTarget::InterfaceMethod { module: target, .. },
                     ..
                 }

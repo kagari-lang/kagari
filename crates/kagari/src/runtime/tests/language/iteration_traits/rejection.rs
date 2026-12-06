@@ -6,6 +6,7 @@ fn invalid_iterator_outputs_and_overrides_are_diagnostics() {
     for source in [
         "fn removed(value: Cursor<i32>) {}",
         "struct C{} impl Iterator for C {type Item=i32;fn next(self)->i32 {42}}",
+        "struct C{} impl Iterator for C {type Item=i32;fn next(self)->Option<i32>{None} fn map<U>(self, f:fn(i32)->U)->core::iter::MapIterator<i32,U>{IteratorExt::map(self,f)}}",
         "struct C{} impl Iterable for C {type Item=i32;type Iter=i32;fn iter(self)->i32 {42}}",
         "struct C{} impl Iterator for C {type Item=i32;fn next(self)->Option<i32>{None}} impl Iterable for C {type Item=i32;type Iter=C;fn iter(self)->C {self}}",
         "struct C{} impl Iterator for C {type Item=String;fn next(self)->Option<String>{None}} struct R{} impl Iterable for R {type Item=i32;type Iter=C;fn iter(self)->C{C{}}}",

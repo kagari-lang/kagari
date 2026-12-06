@@ -4,7 +4,6 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::{
-    call_contracts::witness::OperationWitness,
     declarations::{
         TraitDef, TypeDefKind, applications::ApplicationValidator, native::NativeStorageLayout,
     },
@@ -42,14 +41,7 @@ pub(super) fn validate<'a>(
         validate_types(&validator, &import.signature.params, cancel)?;
         validate_types(&validator, [&import.signature.result], cancel)?;
         validator.bounds(&import.requirements)?;
-        for operation in import.callables.iter().flat_map(OperationWitness::walk) {
-            let required = operation.requirement();
-            validator.validate_type(&required.receiver)?;
-            validator.trait_application(&required.interface)?;
-            validator.types(&required.arguments)?;
-            let OperationWitness::Selected(call) = operation else {
-                continue;
-            };
+        for call in &import.callables {
             validator.types(&call.instance.arguments)?;
             validator.validate_type(&call.requirement.receiver)?;
             validator.trait_application(&call.requirement.interface)?;
@@ -84,21 +76,6 @@ pub(super) fn validate<'a>(
                         return Err(TypeTransformError::InvalidContract);
                     }
                 }
-                Instruction::Call {
-                    callee: CallTarget::Shared(contract),
-                    ..
-                } => {
-                    validator.types(&contract.instance.arguments)?;
-                    validator.types(&contract.arguments)?;
-                    validate_types(&validator, &contract.signature.params, cancel)?;
-                    validate_types(&validator, [&contract.signature.result], cancel)?;
-                    for operation in contract.operations.iter().flat_map(OperationWitness::walk) {
-                        let required = operation.requirement();
-                        validator.validate_type(&required.receiver)?;
-                        validator.trait_application(&required.interface)?;
-                        validator.types(&required.arguments)?;
-                    }
-                }
                 Instruction::MakeArray { element, .. }
                 | Instruction::RepeatArray { element, .. } => validator.validate_type(element)?,
                 Instruction::MakeRange { ty, .. } => validator.validate_type(ty)?,
@@ -106,13 +83,10 @@ pub(super) fn validate<'a>(
                     validator.trait_application(source)?;
                     validator.trait_application(target)?;
                 }
-                Instruction::MakeInterface { target, .. } => match target {
-                    MirConstruction::Declared { arguments, .. } => validator.types(arguments)?,
-                    MirConstruction::Bound(required) => {
-                        validator.validate_type(&required.receiver)?;
-                        validator.trait_application(&required.interface)?;
-                    }
-                },
+                Instruction::MakeInterface {
+                    target: MirConstruction::Declared { arguments, .. },
+                    ..
+                } => validator.types(arguments)?,
                 Instruction::MakeStruct { structure, .. } => {
                     validator.nominal_arguments(structure)?
                 }

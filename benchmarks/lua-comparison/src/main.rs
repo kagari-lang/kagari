@@ -23,6 +23,7 @@ use kagari_runtime::execution::{JitExecutionStatus, native::PreparedNativeEntry}
 use kagari_runtime::module::{InstalledProgram, entry::ProgramEntry};
 use kagari_source::source::SourceFile;
 
+use forms::Migration;
 use mlua::{Function, Lua};
 use workloads::{WORKLOADS, Workload};
 
@@ -35,6 +36,8 @@ struct Options {
     workload: Option<String>,
     numeric_matrix: bool,
     source_forms: bool,
+    shared_generic_migration: Option<Migration>,
+    fixture_evidence: bool,
     diagnostics: bool,
     execution_controls: bool,
 }
@@ -50,6 +53,8 @@ impl Options {
             workload: None,
             numeric_matrix: false,
             source_forms: false,
+            shared_generic_migration: None,
+            fixture_evidence: false,
             diagnostics: false,
             execution_controls: false,
         };
@@ -63,6 +68,13 @@ impl Options {
                 "--interpreter-only" => options.interpreter_only = true,
                 "--numeric-matrix" => options.numeric_matrix = true,
                 "--source-forms" => options.source_forms = true,
+                "--shared-generic-migration=legacy" => {
+                    options.shared_generic_migration = Some(Migration::Legacy);
+                }
+                "--shared-generic-migration=fixed" => {
+                    options.shared_generic_migration = Some(Migration::Fixed);
+                }
+                "--fixture-evidence" => options.fixture_evidence = true,
                 "--execution-controls" => options.execution_controls = true,
                 "--diagnostics" => {
                     #[cfg(not(feature = "diagnostics"))]
@@ -80,7 +92,7 @@ impl Options {
                     options.workload = Some(argument["--workload=".len()..].to_owned());
                 }
                 _ => panic!(
-                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --numeric-matrix, --source-forms, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
+                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --numeric-matrix, --source-forms, --shared-generic-migration=legacy|fixed, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
                 ),
             }
         }
@@ -104,6 +116,22 @@ impl Options {
             options.workload.is_none()
                 || (!options.numeric_matrix && !options.source_forms && options.profile.is_none()),
             "--workload selects the original suite and cannot be combined with a matrix or profile"
+        );
+        assert!(
+            options.shared_generic_migration.is_none()
+                || (!options.source_forms
+                    && !options.numeric_matrix
+                    && !options.execution_controls
+                    && !options.diagnostics
+                    && options.workload.is_none()
+                    && options.profile.is_none()),
+            "shared generic migration requires a separate timing run"
+        );
+        assert!(
+            !options.fixture_evidence
+                || options.source_forms
+                || options.shared_generic_migration.is_some(),
+            "fixture evidence is available for source forms and migration"
         );
         options
     }
@@ -357,10 +385,10 @@ fn main() {
         execution_controls::run(&options);
         return;
     }
-    if options.source_forms {
+    if options.source_forms || options.shared_generic_migration.is_some() {
         forms::run(&options);
         #[cfg(feature = "diagnostics")]
-        if options.diagnostics && options.profile.is_none() {
+        if options.source_forms && options.diagnostics && options.profile.is_none() {
             diagnostic_forms::run();
         }
         return;
@@ -411,6 +439,8 @@ mod tests {
             workload: None,
             numeric_matrix: false,
             source_forms: false,
+            shared_generic_migration: None,
+            fixture_evidence: false,
             diagnostics: false,
             execution_controls: false,
         };

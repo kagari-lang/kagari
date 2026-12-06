@@ -67,7 +67,7 @@ impl SplitHeaders {
             });
             evidence.sources.push(SourceRecord {
                 declaration: owner,
-                generic: None,
+
                 tokens: vec![],
                 inputs: vec![],
                 calls: vec![],
@@ -80,7 +80,7 @@ impl SplitHeaders {
             body.classification = BodyClassification::Named(member.clone());
             evidence.sources.push(SourceRecord {
                 declaration: member,
-                generic: None,
+
                 tokens: vec![],
                 inputs: vec![],
                 calls: vec![],
@@ -286,7 +286,7 @@ fn comparison_projection_validates_physical_manifest_before_coalescing() {
 fn initializer_facts_on_corresponding_headers_are_not_silently_dropped() {
     let mut split = SplitHeaders::new(true);
     let original = split.evidence.clone();
-    for field in 0..4 {
+    for field in 0..3 {
         split.evidence = original.clone();
         let source = &mut split.evidence.sources[2];
         match field {
@@ -298,12 +298,6 @@ fn initializer_facts_on_corresponding_headers_are_not_silently_dropped() {
             2 => source
                 .calls
                 .push(CallRequirement::Direct(split.fixture.identity("helper"))),
-            3 => {
-                source.generic = Some(GenericBody {
-                    parameters: vec![],
-                    bounds: vec![],
-                });
-            }
             _ => unreachable!(),
         }
         split.admit().unwrap();

@@ -25,10 +25,7 @@ use kagari_runtime::{
     },
     value::view::ValueView,
 };
-use std::{
-    slice,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 static STRING_DECODES: AtomicUsize = AtomicUsize::new(0);
 
@@ -265,10 +262,7 @@ fn selected_associated_tuple_results_keep_their_supplying_scope() {
     let member = target.member(cx.runtime_mut(), "relay").unwrap();
     let relay = cx
         .runtime_mut()
-        .bind_interface_method_application::<(Object,), (Object,)>(
-            &member,
-            slice::from_ref(holder.object_type().type_argument()),
-        )
+        .bind_interface_method::<(Object,), (Object,)>(&member)
         .unwrap();
     cx.runtime_mut().collect_garbage().unwrap();
     let returned = target.call(&mut cx, &relay, (holder,)).unwrap();

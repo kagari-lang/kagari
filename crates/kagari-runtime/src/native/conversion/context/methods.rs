@@ -10,9 +10,7 @@ use crate::{
         managed::{applications::ApplicationObject, sources::MetadataSource},
     },
     frame::arguments::FrameArguments,
-    frame::types::{
-        arguments::TypeArgument, construction::ConstructionScope, operations::OperationBindings,
-    },
+    frame::types::operations::OperationBindings,
     native::{binding::NativeResult, conversion::context::ConversionContext},
     objects::{
         interfaces::{InterfaceRequest, description::InterfaceResultBinding},
@@ -34,7 +32,7 @@ impl<'call> ConversionContext<'call> {
     ) -> NativeResult<MethodInvocation> {
         let execution = self.execution_id()?;
         let invocation = if let Some(operation) = call.operation {
-            MethodInvocation::from_operation(self.runtime, execution, operation, &protected)?
+            MethodInvocation::from_operation(self.runtime, operation, &protected)?
         } else {
             let receiver = receiver
                 .ok_or_else(|| RuntimeError::module_validation("missing interface receiver"))?;
@@ -157,21 +155,18 @@ impl<'call> ConversionContext<'call> {
         )
     }
 
-    pub(crate) fn apply_interface_method(
+    pub(crate) fn prepare_fixed_interface_method(
         &mut self,
         invocation: MethodInvocation,
-        arguments: &[TypeArgument],
-        operations: OperationBindings,
-        constructions: ConstructionScope,
         mut protected: Vec<MetadataSource<'_>>,
     ) -> NativeResult<PreparedHostMethod> {
         let execution = self.execution_id()?;
-        let arguments = ApplicationArguments::new(self.owner, arguments.to_vec(), constructions)?;
+        let arguments = ApplicationArguments::new(self.owner, vec![], Default::default())?;
         let invocation = self.runtime.apply_method_invocation(
             execution,
             invocation,
             &arguments,
-            operations,
+            OperationBindings::default(),
             &mut protected,
         )?;
         let root = invocation

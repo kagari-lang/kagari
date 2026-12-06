@@ -2,7 +2,10 @@
 
 use crate::{
     DiagnosticBuffer,
-    aggregates::{CatalogView, implementations::ImplementationSearchLimits},
+    aggregates::{
+        CatalogView,
+        implementations::{ImplementationSearchContext, ImplementationSearchLimits},
+    },
     declarations::Declarations,
     typeck::{
         applications,
@@ -147,24 +150,19 @@ pub(crate) fn validate(
         let Ok(bounds) = catalog.expanded_bounds(&implementation.bounds, cancel) else {
             continue;
         };
+        let search = ImplementationSearchContext {
+            assumptions: &bounds,
+            limits: ImplementationSearchLimits {
+                max_checks: 100_000,
+                max_depth: 64,
+            },
+            cancel,
+        };
         for parent in parents.into_iter().skip(1) {
-            let available = catalog.intrinsic_implementation(
-                &parent,
-                &implementation.for_type,
-                &bounds,
-                cancel,
-            ) || matches!(
-                catalog.concrete_interface_implementation(
-                    &parent,
-                    &implementation.for_type,
-                    &bounds,
-                    ImplementationSearchLimits {
-                        max_checks: 100_000,
-                        max_depth: 64
-                    },
-                    cancel
-                ),
-                Ok(Some(_))
+            // A blanket impl can prove the parent from its bounds without selecting a body.
+            let available = matches!(
+                catalog.proves_requirement(&parent, &implementation.for_type, search),
+                Ok(true)
             );
             if !available {
                 diagnostics.push(

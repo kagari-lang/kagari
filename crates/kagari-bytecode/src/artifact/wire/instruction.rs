@@ -16,11 +16,10 @@ use kagari_base::{
     },
 };
 use kagari_exec::{
-    call_contracts::{
-        construction::wire::ConstructionRequirementRecord, wire::evidence::EvidenceRecord,
-    },
+    call_contracts::wire::evidence::EvidenceRecord,
     declarations::wire::leaf::NominalTyRecord,
     ids::FunctionRef,
+    native_import::wire::NativeCallableApplicationRecord,
     numeric_exec::{NumericConversion, NumericOperation},
     type_wire::WireType,
 };
@@ -892,11 +891,10 @@ pub(crate) enum ConstructionTargetRecord {
         #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         arguments: Vec<WireType>,
         #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
-        operations: Vec<EvidenceRecord>,
+        operations: Vec<NativeCallableApplicationRecord>,
         #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         constructions: Vec<EvidenceRecord>,
     },
-    Bound(ConstructionRequirementRecord),
 }
 
 impl ConstructionTargetRecord {
@@ -922,16 +920,13 @@ impl ConstructionTargetRecord {
                     .collect::<Result<_, _>>()?,
                 operations: operations
                     .iter()
-                    .map(|value| EvidenceRecord::encode_operation(value, encoding, cancel))
+                    .map(|value| NativeCallableApplicationRecord::encode(value, encoding, cancel))
                     .collect::<Result<_, _>>()?,
                 constructions: constructions
                     .iter()
                     .map(|value| EvidenceRecord::encode_construction(value, encoding, cancel))
                     .collect::<Result<_, _>>()?,
             },
-            ConstructionTarget::Bound(required) => Self::Bound(
-                ConstructionRequirementRecord::encode(required, encoding, cancel)?,
-            ),
         })
     }
 
@@ -957,14 +952,13 @@ impl ConstructionTargetRecord {
                     .collect::<Result<_, _>>()?,
                 operations: operations
                     .into_iter()
-                    .map(|value| value.decode_operation(decoding, cancel))
+                    .map(|value| value.decode(decoding, cancel))
                     .collect::<Result<_, _>>()?,
                 constructions: constructions
                     .into_iter()
                     .map(|value| value.decode_construction(decoding, cancel))
                     .collect::<Result<_, _>>()?,
             },
-            Self::Bound(required) => ConstructionTarget::Bound(required.decode(decoding, cancel)?),
         })
     }
 }

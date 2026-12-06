@@ -181,6 +181,9 @@ impl Runtime {
         let arguments = (0..nominal.arguments.len())
             .map(|position| applied.parameter(self, fallback, position))
             .collect::<Result<Vec<_>, RuntimeError>>()?;
+        for argument in &arguments {
+            argument.validate_for(self, fallback)?;
+        }
         let generic = template.arguments.iter().enumerate().all(|(position, ty)| {
             matches!(
                 (ty).kind(),
@@ -188,16 +191,17 @@ impl Runtime {
                     if owner.authored() == Some(&template.declaration) && *slot == position)
         });
         let scope = if arguments.iter().any(TypeArgument::has_origin) && !generic {
-            if !template
-                .arguments
-                .iter()
-                .zip(&arguments)
-                .all(|(compiled, supplied)| {
-                    compiled.is_concrete()
-                        && supplied
-                            .view(fallback)
-                            .compatible(TypeView::new(compiled, &owner, None))
-                })
+            if template.arguments.len() != arguments.len()
+                || !template
+                    .arguments
+                    .iter()
+                    .zip(&arguments)
+                    .all(|(compiled, supplied)| {
+                        compiled.is_concrete()
+                            && supplied
+                                .view(fallback)
+                                .compatible(TypeView::new(compiled, &owner, None))
+                    })
             {
                 return Err(RuntimeError::module_validation(
                     "scoped enum payload differs from its concrete layout",

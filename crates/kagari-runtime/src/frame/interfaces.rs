@@ -46,21 +46,11 @@ impl FrameStack {
                     .as_ref()
                     .map(MetadataSource::AdmittedEnvironment),
             )?;
-            let value = match target {
-                ConstructionTarget::Declared { .. } => conversion.make_declared_interface(
-                    target,
-                    environment.as_ref().map(|env| env.facts().clone()),
-                    &input,
-                )?,
-                ConstructionTarget::Bound(required) => {
-                    let environment = environment.as_ref().ok_or_else(|| {
-                        RuntimeError::from(EngineFault::HostInvariant(
-                            "missing construction environment",
-                        ))
-                    })?;
-                    conversion.make_bound_interface(environment.facts(), required, &input)?
-                }
-            };
+            let value = conversion.make_declared_interface(
+                target,
+                environment.as_ref().map(|env| env.facts().clone()),
+                &input,
+            )?;
             ResultPlace::frame(&slots, Some(&destination))
                 .publish(conversion.runtime_mut(), &value)?
                 .admit_frame(&slots, Some(&destination))?;
@@ -100,14 +90,7 @@ impl FrameStack {
             .ok_or_else(invalid)?;
         let links = links.as_ref().ok_or_else(invalid)?;
         let bindings = links.upcasts.as_ref().ok_or_else(invalid)?;
-        let closed = bindings.resolve(
-            runtime,
-            &owner,
-            environment.as_ref().map(|env| env.facts()),
-            links.applied_upcasts.as_deref(),
-            index,
-            operand,
-        )?;
+        let closed = bindings.get(index).ok_or_else(invalid)?;
         let value = slots
             .inspect(&runtime.memory, operand.value)
             .map_err(|error| runtime.managed_memory_error(error))?;

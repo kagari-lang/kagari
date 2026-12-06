@@ -32,7 +32,6 @@ struct Fixture {
     declaration: DefinitionId,
     interface: DefinitionId,
     member: DefinitionId,
-    table: DefinitionId,
 }
 
 impl Fixture {
@@ -142,7 +141,6 @@ impl Fixture {
                     native_imports: vec![NativeImport {
                         receiver_access: None,
                         result_adapter: None,
-                        generic: None,
                         instance: ConcreteFunctionIdentity {
                             generated: None,
                             declaration: declaration.clone(),
@@ -173,7 +171,6 @@ impl Fixture {
             declaration,
             interface,
             member,
-            table,
         }
     }
 

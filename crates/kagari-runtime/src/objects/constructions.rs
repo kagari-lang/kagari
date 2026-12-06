@@ -12,15 +12,15 @@ use crate::{
     module::ExecutableModule,
     objects::calls::interface_binding,
 };
-use kagari_exec::call_contracts::{
-    construction::evidence::{ConstructionSelection, ConstructionWitness},
-    witness::OperationWitness,
+use kagari_exec::{
+    call_contracts::construction::evidence::{ConstructionSelection, ConstructionWitness},
+    native_import::callables::NativeCallableApplication,
 };
 use kagari_types::ty::{Ty, TyKind};
 use std::collections::BTreeMap;
 
 pub(crate) struct ConstructionEvidence<'evidence> {
-    pub(crate) operations: &'evidence [OperationWitness],
+    pub(crate) operations: &'evidence [NativeCallableApplication],
     pub(crate) constructions: &'evidence [ConstructionWitness],
 }
 
@@ -37,8 +37,7 @@ impl Runtime {
         witnesses: &[ConstructionWitness],
         protected: &mut Vec<MetadataSource<'_>>,
     ) -> Result<ConstructionScope, RuntimeError> {
-        let caller = self.construction_scope(owner, environment.as_ref(), protected)?;
-        let mut scope = caller.clone();
+        let mut scope = self.construction_scope(owner, environment.as_ref(), protected)?;
         for (index, witness) in witnesses.iter().enumerate() {
             if index.is_multiple_of(1024) {
                 self.resources.poll_execution()?;
@@ -58,13 +57,6 @@ impl Runtime {
             let receiver = arguments.pop().ok_or_else(invalid)?;
             let receiver_identity = receiver.identity(owner).ok_or_else(invalid)?;
             let interface_identity = interface.identity(owner).ok_or_else(invalid)?;
-            if matches!(witness.selection, ConstructionSelection::Forward) {
-                // Search only the caller's exact capabilities, never its table inventory.
-                caller
-                    .selected(&receiver_identity, &interface_identity)
-                    .ok_or_else(invalid)?;
-                continue;
-            }
             let selection = match &witness.selection {
                 ConstructionSelection::Declared {
                     implementation,
@@ -84,7 +76,6 @@ impl Runtime {
                     Some(interface_binding(owner, implementation, environment)?)
                 }
                 ConstructionSelection::Interface => None,
-                ConstructionSelection::Forward => unreachable!("forwarded above"),
             };
             let key = ConstructionKey {
                 receiver: receiver_identity,
@@ -132,7 +123,6 @@ impl Runtime {
             scope.insert(ConstructionBinding {
                 lookup_scope: None,
                 key,
-                interface,
                 owner: owner.clone(),
                 selection,
                 associated,
@@ -141,7 +131,7 @@ impl Runtime {
         Ok(scope)
     }
 
-    /// Receiver-bound dependencies use the same environment owner as shared calls.
+    /// Protect the closed evidence and its original providers until boxing.
     /// Immutable parent type facts and explicit executable edges retain provenance.
     pub(crate) fn construction_dependencies(
         &mut self,

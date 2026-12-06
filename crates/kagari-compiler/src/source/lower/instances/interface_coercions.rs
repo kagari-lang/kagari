@@ -109,22 +109,6 @@ impl InstancePlanner<'_> {
                     }
                 }
                 ConstructionSelection::Interface => ResolvedInterfaceImplementation::Upcast,
-                ConstructionSelection::Forward => {
-                    let target = self.arguments(
-                        &[Ty::interface(coercion.interface_type)],
-                        substitution,
-                        span,
-                    )?;
-                    let TyKind::Trait(target) = self.encode_type(&target[0]).into_kind() else {
-                        return Err(MirLoweringError::MissingBinding("bound construction view"));
-                    };
-                    return Ok(InterfacePlan {
-                        receiver: selected.requirement.receiver.clone(),
-                        source: self.interface_value(&selected.requirement.interface)?,
-                        target,
-                        construction: Some(ConstructionTarget::Bound(selected.requirement)),
-                    });
-                }
             };
         }
         if matches!(
@@ -172,30 +156,13 @@ impl InstancePlanner<'_> {
                 ResolvedInterfaceImplementation::Bound { .. } => {
                     unreachable!("bound construction selected above")
                 }
-                ResolvedInterfaceImplementation::Intrinsic => {
-                    let mut types = self
-                        .arguments(
-                            &[
-                                coercion.concrete_type,
-                                Ty::interface(coercion.interface_type),
-                            ],
-                            substitution,
-                            span,
-                        )?
-                        .into_iter();
-                    let receiver = types.next().expect("receiver argument");
-                    let applied = types.next().expect("interface argument");
-                    let TyKind::Trait(interface) = applied.into_kind() else {
-                        return Err(MirLoweringError::MissingBinding("intrinsic interface type"));
-                    };
-                    (
-                        self.intrinsic_interface_bridge(&receiver, &interface, span)?,
-                        Vec::new(),
-                        interface,
-                        Vec::new(),
-                        Vec::new(),
-                    )
-                }
+                ResolvedInterfaceImplementation::Intrinsic => (
+                    self.intrinsic_interface_bridge(&types[0], interface, span)?,
+                    Vec::new(),
+                    interface.clone(),
+                    Vec::new(),
+                    Vec::new(),
+                ),
                 ResolvedInterfaceImplementation::Declared {
                     declaration,
                     arguments,

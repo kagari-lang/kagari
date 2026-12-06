@@ -642,6 +642,14 @@ fn retained_generic_try_calls_use_current_carrier_operations() {
         .execute_module(&old, "make_stopped", vm.execution_options())
         .unwrap()
         .return_value;
+    for (value, expected) in [(&saved, 42), (&stopped, 0)] {
+        assert_eq!(
+            vm.invoke_interface_method(value, &run, &[])
+                .unwrap()
+                .as_i32(),
+            Some(expected)
+        );
+    }
     reload_bytecode(
         &mut vm,
         &_old_program,
@@ -792,7 +800,7 @@ enum ReloadPreparation {
 #[case::tuple_same_nominal(include_str!("../../../../tests/fixtures/embedding/reload/collection-tuple_same_nominal-v1.kgr"), include_str!("../../../../tests/fixtures/embedding/reload/collection-tuple_same_nominal-v2.kgr"), ReloadPreparation::BodyOnlyArtifact)]
 */
 #[case::bound_construction(include_str!("../../../../tests/fixtures/embedding/reload/collection-bound_construction-v1.kgr"), include_str!("../../../../tests/fixtures/embedding/reload/collection-bound_construction-v2.kgr"), ReloadPreparation::BodyOnlyArtifact)]
-fn shared_collection_comparison_selects_current_operations(
+fn retained_factory_and_probe_select_current_operations(
     #[case] source: &str,
     #[case] replacement_source: &str,
     #[case] preparation: ReloadPreparation,

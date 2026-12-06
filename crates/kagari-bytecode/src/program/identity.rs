@@ -151,9 +151,6 @@ pub(super) fn validate_evidence(
         let scope = scope_for(source.declaration.module())?;
         let visible = |owner| scope.binary_search(&owner).is_ok();
         check_reference(&source.declaration, declarations, owners, visible, cancel)?;
-        if let Some(generic) = &source.generic {
-            validate_linked(generic, declarations, owners, visible, cancel)?;
-        }
         validate_linked(&source.inputs, declarations, owners, visible, cancel)?;
         validate_linked(&source.calls, declarations, owners, visible, cancel)?;
         // Materialized defaults can place bodies outside the authored source's scope.

@@ -14,6 +14,7 @@ use crate::tests::common::compilation;
 use crate::{
     bytecode::lower_program_to_bytecode,
     source::{
+        admission::CheckedCompilation,
         lower::instances::MirLoweringOptions,
         program::{lower_program_to_mir, lower_program_to_mir_with_demands},
         work_metrics::{self, Snapshot},
@@ -24,10 +25,11 @@ use kagari_exec::{
     updates::BodyClassification,
 };
 use kagari_mir::{codec::encode_program, program::VerifiedMirProgram};
+use kagari_sema::db::SemanticDb;
 use kagari_source::{identity::FileId, source_database::SourceDatabase};
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{GenericParam, Ty},
+    ty::{Ty, TyKind},
 };
 use std::{
     collections::HashSet,
@@ -295,39 +297,42 @@ fn late_bridge_candidate() -> (VerifiedMirProgram, Snapshot) {
     (candidate, counts)
 }
 
-fn assert_shared_box_layout(program: &VerifiedMirProgram) {
+fn assert_fixed_slot_box_layout(program: &VerifiedMirProgram) {
     let provider = program
         .modules()
         .iter()
         .find(|module| module.identity.path_eq(&["provider"]))
         .unwrap();
-    let shared = provider
+    let methods = provider
         .functions
         .iter()
-        .filter(|function| {
-            function.semantic.generic.is_some()
-                && function
-                    .instance
-                    .declaration
-                    .name()
-                    .is_some_and(|name| name == "wrap")
-        })
+        .filter(|function| function.instance.declaration.name() == Some("wrap"))
         .collect::<Vec<_>>();
-    assert_eq!(shared.len(), 1, "one shared method, not one body per use");
-    let template = provider
+    let [method] = methods.as_slice() else {
+        panic!("expected one fixed-slot method, got {}", methods.len());
+    };
+    let boolean = Ty::builtin(BuiltinType::Bool);
+    assert_eq!(method.semantic.params.get(&1), Some(&boolean));
+    let layout = provider
         .structures
         .iter()
-        .find(|layout| layout.arguments.iter().any(|ty| !ty.is_concrete()))
-        .expect("shared method must carry a binder-scoped Box layout");
-    assert_eq!(
-        template.arguments,
-        [Ty::parameter(GenericParam {
-            owner: (&template.declaration).into(),
-            position: 0,
-        })],
+        .find(|layout| {
+            layout.declaration.name() == Some("Box") && layout.arguments == [boolean.clone()]
+        })
+        .expect("fixed method must carry a concrete Box<bool> layout");
+    assert_eq!(layout.fields.len(), 1);
+    assert_eq!(layout.fields[0].ty, boolean);
+    assert!(matches!(
+        method.semantic.result.as_ref().map(Ty::kind),
+        Some(TyKind::Struct(result))
+            if result.declaration == layout.declaration && result.arguments == layout.arguments
+    ));
+    assert!(
+        provider
+            .structures
+            .iter()
+            .all(|layout| layout.arguments.iter().all(Ty::is_concrete))
     );
-    assert_eq!(template.fields.len(), 1);
-    assert_eq!(template.fields[0].ty, template.arguments[0]);
 }
 
 fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
@@ -335,58 +340,43 @@ fn late_layout_candidate() -> (VerifiedMirProgram, Snapshot) {
     insert(
         &mut sources,
         "provider",
-        r#"
-        pub struct Box<T> { pub val value: T }
-        pub trait Wrap {
-            fn wrap<T>(self, value: T) -> Box<T> { Box { value: value } }
-        }
-        struct Source {}
-        impl Wrap for Source {}
-        pub fn source() -> Wrap { Source {} }
-        pub fn late<T>(value: T) -> Box<T> { Box { value: value } }
-        "#,
+        include_str!("../../../tests/fixtures/updates/fixed-slot-layout-provider.kgr"),
     );
-    let declarations = "use pkg::provider;";
     let root = insert(
         &mut sources,
         "root",
-        &format!(
-            "{declarations} fn main() -> i32 {{
-                provider::source().wrap(true);
-                provider::late(7).value
-            }}"
-        ),
+        include_str!("../../../tests/fixtures/updates/fixed-slot-layout-live.kgr"),
     );
-    let original =
-        lower_program_to_mir(&compilation(&checked(&sources, root)), &Default::default()).unwrap();
+    let cancel = Default::default();
+    let check = |sources: &SourceDatabase| {
+        SemanticDb::default()
+            .snapshot(sources.snapshot(), &cancel)
+            .unwrap()
+            .check_program(root, &cancel)
+            .unwrap()
+    };
+    let source = check(&sources);
+    let input = CheckedCompilation::from_core_image_source(&source, &[], &cancel).unwrap();
+    let original = lower_program_to_mir(&input, &Default::default()).unwrap();
     assert!(has_late_body(&original));
     let (demands, headers) = history(&original);
     insert(
         &mut sources,
         "root",
-        &format!(
-            "{declarations} fn main() -> i32 {{
-                provider::source().wrap(true);
-                0
-            }}"
-        ),
+        include_str!("../../../tests/fixtures/updates/fixed-slot-layout-candidate.kgr"),
     );
-    let source = checked(&sources, root);
-    let without_history = lower_program_to_mir(&compilation(&source), &Default::default()).unwrap();
-    assert_shared_box_layout(&without_history);
+    let source = check(&sources);
+    let input = CheckedCompilation::from_core_image_source(&source, &[], &cancel).unwrap();
+    let without_history = lower_program_to_mir(&input, &Default::default()).unwrap();
+    assert_fixed_slot_box_layout(&without_history);
     assert!(!has_late_body(&without_history));
     lower_program_to_bytecode(&without_history, &Default::default())
-        .expect("shared-layout source-only control must lower to bytecode");
+        .expect("fixed-slot source-only control must lower to bytecode");
     work_metrics::reset();
-    let candidate = lower_program_to_mir_with_demands(
-        &compilation(&source),
-        &Default::default(),
-        &demands,
-        &headers,
-    )
-    .unwrap();
+    let candidate =
+        lower_program_to_mir_with_demands(&input, &Default::default(), &demands, &headers).unwrap();
     let counts = work_metrics::snapshot();
-    assert_shared_box_layout(&candidate);
+    assert_fixed_slot_box_layout(&candidate);
     assert!(has_late_body(&candidate));
     assert!(candidate.modules().iter().any(|module| {
         module.identity.path_eq(&["provider"])
@@ -407,7 +397,7 @@ fn worklist_interface_wrapper_survives_late_retained_body_without_regeneration()
 }
 
 #[test]
-fn worklist_shared_layout_binders_survive_late_retained_body_without_regeneration() {
+fn worklist_fixed_slot_layout_survives_late_retained_body_without_regeneration() {
     let (candidate, counts) = late_layout_candidate();
     assert_no_regeneration(&candidate, counts);
 }

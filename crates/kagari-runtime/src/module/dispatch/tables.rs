@@ -63,7 +63,7 @@ impl DispatchTables {
         let cancel = CancellationToken::default();
         for (&placement, target) in result.facts.iter() {
             match target.selection.as_ref() {
-                RouteSelection::Named { application, .. } => {
+                RouteSelection::Named { application } => {
                     let application = scope.canonicalize(scope, application, &cancel)?;
                     if result.named.insert(application, placement).is_some() {
                         return Err(invalid("duplicate current callable application"));
@@ -103,23 +103,13 @@ impl DispatchTables {
         cancel: &CancellationToken,
     ) -> Result<Placement, RuntimeError> {
         match selection {
-            RouteSelection::Named {
-                application,
-                shared,
-            } => {
+            RouteSelection::Named { application } => {
                 let application = current.canonicalize(source, application, cancel)?;
                 let placement = self
                     .named
                     .get(&application)
                     .copied()
                     .ok_or_else(|| invalid("missing admitted current application"))?;
-                if self
-                    .facts
-                    .target(placement.0, placement.1)
-                    .is_none_or(|target| target.generic.is_some() != *shared)
-                {
-                    return Err(invalid("current shared entry contract changed"));
-                }
                 Ok(placement)
             }
             RouteSelection::Native { provider, import } => {

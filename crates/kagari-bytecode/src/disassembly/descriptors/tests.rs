@@ -21,7 +21,6 @@ use crate::{
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
     abi::representation::ValueType,
-    call_contracts::{shared::SharedCall, witness::OperationWitness},
     declarations::{
         FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
         callable::{CallableImplementation, MethodPolicy},
@@ -306,7 +305,6 @@ fn interface_closure_crosses_modules_but_does_not_follow_callee_bodies() {
             methods: vec![InterfaceMethodSlot {
                 method: method.clone(),
                 target: CallableTarget::Script(FunctionRef::new(0)),
-                arguments: vec![integer()],
             }],
             parents: vec![parent(second.clone())],
             view: Some(InterfaceViewRecord {
@@ -355,7 +353,7 @@ fn interface_closure_crosses_modules_but_does_not_follow_callee_bodies() {
             .eq([(1, Category::Interface, 0), (1, Category::Interface, 1)])
     );
     let output = render(&program, &[(0, 0)]);
-    assert!(output.contains("member#0 owner::Reader::read target=@1:0 arguments=[i32]"));
+    assert!(output.contains("member#0 owner::Reader::read target=@1:0"));
     assert!(output.contains("template trait_type=trait owner::Reader for_type=i32"));
     assert!(output.contains("parent#0 @1:interface#1"));
     assert!(output.contains("result_adapter#0 method=owner::Reader::read target=@1:interface#1"));
@@ -418,7 +416,6 @@ fn native_import(declaration: DefinitionId, binding: DefinitionId) -> NativeImpo
     NativeImport {
         receiver_access: Some(ReferenceAccess::Shared),
         result_adapter: None,
-        generic: None,
         instance: identity(declaration),
         binding,
         signature: Signature {
@@ -447,7 +444,7 @@ fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
         member: method.clone(),
         arguments: vec![],
     };
-    let selected = OperationWitness::Selected(Box::new(NativeCallableApplication {
+    let selected = NativeCallableApplication {
         origin: NativeCallableOrigin::Implementation,
         requirement: required.clone(),
         instance: identity(declaration.clone()),
@@ -457,7 +454,7 @@ fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
             result: integer(),
         },
         effects: EffectSet::native_call(),
-    }));
+    };
     let mut import = native_import(declaration.clone(), binding.clone());
     import.result_adapter = Some(NativeResultAdapter {
         receiver: integer(),
@@ -467,10 +464,7 @@ fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
         ty: integer(),
         constraints: vec![nominal(interface.clone())],
     });
-    import.callables = vec![
-        selected.clone(),
-        OperationWitness::Forward(Box::new(required.clone())),
-    ];
+    import.callables = vec![selected.clone()];
     // An earlier consumer copy must not steal a witness's owner-native slot.
     caller.native_imports.push(import.clone());
     owner.native_imports.push(import);
@@ -486,30 +480,20 @@ fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
         methods: vec![InterfaceMethodSlot {
             method,
             target: CallableTarget::Native(NativeImportId::new(0)),
-            arguments: vec![],
         }],
         parents: vec![],
         view: None,
     });
-    caller.functions.push(body(vec![I::Call {
-        dst: None,
-        callee: CallTarget::Shared {
+    caller.functions.push(body(vec![I::MakeInterface {
+        dst: Slot::new(0),
+        value: Slot::new(1),
+        target: BytecodeConstruction::Declared {
             module: ModuleRef::new(1),
-            target: CallableTarget::Script(FunctionRef::new(0)),
-            contract: Box::new(SharedCall {
-                constructions: vec![],
-                receiver_access: None,
-                instance: identity(declaration),
-                implementation: CallableImplementation::Script,
-                arguments: vec![integer()],
-                signature: Signature {
-                    params: vec![],
-                    result: integer(),
-                },
-                operations: vec![selected],
-            }),
+            implementation: InterfaceTableRef::new(0),
+            arguments: vec![],
+            operations: vec![selected],
+            constructions: vec![],
         },
-        args: vec![],
     }]));
     let program = program(vec![caller, owner]);
     let output = render(&program, &[(0, 0)]);
@@ -520,7 +504,6 @@ fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
     );
     assert!(output.contains("signature params=[i32] -> i32"));
     assert!(output.contains("operation#0 selected{target=@1:native#0, origin=implementation"));
-    assert!(output.contains("operation#1 forward{receiver=i32"));
     assert!(output.contains("result_adapter receiver=i32 target=@1:interface#0"));
     assert!(output.contains("constraint#0 host::Read"));
     assert!(output.contains("declaration host::entry"));
@@ -786,7 +769,7 @@ fn every_direct_table_operand_is_collected_without_rendering_unselected_bodies()
 }
 
 #[test]
-fn symbolic_result_adapters_select_the_canonical_generic_table() {
+fn result_adapters_select_the_exact_concrete_table() {
     let mut owner = module("generic");
 
     let root = DefinitionId::root(owner.identity.clone()).unwrap();
@@ -797,16 +780,12 @@ fn symbolic_result_adapters_select_the_canonical_generic_table() {
         owner: (&table_id).into(),
         position: 0,
     };
-    let symbolic = Ty::parameter(GenericParam {
-        owner: (&declaration).into(),
-        position: 0,
-    });
     let mut import = native_import(declaration.clone(), declaration.clone());
     import.result_adapter = Some(NativeResultAdapter {
-        receiver: symbolic.clone(),
+        receiver: Ty::builtin(BuiltinType::Bool),
         implementation: InterfaceTableApplication {
             key: table_id.clone().into(),
-            arguments: vec![symbolic],
+            arguments: vec![Ty::builtin(BuiltinType::Bool)],
         },
     });
     owner.native_imports.push(import);
@@ -827,7 +806,7 @@ fn symbolic_result_adapters_select_the_canonical_generic_table() {
             for_type: parameter.as_type(),
             methods: vec![],
         })));
-    for argument in [integer(), parameter.as_type()] {
+    for argument in [integer(), Ty::builtin(BuiltinType::Bool)] {
         owner.interface_tables.push(InterfaceTableRecord {
             view: None,
             arguments: vec![argument],

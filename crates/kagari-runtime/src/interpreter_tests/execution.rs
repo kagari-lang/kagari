@@ -346,7 +346,6 @@ fn interface_program(mut modules: Vec<BytecodeModule>, root: ModuleRef) -> Bytec
         sources.extend(module.named_declarations.iter().map(|record| {
             SourceRecord {
                 declaration: record.declaration.clone(),
-                generic: None,
                 tokens: vec![],
                 inputs: vec![],
                 calls: vec![],

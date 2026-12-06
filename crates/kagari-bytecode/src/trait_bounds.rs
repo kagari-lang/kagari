@@ -4,7 +4,6 @@ mod associated;
 mod callables;
 mod methods;
 pub(crate) mod preparation;
-pub(crate) mod shared;
 pub mod views;
 
 use crate::{
@@ -80,12 +79,11 @@ pub fn interface_views(
 }
 
 fn executable_interface(
-    scope: &[GenericParam],
     applied: &NominalTy,
     closure: &[&BytecodeModule],
     cancel: &CancellationToken,
 ) -> bool {
-    dynamic_interface_valid(scope, applied, &|id| contract(id, closure), cancel).unwrap_or(false)
+    dynamic_interface_valid(&[], applied, &|id| contract(id, closure), cancel).unwrap_or(false)
 }
 
 fn declarations(
@@ -175,9 +173,6 @@ fn linked_bounds_match(
     {
         return Err(LinkedValidationError::InterfaceTable);
     }
-    if !shared::valid(module, closure, program, catalog, cancel)? {
-        return Ok(false);
-    }
     if !instruction_contracts_match(module, closure, program, cancel) {
         return Ok(false);
     }
@@ -265,18 +260,6 @@ fn linked_bounds_match(
                 }
             }
             if let BytecodeInstruction::MakeInterface {
-                target: BytecodeConstruction::Bound(required),
-                ..
-            } = instruction
-            {
-                let Some(body) = function.metadata.semantic.generic.as_ref() else {
-                    return Ok(false);
-                };
-                if !required.bound_valid(catalog, &body.parameters, &body.bounds, cancel)? {
-                    return Ok(false);
-                }
-            }
-            if let BytecodeInstruction::MakeInterface {
                 target:
                     BytecodeConstruction::Declared {
                         module: owner,
@@ -296,24 +279,16 @@ fn linked_bounds_match(
                 let Some(linked) = target.interface_tables.get(implementation.index()) else {
                     return Ok(false);
                 };
-                let body = function.metadata.semantic.generic.as_ref();
                 let Some(table) = target.public_items.iter().find_map(|item| match item {
-                    PublicItem::InterfaceTable(table) if table.key == linked.key => table
-                        .instantiate(
-                            arguments,
-                            body.map_or(&[], |body| body.parameters.as_slice()),
-                        ),
+                    PublicItem::InterfaceTable(table) if table.key == linked.key => {
+                        table.instantiate(arguments, &[])
+                    }
                     _ => None,
                 }) else {
                     return Ok(false);
                 };
                 for bound in &table.bounds {
-                    if !catalog.constraints_hold(
-                        &bound.ty,
-                        &bound.constraints,
-                        body.map_or(&[], |body| body.bounds.as_slice()),
-                        cancel,
-                    )? {
+                    if !catalog.constraints_hold(&bound.ty, &bound.constraints, &[], cancel)? {
                         return Ok(false);
                     }
                 }
@@ -326,20 +301,11 @@ fn linked_bounds_match(
                 let Some(declaration) = contract(&call.interface.declaration, closure) else {
                     return Ok(false);
                 };
-                let body = function.metadata.semantic.generic.as_ref();
-                if !call.check(
-                    declaration,
-                    catalog,
-                    body.map_or(&[], |body| body.parameters.as_slice()),
-                    body.map_or(&[], |body| body.bounds.as_slice()),
-                    cancel,
-                )? {
+                if !call.check(declaration, catalog, &[], &[], cancel)? {
                     return Ok(false);
                 }
-                for operation in &call.operations {
-                    if !callables::witness_valid(operation, closure) {
-                        return Ok(false);
-                    }
+                if !callables::evidence_valid(&call.operations, &call.constructions, closure) {
+                    return Ok(false);
                 }
             }
         }
@@ -352,16 +318,7 @@ fn linked_bounds_match(
         }
         if let Some(required) = &function.metadata.semantic.protocol_adapter
             && catalog
-                .implicit_callable_signature(
-                    required,
-                    function
-                        .metadata
-                        .semantic
-                        .generic
-                        .as_ref()
-                        .map_or(&[], |body| body.bounds.as_slice()),
-                    cancel,
-                )?
+                .implicit_callable_signature(required, &[], cancel)?
                 .is_none()
         {
             return Ok(false);
@@ -423,7 +380,7 @@ fn linked_bounds_match(
         if import
             .callables
             .iter()
-            .any(|call| !callables::witness_valid(call, closure))
+            .any(|call| !callables::target_valid(call, closure))
         {
             return Ok(false);
         }
@@ -512,7 +469,7 @@ fn linked_bounds_match(
         }
         let Some(table) = module.public_items.iter().find_map(|item| match item {
             PublicItem::InterfaceTable(table) if table.key == linked.key => {
-                table.instantiate(&linked.arguments, &table.generic_params)
+                table.instantiate(&linked.arguments, &[])
             }
             _ => None,
         }) else {
@@ -562,12 +519,11 @@ fn instruction_contracts_match(
     program: Option<&BytecodeProgram>,
     cancel: &CancellationToken,
 ) -> bool {
-    for (function, instruction) in module.functions.iter().flat_map(|function| {
-        function
-            .instructions
-            .iter()
-            .map(move |instruction| (function, instruction))
-    }) {
+    for instruction in module
+        .functions
+        .iter()
+        .flat_map(|function| &function.instructions)
+    {
         if cancel.check().is_err() {
             return false;
         }
@@ -605,15 +561,9 @@ fn instruction_contracts_match(
                 return false;
             };
             let Some(table) = target.public_items.iter().find_map(|item| match item {
-                PublicItem::InterfaceTable(table) if table.key == linked.key => table.instantiate(
-                    arguments,
-                    function
-                        .metadata
-                        .semantic
-                        .generic
-                        .as_ref()
-                        .map_or(&[][..], |body| body.parameters.as_slice()),
-                ),
+                PublicItem::InterfaceTable(table) if table.key == linked.key => {
+                    table.instantiate(arguments, &[])
+                }
                 _ => None,
             }) else {
                 return false;
@@ -621,17 +571,7 @@ fn instruction_contracts_match(
             let TyKind::Trait(applied) = table.trait_type.kind() else {
                 return false;
             };
-            if !executable_interface(
-                function
-                    .metadata
-                    .semantic
-                    .generic
-                    .as_ref()
-                    .map_or(&[][..], |body| body.parameters.as_slice()),
-                applied,
-                closure,
-                cancel,
-            ) {
+            if !executable_interface(applied, closure, cancel) {
                 return false;
             }
         }

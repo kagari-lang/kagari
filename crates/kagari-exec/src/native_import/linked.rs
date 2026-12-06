@@ -12,14 +12,15 @@ pub(super) fn matches_declaration(
     catalog: &ProofCatalog<'_>,
     cancel: &CancellationToken,
 ) -> Result<bool, TypeTransformError> {
+    cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
     let function = &declaration.function;
-    if (declaration.path_operation.is_some() && import.generic.is_some())
-        || import.instance.declaration != declaration.declaration
+    if import.instance.declaration != declaration.declaration
         || import.receiver_access != function.method_policy.receiver_access
         || function.implementation != CallableImplementation::Native(import.binding.clone())
         || import.instance.arguments.len() != function.signature.generic_params.len()
-        || !import.structurally_valid()
+        || !import.structurally_valid_with(cancel)
     {
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
         return Ok(false);
     }
     let mut substitution = TypeSubstitution::default();
@@ -64,15 +65,7 @@ pub(super) fn matches_declaration(
         _ => return Ok(false),
     }
     for bound in &bounds {
-        if !catalog.constraints_hold(
-            &bound.ty,
-            &bound.constraints,
-            import
-                .generic
-                .as_ref()
-                .map_or(&[], |body| body.bounds.as_slice()),
-            cancel,
-        )? {
+        if !catalog.constraints_hold(&bound.ty, &bound.constraints, &[], cancel)? {
             return Ok(false);
         }
     }
@@ -86,20 +79,7 @@ pub(super) fn matches_declaration(
     {
         let applied = required.apply(&substitution, cancel)?;
         let required = normalize_requirement(&applied, catalog, cancel)?;
-        if selected.requirement() != &required
-            || !selected.valid(
-                catalog,
-                import
-                    .generic
-                    .as_ref()
-                    .map_or(&[], |body| body.parameters.as_slice()),
-                import
-                    .generic
-                    .as_ref()
-                    .map_or(&[], |body| body.bounds.as_slice()),
-                cancel,
-            )?
-        {
+        if selected.requirement() != &required || !selected.valid(catalog, cancel)? {
             return Ok(false);
         }
     }

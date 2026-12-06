@@ -8,16 +8,12 @@ use crate::{
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::module::CallableTarget;
-use kagari_types::ty::{GenericParam, NominalTy, Ty, TyKind};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 use std::sync::OnceLock;
 
 #[derive(Debug)]
 pub(crate) struct InterfaceMethodBinding {
     pub(crate) identity: OnceLock<MethodIdentity>,
-    pub(crate) requires_receiver_operations: bool,
-    pub(crate) parameters: Vec<GenericParam>,
-    pub(crate) entry_parameters: Vec<GenericParam>,
-    pub(crate) entry_arguments: Vec<Ty>,
     pub(crate) result_adapter: Option<InterfaceResultBinding>,
     pub(crate) method: DefinitionId,
     pub(crate) target: CallableTarget,

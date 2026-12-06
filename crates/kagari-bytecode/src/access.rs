@@ -172,13 +172,7 @@ pub(super) fn verify(
     if !semantic.protocol_adapter_valid(function.identity.as_ref()) {
         return Err(invalid());
     }
-    if !semantic.types_valid(function.identity.as_ref(), &Default::default())
-        || !semantic.generic_layout_valid(
-            &function.metadata.slots,
-            &function.metadata.parameter_slots,
-            function.metadata.return_type,
-        )
-    {
+    if !semantic.types_valid(function.identity.as_ref(), &Default::default()) {
         return Err(invalid());
     }
     if semantic
@@ -557,8 +551,8 @@ pub(super) fn verify(
                             }
                         }
                         I::ReadAggregateField { dst, base, field } => {
-                            let layout = module.structures[field.structure.index()]
-                                .apply(&field.arguments, &Default::default())
+                            let layout = module
+                                .closed_structure(field.structure, &field.arguments)
                                 .ok_or_else(invalid)?;
                             let target = &layout.fields[field.slot as usize];
                             let receiver = Ty::structure(NominalTy {
@@ -574,8 +568,8 @@ pub(super) fn verify(
                             produced = Some((*dst, Fact::typed(target.ty.clone())));
                         }
                         I::WriteAggregateField { base, field, value } => {
-                            let layout = module.structures[field.structure.index()]
-                                .apply(&field.arguments, &Default::default())
+                            let layout = module
+                                .closed_structure(field.structure, &field.arguments)
                                 .ok_or_else(invalid)?;
                             let receiver = Ty::structure(NominalTy {
                                 declaration: layout.declaration.clone(),
@@ -601,8 +595,8 @@ pub(super) fn verify(
                             variant,
                             index,
                         } => {
-                            let layout = module.enumerations[enumeration.index()]
-                                .apply(arguments, &Default::default())
+                            let layout = module
+                                .closed_enumeration(*enumeration, arguments)
                                 .ok_or_else(invalid)?;
                             if let Some(TyKind::Enum(ty)) = (get(*value)
                                 .and_then(|fact| fact.ty.as_deref().cloned()))
@@ -666,8 +660,8 @@ pub(super) fn verify(
                             arguments,
                             fields,
                         } => {
-                            let layout = module.structures[structure.index()]
-                                .apply(arguments, &Default::default())
+                            let layout = module
+                                .closed_structure(*structure, arguments)
                                 .ok_or_else(invalid)?;
                             for (value, field) in fields.iter().zip(&layout.fields) {
                                 if let Some(value) = get(*value)
@@ -692,8 +686,8 @@ pub(super) fn verify(
                             variant,
                             fields,
                         } => {
-                            let layout = module.enumerations[enumeration.index()]
-                                .apply(arguments, &Default::default())
+                            let layout = module
+                                .closed_enumeration(*enumeration, arguments)
                                 .ok_or_else(invalid)?;
                             for (value, expected) in fields
                                 .iter()
@@ -777,12 +771,11 @@ pub(super) fn verify(
                         | I::MakePathView { dst, .. } => produced = Some((*dst, Fact::default())),
                         I::MakeInterface { dst, value, target } => {
                             let input = get(*value);
-                            let types = interfaces::construction_types(target, function, &owner)
+                            let types = interfaces::construction_types(target, &owner)
                                 .ok_or_else(invalid)?;
                             if input
                                 .as_ref()
                                 .is_some_and(|value| !flows(value, &types.receiver))
-                                || (types.requires_fact && input.is_none())
                             {
                                 return Err(invalid());
                             }
@@ -892,20 +885,6 @@ pub(super) fn verify(
                                     } else if *intrinsic == S::ValueHash {
                                         result = Fact::typed(Ty::builtin(B::I64));
                                     }
-                                }
-                                CallTarget::Shared { contract, .. } => {
-                                    for (index, (value, ty)) in
-                                        facts.iter().zip(&contract.signature.params).enumerate()
-                                    {
-                                        if !call_argument_flows(
-                                            value,
-                                            ty,
-                                            contract.receiver_access.filter(|_| index == 0),
-                                        ) {
-                                            return Err(invalid());
-                                        }
-                                    }
-                                    result = Fact::typed(contract.signature.result.clone());
                                 }
                                 CallTarget::Function(target)
                                 | CallTarget::ModuleFunction {

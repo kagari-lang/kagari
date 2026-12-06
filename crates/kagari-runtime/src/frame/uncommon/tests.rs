@@ -35,7 +35,7 @@ fn parked_method_control_reuses_after_session_detachment() {
             .unwrap();
         let description = runtime.interface_description(&value).unwrap();
         let method = runtime
-            .resolve_interface_method_slot(&value, description.interface_type(), 0, &[])
+            .resolve_interface_method_slot(&value, description.interface_type(), 0)
             .unwrap();
         let admitted = method.admit(&mut runtime).unwrap();
         drop((value, method));

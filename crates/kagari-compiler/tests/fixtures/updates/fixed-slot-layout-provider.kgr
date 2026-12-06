@@ -1,0 +1,21 @@
+pub struct Box<T> {
+    pub val value: T
+}
+
+pub trait Wrap<T> {
+    fn wrap(self, value: T) -> Box<T> {
+        Box { value: value }
+    }
+}
+
+struct Source {}
+
+impl Wrap<bool> for Source {}
+
+pub fn source() -> Wrap<bool> {
+    Source {}
+}
+
+pub fn late<T>(value: T) -> Box<T> {
+    Box { value: value }
+}

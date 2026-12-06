@@ -284,7 +284,6 @@ impl Fixture {
                         result: entry.function.signature.return_type.clone(),
                     },
                     result_adapter: None,
-                    generic: None,
                     requirements: vec![],
                     callables: vec![],
                 })

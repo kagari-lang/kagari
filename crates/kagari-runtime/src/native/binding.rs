@@ -2,15 +2,10 @@
 use crate::{
     Runtime,
     error::RuntimeError,
-    execution::roots::SessionId,
-    execution_metadata::managed::sources::MetadataSource,
-    frame::types::{
-        TypeEnvironment, arguments::ScopedSignature, compatibility::TypeView,
-        operations::OperationBindings,
-    },
+    frame::types::arguments::ScopedSignature,
     module::ExecutableModule,
     native::{
-        context::{LinkedCallable, LinkedOperation, NativeCall},
+        context::{LinkedCallable, NativeCall},
         conversion::context::ConversionContext,
         declarations::SelectedCall,
         host::path::LinkedPathOperation,
@@ -238,7 +233,7 @@ pub struct LinkedNativeFunction {
     pub(crate) path_operation: Option<LinkedPathOperation>,
     pub(crate) signature: Signature,
     pub(crate) prepared_signature: OnceLock<ScopedSignature>,
-    pub(crate) selected: Box<[LinkedOperation]>,
+    pub(crate) selected: Box<[LinkedCallable]>,
     pub(crate) result_adapter: Option<LinkedResultAdapter>,
 }
 
@@ -261,9 +256,7 @@ impl LinkedNativeFunction {
             if index.is_multiple_of(1024) {
                 runtime.resources().poll_execution()?;
             }
-            if let LinkedOperation::Ready(callable) = operation {
-                callable.prepare_signature(runtime, owner)?;
-            }
+            operation.prepare_signature(runtime, owner)?;
         }
         self.prepared_signature
             .set(signature)
@@ -300,85 +293,5 @@ impl LinkedNativeFunction {
             ));
         }
         Ok(())
-    }
-
-    pub(crate) fn apply(
-        &self,
-        runtime: &mut Runtime,
-        execution: SessionId,
-        owner: &ExecutableModule,
-        environment: TypeEnvironment,
-        operations: &OperationBindings,
-        protected: &mut Vec<MetadataSource<'_>>,
-    ) -> NativeResult<Self> {
-        let snapshot = runtime.environment_snapshot_in(protected, &environment)?;
-        let params = runtime.type_arguments(
-            owner,
-            Some(environment.types.clone()),
-            &self.signature.params,
-        )?;
-        let result = runtime
-            .type_arguments(
-                owner,
-                Some(environment.types.clone()),
-                slice::from_ref(&self.signature.result),
-            )?
-            .pop()
-            .ok_or_else(|| RuntimeError::module_validation("native return type"))?;
-        let scoped = ScopedSignature { params, result };
-        self.prepare_mapping(runtime, owner, &scoped)?;
-        let signature = Signature {
-            params: scoped
-                .params
-                .iter()
-                .map(|argument| argument.ty().clone())
-                .collect(),
-            result: scoped.result.ty().clone(),
-        };
-        Ok(Self {
-            declaration: self.declaration.clone(),
-            binding: self.binding.clone(),
-            path_operation: self.path_operation.clone(),
-            signature,
-            prepared_signature: OnceLock::from(scoped),
-            result_adapter: self
-                .result_adapter
-                .as_ref()
-                .map(|adapter| adapter.apply(runtime, owner, environment.clone()))
-                .transpose()?,
-            selected: self
-                .selected
-                .iter()
-                .map(|operation| match operation {
-                    LinkedOperation::Ready(callable) => {
-                        callable.prepare_signature(runtime, owner)?;
-                        Ok(LinkedOperation::Ready(callable.clone()))
-                    }
-                    LinkedOperation::Forward(required) => {
-                        let receiver = TypeView::new(
-                            &required.receiver,
-                            owner,
-                            Some(environment.types.as_ref()),
-                        )
-                        .identity()
-                        .ok_or_else(|| {
-                            RuntimeError::module_validation("native operation receiver identity")
-                        })?;
-                        let resolved = environment.types.resolve_requirement(required)?;
-                        let operation = operations
-                            .operation(&snapshot.groups, &resolved, &receiver)
-                            .ok_or_else(|| {
-                                RuntimeError::module_validation(
-                                    "native constraint operation environment",
-                                )
-                            })?;
-                        Ok(LinkedOperation::Ready(LinkedCallable::prepare(
-                            runtime, execution, owner, &snapshot, required, operation, protected,
-                        )?))
-                    }
-                })
-                .collect::<NativeResult<Vec<_>>>()?
-                .into_boxed_slice(),
-        })
     }
 }

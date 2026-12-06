@@ -112,7 +112,7 @@ impl<'a> ModuleLowering<'a> {
             let Some(bridge) = self.bridges.prepare(planner)? else {
                 break;
             };
-            // Preparing shared bridge evidence can admit bodies, tables and layouts.
+            // Preparing concrete bridge dependencies can admit bodies, tables and layouts.
             // Concrete wrappers need the target's completed executable signature.
             self.drain_bodies(planner)?;
             self.bridges.emit(
@@ -249,7 +249,6 @@ impl<'a> ModuleLowering<'a> {
         ModuleLoweringUsage {
             generic_admissions: self.instances.generic_count,
             instruction_charges: self.instances.instruction_count,
-            deferred_generic_products: self.instances.closed_bridge_instances.len(),
             generic_products: functions()
                 .filter(|function| !function.instance.arguments.is_empty())
                 .count()

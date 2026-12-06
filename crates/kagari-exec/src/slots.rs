@@ -1,9 +1,5 @@
 use crate::{
     abi::representation::{ValueType, semantic_representation},
-    call_contracts::{
-        adapter::tuple_helper_binder,
-        generic::{GenericBody, tuple_parameters_match},
-    },
     exec_types::{
         CallableAdapterKey, ConcreteFunctionIdentity, GeneratedEntry, bridges::ProtocolHelper,
     },
@@ -19,7 +15,6 @@ use std::collections::BTreeMap;
 /// Semantic contracts supplement the physical frame layout.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SemanticSlots {
-    pub generic: Option<GenericBody>,
     /// Applied checked language protocol implemented by this generated function.
     pub protocol_adapter: Option<NativeCallableRequirement>,
     pub params: BTreeMap<usize, Ty>,
@@ -37,8 +32,7 @@ impl SemanticSlots {
         types_valid(self, identity, cancel)
     }
 
-    /// Generic physical slots always have an explicit scoped semantic type.
-    /// Missing metadata must not turn the tagged representation into unchecked Any.
+    /// Closed frames have no generic physical or semantic slot.
     pub fn generic_layout_valid(
         &self,
         params: impl IntoIterator<Item = ValueType>,
@@ -47,13 +41,8 @@ impl SemanticSlots {
         result: ValueType,
     ) -> bool {
         let valid = |representation: ValueType, semantic: Option<&Ty>| {
-            let generic_semantic =
-                semantic.is_some_and(|ty| semantic_representation(ty) == ValueType::Generic);
-            if representation == ValueType::Generic || generic_semantic {
-                self.generic.is_some() && generic_semantic && representation == ValueType::Generic
-            } else {
-                true
-            }
+            representation != ValueType::Generic
+                && semantic.is_none_or(|ty| semantic_representation(ty) != ValueType::Generic)
         };
         params
             .into_iter()
@@ -74,7 +63,6 @@ impl SemanticSlots {
     pub fn protocol_adapter_valid(&self, identity: Option<&ConcreteFunctionIdentity>) -> bool {
         protocol_adapter_valid(
             self.protocol_adapter.as_ref(),
-            self.generic.as_ref(),
             &self.params,
             self.result.as_ref(),
             identity,
@@ -99,19 +87,12 @@ pub fn types_valid(
         .values()
         .chain(signature.value_types())
         .chain(signature.result());
-    match signature.generic() {
-        Some(body) => {
-            identity.is_some_and(|identity| body.valid(identity, cancel))
-                && body.types_valid(types, cancel)
-        }
-        None => types_in_scope(types, &[], cancel),
-    }
+    types_in_scope(types, &[], cancel)
 }
 
 fn matches_callable_adapter(adapter: &CallableAdapterKey, facts: &impl FunctionTypeFacts) -> bool {
     let interface = &adapter.interface;
-    if facts.generic().is_some()
-        || facts.protocol_adapter().is_some()
+    if facts.protocol_adapter().is_some()
         || Protocol::from_definition(&interface.declaration) != Some(Protocol::Fn)
     {
         return false;
@@ -145,7 +126,6 @@ fn matches_callable_adapter(adapter: &CallableAdapterKey, facts: &impl FunctionT
 /// Check a protocol adapter against its callable facts, without a slot layout.
 pub fn protocol_adapter_valid(
     adapter: Option<&NativeCallableRequirement>,
-    generic: Option<&GenericBody>,
     params: &BTreeMap<usize, Ty>,
     result: Option<&Ty>,
     identity: Option<&ConcreteFunctionIdentity>,
@@ -158,7 +138,7 @@ pub fn protocol_adapter_valid(
         };
         // Direct derived equality does not require a registered callable contract.
         return matches!(helper, ProtocolHelper::Closed { protocol: Protocol::PartialEq, receiver, interface: None }
-            if generic.is_none() && params.len() == 2 && params.get(&0) == Some(receiver)
+            if params.len() == 2 && params.get(&0) == Some(receiver)
                 && params.get(&1) == Some(receiver) && result == Some(&Ty::builtin(BuiltinType::Bool)));
     };
     let Some(identity) = identity else {
@@ -167,28 +147,11 @@ pub fn protocol_adapter_valid(
     let Some((kind, signature)) = adapter_contract(required) else {
         return false;
     };
-    let (parameters, identity_valid) = match &generic {
-        Some(body) => (
-            body.parameters.as_slice(),
-            tuple_helper_binder(identity, kind, body.parameters.len())
-                .is_some_and(|owner| tuple_parameters_match(&body.parameters, &owner))
-                && required.receiver
-                    == Ty::tuple(
-                        body.parameters
-                            .iter()
-                            .map(|parameter| parameter.as_type())
-                            .collect(),
-                    ),
-        ),
-        None => (
-            &[][..],
-            identity.valid_placement(identity.declaration.module())
-                && matches!(identity.generated.as_deref(), Some(GeneratedEntry::ProtocolHelper(helper)) if helper.matches_closed(kind, required)),
-        ),
-    };
+    let identity_valid = identity.valid_placement(identity.declaration.module())
+        && matches!(identity.generated.as_deref(), Some(GeneratedEntry::ProtocolHelper(helper)) if helper.matches_closed(kind, required));
     !(required.member).is_root()
         && required.receiver.within_wire_limits()
-        && types_in_scope([&required.receiver], parameters, &Default::default())
+        && types_in_scope([&required.receiver], &[], &Default::default())
         && identity_valid
         && params.len() == signature.params.len()
         && signature
@@ -206,8 +169,6 @@ pub mod wire;
 
 /// Borrowed callable/type facts independent of a backend's value numbering.
 pub trait FunctionTypeFacts {
-    fn generic(&self) -> Option<&GenericBody>;
-
     fn protocol_adapter(&self) -> Option<&NativeCallableRequirement>;
 
     fn params(&self) -> &BTreeMap<usize, Ty>;
@@ -218,10 +179,6 @@ pub trait FunctionTypeFacts {
 }
 
 impl FunctionTypeFacts for SemanticSlots {
-    fn generic(&self) -> Option<&GenericBody> {
-        self.generic.as_ref()
-    }
-
     fn protocol_adapter(&self) -> Option<&NativeCallableRequirement> {
         self.protocol_adapter.as_ref()
     }

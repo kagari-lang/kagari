@@ -1,6 +1,8 @@
 //! Preparation borrows actual graph sources instead of reconstructing them by ID.
 #[cfg(feature = "execution-diagnostics")]
 use crate::diagnostics::{self, Event};
+#[cfg(test)]
+use crate::execution_metadata::groups::AdmittedOperationGroup;
 use crate::{
     Runtime,
     error::RuntimeError,
@@ -9,10 +11,7 @@ use crate::{
         ProtectedGraph, ProtectedMetadata, applications::ApplicationObject,
         environments::EnvironmentObject, groups::OperationGroupObject,
     },
-    execution_metadata::{
-        applications::AdmittedApplication, environments::AdmittedEnvironment,
-        groups::AdmittedOperationGroup,
-    },
+    execution_metadata::{applications::AdmittedApplication, environments::AdmittedEnvironment},
     module::{ExecutableModule, ModuleStore, managed::source::RevisionSource},
     native::future::storage::ColdObject,
     resource::ResourceState,
@@ -36,6 +35,7 @@ pub(crate) enum MetadataSource<'origin> {
     Environment(DependencyId<EnvironmentObject>),
     AdmittedEnvironment(&'origin AdmittedEnvironment),
     Operations(DependencyId<OperationGroupObject>),
+    #[cfg(test)]
     AdmittedOperations(&'origin AdmittedOperationGroup),
     Application(DependencyId<ApplicationObject>),
     AdmittedApplication(&'origin AdmittedApplication),
@@ -104,6 +104,7 @@ impl MetadataSource<'_> {
                 ProtectedMetadata::Environment(source.resolve(slots)?)
             }
             Self::Operations(source) => ProtectedMetadata::Operations(slots.dependency(*source)?),
+            #[cfg(test)]
             Self::AdmittedOperations(source) => {
                 ProtectedMetadata::Operations(source.resolve(slots)?)
             }

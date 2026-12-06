@@ -63,10 +63,7 @@ pub fn validate<'a, S: FunctionTypeFacts + 'a>(
                 .generic_params
                 .get(identity.arguments.len()..)
                 .ok_or(invalid)?;
-            let body_parameters = semantic
-                .generic()
-                .map_or(&[][..], |body| body.parameters.as_slice());
-            if remaining_parameters != body_parameters
+            if !remaining_parameters.is_empty()
                 || function.implementation != CallableImplementation::Script
                 || function
                     .signature

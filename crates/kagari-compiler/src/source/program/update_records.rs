@@ -125,7 +125,6 @@ pub(super) fn collect(
 fn empty(declaration: DefinitionId) -> SourceRecord {
     SourceRecord {
         declaration,
-        generic: None,
         tokens: vec![],
         inputs: vec![],
         calls: vec![],

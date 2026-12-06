@@ -17,8 +17,8 @@ use kagari_types::{
 };
 
 impl ProofCatalog<'_> {
-    /// Validate an implicit adapter in its declared bound scope. Closed selections
-    /// pass no assumptions; shared tuple bodies supply independently checked bounds.
+    /// Validate an implicit adapter using the linked catalog. Executable selections
+    /// supply no caller assumptions.
     pub fn implicit_callable_signature(
         &self,
         required: &NativeCallableRequirement,

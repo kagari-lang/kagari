@@ -53,11 +53,11 @@ impl Run for Saved {
 }
 
 pub fn make() -> Run {
-    val keeper: Keep = 0;
+    val keeper = 0;
     Saved { callback: keeper.keep(Carrier::Value(20), |value| Some(value + 22)) }
 }
 
 pub fn make_stopped() -> Run {
-    val keeper: Keep = 0;
+    val keeper = 0;
     Saved { callback: keeper.keep(Carrier::Stopped, |value| Some(value + 22)) }
 }

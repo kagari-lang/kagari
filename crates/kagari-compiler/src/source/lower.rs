@@ -233,8 +233,6 @@ pub(crate) struct ModuleLoweringUsage {
     pub generic_admissions: usize,
     pub instruction_charges: usize,
     pub generic_products: usize,
-    /// Closed generated tables were historically debited after all module checks.
-    pub deferred_generic_products: usize,
     pub instructions: usize,
 }
 

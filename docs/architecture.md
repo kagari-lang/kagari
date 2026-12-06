@@ -535,8 +535,8 @@ seal. Synchronous encoding/fingerprinting remains a bounded, separate operation.
 
 [Source program lowering](../crates/kagari-compiler/src/source/program.rs) owns one
 compilation's retained module states and demand inventory. It initializes ordinary
-function/method/static and declaration obligations once, delivers new function,
-shared-application, interface and layout requests, and drains only pending work.
+function/method/static and declaration obligations once, delivers concrete
+function, table and layout requests, and drains only pending work.
 Single-module lowering uses the same lifecycle; there is no whole-module rebuild
 fallback, process-global cache or separate generic implementation.
 
@@ -553,8 +553,8 @@ extracts callable uses and construction summaries only from new bodies/imports.
 MIR owns extraction; `kagari-exec` owns the construction-closure algorithm.
 At closure barriers, method selection is refreshed over borrowed product views and
 closure runs over retained summaries. Late target availability therefore remains
-visible without rescanning old instructions. Shared applications can create new
-concrete evidence without creating another shared body.
+visible without rescanning old instructions. Generic declarations retain their
+binders; reachable executable bodies, calls and table applications are closed.
 
 [Candidate assembly](../crates/kagari-compiler/src/source/program/candidate.rs)
 snapshots unoptimized products only after demand closure, completes dependencies
@@ -574,8 +574,8 @@ for a duplicate request or candidate copy.
 
 This follows the operation-owned root/use graph and visited-state principles of
 [Rust 1.90's mono collector](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs),
-not Rust's linkage/drop rules or root selection. Kagari preserves shared bodies,
-source diagnostics, checked witnesses and live-update demand closure. The
+not Rust's linkage/drop rules or root selection. Kagari preserves source
+diagnostics, checked concrete selections and live-update demand closure. The
 [bounded measurements](performance-baseline.md#program-owned-instance-scheduling-2026-10-26)
 establish removed regeneration on those workloads, not universal linear complexity
 or a change to the runtime call-selection contract.
@@ -1348,40 +1348,36 @@ mutation commit ordering or the collector algorithm.
 ## Interface dispatch
 
 Interface GC objects reference runtime-owned receiver descriptors by checked IDs.
-Rooted calls select a checked ordinal or shared operation without copying the whole
-table. Receiver signatures/operations are prepared on demand and reused; method-local arguments
-and caller witnesses remain per-call. Immutable type facts preserve origins;
-executable environments and parent/operation/application caches use checked IDs.
+Rooted calls select a checked fixed slot without copying the whole table.
+Receiver signatures and operations retain their concrete evidence. Immutable type
+facts preserve origins; executable environments and parent/operation/application
+caches use checked IDs.
 Coordinated tracing reclaims cycles across metadata, heap objects and old programs.
 Inherited calls retain the original root; escaping upcasts publish normal checked
 GC interface values. Metadata sharing does not replace GC roots or code ownership.
 
-Generic methods through interface values use checked shared script/native entries
-with explicit type arguments, operation witnesses and construction capabilities. Static calls retain
-specialization. Native concrete-result adapters carry selected implementation
-proofs, validate the concrete return and box through the pinned interface table.
-Runtime dispatch does not infer types, search implementations or specialize code.
+A trait with a method-local generic member is static-only, including when the
+member is inherited. Static calls specialize; fixed-slot interface calls may
+still carry concrete operation, construction and normalization evidence.
+Native concrete-result adapters validate the return and box it through the
+pinned interface table. Runtime dispatch does not infer types, search
+implementations or specialize code.
 See [traits](spec/traits.md) and [native declarations](spec/standard-declarations.md).
 
 Bound-derived interface construction has one evidence owner in
 [kagari-exec](../crates/kagari-exec/src/call_contracts/construction/evidence.rs).
 A requirement names the source receiver and complete applied interface, separately
 from method requirements. A caller supplies an exact implementation application
-and its dependencies, an existing interface view, or a forwarded capability from
-its own declared bounds. Empty traits require evidence even though they have no
-method slots. Sema selects the proving bound; compiler lowering either specializes
-it through the existing table path or emits a symbolic MakeInterface target.
-MIR and bytecode validate the body scope, receiver/target facts, complete caller
-capabilities and reachable implementation applications without source analysis.
+and its dependencies or an existing interface view. Empty traits require evidence
+even though they have no method slots. Sema selects the proving bound; compiler
+lowering specializes it and emits the concrete table selection. MIR and bytecode
+validate receiver and target identities and selections without source analysis.
 
-Tuple capabilities compose the capabilities of their elements, including nested
-symbolic tuples. They select a canonical generic intrinsic table with one exact
-protocol bound per element; they cannot forward a capability absent from the
-caller's own bounds. Shared forwarding methods call the existing checked tuple
-adapters. Closing an application publishes its table arguments without specializing
-the forwarding body. ABI, MIR and bytecode checks retain the tuple shape, element
-bounds, selected adapter and dependency evidence; intrinsic bridges do not enter
-ordinary implementation search.
+Tuple operations compose element capabilities. Compatible tuple interfaces use
+concrete intrinsic bridges deduplicated by supplying module, receiver and applied
+interface. ABI, MIR and bytecode checks retain the tuple shape, element bounds,
+selected adapter and dependency evidence; intrinsic bridges do not enter ordinary
+implementation search.
 
 [ConstructionScope](../crates/kagari-runtime/src/frame/types/construction.rs)
 retains these exact selections alongside its finite program inventory. Inventory
@@ -1392,8 +1388,8 @@ Associated output TypeArguments retain lexical layout provenance even for
 methodless traits. Immutable type facts contain no executable selection cycle;
 checked environment IDs trace the actual supplying programs and dependencies.
 Construction releases transient frame borrows before allocating through the normal
-interface snapshot/payload validator. Reload does not replace retained evidence,
-and an old shared method can use a new caller's supplied implementation.
+interface snapshot/payload validator. Reload preserves retained type provenance
+while ordinary calls select current code.
 
 The design separates specialized instantiation as in
 [Rust monomorphization](https://rustc-dev-guide.rust-lang.org/backend/monomorph.html)
@@ -1402,7 +1398,7 @@ from shared type/conformance evidence, following the principle described by
 These living references were consulted on 2026-10-21. Kagari retains its own
 verified artifacts, precise GC, host scopes and generation pinning; neither
 runtime's memory layout or lifetime model is imported. Existing supported native
-paths retain their capability checks and interpreter fallback; shared conversion
+paths retain their capability checks and interpreter fallback; concrete emission
 does not imply new native backend coverage.
 
 
@@ -2069,24 +2065,23 @@ at its defining PC once its owner publishes completion, before successor-PC
 preparation. Next-execution, executing/suspended and native-origin positions remain
 separate; see [public frame access](spec/execution.md#public-frame-access).
 
-Statically selected script, shared script/native, interface and closure calls transfer
+Statically selected script, interface and closure calls transfer
 arguments directly between disjoint frame banks. Sealed call sites own physical source locations and the
 return destination; the selected callee's layout owns parameter placement and semantic
 admission. There is no duplicate per-call-site callee layout or source/target-pair table.
 Borrowed host values, captures and window sources feed the same argument iterator,
-transactional admission and frame publication; shared/interface/closure calls do not pack a temporary
+transactional admission and frame publication; interface and closure calls do not pack a temporary
 Value vector. Window identity, initialization, bounds and scalar domains are checked
 before growing the banks. Scalar-only sources skip heap-reference walks. Concrete scalar
 returns use an opaque packet until the caller slot or public host boundary;
-shared environments and interface adapters retain their full return validation.
-Function/ModuleFunction, Shared, InterfaceMethod and ClosureRegister call sites prepare
+interface adapters retain their full return validation.
+Function/ModuleFunction, InterfaceMethod and ClosureRegister call sites prepare
 physical arguments and return destinations once. The sealed execution instruction
 selects a dense function-local call ordinal; final bytecode PCs remain executable
 locations, with mandatory origins supplying exact diagnostic identity. The caller's
 exact executable supplies linked route evidence; ordinary callee selection uses the
 installation's current dispatch table.
-Shared calls select their runtime-owned environment and retain caller-scoped
-semantic argument checks before common admission.
+
 Interface calls retain a `MethodInvocation` containing checked selection/application
 identities. Preparation borrows immutable snapshot/operation facts instead of cloning
 receiver type descriptions. The selected receiver is a borrowed parameter prefix;
@@ -2099,10 +2094,9 @@ entry validates its lease and keeps it alive until window publication; internal 
 does not construct that wrapper or refresh a host root container. Host/internal arguments
 and results use the same method-view signature checks and result adapters.
 Linked members own interface-call contracts containing the expected interface type
-with lexical provenance, method type arguments and operation witnesses, independently
-of receiver values. Sealed call records classify actual environment dependence and
-assign dense function-local ordinals. Closed contracts, including independent calls
-inside generic functions, are prepared before candidate publication. Linking validates
+with lexical provenance and concrete operation and construction evidence,
+independently of receiver values. Sealed fixed-slot calls use dense function-local
+ordinals. Closed contracts are prepared before candidate publication. Linking validates
 their graph and proves installation-scoped dependency authority, preserving the
 original lexical evidence while ordinary routes select current code. Function entry
 admits one linked execution record containing the immutable call table, its module's constant pool and layout operands when needed;
@@ -2110,13 +2104,7 @@ functions with no runtime links need no such record.
 Calls borrow facts directly by ordinal while the active window's program root protects
 the record and its traced edges.
 These code-bounded links are not optional application caches and cannot be evicted.
-Environment-dependent interface contracts use the common bounded descriptor index
-keyed by verified function/call ordinal and exact EnvironmentId, with checked
-publication/GC tracing.
-Changed scopes receive different entries; an expired scope is rejected even if a
-cached descriptor remains. The previous closed-scope dynamic index path is removed.
-Shared-call application entries can retain reusable environments and operation groups
-while their supplying program remains live, independently of escaped closure values.
+
 Detached Rust snapshots confer no retention: once the program graph is retired, they
 cannot republish a stale environment into a newly published program.
 External program leases use store-owned registration counts, separate from traced
@@ -2701,7 +2689,7 @@ parallel model:
 
 | ABI data | Existing structures | Required content |
 | --- | --- | --- |
-| Lowered value representations | ValueType | Scalar slot representations, heap/host references and tagged shared-generic values; no nominal type arguments or collection kinds |
+| Lowered value representations | ValueType | Scalar slot representations and heap/host references; `Generic` marks declaration metadata, never an executable frame slot |
 | Machine helper signatures and links | NativeType, NativeHelperSignature, NativeHelperDeclaration, NativeLinkDescription, NativeHelperTable | Machine parameter/result kinds, portable helper requirements and invocation-time process bindings |
 | Native entry/result convention | JitCompiledFunction, NativeInvocationContext, JitValue, JIT status/value tags | Physical entry signature, `repr(C)` result fields, tags and status codes |
 | Target and executable entry descriptors | BackendId, BackendTarget, ExecutableEntryPoint; physical portions of ExecutableFunctionArtifact | Target triple, pointer width, features, ABI identifiers, entry symbol/address and emitted code offsets |
@@ -2946,7 +2934,7 @@ and exact admitted computation ownership retain their current owners.
 ### Scope and completion boundary
 
 The [roadmap](implementation-roadmap.md) owns future changes. The current
-boundaries preserve the mandatory foundation, shared generics, storage safety
+boundaries preserve the mandatory foundation, concrete generic applications, storage safety
 and checked reload/retained-body ownership. They do not promise a stable external
 ABI or compatibility readers. Performance effects require measurement. A future kagari-ffi C adapter
 belongs over kagari; internal helper ABI stays separate, and no placeholder

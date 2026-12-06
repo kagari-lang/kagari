@@ -56,18 +56,17 @@ Debug also remain available through compatible interfaces; boxing adds no protoc
 Concrete applied implementations can become interface values, including generic
 receiver shapes such as `Vec<T>` becoming `List<T>`. Existing interface values
 upcast through declared parents. Their arguments remain invariant, and their
-checked associated outputs and receiver generations are preserved. Shared generic
-methods and ordinary trait-bound calls do not require a universal Object type.
+checked associated outputs and receiver generations are preserved. Ordinary
+trait-bound calls do not require a universal Object type.
 Identity operators require statically known concrete object operands, as specified
 in [value semantics](value-semantics.md#operators-and-defaults).
 
 A declared bound supplies interface-construction evidence for a type parameter or
 an associated projection already proved by the bounded solver. Inside a trait's
 default method, its own `Self` can use the enclosing trait bound in the same way:
-`Iterator::map` stores `self` as `Iterator<Item = Self::Item>`, not as an iterator
-of an arbitrary item type. This works in
-specialized functions and shared generic methods, including defaults, overrides,
-private helpers and retained closures. For example:
+`IteratorExt::map` stores `self` as `Iterator<Item = Self::Item>`, not as an
+iterator of an arbitrary item type. This works in specialized functions and
+methods, including defaults, overrides, private helpers and retained closures. For example:
 
 ```text
 trait Read { fn read(self) -> i32; }
@@ -396,8 +395,8 @@ Static trait-method calls infer method-local generic arguments from their
 arguments and expected result, check those arguments against the method's
 bounds, and specialize reachable local or dependency-defined implementations.
 The method's arguments follow the implementation's type arguments in the
-concrete instance key. Interface calls retain method arguments separately and
-use the shared generic entry specified below.
+concrete instance key. Dynamic calls instead select fixed-signature interface
+slots on an already applied interface.
 
 ### Contextual static factories
 
@@ -414,8 +413,7 @@ added. Without sufficient constraints, Self remains uninferred even if only one
 implementation exists. Incompatible or unproven receivers remain diagnostics.
 Concrete `Item::make()`, generic `T::make()` and qualified
 `<Item as Factory>::make()` retain ordinary static dispatch and ambiguity rules.
-In shared generic bodies, a bound operation's owner type is distinct from a
-value-level receiver. Only a declared `self` parameter consumes a receiver value;
+A bound operation's owner type is distinct from a value-level receiver. Only a declared `self` parameter consumes a receiver value;
 a static call forwards precisely its declared value arguments, even when empty.
 The selected operation identity and lexical type evidence remain checked across
 reload; ordinary calls select the current implementation, including calls made
@@ -441,13 +439,13 @@ OrderedNumber have no special meaning: without a declaration they are unknown
 traits, and user declarations with those names are ordinary traits. Operators
 still select validated core language-role identities, not same-spelled traits.
 
-Shared generic calls carry checked operations for these requirements, including
+Specialization selects checked operations for these requirements, including
 primitive Neg/Add/Sub/Mul/Div/Rem adapters. Binding Output and leaving it as a
 projection are both supported; neither permits a mismatched executable result.
 Primitive execution retains [checked numeric and failure semantics](failure-semantics.md),
 including source-width overflow checks and once-only ordered evaluation. A user
-implementation executes its own checked body. Shared dispatch does not search for
-traits at runtime or require constructing an interface value for a bound receiver.
+implementation executes its own checked body. A static bound does not require
+runtime trait lookup or construction of an interface value.
 
 ### Generic aggregates
 
@@ -710,7 +708,7 @@ base trait from a static extension trait when both surfaces are needed.
 | Other parameters and return type | No unresolved `Self`, including nested occurrences such as `Option<Self>`, tuples or function signatures. All types must be representable by the runtime value model. |
 | Ordinary associated types | Bind every output to a caller-known type; normalize projections and check its declared bounds for hidden `Self` dependencies. |
 | Trait type parameters | Resolve through the applied interface type and check their bounds. |
-| Method type parameters | Allowed through the existing checked shared-generic call contract; each call supplies arguments and bound evidence. |
+| Method type parameters | Static-only. A method-local type parameter on any declared or inherited member prevents use as an interface value. |
 | Method bounds | Must be checkable from the interface contract, method arguments and available evidence; no additional dependency on the hidden concrete receiver type. |
 | Parents | Every applied parent recursively satisfies these rules with consistent arguments and associated outputs. |
 | Associated functions without `self` | Static-only; their presence prevents the trait from becoming an interface. |
@@ -741,13 +739,13 @@ trait CloneLike {
 trait Mapper {
     fn map<T: Display>(self, value: T) -> String;
 }
-// Method generics do not prevent interface use.
+// Mapper is a static trait even though its bounds do not depend on Self.
 
 trait Related<T> {}
 trait Processor {
     fn process<T: Related<Self>>(self, value: T);
 }
-// Processor cannot be an interface: its call bound needs the hidden Self.
+// Processor is static-only: its method has a type parameter and a bound on Self.
 
 trait Source {
     type Item: Related<Self>;
@@ -767,8 +765,8 @@ incompatible through that parent. Debug, Display and Hash are checked by their
 actual signatures, not rejected by reserved identity. Iterator, Iterable and
 Index must satisfy the same applied-output and parent checks, without a name
 exemption. GAT/constant exclusions are explicit support limits, not consequences
-of the rule about Self. This design retains Kagari's generic interface methods;
-it does not import Rust's blanket restriction on method type parameters.
+of the rule about Self. Method-local type parameters are likewise an independent
+restriction on the dynamic surface, not on static trait use.
 
 Diagnostics should identify the offending member/parent and the reason, such as
 `CloneLike cannot be used as an interface: method copy returns erased Self`.
@@ -784,21 +782,19 @@ which interface the user requests; compatibility determines whether it is legal.
 
 Trait methods and inherent methods may have generic parameters in the syntax.
 
-Generic methods are callable through both statically known receivers and interface
-values. Each call supplies its method type arguments and proves their constraints.
-Interface dispatch selects the concrete implementation's override or inherited
-default; holding an object through an interface must not bypass that selection.
+Generic trait methods remain callable on concrete types or through static
+bounds. Each call supplies its method type arguments, proves their constraints,
+and selects a concrete Script or Native application. A trait that declares or
+inherits such a member cannot be used as a dynamic interface value type, even if
+the member is never called. A trait's own type parameters are different: for
+example, `Forward<i32>` can be a dynamic interface if each method has a fixed
+signature after applying `i32`.
 
-Static calls may specialize the implementation. Dynamic calls use checked shared
-entries with explicit type/constraint arguments and may select a precompiled
-specialization when available. Shared script bodies and native bindings obey the
-same signature and constraint rules. Runtime execution does not infer source types
-or require call-time monomorphization. An enclosing generic function may forward
-its checked generic environment, including through retained closures.
-
-This contract supports both script and native shared generic implementations;
-[collection methods](collection-access.md#foundation-algorithms) are consumers of
-the same general interface mechanism.
+An extension trait can provide generic methods for values of a different,
+dynamic-compatible trait without adding slots to that trait. For example,
+`IteratorExt::map` specializes the helper call even when the receiver is an
+`Iterator<Item = i32>` value. Its calls to that value's `next` still select the
+receiver's implementation.
 
 ## Receiver Model
 
@@ -988,7 +984,7 @@ Semantic checking applies it to private trait implementations as well, before
 any executable interface table is generated.
 An applied generic trait can be an interface type when its methods meet the
 interface rules; the trait's own type parameters do not count as method-local
-generic parameters. Method-local arguments are checked at each interface call.
+generic parameters. Method-local arguments are checked only on static calls.
 Local and imported interface annotations use these same contracts for argument
 checking, Self substitution, and definition queries. Invalid parameter types retain
 Error facts without discarding later parameters or unrelated declarations.

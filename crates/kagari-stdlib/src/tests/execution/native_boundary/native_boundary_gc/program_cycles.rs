@@ -49,7 +49,7 @@ fn record(
 }
 
 #[test]
-fn generic_operation_environment_does_not_root_its_callback_cycle() {
+fn specialized_closure_does_not_root_its_callback_cycle() {
     let mut vm = vm();
     let code = generic_program(true);
     let installed = load_bytecode(&mut vm, "generic-cycle", code.clone()).unwrap();
@@ -59,7 +59,7 @@ fn generic_operation_environment_does_not_root_its_callback_cycle() {
         .unwrap()
         .return_value;
     let snapshot = record(&mut vm, &old, &root);
-    assert!(snapshot.environment.is_some());
+    assert!(snapshot.environment.is_none());
     reload_bytecode(&mut vm, &installed, Some("generic-cycle".into()), code).unwrap();
     vm.collect_garbage().unwrap();
     let retained = vm.gc_stats();
@@ -76,8 +76,8 @@ fn generic_operation_environment_does_not_root_its_callback_cycle() {
         retained.root_registrations - 1
     );
     assert_reclaimed(&mut vm, &old);
-    // Immutable record/environment facts survive; they do not retain the graph.
-    assert!(snapshot.environment.is_some());
+    // Detached facts survive collection without retaining the managed graph.
+    assert!(snapshot.environment.is_none());
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn detached_closure_records_do_not_retain_released_executable_dependencies() {
         .unwrap()
         .return_value;
     let old_snapshot = record(&mut vm, &old, &root);
-    assert!(old_snapshot.environment.is_some());
+    assert!(old_snapshot.environment.is_none());
     reload_bytecode(
         &mut vm,
         &installed,

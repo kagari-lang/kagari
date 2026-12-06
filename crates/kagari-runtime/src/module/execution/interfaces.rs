@@ -9,9 +9,3 @@ pub(crate) struct PreparedUpcast {
     pub(crate) source: Ty,
     pub(crate) target: Ty,
 }
-
-impl PreparedUpcast {
-    pub(crate) fn is_closed(&self) -> bool {
-        self.source.is_concrete() && self.target.is_concrete()
-    }
-}

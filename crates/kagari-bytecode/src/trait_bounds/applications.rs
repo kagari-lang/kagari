@@ -5,7 +5,6 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    call_contracts::witness::OperationWitness,
     declarations::applications::ApplicationValidator,
     exec_types::{
         PublicItem,
@@ -102,14 +101,7 @@ pub(super) fn validate(
         validate_types(&validator, &import.signature.params, cancel)?;
         validate_types(&validator, [&import.signature.result], cancel)?;
         validator.bounds(&import.requirements)?;
-        for operation in import.callables.iter().flat_map(OperationWitness::walk) {
-            let required = operation.requirement();
-            validator.validate_type(&required.receiver)?;
-            validator.trait_application(&required.interface)?;
-            validator.types(&required.arguments)?;
-            let OperationWitness::Selected(call) = operation else {
-                continue;
-            };
+        for call in &import.callables {
             validator.types(&call.instance.arguments)?;
             validator.validate_type(&call.requirement.receiver)?;
             validator.trait_application(&call.requirement.interface)?;
@@ -121,9 +113,6 @@ pub(super) fn validate(
     validate_layouts(&validator, &module.structures, &module.enumerations, cancel)?;
     for table in &module.interface_tables {
         validator.types(&table.arguments)?;
-        for slot in &table.methods {
-            validator.types(&slot.arguments)?;
-        }
         for parent in &table.parents {
             validator.trait_application(&parent.interface)?;
             validator.types(&parent.implementation.arguments)?;
@@ -145,30 +134,10 @@ pub(super) fn validate(
                 validator.types(arguments)?;
             }
             match instruction {
-                BytecodeInstruction::Call {
-                    callee: CallTarget::Shared { contract, .. },
+                BytecodeInstruction::MakeInterface {
+                    target: BytecodeConstruction::Declared { arguments, .. },
                     ..
-                } => {
-                    validator.types(&contract.instance.arguments)?;
-                    validator.types(&contract.arguments)?;
-                    validate_types(&validator, &contract.signature.params, cancel)?;
-                    validate_types(&validator, [&contract.signature.result], cancel)?;
-                    for operation in contract.operations.iter().flat_map(OperationWitness::walk) {
-                        let required = operation.requirement();
-                        validator.validate_type(&required.receiver)?;
-                        validator.trait_application(&required.interface)?;
-                        validator.types(&required.arguments)?;
-                    }
-                }
-                BytecodeInstruction::MakeInterface { target, .. } => match target {
-                    BytecodeConstruction::Declared { arguments, .. } => {
-                        validator.types(arguments)?
-                    }
-                    BytecodeConstruction::Bound(required) => {
-                        validator.validate_type(&required.receiver)?;
-                        validator.trait_application(&required.interface)?;
-                    }
-                },
+                } => validator.types(arguments)?,
                 BytecodeInstruction::MakeArray { element, .. }
                 | BytecodeInstruction::RepeatArray { element, .. } => {
                     validator.validate_type(element)?

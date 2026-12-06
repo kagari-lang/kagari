@@ -192,8 +192,8 @@ optimized and full-history modes. Scalar arithmetic/effects retain their origina
 order; this is no transformation of non-tail recursion into an accumulator.
 
 Observation, active Native/Rust-stack reentry, lexical environments and uncommon
-frame cleanup use the retained ordinary Call/Return path. Managed, shared generic,
-mutual, async and compiled tail transfers remain outside this first scope.
+frame cleanup use the retained ordinary Call/Return path. Managed, mutual,
+async and compiled tail transfers remain outside this first scope.
 Ordinary current-target selection is bound for the uninterrupted activation.
 After a genuine park/resume, existing call-link refresh recomputes self eligibility.
 If the target differs, the old caller uses an ordinary call to the current body;

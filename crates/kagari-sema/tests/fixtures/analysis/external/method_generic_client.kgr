@@ -1,0 +1,7 @@
+use pkg::api::Mapper;
+
+fn via_bound<R: Mapper<i32>>(value: R) -> i32 {
+    value.map(42) + value.map("key")
+}
+
+fn store(value: Mapper<i32>) {}

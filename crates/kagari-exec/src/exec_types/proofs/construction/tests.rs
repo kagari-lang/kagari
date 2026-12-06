@@ -3,17 +3,14 @@ use crate::declarations::{
     callable::{CallableImplementation, MethodPolicy},
 };
 use crate::{
-    call_contracts::{
-        construction::evidence::{
-            ConstructionRequirement, ConstructionSelection, ConstructionWitness,
-        },
-        generic::GenericBody,
-        witness::{OperationWitness, SharedMethodWitness},
+    call_contracts::construction::evidence::{
+        ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
     exec_types::{
         InterfaceTable, InterfaceTableApplication,
         proofs::{ProofCatalog, implementation::Implementation},
     },
+    native_import::callables::NativeCallableApplication,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -34,7 +31,6 @@ struct Fixture {
     view_contract: TraitDef,
     selected: InterfaceTable,
     leaf: InterfaceTable,
-    parameter: GenericParam,
 }
 
 fn nominal(declaration: DefinitionId) -> NominalTy {
@@ -73,10 +69,7 @@ impl Fixture {
             .unwrap();
         let selected_id = id(DefinitionKind::Impl, "ViewForTuple");
         let leaf_id = id(DefinitionKind::Impl, "ReadForI32");
-        let parameter = GenericParam {
-            owner: id(DefinitionKind::Function, "erase").into(),
-            position: 0,
-        };
+
         let applied = GenericParam {
             owner: (&selected_id).into(),
             position: 0,
@@ -158,7 +151,6 @@ impl Fixture {
             view_contract,
             selected,
             leaf,
-            parameter,
         }
     }
 
@@ -192,16 +184,6 @@ impl Fixture {
             },
         )
     }
-
-    fn body(&self) -> GenericBody {
-        GenericBody {
-            parameters: vec![self.parameter.clone()],
-            bounds: vec![GenericBound {
-                ty: self.parameter.as_type(),
-                constraints: vec![nominal(self.read.clone())],
-            }],
-        }
-    }
 }
 
 impl Fixture {
@@ -221,7 +203,7 @@ impl Fixture {
     fn witness(
         &self,
         argument: Ty,
-        operations: Vec<OperationWitness>,
+        operations: Vec<NativeCallableApplication>,
         constructions: Vec<ConstructionWitness>,
     ) -> ConstructionWitness {
         let (requirement, implementation) = self.request(argument);
@@ -235,20 +217,6 @@ impl Fixture {
         }
     }
 
-    fn forwarded(&self) -> (OperationWitness, ConstructionWitness) {
-        let receiver = self.parameter.as_type();
-        (
-            OperationWitness::Forward(Box::new(self.operation(receiver.clone()))),
-            ConstructionWitness {
-                requirement: ConstructionRequirement {
-                    receiver,
-                    interface: nominal(self.read.clone()),
-                },
-                selection: ConstructionSelection::Forward,
-            },
-        )
-    }
-
     fn concrete(&self) -> ConstructionWitness {
         let catalog = self.catalog(vec![&self.selected, &self.leaf]);
         let operation = catalog
@@ -257,7 +225,7 @@ impl Fixture {
             .unwrap();
         self.witness(
             scalar(),
-            vec![OperationWitness::Selected(Box::new(operation))],
+            vec![operation],
             vec![ConstructionWitness {
                 requirement: ConstructionRequirement {
                     receiver: scalar(),
@@ -308,31 +276,6 @@ fn selected_construction_requires_both_member_and_construction_evidence() {
 }
 
 #[test]
-fn shared_construction_forwards_only_its_declared_capabilities() {
-    let fixture = Fixture::new();
-    let catalog = fixture.catalog(vec![&fixture.selected]);
-    let (operation, construction) = fixture.forwarded();
-    let witness = fixture.witness(
-        fixture.parameter.as_type(),
-        vec![operation],
-        vec![construction],
-    );
-    let body = fixture.body();
-    let cancel = CancellationToken::default();
-    assert!(
-        witness
-            .valid(&catalog, &body.parameters, &body.bounds, &cancel)
-            .unwrap()
-    );
-    assert!(
-        !witness
-            .valid(&catalog, &body.parameters, &[], &cancel)
-            .unwrap()
-    );
-    assert!(!witness.valid(&catalog, &[], &[], &cancel).unwrap());
-}
-
-#[test]
 fn wrong_selected_application_receiver_and_associated_outputs_fail_closed() {
     let fixture = Fixture::new();
     let catalog = fixture.catalog(vec![&fixture.selected, &fixture.leaf]);
@@ -356,71 +299,6 @@ fn wrong_selected_application_receiver_and_associated_outputs_fail_closed() {
         }
         assert!(!witness.valid(&catalog, &[], &[], &cancel).unwrap());
     }
-}
-
-#[test]
-fn nested_shared_method_retains_forwarded_dependencies() {
-    let fixture = Fixture::new();
-    let root = DefinitionId::root(ModuleIdentity::single_file("derivation.kgr")).unwrap();
-    let declaration = root.child(DefinitionKind::Impl, "ReadForTuple", 0).unwrap();
-    declaration
-        .child(DefinitionKind::Method, "read", 0)
-        .unwrap();
-    let parameter = GenericParam {
-        owner: (&declaration).into(),
-        position: 0,
-    };
-    let mut nested = fixture.leaf.clone();
-    nested.key = declaration.clone().into();
-    nested.name = "ReadForTuple".into();
-    nested.generic_params = vec![parameter.clone()];
-    nested.bounds = vec![GenericBound {
-        ty: parameter.as_type(),
-        constraints: vec![nominal(fixture.read.clone())],
-    }];
-    nested.for_type = Ty::tuple(vec![parameter.as_type()]);
-    nested.methods[0].signature.params[0].ty = nested.for_type.clone();
-    let catalog = fixture.catalog(vec![&fixture.selected, &nested]);
-    let argument = Ty::tuple(vec![fixture.parameter.as_type()]);
-    let implementation = InterfaceTableApplication {
-        key: declaration.into(),
-        arguments: vec![fixture.parameter.as_type()],
-    };
-    let (operation, construction) = fixture.forwarded();
-    let witness = fixture.witness(
-        argument.clone(),
-        vec![OperationWitness::SharedMethod(Box::new(
-            SharedMethodWitness {
-                requirement: fixture.operation(argument.clone()),
-                implementation: implementation.clone(),
-                operations: vec![operation.clone()],
-                constructions: vec![construction.clone()],
-            },
-        ))],
-        vec![ConstructionWitness {
-            requirement: ConstructionRequirement {
-                receiver: argument,
-                interface: nominal(fixture.read.clone()),
-            },
-            selection: ConstructionSelection::Declared {
-                implementation,
-                operations: vec![operation],
-                constructions: vec![construction],
-            },
-        }],
-    );
-    let body = fixture.body();
-    let cancel = CancellationToken::default();
-    assert!(
-        witness
-            .valid(&catalog, &body.parameters, &body.bounds, &cancel)
-            .unwrap()
-    );
-    assert!(
-        !witness
-            .valid(&catalog, &body.parameters, &[], &cancel)
-            .unwrap()
-    );
 }
 
 #[test]
@@ -494,6 +372,6 @@ fn supplied_construction_tree_is_bounded_and_cancellation_is_preserved() {
     let ConstructionSelection::Declared { operations, .. } = &mut witness.selection else {
         unreachable!()
     };
-    *operations = vec![fixture.forwarded().0; 4097];
+    *operations = vec![operations[0].clone(); 4097];
     assert!(!witness.structurally_valid(&[], &Default::default()));
 }

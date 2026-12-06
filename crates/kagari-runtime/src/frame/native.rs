@@ -5,7 +5,6 @@ use crate::{
     Runtime,
     error::{RuntimeError, fault::EngineFault},
     execution::roots::ExecutionRoots,
-    execution_metadata::managed::sources::MetadataSource,
     frame::{
         FrameStack, NativeEntryState,
         arguments::FrameArguments,
@@ -15,8 +14,8 @@ use crate::{
     },
     module::{ExecutableModule, execution::calls::PreparedCall, managed::source::RevisionSource},
     native::{
-        context::{NativeCall, NativeEntry, ScriptInvoker},
-        conversion::{arguments::ArgumentValues, context::ConversionContext},
+        context::{NativeCall, ScriptInvoker},
+        conversion::arguments::ArgumentValues,
     },
     session::native::NativeActivation,
     value::place::ResultPlace,
@@ -90,7 +89,7 @@ impl FrameStack {
                 let mut context = NativeCall::new(
                     runtime,
                     owner,
-                    NativeEntry::Closed(&function),
+                    &function,
                     origin,
                     ArgumentValues::prepared(
                         caller.banks.execution,
@@ -117,7 +116,7 @@ impl FrameStack {
         invoke_script: ScriptInvoker,
     ) -> Result<ExecutionAction, RuntimeError> {
         self.validate_top(runtime)?;
-        let (loaded, import, roots, environment, layout) = {
+        let (loaded, import, roots, layout) = {
             let mut frame = self.current_mut(runtime)?;
             let CallableTarget::Native(import) = frame.target else {
                 return Err(RuntimeError::module_validation(
@@ -134,7 +133,6 @@ impl FrameStack {
                 frame.loaded.clone(),
                 import,
                 frame.slots(),
-                frame.admitted_environment().cloned(),
                 frame
                     .slot_layout
                     .clone()
@@ -160,52 +158,17 @@ impl FrameStack {
             roots.banks.scalars,
             arguments,
         );
-        let invoke = |runtime: &mut Runtime, entry: NativeEntry<'_>| {
+        {
             let mut context = NativeCall::new(
                 runtime,
                 &loaded,
-                entry,
+                &function,
                 RevisionSource::Execution(roots.body),
                 args.reborrow(),
                 invoke_script,
             )?;
             let published = context.invoke(ResultPlace::frame(&roots, Some(&location)))?;
             published.admit_frame(&roots, Some(&location))?;
-            Ok::<_, RuntimeError>(())
-        };
-        if loaded.bytecode.native_imports[import.index()]
-            .generic
-            .is_some()
-        {
-            let environment = environment
-                .ok_or_else(|| RuntimeError::module_validation("shared native environment"))?;
-            let mut preparation = ConversionContext::for_selected(
-                runtime,
-                &loaded,
-                roots.banks.execution,
-                RevisionSource::Execution(roots.body),
-                Some(MetadataSource::AdmittedEnvironment(&environment)),
-            )?;
-            let mut sources = vec![
-                MetadataSource::Revision {
-                    owner: &loaded,
-                    source: RevisionSource::Execution(roots.body),
-                },
-                MetadataSource::AdmittedEnvironment(&environment),
-            ];
-            let application = preparation.runtime_mut().prepare_native_application(
-                roots.banks.execution,
-                &loaded,
-                import,
-                environment.facts().clone(),
-                &mut sources,
-            )?;
-            invoke(
-                preparation.runtime_mut(),
-                NativeEntry::Applied(&application),
-            )?;
-        } else {
-            invoke(runtime, NativeEntry::Closed(&function))?;
         }
         let mut frame = self.current_mut(runtime)?;
         frame.native_entry = NativeEntryState::Complete;

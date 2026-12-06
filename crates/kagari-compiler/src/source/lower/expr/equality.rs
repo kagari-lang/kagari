@@ -59,14 +59,9 @@ impl FunctionLowerer<'_, '_> {
             } else {
                 ValueType::I64
             });
-            let callee = if matches!((ty).kind(), TyKind::Tuple(_)) && !ty.is_concrete() {
-                self.shared_tuple_protocol(function, protocol, ty)?
-            } else {
-                CallTarget::Function(function)
-            };
             self.emit(Instruction::Call {
                 dst: Some(dst),
-                callee,
+                callee: CallTarget::Function(function),
                 args: args.iter().copied().collect(),
             });
             Ok(dst)

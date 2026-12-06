@@ -1,12 +1,10 @@
-//! Shared arithmetic callable supply for primitive and explicit implementations.
+//! Arithmetic callable selection for primitive and explicit implementations.
 use super::editable_artifact;
 use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::{BytecodeArtifact, engine::EngineConfig, test_support::execution};
 use kagari_base::identity::DefinitionKind;
 use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget};
-use kagari_exec::{
-    call_contracts::witness::OperationWitness, native_import::callables::NativeCallableOrigin,
-};
+use kagari_exec::native_import::callables::NativeCallableOrigin;
 use kagari_source::source::SourceFile;
 use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 
@@ -63,6 +61,7 @@ impl ArithmeticCase {
         } else {
             String::new()
         };
+        let input = if custom { "Number" } else { "i32" };
         let left = if custom {
             format!("Number {{ value: {left} }}")
         } else {
@@ -75,13 +74,13 @@ impl ArithmeticCase {
         format!(
             "use std::ops::{trait_name};
              {receiver}
-             trait Runner {{
-                 fn run<T: {bound}>(self, {parameters}) -> i32 {{ {expression} }}
+             trait Runner<T: {bound}> {{
+                 fn run(self, {parameters}) -> i32 {{ {expression} }}
              }}
              struct Source {{}}
-             impl Runner for Source {{}}
+             impl<T: {bound}> Runner<T> for Source {{}}
              fn main() -> i32 {{
-                 val runner: Runner = Source {{}};
+                 val runner: Runner<{input}> = Source {{}};
                  runner.run({arguments})
              }}"
         )
@@ -197,7 +196,7 @@ trait Test {{
 }}
 impl Test for State {{
     fn run(self) {{
-        val runner: Runner = Source {{}};
+        val runner = Source {{}};
         self.target = runner.run(self, {arguments}) as i32;
     }}
     fn trace(self) -> i32 {{ self.trace }}
@@ -306,25 +305,13 @@ enum OperatorForgery {
 }
 
 #[test]
-fn shared_operator_contracts_reject_forgeries_without_source() {
+fn concrete_operator_contracts_reject_forgeries_without_source() {
     let engine = standard_session(Default::default());
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new(
-                "shared-arithmetic-witness.kgr",
-                r#"
-use std::ops::{Add, Sub};
-trait Runner {
-    fn add<T: Add<i32, Output = i32>>(self, left: T, right: i32) -> i32 { left + right }
-    fn sub<T: Sub<i32, Output = i32>>(self, left: T, right: i32) -> i32 { left - right }
-}
-struct Source {}
-impl Runner for Source {}
-fn main() -> i32 {
-    val runner: Runner = Source {};
-    runner.add(20, 22) + runner.sub(1, 1)
-}
-"#,
+                "arithmetic-witness.kgr",
+                include_str!("../../../../../tests/fixtures/language/default_methods/concrete_arithmetic_witnesses.kgr"),
             ),
             Default::default(),
         )
@@ -342,22 +329,14 @@ fn main() -> i32 {
                 callee: CallTarget::InterfaceMethod { contract, .. },
                 ..
             } => Some(contract.operations.as_slice()),
-            BytecodeInstruction::Call {
-                callee: CallTarget::Shared { contract, .. },
-                ..
-            } => Some(contract.operations.as_slice()),
             _ => None,
         })
         .flatten()
-        .find_map(|operation| match operation {
-            OperationWitness::Selected(selected)
-                if Protocol::from_definition(&selected.requirement.interface.declaration)
-                    == Some(Protocol::Sub) =>
-            {
-                Some(selected.clone())
-            }
-            _ => None,
+        .find(|selected| {
+            Protocol::from_definition(&selected.requirement.interface.declaration)
+                == Some(Protocol::Sub)
         })
+        .cloned()
         .expect("a concrete subtraction witness with the same physical signature as addition");
     assert_eq!(subtraction.origin, NativeCallableOrigin::ProtocolAdapter);
     for mutation in [
@@ -381,28 +360,23 @@ fn main() -> i32 {
                                 callee: CallTarget::InterfaceMethod { contract, .. },
                                 ..
                             } => &mut contract.operations,
-                            BytecodeInstruction::Call {
-                                callee: CallTarget::Shared { contract, .. },
-                                ..
-                            } => &mut contract.operations,
                             _ => return None,
                         };
                         operations
                             .iter()
                             .any(|operation| {
-                                matches!(operation, OperationWitness::Selected(selected)
-                                if Protocol::from_definition(&selected.requirement.interface.declaration) == Some(Protocol::Add))
+                                Protocol::from_definition(
+                                    &operation.requirement.interface.declaration,
+                                ) == Some(Protocol::Add)
                             })
                             .then_some(operations)
                     })
-                    .expect("a concrete addition witness supplied to the shared default");
+                    .expect("a concrete addition witness supplied to the fixed-slot default");
                 assert_eq!(operations.len(), 1);
                 if matches!(mutation, OperatorForgery::MissingWitness) {
                     operations.clear();
                 } else {
-                    let OperationWitness::Selected(selected) = &mut operations[0] else {
-                        unreachable!()
-                    };
+                    let selected = &mut operations[0];
                     assert_eq!(selected.signature, subtraction.signature);
                     // A real, same-signature Sub adapter cannot stand in for Add.
                     selected.instance = subtraction.instance.clone();

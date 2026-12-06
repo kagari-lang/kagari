@@ -23,8 +23,8 @@ pub enum ValueType {
     // future runtime-managed objects such as closures or reflected values.
     HeapObject,
     HostHandle,
-    /// Tagged runtime Value in a checked shared generic body. Its semantic type
-    /// is a scoped parameter or projection, supplied by the call environment.
+    /// Open representation in declaration-owned enum layout templates. A closed
+    /// application supplies the payload representation before use in execution.
     Generic,
     /// A Unicode scalar carried in the scalar bank, never a numeric alias.
     Char,

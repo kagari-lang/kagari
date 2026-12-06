@@ -28,7 +28,7 @@ authority; a retained exact descriptor cannot revive it. `root()` can still cons
 an identity handle after close, but subsequent lookup/binding rejects it. Explicit
 unload remains separate from compatible publication.
 
-Ordinary direct, shared generic, recursive, interface and native-callback calls
+Ordinary direct, recursive, fixed-slot interface and native-callback calls
 select the current implementation of their already checked declaration/application.
 Typed `Function` replaces `PinnedFunction`. Named function values and live callable
 bindings do not lease obsolete executable code. Public path lookup happens at
@@ -260,8 +260,8 @@ callee requirements must resolve to **candidate** implementations. A generic
 application no longer reachable from new source still needs current executable
 coverage if old retained work can call it.
 
-Compiler preparation closes function, shared-body, interface, construction and
-layout demands with checked type/witness evidence. Dynamic receiver coverage includes
+Compiler preparation closes concrete function, interface, construction and
+layout demands with checked type and selection evidence. Dynamic receiver coverage includes
 admissible new implementations for new types without changing old relationships.
 Prepared/source-free reload rejects missing current coverage rather than substituting
 an old specialization, inferring types or compiling source in Runtime. Candidate

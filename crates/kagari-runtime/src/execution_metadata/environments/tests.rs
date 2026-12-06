@@ -1,16 +1,11 @@
 use super::*;
 use crate::{
     RuntimeConfig, error::RuntimeErrorKind, frame::types::construction::ConstructionScope,
-    module::managed::source::RevisionSource,
-    objects::interfaces::description::InterfaceResultBinding,
+    module::managed::source::RevisionSource, test_support::operations::closed_table_operations,
     test_support::update_programs as programs,
 };
 use crate::{module::ExecutableModule, test_support::layouts::detached_metadata_owner};
-use kagari_bytecode::{
-    instruction::{BytecodeInstruction, CallTarget},
-    module::CallableTarget,
-};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_bytecode::module::CallableTarget;
 use rstest::rstest;
 
 fn empty(owner: &ExecutableModule) -> EnvironmentRecord {
@@ -385,16 +380,11 @@ fn transported_environments_keep_lexical_providers_and_retire_with_preparation()
                 .any(|method| method.method.name() == Some("read"))
         })
         .unwrap();
-    let binding = InterfaceResultBinding {
-        owner: old.clone(),
-        table,
-        arguments: old.bytecode.interface_tables[table].arguments.clone(),
-        environment: None,
-    };
+    let operations = closed_table_operations(&runtime, &old, table);
     let dictionary = runtime
-        .bind_table_operations(
+        .alloc_operation_group(
             execution,
-            &binding,
+            operations,
             &[MetadataSource::Revision {
                 owner: &old,
                 source: RevisionSource::Current,
@@ -403,7 +393,9 @@ fn transported_environments_keep_lexical_providers_and_retire_with_preparation()
         .unwrap();
     let mut record = empty(&old);
     record.set_constructions(ConstructionScope::new(&old));
-    record.add_receiver(dictionary.record()).unwrap();
+    for id in dictionary.record().operation_ids() {
+        record.add_operation(dictionary.record(), id).unwrap();
+    }
     let environment = runtime
         .alloc_environment(
             execution,
@@ -502,178 +494,4 @@ fn transported_environments_keep_lexical_providers_and_retire_with_preparation()
     runtime.collect_garbage().unwrap();
     assert!(runtime.modules.loaded(old.key()).is_none());
     assert_eq!(runtime.gc_stats().root_registrations, roots);
-}
-
-#[test]
-fn shared_preparation_reuses_protected_environments_and_reconstructs_expired_cache_backing() {
-    let mut runtime = Runtime::default();
-    let installed = runtime
-        .load_verified_program(
-            "shared-environment",
-            programs::source_code(include_str!(
-                "../../../tests/fixtures/metadata/applications.kgr"
-            )),
-        )
-        .unwrap();
-    let loaded = runtime.select_program(&installed).unwrap();
-    let (parameters, module, target, contract) = loaded
-        .bytecode
-        .functions
-        .iter()
-        .find_map(|function| {
-            function
-                .instructions
-                .iter()
-                .find_map(|instruction| match instruction {
-                    BytecodeInstruction::Call {
-                        callee:
-                            CallTarget::Shared {
-                                module,
-                                target,
-                                contract,
-                            },
-                        ..
-                    } => Some((
-                        function
-                            .metadata
-                            .semantic
-                            .generic
-                            .as_ref()
-                            .unwrap()
-                            .parameters
-                            .clone(),
-                        *module,
-                        *target,
-                        contract.clone(),
-                    )),
-                    _ => None,
-                })
-        })
-        .unwrap();
-    let owner = loaded.member(module).unwrap();
-    let selected = runtime
-        .select_call_route(&owner.bind_call_route(target).unwrap())
-        .unwrap();
-    runtime.collect_garbage().unwrap();
-    let objects = runtime.gc_stats().objects;
-    let roots = runtime.gc_stats().root_registrations;
-    let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let types = vec![Ty::builtin(BuiltinType::I32); parameters.len()];
-    let arguments = runtime.resolve_type_arguments(&loaded, &types).unwrap();
-    let mut record = EnvironmentRecord::new(&loaded, parameters, arguments).unwrap();
-    record.set_constructions(ConstructionScope::new(&loaded));
-    let caller = runtime
-        .alloc_environment(
-            execution,
-            record,
-            &[MetadataSource::Revision {
-                owner: &loaded,
-                source: RevisionSource::Current,
-            }],
-        )
-        .unwrap();
-    let mark = runtime
-        .memory
-        .scope(&runtime.resources, |cx, roots| {
-            ExecutionRoots::with(roots, cx, |slots| slots.mark_locals(execution))
-        })
-        .unwrap();
-    let mut sources = vec![MetadataSource::AdmittedEnvironment(&caller)];
-    let prepared = runtime
-        .prepare_selected_shared_environment(
-            execution,
-            &loaded,
-            Some(caller.facts().clone()),
-            &selected,
-            &contract,
-            &mut sources,
-        )
-        .unwrap();
-    let CallableTarget::Script(function) = selected.target() else {
-        panic!("shared script fixture")
-    };
-    let result = selected.owner().bytecode.functions[function.index()]
-        .metadata
-        .semantic
-        .result
-        .as_ref()
-        .unwrap();
-    assert_eq!(
-        prepared.facts().types.resolve(result).unwrap(),
-        Ty::builtin(BuiltinType::I32)
-    );
-    assert!(prepared.facts().types.matches(selected.generic().unwrap()));
-    let before = runtime.gc_stats().objects;
-    let again = runtime
-        .prepare_selected_shared_environment(
-            execution,
-            &loaded,
-            Some(caller.facts().clone()),
-            &selected,
-            &contract,
-            &mut sources,
-        )
-        .unwrap();
-    assert_eq!(again.facts().id, prepared.facts().id);
-    assert_eq!(runtime.gc_stats().objects, before);
-    assert_eq!(runtime.gc_stats().root_registrations, roots);
-    runtime
-        .memory
-        .scope(&runtime.resources, |cx, roots| {
-            ExecutionRoots::with(roots, cx, |slots| slots.retire_locals(mark))
-        })
-        .unwrap();
-    assert_eq!(runtime.collect_garbage().unwrap().retired_owners, 1);
-    assert_eq!(
-        runtime.validate_environment(&prepared).unwrap_err().kind(),
-        RuntimeErrorKind::ModuleValidation
-    );
-    assert_eq!(
-        runtime
-            .prepare_selected_shared_environment(
-                execution,
-                &loaded,
-                Some(caller.facts().clone()),
-                &selected,
-                &contract,
-                &mut sources
-            )
-            .unwrap_err()
-            .kind(),
-        RuntimeErrorKind::ModuleValidation
-    );
-    // The caller remains valid; its optional cache does not own the old result.
-    let mut sources = vec![MetadataSource::AdmittedEnvironment(&caller)];
-    let replacement = runtime
-        .prepare_selected_shared_environment(
-            execution,
-            &loaded,
-            Some(caller.facts().clone()),
-            &selected,
-            &contract,
-            &mut sources,
-        )
-        .unwrap();
-    assert_ne!(replacement.facts().id, prepared.facts().id);
-    // Reusing the same execution suffix cannot revive an old admitted handle.
-    assert_eq!(
-        runtime.validate_environment(&prepared).unwrap_err().kind(),
-        RuntimeErrorKind::ModuleValidation
-    );
-    assert_eq!(
-        runtime.retain_environment(&prepared).unwrap_err().kind(),
-        RuntimeErrorKind::ModuleValidation
-    );
-    assert_eq!(
-        replacement.facts().types.resolve(result).unwrap(),
-        Ty::builtin(BuiltinType::I32)
-    );
-    assert_eq!(runtime.gc_stats().root_registrations, roots);
-    runtime
-        .memory
-        .retire_execution(&runtime.resources, execution)
-        .unwrap();
-    runtime.collect_garbage().unwrap();
-    assert_eq!(runtime.gc_stats().objects, objects);
-    assert!(!runtime.is_quarantined());
 }

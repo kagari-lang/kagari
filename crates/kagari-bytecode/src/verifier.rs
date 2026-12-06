@@ -17,7 +17,6 @@ use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
     builtin_bridges::RuntimePrimitive,
-    call_contracts::adapter::SharedAdapterWitness,
     contracts::{self, ContractError},
     declarations::{
         callable::CallableImplementation, host::PathAccess, verify::validate_native_declarations,
@@ -35,20 +34,15 @@ use kagari_exec::{
     operations::BinaryOp as MirBinaryOp,
     updates::limits::UpdateError,
 };
-use kagari_types::{
-    language::operation::NativeCallableRequirement,
-    ty::{
-        GenericParam, Ty, TyKind,
-        binder::{BinderOwner, TupleBinderRole},
-        validation::concrete_type_valid,
-    },
-};
+use kagari_types::ty::{Ty, TyKind, validation::concrete_type_valid};
 use std::{collections::HashSet, iter};
 
 #[cfg(test)]
 mod async_tests;
 #[cfg(test)]
 mod bridge_tests;
+#[cfg(test)]
+mod executable_types_tests;
 pub(crate) mod flow;
 mod operation;
 mod scalar;
@@ -524,14 +518,7 @@ fn verify_interface_tables(
         {
             return Err(BytecodeVerificationError::InvalidInterfaceTable);
         }
-        if table.arguments.iter().any(|ty| !ty.is_concrete())
-            && table.arguments
-                != abi
-                    .generic_params
-                    .iter()
-                    .map(|p| p.as_type())
-                    .collect::<Vec<_>>()
-        {
+        if !table.arguments.iter().all(Ty::is_concrete) {
             return Err(BytecodeVerificationError::InvalidInterfaceTable);
         }
         let TyKind::Trait(trait_type) = abi.trait_type.kind() else {
@@ -607,24 +594,9 @@ fn verify_interface_tables(
             } {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
-            let body = match slot.target {
-                CallableTarget::Script(target) => module.functions[target.index()]
-                    .metadata
-                    .semantic
-                    .generic
-                    .as_ref(),
-                CallableTarget::Native(target) => {
-                    module.native_imports[target.index()].generic.as_ref()
-                }
-            };
-            if body.map_or(0, |body| body.parameters.len()) != slot.arguments.len()
-                || identity.arguments.len()
-                    + if matches!(slot.target, CallableTarget::Script(_)) {
-                        slot.arguments.len()
-                    } else {
-                        0
-                    }
-                    != abi.generic_params.len() + method.signature.generic_params.len()
+            if !method.signature.generic_params.is_empty()
+                || identity.arguments.len() != abi.generic_params.len()
+                || identity.arguments != table.arguments
             {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
@@ -633,14 +605,9 @@ fn verify_interface_tables(
             && abi
                 .methods
                 .iter()
-                .filter(|method| {
-                    method.signature.generic_params.is_empty()
-                        || method
-                            .signature
-                            .params
-                            .first()
-                            .is_some_and(|parameter| parameter.name == "self")
-                })
+                // Method-local generics are not part of a dynamic interface. An
+                // implementation declaration can retain them for static proofs.
+                .filter(|method| method.signature.generic_params.is_empty())
                 .any(|method| {
                     table
                         .methods
@@ -653,7 +620,7 @@ fn verify_interface_tables(
             return Err(BytecodeVerificationError::InvalidInterfaceTable);
         }
     }
-    // Only the verified adapter or interface route can declare a tuple body binder.
+    // Every generated wrapper must belong to its independently verified table.
     for function in &module.functions {
         cancel
             .check()
@@ -667,22 +634,6 @@ fn verify_interface_tables(
         ) && !wrappers.contains(&function.id)
         {
             return Err(BytecodeVerificationError::InvalidInterfaceTable);
-        }
-        let semantic = &function.metadata.semantic;
-        if let Some(BinderOwner::Tuple(tuple)) = semantic
-            .generic
-            .as_ref()
-            .and_then(|body| body.parameters.first())
-            .map(|parameter| &parameter.owner)
-        {
-            let admitted = match tuple.role {
-                TupleBinderRole::Helper => semantic.protocol_adapter.is_some(),
-                TupleBinderRole::Wrapper(_) => wrappers.contains(&function.id),
-                TupleBinderRole::Table => false,
-            };
-            if !admitted {
-                return Err(BytecodeVerificationError::InvalidInterfaceTable);
-            }
         }
     }
     Ok(())
@@ -713,11 +664,10 @@ fn bridge_method_matches(
     {
         return false;
     }
-    let target_matches = match (callee, &function.metadata.semantic.generic) {
-        (CallTarget::Function(target), None) if table.generic_params.is_empty() => module
+    let target_matches = match callee {
+        CallTarget::Function(target) if table.generic_params.is_empty() => module
             .functions
             .get(target.index())
-            .filter(|target| target.metadata.semantic.generic.is_none())
             .and_then(|target| target.metadata.semantic.protocol_adapter.as_ref())
             .is_some_and(|required| {
                 required.receiver == table.for_type
@@ -725,52 +675,6 @@ fn bridge_method_matches(
                     && required.member == slot.method
                     && required.arguments.is_empty()
             }),
-        (
-            CallTarget::Shared {
-                target: CallableTarget::Script(target),
-                contract,
-                ..
-            },
-            Some(body),
-        ) => {
-            let Some(owner) = table.wrapper_binder(&slot.method) else {
-                return false;
-            };
-            if body.parameters.len() != table.generic_params.len()
-                || !body
-                    .parameters
-                    .iter()
-                    .enumerate()
-                    .all(|(position, param)| param.owner == owner && param.position == position)
-            {
-                return false;
-            }
-            let arguments: Vec<_> = body.parameters.iter().map(GenericParam::as_type).collect();
-            let Some(applied) = table.instantiate(&arguments, &body.parameters) else {
-                return false;
-            };
-            let TyKind::Trait(interface) = applied.trait_type.into_kind() else {
-                return false;
-            };
-            let witness = SharedAdapterWitness {
-                requirement: NativeCallableRequirement {
-                    receiver: applied.for_type,
-                    interface,
-                    member: slot.method.clone(),
-                    arguments: Vec::new(),
-                },
-                call: (**contract).clone(),
-            };
-            let Some((generic, required, _)) = witness.template() else {
-                return false;
-            };
-            // Call verification also checks the shared call's module and indexed entry.
-            module.functions.get(target.index()).is_some_and(|target| {
-                target.identity.as_ref() == Some(&contract.instance)
-                    && target.metadata.semantic.generic.as_ref() == Some(&generic)
-                    && target.metadata.semantic.protocol_adapter.as_ref() == Some(&required)
-            })
-        }
         _ => false,
     };
     if args.len() != params || !target_matches {
@@ -857,6 +761,12 @@ fn verify_metadata_types(
         .chain(&function.metadata.params)
         .chain(&function.metadata.slots)
     {
+        if *ty == ValueType::Generic {
+            return Err(BytecodeVerificationError::InvalidOperation {
+                function: function.id,
+                reason: "open frame type",
+            });
+        }
         if !module.types.contains(ty) {
             return Err(BytecodeVerificationError::MissingType {
                 function: function.id,
@@ -1031,9 +941,7 @@ fn field_layout(
     field: &FieldRef,
 ) -> Result<StructFieldLayout, BytecodeVerificationError> {
     module
-        .structures
-        .get(field.structure.index())
-        .and_then(|layout| layout.apply(&field.arguments, &Default::default()))
+        .closed_structure(field.structure, &field.arguments)
         .and_then(|layout| layout.fields.get(field.slot as usize).cloned())
         .ok_or(BytecodeVerificationError::InvalidFieldReference {
             function: function.id,

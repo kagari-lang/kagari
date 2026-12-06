@@ -374,7 +374,8 @@ impl ConcreteFunctionIdentity {
     pub fn valid_placement(&self, module: &ModuleIdentity) -> bool {
         let mut entry = self;
         for depth in 0..MAX_EXECUTABLE_NESTING {
-            if entry.declaration.module() != module {
+            if entry.declaration.module() != module || !entry.arguments.iter().all(Ty::is_concrete)
+            {
                 return false;
             }
             let Some(generated) = entry.generated.as_deref() else {
@@ -528,7 +529,8 @@ pub struct CallableAdapterKey {
 pub const MAX_EXECUTABLE_NESTING: usize = 64;
 
 /// An interface implementation or bridge table applied to its binder arguments.
-/// Arguments can refer to an enclosing shared body's parameters until substitution.
+/// Declaration-owned parent views may use the declaring table's parameters.
+/// Executable and retained table selections always use closed arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InterfaceTableApplication {
     pub key: InterfaceTableKey,

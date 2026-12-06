@@ -4,15 +4,13 @@ use kagari_exec::{
     abi::representation::ValueType,
     builtin_bridges::RuntimePrimitive,
     call_contracts::{
-        construction::evidence::{ConstructionRequirement, ConstructionWitness},
-        interface::InterfaceCallContract,
-        shared::SharedCall,
-        witness::OperationWitness,
+        construction::evidence::ConstructionWitness, interface::InterfaceCallContract,
     },
     declarations::path::HostPathDeclaration,
     effects::{EffectSet, runtime_primitive_effects},
     exec_types::bridges::InterfaceTableKey,
     native_import::NativeImport,
+    native_import::callables::NativeCallableApplication,
     numeric_exec::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
 };
@@ -31,10 +29,9 @@ pub enum ConstructionTarget {
     Declared {
         implementation: InterfaceTableKey,
         arguments: Vec<Ty>,
-        operations: Vec<OperationWitness>,
+        operations: Vec<NativeCallableApplication>,
         constructions: Vec<ConstructionWitness>,
     },
-    Bound(ConstructionRequirement),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,7 +257,6 @@ pub enum Terminator {
 
 #[derive(Debug, Clone)]
 pub enum CallTarget {
-    Shared(Box<SharedCall>),
     SourceFunction(Box<SourceFunctionContract>),
     Function(InstanceId),
     InterfaceMethod(Box<InterfaceCallContract>),
@@ -384,7 +380,7 @@ impl CallTarget {
             Self::Function(_) | Self::SourceFunction(_) | Self::Value(_) | Self::Closure { .. } => {
                 EffectSet::call()
             }
-            Self::InterfaceMethod(_) | Self::Shared(_) => EffectSet::runtime_call(),
+            Self::InterfaceMethod(_) => EffectSet::runtime_call(),
             Self::Native(_) => EffectSet::native_call(),
             Self::RuntimePrimitive(intrinsic) => runtime_primitive_effects(*intrinsic),
             Self::RuntimeHelper(RuntimeHelper::DynamicCall) => EffectSet::runtime_call(),

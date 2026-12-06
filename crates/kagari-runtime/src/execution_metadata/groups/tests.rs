@@ -1,7 +1,6 @@
 use super::*;
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
-use crate::test_support::layouts::detached_metadata_owner;
 use crate::{
     Runtime, RuntimeConfig,
     error::RuntimeErrorKind,
@@ -14,7 +13,7 @@ use crate::{
         operations::OperationSegment,
     },
     module::{ExecutableModule, InstalledProgram},
-    objects::interfaces::description::InterfaceResultBinding,
+    test_support::operations::closed_table_operations,
     value::carriers::RootedValue,
 };
 use crate::{
@@ -27,7 +26,6 @@ use kagari_compiler::{
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
 use kagari_exec::{
-    call_contracts::witness::OperationWitness,
     declarations::callable::CallableImplementation,
     effects::EffectSet,
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
@@ -71,12 +69,18 @@ fn dictionary_objects_contribute_to_runtime_collection_pressure(#[case] threshol
 
 #[test]
 fn dictionary_edges_survive_source_retirement_without_reviving_old_capabilities() {
-    let mut runtime = Runtime::default();
-    let loaded = detached_metadata_owner(&mut runtime);
-    let source = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let dictionary = runtime.alloc_operation_group(source, vec![], &[]).unwrap();
+    let (mut runtime, installed, loaded) = load();
+    runtime.collect_garbage().unwrap();
+    // The installed program's publication root is independent of the dictionary.
+    let baseline = runtime.gc_stats();
+    let (source, dictionary) = fixture_dictionary(&mut runtime, &loaded);
     let mut record = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
-    record.add_receiver(dictionary.record()).unwrap();
+    record
+        .add_operation(
+            dictionary.record(),
+            dictionary.record().operation_ids().next().unwrap(),
+        )
+        .unwrap();
     let destination = runtime.memory.enter_execution(&runtime.resources).unwrap();
     let environment = runtime
         .alloc_environment(
@@ -90,7 +94,7 @@ fn dictionary_edges_survive_source_retirement_without_reviving_old_capabilities(
         .retire_execution(&runtime.resources, source)
         .unwrap();
     runtime.collect_garbage().unwrap();
-    assert_eq!(runtime.gc_stats().objects, 2);
+    assert_eq!(runtime.gc_stats().objects, baseline.objects + 2);
     assert_eq!(
         runtime
             .operation_group_record(&dictionary)
@@ -109,10 +113,25 @@ fn dictionary_edges_survive_source_retirement_without_reviving_old_capabilities(
         .retire_execution(&runtime.resources, destination)
         .unwrap();
     assert_eq!(runtime.collect_garbage().unwrap().retired_owners, 2);
-    assert_eq!(runtime.gc_stats().objects, 0);
+    assert_eq!(runtime.gc_stats().objects, baseline.objects);
+    assert_eq!(
+        runtime
+            .environment_snapshot(&environment)
+            .err()
+            .unwrap()
+            .kind(),
+        RuntimeErrorKind::ModuleValidation
+    );
     // Immutable descriptors outlive GC without retaining their actual graph.
     assert_eq!(snapshot.groups.len(), 1);
-    assert_eq!(runtime.gc_stats().root_registrations, 0);
+    assert_eq!(
+        runtime.select_program(&installed).unwrap().key(),
+        loaded.key()
+    );
+    assert_eq!(
+        runtime.gc_stats().root_registrations,
+        baseline.root_registrations
+    );
     assert!(!runtime.is_quarantined());
 }
 
@@ -204,18 +223,14 @@ fn load_source(source: &str) -> (Runtime, InstalledProgram, ExecutableModule) {
 
 #[test]
 fn rooted_operation_application_releases_its_old_provider_graph_after_reload() {
-    for selected in [false, true] {
+    {
         let (mut runtime, installed, loaded, execution, dictionary) = selections();
         let operation_id = dictionary.record().operation_ids().next().unwrap();
         let operation = dictionary.record().get(operation_id).unwrap();
         let mut record = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
-        if selected {
-            record
-                .add_operation(dictionary.record(), operation_id)
-                .unwrap();
-        } else {
-            record.add_receiver(dictionary.record()).unwrap();
-        }
+        record
+            .add_operation(dictionary.record(), operation_id)
+            .unwrap();
         let environment = runtime
             .alloc_environment(
                 execution,
@@ -238,7 +253,6 @@ fn rooted_operation_application_releases_its_old_provider_graph_after_reload() {
         let key = ApplicationKey::new(
             MethodIdentity::Operation(operation_id),
             &ApplicationArguments::new(&loaded, vec![], ConstructionScope::new(&loaded)).unwrap(),
-            Some(dictionary.record().id()),
             &Default::default(),
         );
         runtime
@@ -330,6 +344,14 @@ fn selections() -> (
     AdmittedOperationGroup,
 ) {
     let (mut runtime, loaded_program, loaded) = load();
+    let (execution, dictionary) = fixture_dictionary(&mut runtime, &loaded);
+    (runtime, loaded_program, loaded, execution, dictionary)
+}
+
+fn fixture_dictionary(
+    runtime: &mut Runtime,
+    loaded: &ExecutableModule,
+) -> (SessionId, AdmittedOperationGroup) {
     let table = loaded
         .bytecode
         .interface_tables
@@ -341,24 +363,19 @@ fn selections() -> (
                 .any(|method| method.method.name() == Some("read"))
         })
         .unwrap();
-    let binding = InterfaceResultBinding {
-        owner: loaded.clone(),
-        table,
-        arguments: loaded.bytecode.interface_tables[table].arguments.clone(),
-        environment: None,
-    };
     let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
+    let operations = closed_table_operations(runtime, loaded, table);
     let dictionary = runtime
-        .bind_table_operations(
+        .alloc_operation_group(
             execution,
-            &binding,
+            operations,
             &[MetadataSource::Revision {
-                owner: &loaded,
+                owner: loaded,
                 source: RevisionSource::Current,
             }],
         )
         .unwrap();
-    (runtime, loaded_program, loaded, execution, dictionary)
+    (execution, dictionary)
 }
 
 #[test]
@@ -378,16 +395,6 @@ fn selected_witnesses_keep_the_group_without_exposing_siblings() {
         .alloc_environment(
             destination,
             environment,
-            &[MetadataSource::AdmittedOperations(&dictionary)],
-        )
-        .unwrap();
-    // Whole-receiver selection deliberately exposes its complete verified table.
-    let mut receiver = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
-    receiver.add_receiver(dictionary.record()).unwrap();
-    let receiver = runtime
-        .alloc_environment(
-            destination,
-            receiver,
             &[MetadataSource::AdmittedOperations(&dictionary)],
         )
         .unwrap();
@@ -416,42 +423,20 @@ fn selected_witnesses_keep_the_group_without_exposing_siblings() {
         ),
         None
     );
-    let whole = runtime.environment_snapshot(&receiver).unwrap();
-    assert_eq!(
-        whole.operation(&sibling.requirement_key, &sibling.receiver_identity),
-        Some(ids[1])
-    );
-    assert_eq!(
-        whole.operation_slot(
-            &sibling.receiver_identity,
-            &sibling.interface_key,
-            sibling.slot
-        ),
-        Some(ids[1])
-    );
     assert_eq!(runtime.gc_stats().root_registrations, roots);
     let objects = runtime.gc_stats().objects;
     runtime
         .memory
         .retire_execution(&runtime.resources, destination)
         .unwrap();
-    // Both environments own the dictionary and its checked table environment.
-    assert_eq!(runtime.collect_garbage().unwrap().retired_owners, 4);
-    assert_eq!(runtime.gc_stats().objects, objects - 4);
+    // The exact witness retains its group, not access to sibling operations.
+    assert_eq!(runtime.collect_garbage().unwrap().retired_owners, 2);
+    assert_eq!(runtime.gc_stats().objects, objects - 2);
     // Snapshots still contain immutable facts, but cannot reopen retired state.
     assert_eq!(selected.groups.len(), 1);
-    assert_eq!(whole.groups.len(), 1);
     assert_eq!(
         runtime
             .environment_snapshot(&environment)
-            .err()
-            .unwrap()
-            .kind(),
-        RuntimeErrorKind::ModuleValidation
-    );
-    assert_eq!(
-        runtime
-            .environment_snapshot(&receiver)
             .err()
             .unwrap()
             .kind(),
@@ -551,10 +536,11 @@ fn associated_type_snapshots_survive_selection_collection_without_owning_environ
         .unwrap();
     let description = runtime.interface_description(&value).unwrap();
     let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
+    let operations = closed_table_operations(&runtime, &loaded, table);
     let dictionary = runtime
-        .bind_table_operations(
+        .alloc_operation_group(
             execution,
-            &description.receiver_table,
+            operations,
             &[MetadataSource::RootedInterface(&value)],
         )
         .unwrap();
@@ -566,7 +552,12 @@ fn associated_type_snapshots_survive_selection_collection_without_owning_environ
     drop((description, value));
     let mut record = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
     let before = record.types.clone();
-    record.add_receiver(dictionary.record()).unwrap();
+    record
+        .add_operation(
+            dictionary.record(),
+            dictionary.record().operation_ids().next().unwrap(),
+        )
+        .unwrap();
     assert!(
         before
             .associated_output(&receiver, &interface, &member)
@@ -623,7 +614,12 @@ fn associated_type_snapshots_survive_selection_collection_without_owning_environ
     );
     // Facts remain usable after collection, but cannot authenticate publication.
     let mut invalid = EnvironmentRecord::new(&loaded, vec![], vec![]).unwrap();
-    invalid.add_receiver(dictionary.record()).unwrap();
+    invalid
+        .add_operation(
+            dictionary.record(),
+            dictionary.record().operation_ids().next().unwrap(),
+        )
+        .unwrap();
     assert!(!invalid.operations().is_empty());
     let destination = runtime.memory.enter_execution(&runtime.resources).unwrap();
     let before = runtime.gc_stats();
@@ -684,7 +680,7 @@ fn witness_cache_reuses_protected_dictionaries_and_replaces_expired_optional_bac
     let CallableTarget::Script(function) = operation.target else {
         panic!("script fixture member")
     };
-    let witness = OperationWitness::Selected(Box::new(NativeCallableApplication {
+    let witness = NativeCallableApplication {
         origin: NativeCallableOrigin::Implementation,
         requirement: operation.requirement.clone(),
         instance: loaded.bytecode.functions[function.index()]
@@ -694,8 +690,8 @@ fn witness_cache_reuses_protected_dictionaries_and_replaces_expired_optional_bac
         implementation: CallableImplementation::Script,
         signature: operation.signature.clone(),
         effects: EffectSet::native_call(),
-    }));
-    assert!(witness.structurally_valid(&[]));
+    };
+    assert!(witness.structurally_valid());
     let witnesses = [witness];
     let mut sources = vec![MetadataSource::Revision {
         owner: &loaded,

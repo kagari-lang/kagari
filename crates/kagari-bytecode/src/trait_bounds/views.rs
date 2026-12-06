@@ -20,9 +20,9 @@ use kagari_exec::{
     native_import::{NativeImport, result::NativeResultAdapter},
 };
 use kagari_types::ty::{
-    GenericParam, NominalTy, Ty, TyKind,
+    NominalTy, Ty, TyKind,
     inheritance::{erased_iterator_view, interface_views},
-    substitution::{TypeSubstitution, TypeTransformError},
+    substitution::TypeTransformError,
 };
 
 pub struct InterfaceLinks {
@@ -45,7 +45,7 @@ pub fn links(
         });
     }
     let table = template
-        .instantiate(&linked.arguments, &template.generic_params)
+        .instantiate(&linked.arguments, &[])
         .ok_or(invalid)?;
     let TyKind::Trait(interface) = table.trait_type.kind() else {
         return Err(invalid);
@@ -58,14 +58,13 @@ pub fn links(
     {
         // Static implementations also have tables, but only structurally dynamic
         // parents have boxed views. Admission checks the entire dynamic closure.
-        if !executable_interface(&template.generic_params, &parent, closure, cancel) {
+        if !executable_interface(&parent, closure, cancel) {
             continue;
         }
         parents.push(select(
             &module.identity,
             &parent,
             &table.for_type,
-            &template.generic_params,
             closure,
             cancel,
         )?);
@@ -87,59 +86,30 @@ pub fn links(
                     operations: vec![],
                     interface: view.clone(),
                     method_slot: index as u32,
-                    arguments: method
-                        .signature
-                        .generic_params
-                        .iter()
-                        .map(|p| p.as_type())
-                        .collect(),
+                    arguments: vec![],
                 };
                 let signature = call.signature(declared, cancel)?;
-                if raw_method.signature.generic_params.len() != call.arguments.len() {
+                if !raw_method.signature.generic_params.is_empty() {
                     return Err(invalid);
                 }
-                // The view and concrete implementation have distinct method
-                // binders. Compare their applied signatures in the view's scope.
-                let mut substitution = TypeSubstitution::default();
-                for (parameter, argument) in raw_method
-                    .signature
-                    .generic_params
-                    .iter()
-                    .zip(&call.arguments)
-                {
-                    substitution.bind(&parameter.owner, parameter.position, argument);
-                }
-                let params = raw_method
-                    .signature
-                    .params
-                    .iter()
-                    .map(|parameter| substitution.apply(&parameter.ty, cancel))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let raw_result = substitution.apply(&raw_method.signature.return_type, cancel)?;
+                let raw_result = &raw_method.signature.return_type;
                 if signature.params.len() != raw_method.signature.params.len()
                     || signature
                         .params
                         .iter()
                         .skip(1)
-                        .zip(params.iter().skip(1))
-                        .any(|(a, b)| a != b)
+                        .zip(raw_method.signature.params.iter().skip(1))
+                        .any(|(a, b)| a != &b.ty)
                 {
                     return Err(invalid);
                 }
-                if signature.result == raw_result {
+                if &signature.result == raw_result {
                     continue;
                 }
                 let TyKind::Trait(result) = signature.result.kind() else {
                     return Err(invalid);
                 };
-                let selected = select(
-                    &module.identity,
-                    result,
-                    &raw_result,
-                    &template.generic_params,
-                    closure,
-                    cancel,
-                )?;
+                let selected = select(&module.identity, result, raw_result, closure, cancel)?;
                 // Result adaptation boxes the raw value; a second erased view is not needed here.
                 if selected.view {
                     return Err(invalid);
@@ -175,7 +145,6 @@ fn select(
     local: &ModuleIdentity,
     interface: &NominalTy,
     receiver: &Ty,
-    scope: &[GenericParam],
     closure: &[&BytecodeModule],
     cancel: &CancellationToken,
 ) -> Result<InterfaceParentRecord, TypeTransformError> {
@@ -202,19 +171,10 @@ fn select(
                 .map(|p| substitution.parameter(&p.owner, p.position).cloned())
                 .collect::<Option<Vec<_>>>()
                 .ok_or(invalid)?;
-            let key = if arguments.iter().all(Ty::is_concrete) {
-                arguments.clone()
-            } else {
-                template
-                    .generic_params
-                    .iter()
-                    .map(|p| p.as_type())
-                    .collect()
-            };
-            if linked.arguments != key {
+            if linked.arguments != arguments {
                 continue;
             }
-            let applied = template.instantiate(&arguments, scope).ok_or(invalid)?;
+            let applied = template.instantiate(&arguments, &[]).ok_or(invalid)?;
             let TyKind::Trait(actual) = applied.trait_type.kind() else {
                 return Err(invalid);
             };
@@ -289,7 +249,7 @@ fn template<'a>(
     })
 }
 
-/// Locate the exact preselected table; symbolic applications use its canonical body.
+/// Locate the exact preselected concrete table.
 pub fn native_result_target(
     adapter: &NativeResultAdapter,
     closure: &[&BytecodeModule],
@@ -301,22 +261,8 @@ pub fn native_result_target(
             .any(|linked| linked.key == adapter.implementation.key)
     })?;
     let table_index = owner.interface_tables.iter().position(|linked| {
-        if linked.key != adapter.implementation.key {
-            return false;
-        }
-        let Some(template) = template(owner, linked) else {
-            return false;
-        };
-        let arguments = if adapter.implementation.arguments.iter().all(Ty::is_concrete) {
-            adapter.implementation.arguments.clone()
-        } else {
-            template
-                .generic_params
-                .iter()
-                .map(GenericParam::as_type)
-                .collect()
-        };
-        linked.arguments == arguments
+        linked.key == adapter.implementation.key
+            && linked.arguments == adapter.implementation.arguments
     })?;
     Some((ModuleRef::new(owner_index), table_index))
 }
@@ -332,10 +278,6 @@ pub(super) fn native_result_valid(
     let TyKind::Trait(interface) = import.signature.result.kind() else {
         return false;
     };
-    let scope = import
-        .generic
-        .as_ref()
-        .map_or(&[][..], |body| body.parameters.as_slice());
     native_result_target(adapter, closure).is_some()
-        && executable_interface(scope, interface, closure, cancel)
+        && executable_interface(interface, closure, cancel)
 }

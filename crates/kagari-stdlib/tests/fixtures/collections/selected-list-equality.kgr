@@ -1,0 +1,28 @@
+use self::list_witness::sequence;
+
+use std::collections::list_content_equal;
+
+struct Item {
+    val key: i32,
+    var calls: i32,
+}
+
+impl PartialEq for Item {
+    fn eq(self, other: Self) -> bool {
+        self.calls += 1;
+        self.key == other.key
+    }
+}
+
+fn main() ->(bool, bool, i32) {
+    val first = Item { key: 1, calls: 0 };
+    val second = Item { key: 2, calls: 0 };
+    val left = sequence([first, second], 2);
+    val equal = sequence([Item { key: 1, calls: 0 }, Item { key: 2, calls: 0 }], 2);
+    val different = sequence([Item { key: 3, calls: 0 }, Item { key: 2, calls: 0 }], 2);
+    (
+        list_content_equal(left, equal),
+        list_content_equal(left, different),
+        first.calls * 10 + second.calls
+    )
+}

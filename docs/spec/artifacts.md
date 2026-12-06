@@ -65,7 +65,7 @@ This unpublished schema uses the identifiers below without an old-schema reader.
 
 ## Current executable contract
 
-Current products use KBC format v115, `kagari-runtime-abi-v138`, `KMIR` v13
+Current products use KBC format v116, `kagari-runtime-abi-v139`, `KMIR` v14
 and runtime-helper ABI v6. Native bindings use module-qualified declaration IDs;
 the provider descriptor and its separate per-contract version are removed. Unsupported versioned products are rejected before execution without a migration
 reader. Unpublished schema changes below retain these identifiers, not old readers.
@@ -84,27 +84,25 @@ layouts distinguish positional payloads from named payloads. A named variant
 carries one nonempty, unique label per slot in declaration order. Source-free
 verification checks the shape and labels against the declared ABI, not just the
 slot types. Renaming a label on a public variant changes its ABI fingerprint
-and rejects an incompatible reload before publication. Generic enum instructions
-validate those layouts. Library-authored native methods transfer
-optional diagnostic metadata between checked live enum values. Linked validation checks nominal
-kind and arity from declarations or validated private layouts. Fixed standard tags,
-standard type nodes and MapResultError are removed. This unpublished replacement
-keeps the current format/ABI identifiers; affected development fixtures are
-regenerated at the final coherent checkpoint, with no previous-schema reader.
+and rejects an incompatible reload before publication. Enum instructions and
+frame slots require closed, exact layouts. A declaration-owned generic enum
+schema is cold metadata: Host and Native code may apply it to independently
+checked closed type arguments within the supplying installation. Linked
+admission checks its payload shape and dependencies against carried declarations;
+an open schema cannot be used as an instruction operand. Library-authored Native
+methods transfer optional diagnostic metadata between checked live enum values.
+The concrete executable schema retains the existing format and ABI identifiers
+without an old-schema reader; regenerate old development products.
 Try/FromResidual lowering contributes ordinary checked calls and ControlFlow
 operations. Native Result conversion includes a bound From callback; implicit
 identity/lossless adapters carry their source interface as part of the instance
-identity. Selected or forwarded static trait members retain checked signatures,
-scopes and supplying generations. The loader validates those proofs and installed
-contracts without rerunning propagation inference.
-Shared constraint calls may retain abstract associated outputs when the caller
-provides verified scope and bound evidence. Boxed interface calls require complete
-outputs and an instance member. Static constraint members use their declared
-parameters without an invented receiver value. Runtime associated projections
-read the pinned implementation table of the already selected callable; immutable
-type scopes preserve those output facts and their layout owners through collection
-and reload without retaining unrelated executable operation groups.
-Historical milestones below describe earlier development snapshots.
+identity. Static trait calls use their concrete selected applications and declared
+parameters, without an invented receiver for static members. Boxed calls require
+complete outputs and a fixed instance slot; linked verification checks their
+associated-type normalizations and concrete operation evidence against supplying
+declarations. The loader does not rerun propagation inference or execute shared
+generic templates. Immutable type facts preserve supplying layout provenance
+through collection and reload.
 
 One native import table carries source identity, concrete type arguments, binding
 ID, applied signature, declaration bounds and ordered selected callable applications.
@@ -155,10 +153,9 @@ arguments, parent views and result adapters. Receiver comparison capabilities
 require separately selected operation evidence. Dynamic admission
 validates the complete applied member/parent surface, including uncalled members.
 
-Bound construction instructions and call records also retain declaration-derived
-capabilities independently of method slots. Selected implementations carry their
-operation and construction dependencies, including on declared `MakeInterface`
-targets; forwarding requires the caller's bounds. Reachability includes operations
+Call records and declared `MakeInterface` targets retain concrete
+construction selections independently of method slots. Selected implementations
+carry their checked operation and construction dependencies. Reachability includes operations
 nested under either evidence kind. Generated bridge IDs remain tied to their
 receiver/view throughout one compilation's fixed-point lowering rounds.
 Both evidence kinds use one flat heterogeneous wire tree, checked for node kind,

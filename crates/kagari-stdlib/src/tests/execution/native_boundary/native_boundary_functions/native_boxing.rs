@@ -402,8 +402,8 @@ fn native_function_values_cannot_invent_a_missing_nested_application() {
         &declaration,
         &[ty],
     );
-    // No closed witness exists for the nested native application in this open
-    // relay body; boxing must not invent evidence to bind an unavailable entry.
+    // The specialized relay installs identity<bool>, not identity<i32>.
+    // Host binding must not invent the missing application from the declaration.
     assert_eq!(
         function.unwrap_err().kind(),
         RuntimeErrorKind::ModuleValidation

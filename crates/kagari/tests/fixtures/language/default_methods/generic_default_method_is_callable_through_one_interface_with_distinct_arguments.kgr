@@ -9,7 +9,7 @@ struct Number {}
 impl Identity for Number {}
 
 fn main() -> i32 {
-    val value: Identity = Number {};
+    val value = Number {};
     val text: String = value.identity("key");
     if text == "key" {
         value.identity(42)

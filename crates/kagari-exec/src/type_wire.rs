@@ -234,7 +234,6 @@ fn build(
         Node::SelfType(id) => Ty::self_type(convert(id)?),
         Node::Parameter { owner, position } => {
             let owner = owner.decode(decoding, cancel)?;
-            owner.validate_position(position)?;
             Ty::parameter(GenericParam { owner, position })
         }
         Node::Builtin(ty) => Ty::builtin(ty),

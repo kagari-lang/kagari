@@ -1,11 +1,10 @@
 //! The admission walker either reports a missing product or batches it for the planner.
 use crate::exec_types::identity::wire_error;
 use crate::{
-    call_contracts::interface::InterfaceCallContract,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
-        BodyApplication, CallRequirement, DemandRequests, InterfaceRequest,
-        limits::{Budget, UpdateError, check_application_arguments},
+        CallRequirement, DemandRequests,
+        limits::{Budget, UpdateError},
         wire::{account_construction_request, call_key},
     },
 };
@@ -20,8 +19,6 @@ use std::collections::HashSet;
 pub(super) enum Request {
     Function(ConcreteFunctionIdentity),
     Native(ConcreteFunctionIdentity),
-    Shared(BodyApplication),
-    Interface(InterfaceRequest),
     Construction(InterfaceTableApplication),
     Layout(Ty),
 }
@@ -35,17 +32,7 @@ impl Request {
                 return account_construction_request(application, &encoding, budget);
             }
             Self::Function(id) | Self::Native(id) => CallRequirement::Direct(id.clone()),
-            Self::Shared(application) => CallRequirement::RetainedBody(application.clone()),
             Self::Layout(ty) => CallRequirement::Layout(ty.clone()),
-            Self::Interface(call) => CallRequirement::Interface(Box::new(InterfaceCallContract {
-                interface: call.interface.clone(),
-                receiver: call.receiver.clone(),
-                method_slot: call.method_slot,
-                arguments: call.arguments.clone(),
-                operations: vec![],
-                constructions: vec![],
-                normalizations: vec![],
-            })),
         };
         let encoding = request_encoding(&call, budget)?;
         call_key(&call, &encoding, budget)?;
@@ -100,28 +87,15 @@ impl Requests {
             return Err(match request {
                 Request::Function(id) => UpdateError::MissingTarget(id),
                 Request::Native(id) => UpdateError::MissingNative(id),
-                Request::Shared(application) => UpdateError::MissingBody(application.body),
                 _ => UpdateError::MissingCoverage,
             });
-        }
-        // The walker bounds executable keys before lookup. Shared requests also
-        // carry a separate application argument vector used by this hash.
-        if let Request::Shared(application) = &request {
-            check_application_arguments(&application.arguments)?;
         }
         if self.seen.contains(&request) {
             return Ok(());
         }
-
         request.account(budget)?;
         match &request {
-            Request::Function(id) | Request::Native(id) => {
-                budget.application(&BodyApplication {
-                    body: id.clone(),
-                    arguments: vec![],
-                })?
-            }
-            Request::Shared(application) => budget.application(application)?,
+            Request::Function(id) | Request::Native(id) => budget.application(id)?,
             _ => {}
         }
         self.seen.insert(request.clone());
@@ -129,8 +103,6 @@ impl Requests {
             // The existing function planner also materializes checked native imports.
             // Keep Native distinct here only to preserve strict admission's error.
             Request::Function(value) | Request::Native(value) => self.result.functions.push(value),
-            Request::Shared(value) => self.result.shared.push(value),
-            Request::Interface(value) => self.result.interfaces.push(value),
             Request::Construction(value) => self.result.constructions.push(value),
             Request::Layout(value) => self.result.layouts.push(value),
         }

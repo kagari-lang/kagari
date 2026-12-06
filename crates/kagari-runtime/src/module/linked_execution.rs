@@ -8,19 +8,13 @@ use crate::{
     Runtime,
     error::RuntimeError,
     execution::roots::SessionId,
-    execution_metadata::{
-        call_contracts::ScopedInterfaceCall, environments::EnvironmentId,
-        managed::sources::MetadataSource,
-    },
+    execution_metadata::{call_contracts::ScopedInterfaceCall, managed::sources::MetadataSource},
     module::{
         ExecutableModule, ModuleStore,
-        descriptor_index::DescriptorIndex,
         dispatch::bindings::PublishedRoutes,
         linked_execution::{
-            builtin_results::BuiltinResults,
-            calls::LinkedCall,
-            interfaces::{AppliedUpcasts, FunctionUpcasts},
-            layouts::{AppliedLayouts, FunctionLayouts},
+            builtin_results::BuiltinResults, calls::LinkedCall, interfaces::FunctionUpcasts,
+            layouts::FunctionLayouts,
         },
     },
 };
@@ -31,9 +25,7 @@ use std::sync::Arc;
 pub(crate) struct LinkedFunction {
     calls: Arc<[LinkedCall]>,
     pub(crate) layouts: Option<Arc<FunctionLayouts>>,
-    pub(crate) applied_layouts: Option<Arc<AppliedLayouts>>,
     pub(crate) upcasts: Option<Arc<FunctionUpcasts>>,
-    pub(crate) applied_upcasts: Option<Arc<AppliedUpcasts>>,
 }
 
 impl LinkedFunction {
@@ -46,12 +38,9 @@ impl LinkedFunction {
     }
 }
 
-type FunctionApplications = DescriptorIndex<EnvironmentId, FunctionRef, Arc<LinkedFunction>>;
-
 #[derive(Debug)]
 pub(super) struct LinkedExecution {
     functions: Box<[Option<Arc<LinkedFunction>>]>,
-    applications: Option<Box<FunctionApplications>>,
     builtin_results: Option<Box<BuiltinResults>>,
 }
 
@@ -82,7 +71,6 @@ impl LinkedExecution {
             .into_boxed_slice();
         Ok(Self {
             functions,
-            applications: None,
             builtin_results: None,
         })
     }
@@ -110,9 +98,7 @@ impl Runtime {
             closed_calls.extend(calls.iter().filter_map(LinkedCall::interface).cloned());
             functions.push(Some(Arc::new(LinkedFunction {
                 layouts: FunctionLayouts::link(self, owner, function, prepared)?,
-                applied_layouts: None,
                 upcasts: FunctionUpcasts::link(self, owner, &prepared.upcasts)?,
-                applied_upcasts: None,
                 calls,
             })));
         }
@@ -127,7 +113,6 @@ impl Runtime {
         }
         record.execution = Some(LinkedExecution {
             functions: functions.into_boxed_slice(),
-            applications: None,
             builtin_results: None,
         });
         Ok(closed_calls)
@@ -139,37 +124,14 @@ impl ModuleStore {
         &self,
         owner: &ExecutableModule,
         function: FunctionRef,
-        environment: Option<EnvironmentId>,
     ) -> Option<Arc<LinkedFunction>> {
-        let mut records = self.inner.try_borrow_mut().ok()?;
-        let execution = records.resolve_mut(owner)?.execution.as_mut()?;
-        let linked = execution.functions.get(function.index())?.as_ref()?;
-        let layouts = linked
-            .layouts
-            .as_ref()
-            .filter(|layouts| layouts.is_scoped());
-        let upcasts = linked
-            .upcasts
-            .as_ref()
-            .filter(|upcasts| upcasts.is_scoped());
-        if layouts.is_none() && upcasts.is_none() {
-            return Some(linked.clone());
-        }
-        let environment = environment?;
-        let applications = execution
-            .applications
-            .get_or_insert_with(|| Box::new(DescriptorIndex::default()));
-        if let Some(applied) = applications.get(&environment, &function) {
-            return Some(applied.clone());
-        }
-        // One exact function/environment descriptor is the frame's sole execution
-        // reference. Its layout cells contain pure facts, not executable edges.
-        let mut applied = linked.as_ref().clone();
-        applied.applied_layouts = layouts.map(|layouts| layouts.application(environment));
-        applied.applied_upcasts = upcasts.map(|upcasts| upcasts.application(environment));
-        let applied = Arc::new(applied);
-        // Optional retention failure cannot revoke the new frame's reference.
-        let _ = applications.insert(environment, function, applied.clone());
-        Some(applied)
+        let records = self.inner.try_borrow().ok()?;
+        records
+            .resolve(owner)?
+            .execution
+            .as_ref()?
+            .functions
+            .get(function.index())?
+            .clone()
     }
 }

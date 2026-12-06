@@ -1,12 +1,10 @@
 //! Preflight existing leaf codecs before they allocate their bounded wire trees.
+use crate::native_import::callables::NativeCallableApplication;
 use crate::{
     call_contracts::{
         construction::evidence::{ConstructionSelection, ConstructionWitness},
         evidence::EvidenceRef,
-        generic::GenericBody,
         interface::InterfaceCallContract,
-        shared::SharedCall,
-        witness::OperationWitness,
     },
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, key_limits::KeyResource},
     native_import::NativeImport,
@@ -140,7 +138,12 @@ fn charge_key_resource(
 ) -> Result<(), UpdateError> {
     match resource {
         KeyResource::Record => budget.records(1),
-        KeyResource::Type(ty) => budget.records(ty.wire_node_count(Some(budget.cancel))?),
+        KeyResource::Type(ty) => {
+            if !ty.is_concrete() {
+                return Err(UpdateError::InvalidEvidence);
+            }
+            budget.records(ty.wire_node_count(Some(budget.cancel))?)
+        }
     }
 }
 
@@ -155,27 +158,6 @@ fn bounds(bounds: &[GenericBound], budget: &mut Budget<'_>) -> Result<(), Update
         }
     }
     Ok(())
-}
-
-impl LeafShape for GenericBody {
-    fn check_leaf(&self, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
-        nested(self.parameters.len())?;
-        budget.records(self.parameters.len())?;
-        bounds(&self.bounds, budget)
-    }
-}
-
-fn shared_head(call: &SharedCall, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
-    call.instance.check_leaf(budget)?;
-    call.signature.check_leaf(budget)?;
-    types(&call.arguments, budget)
-}
-
-impl LeafShape for SharedCall {
-    fn check_leaf(&self, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
-        shared_head(self, budget)?;
-        witnesses(&self.operations, &self.constructions, budget)
-    }
 }
 
 impl LeafShape for InterfaceCallContract {
@@ -198,9 +180,6 @@ impl LeafShape for NativeImport {
     fn check_leaf(&self, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
         self.instance.check_leaf(budget)?;
         self.signature.check_leaf(budget)?;
-        if let Some(generic) = &self.generic {
-            generic.check_leaf(budget)?;
-        }
         if let Some(adapter) = &self.result_adapter {
             adapter.receiver.check_leaf(budget)?;
             adapter.implementation.check_leaf(budget)?;
@@ -210,7 +189,7 @@ impl LeafShape for NativeImport {
     }
 }
 
-impl LeafShape for OperationWitness {
+impl LeafShape for NativeCallableApplication {
     fn check_leaf(&self, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
         evidence(EvidenceRef::Operation(self), budget)
     }
@@ -232,7 +211,7 @@ fn requirement(
 }
 
 fn witnesses(
-    operations: &[OperationWitness],
+    operations: &[NativeCallableApplication],
     constructions: &[ConstructionWitness],
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
@@ -253,19 +232,10 @@ fn evidence(root: EvidenceRef<'_>, budget: &mut Budget<'_>) -> Result<(), Update
     while let Some(node) = pending.pop() {
         budget.records(1)?;
         match node {
-            EvidenceRef::Operation(OperationWitness::Selected(call)) => {
+            EvidenceRef::Operation(call) => {
                 requirement(&call.requirement, budget)?;
                 call.instance.check_leaf(budget)?;
                 call.signature.check_leaf(budget)?;
-            }
-            EvidenceRef::Operation(OperationWitness::Forward(value)) => requirement(value, budget)?,
-            EvidenceRef::Operation(OperationWitness::SharedMethod(method)) => {
-                requirement(&method.requirement, budget)?;
-                method.implementation.check_leaf(budget)?;
-            }
-            EvidenceRef::Operation(OperationWitness::SharedAdapter(adapter)) => {
-                requirement(&adapter.requirement, budget)?;
-                shared_head(&adapter.call, budget)?;
             }
             EvidenceRef::Construction(witness) => {
                 witness.requirement.receiver.check_leaf(budget)?;

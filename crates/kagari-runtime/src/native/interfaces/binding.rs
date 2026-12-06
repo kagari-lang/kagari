@@ -10,10 +10,7 @@ use crate::{
     native::{
         binding::NativeResult,
         conversion::{KagariType, arguments::KagariArguments, context::ConversionContext},
-        interfaces::{
-            Interface,
-            applications::{ApplicationEvidence, AppliedMethod},
-        },
+        interfaces::Interface,
     },
     source::FunctionSourceTarget,
 };
@@ -89,7 +86,6 @@ impl<A, R> Clone for InterfaceMethod<A, R> {
 pub(crate) struct MethodRecord {
     pub(super) member: InterfaceMember,
     pub(super) signature: ScopedSignature,
-    pub(super) application: Option<AppliedMethod>,
     mapping: TypeId,
 }
 
@@ -264,44 +260,21 @@ impl Runtime {
         &mut self,
         member: &InterfaceMember,
     ) -> NativeResult<InterfaceMethod<A, R>> {
-        self.bind_interface_method_application(member, &[])
-    }
-
-    /// Prepare a method-local application using installed, checked call evidence.
-    pub fn bind_interface_method_application<
-        A: KagariArguments + 'static,
-        R: KagariType + 'static,
-    >(
-        &mut self,
-        member: &InterfaceMember,
-        arguments: &[TypeArgument],
-    ) -> NativeResult<InterfaceMethod<A, R>> {
         self.validate_executable_module(&member.owner)?;
         member.source.validate(self)?;
-        if member.contract.methods[member.slot]
+        if !member.contract.methods[member.slot]
             .signature
             .generic_params
-            .len()
-            != arguments.len()
+            .is_empty()
         {
             return Err(invalid());
         }
-        let evidence = if arguments.is_empty() {
-            None
-        } else {
-            Some(ApplicationEvidence::find(self, member, arguments)?)
-        };
         let mapping = TypeId::of::<(A, R)>();
         let cache = &mut self.interface_bindings;
         cache.0.retain(|entry| entry.strong_count() != 0);
         if let Some(record) = cache.0.iter().filter_map(Weak::upgrade).find(|record| {
             let previous = &record.member;
             record.mapping == mapping
-                && record
-                    .application
-                    .as_ref()
-                    .map(|application| application.key)
-                    == evidence.as_ref().map(|evidence| evidence.key)
                 && previous.slot == member.slot
                 && previous.owner.program_root().key() == member.owner.program_root().key()
                 && previous.interface.ty() == member.interface.ty()
@@ -316,10 +289,7 @@ impl Runtime {
                 mapping: PhantomData,
             });
         }
-        let signature = match &evidence {
-            Some(evidence) => evidence.signature(self, member)?,
-            None => self.closed_interface_signature(member)?,
-        };
+        let signature = self.closed_interface_signature(member)?;
         let cx = ConversionContext::new(self, &member.owner)?;
         A::check_types(&cx, &signature.params)?;
         cx.check_type::<R>(&signature.result)?;
@@ -327,10 +297,6 @@ impl Runtime {
         let record = Arc::new(MethodRecord {
             member: member.clone(),
             signature,
-            application: evidence
-                .as_ref()
-                .map(|evidence| evidence.prepare(self, member))
-                .transpose()?,
             mapping,
         });
         let cache = &mut self.interface_bindings;

@@ -15,7 +15,7 @@ struct Failure {}
 impl Fn<(i32,)> for Failure { type Output=i32;
  fn call(self, args:(i32,))->i32 { val zero = 0; args[0] / zero }
 }
-fn main(){ val mapped = Vec::from([1]).map(Failure{}); mapped.next(); }
+fn main(){ val mapped = Vec::from([1]).iter().map(Failure{}); mapped.next(); }
 pub fn healthy()->i32{42}
 "#,
             ),

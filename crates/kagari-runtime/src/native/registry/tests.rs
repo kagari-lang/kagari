@@ -344,7 +344,6 @@ fn demanded_binding_matches_the_checked_declaration_after_detached_loading() {
                 result: declaration.function.signature.return_type.clone(),
             },
             receiver_access: None,
-            generic: None,
             result_adapter: None,
             callables: vec![],
             requirements: vec![],

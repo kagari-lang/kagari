@@ -1,25 +1,21 @@
 use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::{BytecodeArtifact, context::ExecutionContext, program::Program};
-use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     program::{ModuleRef, verify_program},
 };
 use kagari_exec::{
-    call_contracts::{construction::evidence::ConstructionSelection, witness::OperationWitness},
-    declarations::callable::CallableImplementation,
-    exec_types::PublicItem,
+    call_contracts::construction::evidence::ConstructionSelection,
+    declarations::callable::CallableImplementation, exec_types::PublicItem,
 };
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_source::{source::SourceFile, source_database::SourceLayer};
 use kagari_stdlib::identity as library;
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{GenericParam, Ty, TyKind},
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+use std::slice;
 
 mod bound_construction;
-mod constraint_members;
 mod default_method_contracts;
 mod shared_arithmetic;
 
@@ -202,221 +198,7 @@ fn malformed_default_contracts_and_source_origins_are_rejected() {
 }
 
 #[test]
-fn forged_shared_generic_environments_and_applications_are_rejected_without_source() {
-    let artifact = standard_session(Default::default())
-        .compile_to_artifact(
-            SourceFile::new(
-                "generics.kgr",
-                r#"
-trait Capture { fn capture<T>(self, value: T) -> fn() -> T { || value } }
-struct Number {}
-impl Capture for Number {}
-fn main() -> i32 { val source: Capture = Number {}; val get = source.capture(42); get() }
-"#,
-            ),
-            Default::default(),
-        )
-        .unwrap();
-    let artifact = editable_artifact(artifact);
-    for mutation in 0..5 {
-        let mut program = artifact.program.clone();
-        let module = &mut program.modules[program.root.index()];
-        if mutation < 2 {
-            let contract = module
-                .functions
-                .iter_mut()
-                .flat_map(|function| &mut function.instructions)
-                .find_map(|instruction| match instruction {
-                    BytecodeInstruction::Call {
-                        callee: CallTarget::InterfaceMethod { contract, .. },
-                        ..
-                    } => Some(contract),
-                    _ => None,
-                })
-                .unwrap();
-            if mutation == 0 {
-                contract.arguments.clear();
-            } else {
-                contract.arguments[0] = Ty::builtin(BuiltinType::String);
-            }
-        } else {
-            let function = module
-                .functions
-                .iter_mut()
-                .find(|function| function.metadata.semantic.generic.is_some())
-                .unwrap();
-            if mutation == 2 {
-                function.metadata.semantic.generic = None;
-            } else if mutation == 3 {
-                function
-                    .metadata
-                    .semantic
-                    .generic
-                    .as_mut()
-                    .unwrap()
-                    .parameters[0]
-                    .position += 1;
-            } else {
-                function.metadata.semantic.params.remove(&1);
-            }
-        }
-        assert!(
-            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
-                .is_err(),
-            "mutation {mutation}"
-        );
-    }
-}
-
-/* Temporarily paused: stdlib restoration (NC01-NC06).
-#[test]
-fn shared_list_table_mappings_are_checked_without_source() {
-    let artifact = execution::engine(Default::default())
-        .compile_to_artifact(
-            SourceFile::new(
-                "shared-list.kgr",
-                r#"use std::collections::{List};
-
-trait Wrap { fn wrap<T>(self, value: T) -> List<T> { Vec::from([value]) } }
-struct Source {}
-impl Wrap for Source {}
-fn main() -> i32 { val source: Wrap = Source {}; source.wrap(42)[0] }
-"#,
-            ),
-            Default::default(),
-        )
-        .unwrap();
-    let artifact = editable_artifact(artifact);
-    for mutation in 0..6 {
-        let mut program = artifact.program.clone();
-        if mutation == 0 {
-            let arguments = program
-                .modules
-                .iter_mut()
-                .flat_map(|module| &mut module.functions)
-                .flat_map(|function| &mut function.instructions)
-                .find_map(|instruction| match instruction {
-                    BytecodeInstruction::MakeInterface {
-                        target: ConstructionTarget::Declared { arguments, .. },
-                        ..
-                    } if arguments.iter().any(|ty| !ty.is_concrete()) => Some(arguments),
-                    _ => None,
-                })
-                .unwrap();
-            arguments[0] = Ty::Builtin(BuiltinType::String);
-        } else if mutation == 5 {
-            let view = program
-                .modules
-                .iter_mut()
-                .flat_map(|module| &mut module.interface_tables)
-                .filter(|table| table.arguments.iter().any(|ty| !ty.is_concrete()))
-                .find_map(|table| table.view.as_mut())
-                .unwrap();
-            view.results[0].implementation.arguments.clear();
-        } else {
-            let table = program
-                .modules
-                .iter_mut()
-                .flat_map(|module| &mut module.interface_tables)
-                .find(|table| {
-                    !table.parents.is_empty() && table.arguments.iter().any(|ty| !ty.is_concrete())
-                })
-                .unwrap();
-            match mutation {
-                1 => table.methods[0].arguments.clear(),
-                2 => table.parents.clear(),
-                3 => {
-                    table.parents[0].implementation.arguments[0] = Ty::Builtin(BuiltinType::String)
-                }
-                4 => {
-                    let Ty::Parameter(GenericParam { position, .. }) = &mut table.arguments[0] else {
-                        panic!("shared table binder")
-                    };
-                    *position += 1;
-                }
-                _ => unreachable!(),
-            }
-        }
-        assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &Default::default()
-            )
-            .is_err(),
-            "mutation {mutation}"
-        );
-    }
-}
-*/
-
-const SHARED_RECEIVER_COMPARISON: &str = include_str!(
-    "../../../../tests/fixtures/language/default_methods/shared_receiver_implementation_supplies_nongeneric_comparison.kgr"
-);
-
-#[test]
-fn shared_function_call_arguments_and_operations_are_verified_without_source() {
-    let artifact = standard_session(Default::default())
-        .compile_to_artifact(
-            SourceFile::new(
-                "shared-helper.kgr",
-                r#"
-fn invoke<F: Fn() -> i32>(callback: F) -> i32 { callback() }
-trait Run { fn run<F: Fn() -> i32>(self, callback: F) -> i32 { invoke(callback) } }
-struct Source {}
-impl Run for Source {}
-fn main() -> i32 { val source: Run = Source {}; source.run(|| 42) }
-"#,
-            ),
-            Default::default(),
-        )
-        .unwrap();
-    let artifact = editable_artifact(artifact);
-    for mutation in 0..10 {
-        let mut program = artifact.program.clone();
-        let call = program
-            .modules
-            .iter_mut()
-            .flat_map(|module| &mut module.functions)
-            .flat_map(|function| &mut function.instructions)
-            .find_map(|instruction| match instruction {
-                BytecodeInstruction::Call {
-                    callee: CallTarget::Shared { contract, .. },
-                    ..
-                } => Some(contract),
-                _ => None,
-            })
-            .unwrap();
-        match mutation {
-            0 => call.arguments.clear(),
-            1 => call.signature.params[0] = Ty::builtin(BuiltinType::I32),
-            2 => call.operations.clear(),
-            3 => call.operations.push(call.operations[0].clone()),
-            4 => call.instance.declaration = renamed(&call.instance.declaration, "forged"),
-            5 => {
-                let mut kind = call.arguments[0].kind().clone();
-                let TyKind::Parameter(GenericParam { position, .. }) = &mut kind else {
-                    panic!("caller binder")
-                };
-                *position += 1;
-                call.arguments[0] = Ty::new(kind);
-            }
-            6 => call.constructions.clear(),
-            7 => call.constructions.push(call.constructions[0].clone()),
-            8 => call.constructions[0].requirement.receiver = Ty::builtin(BuiltinType::Bool),
-            9 => call.constructions[0].selection = ConstructionSelection::Interface,
-            _ => unreachable!(),
-        }
-        assert!(
-            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
-                .is_err(),
-            "mutation {mutation}"
-        );
-    }
-}
-
-#[test]
-fn shared_helpers_are_materialized_in_their_declaring_module() {
+fn generic_default_helpers_are_materialized_in_their_declaring_module() {
     let engine = standard_session(Default::default());
     let mut root = None;
     for (name, source) in [
@@ -446,7 +228,7 @@ impl PartialEq for Item { fn eq(self, other: Self) -> bool { self.value == other
 impl Eq for Item {}
 impl Hash for Item { fn hash(self) -> i64 { 17i64 } }
 fn main() -> i32 {
-    val source: Keep = Source {};
+    val source = Source {};
     val item = Item { value: 42 };
     val get = source.keep(item);
     if source.hashed(item).hash() == (item, 7).hash() { get().read() } else { 0 }
@@ -492,203 +274,111 @@ fn main() -> i32 {
     );
 }
 
-/* Temporarily paused: stdlib restoration (NC01-NC06).
-#[test]
-fn generic_interface_upcasts_reject_forged_scopes_and_parents() {
-    let artifact = execution::engine(Default::default())
-        .compile_to_artifact(
-            SourceFile::new(
-                "shared-upcast.kgr",
-                r#"use std::collections::{List, MutableList};
-
-trait Wrap {
-    fn wrap<T>(self, value: T) -> List<T> {
-        val mutable: MutableList<T> = Vec::from([value]);
-        mutable
-    }
-}
-struct Source {}
-impl Wrap for Source {}
-fn main() -> i32 { val source: Wrap = Source {}; source.wrap(42)[0] }
-"#,
-            ),
-            Default::default(),
-        )
-        .unwrap();
-    let artifact = editable_artifact(artifact);
-    for mutation in 0..4 {
-        let mut program = artifact.program.clone();
-        let (source, target) = program
-            .modules
-            .iter_mut()
-            .flat_map(|module| &mut module.functions)
-            .flat_map(|function| &mut function.instructions)
-            .find_map(|instruction| match instruction {
-                BytecodeInstruction::UpcastInterface { source, target, .. } => {
-                    Some((source, target))
-                }
-                _ => None,
-            })
-            .unwrap();
-        match mutation {
-            0 => {
-                let Ty::Parameter(GenericParam { position, .. }) = &mut target.arguments[0] else {
-                    panic!("shared binder")
-                };
-                *position += 1;
-            }
-            1 => target.arguments[0] = Ty::Builtin(BuiltinType::String),
-            2 => target.arguments.clear(),
-            3 => std::mem::swap(source, target),
-            _ => unreachable!(),
-        }
-        assert!(
-            BytecodeArtifact::from_program(
-                program,
-                Default::default(),
-                &Default::default()
-            )
-            .is_err(),
-            "mutation {mutation}"
-        );
-    }
-}
-*/
-
 #[test]
 fn ordinary_interface_methods_require_receiver_bound_witnesses() {
     let artifact = standard_session(Default::default())
         .compile_to_artifact(
             SourceFile::new(
                 "receiver-bound.kgr",
-                r#"
-trait Reader<T: Ord> {
-    fn lesser(self, left: T, right: T) -> T { if left < right { left } else { right } }
-}
-struct Source {}
-impl<T: Ord> Reader<T> for Source {}
-trait Choose {
-    fn choose<T: Ord>(self, left: T, right: T) -> T {
-        val reader: Reader<T> = Source {};
-        reader.lesser(left, right)
-    }
-}
-impl Choose for Source {}
-fn main() -> i32 { val chooser: Choose = Source {}; chooser.choose(42, 43) }
-"#,
+                include_str!("../../../../tests/fixtures/language/default_methods/shared_interface_tables_supply_receiver_bound_operations.kgr"),
             ),
             Default::default(),
         )
         .unwrap();
     let artifact = editable_artifact(artifact);
-    let mut program = artifact.program;
-    let call = program
-        .modules
-        .iter_mut()
-        .flat_map(|module| &mut module.functions)
-        .flat_map(|function| &mut function.instructions)
-        .find_map(|instruction| match instruction {
-            BytecodeInstruction::Call {
-                callee: CallTarget::InterfaceMethod { contract, .. },
-                ..
-            } if contract.arguments.is_empty() && !contract.operations.is_empty() => Some(contract),
-            _ => None,
-        })
-        .unwrap();
-    call.operations.clear();
-    assert!(
-        BytecodeArtifact::from_program(program, Default::default(), &Default::default()).is_err()
-    );
+    for mutation in ["operation", "construction", "selection"] {
+        let mut program = artifact.program.clone();
+        let call = program.modules[program.root.index()]
+            .functions
+            .iter_mut()
+            .flat_map(|function| &mut function.instructions)
+            .find_map(|instruction| match instruction {
+                BytecodeInstruction::Call {
+                    callee: CallTarget::InterfaceMethod { contract, .. },
+                    ..
+                } if contract.interface.declaration.name() == Some("Reader") => Some(contract),
+                _ => None,
+            })
+            .unwrap();
+        assert!(call.arguments.is_empty() && call.receiver.is_none());
+        assert!(!call.operations.is_empty());
+        let marker = call
+            .constructions
+            .iter_mut()
+            .find(|witness| witness.requirement.interface.declaration.name() == Some("Marker"))
+            .expect("methodless bound still requires concrete construction evidence");
+        assert!(matches!(
+            marker.selection,
+            ConstructionSelection::Declared { .. }
+        ));
+        match mutation {
+            "operation" => call.operations.clear(),
+            "construction" => call.constructions.retain(|witness| {
+                witness.requirement.interface.declaration.name() != Some("Marker")
+            }),
+            "selection" => marker.selection = ConstructionSelection::Interface,
+            _ => unreachable!(),
+        }
+        assert!(
+            verify_program(&program, &Default::default()).is_err(),
+            "forged bound {mutation}"
+        );
+    }
 }
 
 #[test]
-fn shared_nominal_layout_applications_are_verified_without_source() {
+fn concrete_nominal_layout_fields_are_verified_without_source() {
     let artifact = standard_session(Default::default())
         .compile_to_artifact(
             SourceFile::new(
-                "generic-layout.kgr",
-                r#"
-struct Box<T> { var value: T }
-trait Wrap {
-    fn wrap<T>(self, value: T) -> Box<T> { Box { value: value } }
-    fn read<T>(self, value: Box<T>) -> T { value.value }
-}
-struct Source {}
-impl Wrap for Source {}
-fn main() -> i32 { val source: Wrap = Source {}; source.read(source.wrap(42)) }
-"#,
+                "concrete-layout.kgr",
+                include_str!("../../../../tests/fixtures/language/default_methods/shared_generic_methods_construct_nominal_values.kgr"),
             ),
             Default::default(),
         )
         .unwrap();
     let artifact = editable_artifact(artifact);
-    for mutation in 0..6 {
+    let mut program = artifact.program.clone();
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    let layout = program.modules[program.root.index()]
+        .structures
+        .iter_mut()
+        .find(|layout| {
+            layout.declaration.name() == Some("Box") && layout.arguments == slice::from_ref(&i32_ty)
+        })
+        .expect("concrete Box<i32> layout");
+    assert_eq!(layout.fields[0].ty, i32_ty);
+    layout.fields[0].ty = Ty::builtin(BuiltinType::String);
+    assert!(verify_program(&program, &Default::default()).is_err());
+
+    for forge_construction in [true, false] {
         let mut program = artifact.program.clone();
-        if mutation < 2 {
-            let layout = program
-                .modules
-                .iter_mut()
-                .flat_map(|module| &mut module.structures)
-                .find(|layout| layout.arguments.iter().any(|ty| !ty.is_concrete()))
-                .unwrap();
-            let ty = if mutation == 0 {
-                &mut layout.arguments[0]
-            } else {
-                &mut layout.fields[0].ty
-            };
-            let mut kind = ty.kind().clone();
-            let TyKind::Parameter(GenericParam { position, .. }) = &mut kind else {
-                panic!("layout binder")
-            };
-            *position += 1;
-            *ty = Ty::new(kind);
-        } else if mutation == 5 {
-            let layout = program
-                .modules
-                .iter_mut()
-                .flat_map(|module| &mut module.structures)
-                .find(|layout| {
-                    !layout.arguments.is_empty() && layout.arguments.iter().all(Ty::is_concrete)
-                })
-                .unwrap();
-            layout.fields[0].ty = Ty::builtin(BuiltinType::String);
+        let arguments = program.modules[program.root.index()]
+            .functions
+            .iter_mut()
+            .flat_map(|function| &mut function.instructions)
+            .find_map(|instruction| match instruction {
+                BytecodeInstruction::MakeStruct { arguments, .. }
+                    if forge_construction && arguments == slice::from_ref(&i32_ty) =>
+                {
+                    Some(arguments)
+                }
+                BytecodeInstruction::ReadAggregateField { field, .. }
+                    if !forge_construction && field.arguments == slice::from_ref(&i32_ty) =>
+                {
+                    Some(&mut field.arguments)
+                }
+                _ => None,
+            })
+            .expect("closed Box<i32> construction or field access");
+        if forge_construction {
+            arguments.clear();
         } else {
-            let arguments = program
-                .modules
-                .iter_mut()
-                .flat_map(|module| &mut module.functions)
-                .flat_map(|function| &mut function.instructions)
-                .find_map(|instruction| match instruction {
-                    BytecodeInstruction::MakeStruct { arguments, .. }
-                        if mutation != 4 && arguments.iter().any(|ty| !ty.is_concrete()) =>
-                    {
-                        Some(arguments)
-                    }
-                    BytecodeInstruction::ReadAggregateField { field, .. }
-                        if mutation == 4 && field.arguments.iter().any(|ty| !ty.is_concrete()) =>
-                    {
-                        Some(&mut field.arguments)
-                    }
-                    _ => None,
-                })
-                .unwrap();
-            if mutation == 2 {
-                arguments.clear();
-            } else if mutation == 3 {
-                let mut kind = arguments[0].kind().clone();
-                let TyKind::Parameter(GenericParam { position, .. }) = &mut kind else {
-                    panic!("caller binder")
-                };
-                *position += 1;
-                arguments[0] = Ty::new(kind);
-            } else {
-                arguments[0] = Ty::builtin(BuiltinType::String);
-            }
+            arguments[0] = Ty::builtin(BuiltinType::String);
         }
         assert!(
-            BytecodeArtifact::from_program(program, Default::default(), &Default::default())
-                .is_err(),
-            "mutation {mutation}"
+            verify_program(&program, &Default::default()).is_err(),
+            "closed layout forgery (construction: {forge_construction})"
         );
     }
 }
@@ -697,12 +387,4 @@ fn main() -> i32 { val source: Wrap = Source {}; source.read(source.wrap(42)) }
 fn editable_artifact(artifact: BytecodeArtifact) -> BytecodeArtifact {
     verify_program(&artifact.program, &Default::default()).unwrap();
     artifact
-}
-
-fn renamed(id: &DefinitionId, name: &str) -> DefinitionId {
-    let parent = id.parent().unwrap();
-    let segment = id.segments().pop().unwrap();
-    parent
-        .child(segment.kind, name, segment.occurrence)
-        .unwrap()
 }

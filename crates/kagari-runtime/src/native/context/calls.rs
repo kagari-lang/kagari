@@ -8,7 +8,7 @@ use crate::{
     native::{
         arguments::CallArguments,
         binding::NativeResult,
-        context::{LinkedCallable, NativeCall, NativeEntry},
+        context::{LinkedCallable, NativeCall},
         conversion::{arguments::ArgumentValues, context::ConversionContext},
         scalar::NativeScalar,
     },
@@ -165,7 +165,7 @@ impl<'call> NativeCall<'call> {
                 let mut context = NativeCall::new(
                     conversion.runtime_mut(),
                     &selected.owner,
-                    NativeEntry::Closed(&function),
+                    &function,
                     selected.origin,
                     ArgumentValues::scalars(arguments),
                     invoke_script,

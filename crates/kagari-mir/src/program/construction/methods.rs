@@ -14,7 +14,7 @@ use kagari_exec::{
     },
     native_import::NativeImport,
 };
-use kagari_types::ty::{GenericParam, Ty, TyKind, substitution::TypeTransformError};
+use kagari_types::ty::{Ty, TyKind, substitution::TypeTransformError};
 use std::collections::HashSet;
 
 /// A module view also usable before bridge wrappers receive candidate-local IDs.
@@ -89,6 +89,9 @@ pub fn construction_methods(
             };
             for method in &table.methods {
                 cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+                if !method.signature.generic_params.is_empty() {
+                    continue;
+                }
                 let Some(slot) = contract
                     .methods
                     .iter()
@@ -110,55 +113,16 @@ pub fn construction_methods(
                         let Some(declaration) = authored else {
                             return Err(TypeTransformError::InvalidContract);
                         };
-                        let shared_receiver = !instance.arguments.is_empty()
-                            && method.signature.bounds.iter().any(|bound| {
-                                bound.constraints.iter().any(|constraint| {
-                                    !table.bounds.iter().any(|assumed| {
-                                        assumed.ty == bound.ty
-                                            && assumed.constraints.contains(constraint)
-                                    })
-                                })
-                            });
-                        let arguments: Vec<_> = instance
-                            .arguments
-                            .iter()
-                            .cloned()
-                            .chain(method.signature.generic_params.iter().map(|p| p.as_type()))
-                            .collect();
                         let identity = ConcreteFunctionIdentity {
                             generated: None,
-                            declaration: declaration.clone(),
-                            arguments: if shared_receiver {
-                                (0..arguments.len())
-                                    .map(|position| {
-                                        GenericParam {
-                                            owner: (&declaration).into(),
-                                            position,
-                                        }
-                                        .as_type()
-                                    })
-                                    .collect()
-                            } else {
-                                arguments.clone()
-                            },
+                            declaration,
+                            arguments: instance.arguments.clone(),
                         };
                         module
                             .native_targets
                             .iter()
-                            .find(|target| target.instance == identity)
-                            .map(|target| {
-                                let entry = if shared_receiver {
-                                    arguments
-                                } else {
-                                    method
-                                        .signature
-                                        .generic_params
-                                        .iter()
-                                        .map(|p| p.as_type())
-                                        .collect()
-                                };
-                                (target.instance.clone(), entry)
-                            })
+                            .any(|target| target.instance == identity)
+                            .then_some(identity)
                     }
                     _ => {
                         let target = if let Some(wrapper) = wrapper {
@@ -166,48 +130,18 @@ pub fn construction_methods(
                                 .functions()
                                 .find(|function| function.instance == wrapper)
                         } else if let Some(declaration) = authored {
-                            module
-                                .functions()
-                                .find(|function| {
-                                    function.instance.generated.is_none()
-                                        && function.instance.declaration == declaration
-                                        && function.instance.arguments == instance.arguments
-                                })
-                                .or_else(|| {
-                                    module.functions().find(|function| {
-                                        function.instance.generated.is_none()
-                                            && function.instance.declaration == declaration
-                                            && function.instance.arguments.is_empty()
-                                    })
-                                })
+                            module.functions().find(|function| {
+                                function.instance.generated.is_none()
+                                    && function.instance.declaration == declaration
+                                    && function.instance.arguments == instance.arguments
+                            })
                         } else {
                             None
                         };
-                        target.and_then(|target| {
-                            let parameter_count = target
-                                .semantic
-                                .generic
-                                .as_ref()
-                                .map_or(0, |body| body.parameters.len());
-                            let mut arguments = if parameter_count
-                                == method.signature.generic_params.len()
-                            {
-                                Vec::new()
-                            } else if parameter_count
-                                == instance.arguments.len() + method.signature.generic_params.len()
-                            {
-                                instance.arguments.clone()
-                            } else {
-                                return None;
-                            };
-                            arguments.extend(
-                                method.signature.generic_params.iter().map(|p| p.as_type()),
-                            );
-                            Some((target.instance.clone(), arguments))
-                        })
+                        target.map(|target| target.instance.clone())
                     }
                 };
-                let Some((body, arguments)) = selected else {
+                let Some(body) = selected else {
                     continue;
                 };
                 methods.push(ConstructionMethod {
@@ -215,8 +149,8 @@ pub fn construction_methods(
                     receiver: table.for_type.clone(),
                     slot: slot as u32,
                     body,
-                    parameters: method.signature.generic_params.clone(),
-                    arguments,
+                    parameters: vec![],
+                    arguments: vec![],
                 });
             }
         }

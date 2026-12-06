@@ -1,7 +1,6 @@
 use super::*;
 use crate::declarations::TraitDef;
 use crate::{
-    call_contracts::witness::OperationWitness,
     effects::EffectSet,
     exec_types::{GeneratedEntry, bridges::ProtocolHelper},
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
@@ -106,7 +105,7 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
         imports.push(NativeImport {
             receiver_access: None,
             result_adapter: None,
-            generic: None,
+
             instance: instance.clone(),
             binding: binding.clone(),
             signature: Signature {
@@ -114,16 +113,14 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
                 result: declaration.function.signature.return_type.clone(),
             },
             requirements: vec![],
-            callables: vec![OperationWitness::Selected(Box::new(
-                NativeCallableApplication {
-                    origin: NativeCallableOrigin::ProtocolAdapter,
-                    requirement: required.clone(),
-                    instance: adapter.clone(),
-                    implementation: CallableImplementation::Script,
-                    signature,
-                    effects: EffectSet::native_call(),
-                },
-            ))],
+            callables: vec![NativeCallableApplication {
+                origin: NativeCallableOrigin::ProtocolAdapter,
+                requirement: required.clone(),
+                instance: adapter.clone(),
+                implementation: CallableImplementation::Script,
+                signature,
+                effects: EffectSet::native_call(),
+            }],
         });
         adapters.push(adapter);
     }
@@ -206,9 +203,7 @@ fn native_application_retains_each_exact_module_owned_adapter_environment() {
         Err(UpdateError::InvalidEvidence)
     );
     let mut forged = imports[1].clone();
-    let OperationWitness::Selected(call) = &mut forged.callables[0] else {
-        panic!()
-    };
+    let call = &mut forged.callables[0];
     call.instance.generated = Some(
         GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
             protocol: Protocol::Hash,

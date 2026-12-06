@@ -28,7 +28,6 @@ mod aggregates;
 mod calls;
 mod patterns;
 mod propagation;
-mod shared;
 
 mod equality;
 mod interfaces;

@@ -648,22 +648,64 @@ where T: Display
 }
 
 #[test]
-fn accepts_interface_use_of_generic_trait_methods() {
-    let lowered = common::lower_ok(
-        r#"
-trait Mapper {
-    fn map<T>(self, value: T) -> T;
-}
+fn blanket_supertrait_impl_proves_parent_from_its_own_bound() {
+    let fixture = include_str!("../../../tests/fixtures/typeck/traits/blanket-supertrait.kgr");
+    let analyze = |text: &str| {
+        let source = Arc::new(SourceFile::new("blanket-supertrait.kgr", text));
+        let cancel = Default::default();
+        let project = SemanticDb::default()
+            .snapshot(SourceSnapshot::single_file(source.clone()), &cancel)
+            .unwrap();
+        project
+            .module(source.id())
+            .unwrap()
+            .analyze(&cancel)
+            .unwrap()
+            .clone()
+    };
+    let checked = analyze(fixture)
+        .into_codegen()
+        .expect("the blanket impl's own Read bound must prove its required supertrait");
+    let module = &checked.lowered.module;
+    for name in ["concrete", "bounded"] {
+        let function = module
+            .headers
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .unwrap();
+        let tail = module
+            .block(module.function_body(function.id).unwrap())
+            .tail_expr()
+            .unwrap();
+        let call = checked
+            .typed
+            .type_table
+            .call_resolution(tail)
+            .expect("checked call");
+        assert!(
+            matches!(&call.target, CallTarget::TraitMethod { method, interface }
+            if method.name() == Some("pair") && interface.declaration.name() == Some("ReadExt"))
+        );
+        assert_eq!(call.type_arguments, [Ty::builtin(BuiltinType::Bool)]);
+    }
 
-fn use_mapper(value: Mapper) -> (i32, String) {
-    (value.map(42), value.map("answer"))
-}
-"#,
+    let invalid = analyze(&format!(
+        "{fixture}\ntrait WrongOutput: Read<bool, Item = bool> {{}} impl<R: Read<bool, Item = i32>> WrongOutput for R {{}}"
+    ));
+    let [diagnostic] = invalid.diagnostics() else {
+        panic!(
+            "expected just the mismatched parent obligation: {:?}",
+            invalid.diagnostics()
+        );
+    };
+    assert!(
+        matches!(&diagnostic.kind, DiagnosticKind::InvalidTraitImpl { trait_name, type_name, reason }
+        if trait_name == "WrongOutput" && type_name == "R"
+            && reason == "required supertrait `Read<bool, Item = bool>` is not implemented under these bounds"),
+        "{diagnostic:?}"
     );
-    analyze_with_standard(&lowered.source)
-        .expect("installed declaration analysis")
-        .into_checked()
-        .expect("method arguments are inferred independently through the same interface");
+    assert!(invalid.into_codegen().is_err());
 }
 
 #[test]
@@ -714,44 +756,77 @@ fn private_trait_method_bounds_match_after_trait_and_method_substitution() {
 }
 
 #[test]
-fn applied_trait_interface_type_keeps_trait_and_method_binders_distinct() {
-    let valid = common::lower_ok(
-        "trait Echo<T> { fn get(self) -> T; } fn use_interface(value: Echo<i32>) {}",
-    );
-    let names = resolve_names(&valid).unwrap().into_checked().unwrap();
-    check_module(&valid, &names)
+fn inherited_interface_call_keeps_the_declaring_traits_arguments() {
+    let lowered = common::lower_ok(include_str!(
+        "../../../tests/fixtures/typeck/traits/applied-interface.kgr"
+    ));
+    let names = resolve_names(&lowered).unwrap().into_checked().unwrap();
+    let typed = check_module(&lowered, &names)
         .into_checked()
-        .expect("an applied trait interface has concrete inherited arguments");
-
-    let generic = common::lower_ok(
-        "trait Echo<T> { fn get<U>(self, value: U) -> T; } fn use_interface(value: Echo<i32>) -> i32 { value.get(\"key\") }",
+        .expect("a non-generic method can use its declaring trait's arguments");
+    let call = lowered
+        .module
+        .nodes
+        .expressions()
+        .find_map(|(id, _)| typed.type_table.call_resolution(id))
+        .expect("checked interface call");
+    let CallTarget::TraitMethod { method, interface } = &call.target else {
+        panic!("expected trait method, got {:?}", call.target);
+    };
+    assert_eq!(method.parent(), Some(&interface.declaration));
+    let echo = typed
+        .signatures
+        .functions()
+        .iter()
+        .find(|fun| fun.name == "echo")
+        .unwrap();
+    let TyKind::SelfType(owner) = echo.params[0].ty.kind() else {
+        panic!("expected declared Self receiver");
+    };
+    assert_eq!(owner, &interface.declaration);
+    assert_eq!(interface.arguments, [Ty::builtin(BuiltinType::I32)]);
+    assert!(call.type_arguments.is_empty());
+    assert_eq!(
+        call.signature.as_ref().unwrap().return_type,
+        Ty::builtin(BuiltinType::I32)
     );
-    let names = resolve_names(&generic).unwrap().into_checked().unwrap();
-    check_module(&generic, &names)
-        .into_checked()
-        .expect("T remains i32 while method U is inferred as String");
 }
 
 #[test]
-fn generic_interface_method_checks_bounds_and_forwards_generic_arguments() {
-    let valid = common::lower_ok(
-        r#"
-trait Transform { fn apply<K: Ord>(self, value: K) -> K; }
-fn forward<K: Ord>(receiver: Transform, value: K) -> K { receiver.apply(value) }
-fn call(receiver: Transform) -> i32 { forward(receiver, 42) }
-"#,
-    );
-    analyze_with_standard(&valid.source)
+fn static_trait_method_checks_bounds_and_forwards_generic_arguments() {
+    let source = include_str!("../../../tests/fixtures/typeck/traits/static-generic-method.kgr");
+    let valid = common::lower_ok(source);
+    let checked = analyze_with_standard(&valid.source)
         .expect("installed declaration analysis")
         .into_checked()
-        .expect("generic interface call forwards a statically proven bound");
-    let invalid = common::lower_ok(
-        "trait Transform { fn apply<K: Ord>(self, value: K) -> K; } struct Unordered {} fn call(receiver: Transform) { receiver.apply(Unordered {}); }",
+        .expect("generic method call forwards a statically proven bound");
+    let forward = checked
+        .lowered
+        .module
+        .headers
+        .functions
+        .iter()
+        .find(|function| function.name == "forward")
+        .unwrap();
+    let body = checked.lowered.module.function_body(forward.id).unwrap();
+    let tail = checked.lowered.module.block(body).tail_expr().unwrap();
+    let call = checked.typed.type_table.call_resolution(tail).unwrap();
+    assert!(matches!(call.target, CallTarget::TraitMethod { .. }));
+    assert_eq!(
+        call.type_arguments,
+        [checked.typed.type_table.expr_type(tail).unwrap()]
     );
-    let diagnostics = analyze_with_standard(&invalid.source)
+
+    let invalid = SourceFile::new(
+        "static-generic-method.kgr",
+        format!(
+            "{source}\nstruct Unordered {{}} fn invalid<T: Transform>(receiver: T) {{ receiver.apply(Unordered {{}}); }}"
+        ),
+    );
+    let diagnostics = analyze_with_standard(&invalid)
         .expect("installed declaration analysis")
         .into_checked()
-        .expect_err("interface calls must not bypass method-local bounds");
+        .expect_err("static trait calls must not bypass method-local bounds");
     assert!(diagnostics.iter().any(|diagnostic| matches!(
         diagnostic.kind,
         DiagnosticKind::GenericBoundNotSatisfied { .. }
@@ -760,68 +835,67 @@ fn call(receiver: Transform) -> i32 { forward(receiver, 42) }
 
 #[test]
 fn dynamic_trait_eligibility_checks_the_whole_applied_surface() {
-    for (declaration, application, accepted) in [
-        ("trait View { fn read(self) -> i32; }", "View", true),
+    for (declaration, application, rejection) in [
+        ("trait View { fn read(self) -> i32; }", "View", None),
         (
-            "trait View { fn map<T>(self, value: T) -> T { value } }",
+            "trait View { fn read(self) -> i32; fn map<T>(self) -> i32 { 42 } }",
             "View",
-            true,
+            Some("method `View.map` has method-local type parameters"),
         ),
         (
             "trait View { fn read(self) -> i32; fn other(self, value: [Self]); }",
             "View",
-            false,
+            Some("method `other` is not interface-compatible"),
         ),
         (
             "trait View { fn read(self) -> fn() -> Self; }",
             "View",
-            false,
+            Some("method `read` is not interface-compatible"),
         ),
-        ("trait View { fn make() -> i32; }", "View", false),
+        (
+            "trait View { fn make() -> i32; }",
+            "View",
+            Some("method `make` is not interface-compatible"),
+        ),
         (
             "trait View { const SIZE: i32; fn read(self) -> i32; }",
             "View",
-            false,
+            Some("trait `View`: associated constants"),
         ),
         (
             "trait View { type Item<T>; fn read(self) -> i32; }",
             "View",
-            false,
+            Some("trait `View`: generic associated types"),
         ),
         (
-            "trait Related<T> {} trait View { fn read<T: Related<Self>>(self, item: T); }",
+            "trait Parent { fn map<T>(self, item: T) -> T; } trait View: Parent {}",
             "View",
-            false,
+            Some("method `Parent.map` has method-local type parameters"),
         ),
         (
-            "trait Related<T> {} trait Parent { fn read<T: Related<Self>>(self, item: T); } trait View: Parent {}",
+            "trait Related<T> {} trait View { fn read(self) where Self: Related<Self>; }",
             "View",
-            false,
-        ),
-        (
-            "trait Related<T> {} trait View { fn read<T: Related<i32>>(self, item: T); }",
-            "View",
-            true,
+            Some("method `View.read` has a call constraint depending on erased Self"),
         ),
         (
             "trait View { type Item; fn read(self) -> Self::Item; }",
             "View<Item = i32>",
-            true,
+            None,
         ),
         (
             "trait View { type Item; fn read(self) -> Self::Item; }",
             "View",
-            false,
+            Some("trait `View`: interface values require bindings"),
         ),
         (
             "trait Parent { type Item; fn read(self) -> Self::Item; } trait View: Parent<Item = i32> {}",
             "View",
-            true,
+            None,
         ),
         (
             "trait View { fn read(self) -> i32 where Self: View; }",
             "View",
-            true,
+            None,
         ),
     ] {
         let static_source = SourceFile::new(
@@ -841,17 +915,22 @@ fn dynamic_trait_eligibility_checks_the_whole_applied_surface() {
         let analysis = analyze_with_standard(&source).unwrap();
         assert_eq!(
             analysis.diagnostics().is_empty(),
-            accepted,
+            rejection.is_none(),
             "{declaration}: {:?}",
             analysis.diagnostics()
         );
-        if !accepted {
-            assert!(analysis.diagnostics().iter().any(|diagnostic| matches!(
-                diagnostic.kind,
-                DiagnosticKind::InvalidInterfaceType { .. }
-            )));
+        if let Some(expected) = rejection {
+            assert!(
+                analysis.diagnostics().iter().any(|diagnostic| matches!(
+                    &diagnostic.kind,
+                    DiagnosticKind::InvalidInterfaceType { trait_name, reason }
+                        if trait_name == "View" && reason.starts_with(expected)
+                )),
+                "{declaration}: {:?}",
+                analysis.diagnostics()
+            );
         }
-        assert_eq!(analysis.into_codegen().is_ok(), accepted);
+        assert_eq!(analysis.into_codegen().is_ok(), rejection.is_none());
     }
 }
 
@@ -937,7 +1016,7 @@ fn default_self_interface_conversion_requires_the_owning_bound_and_output() {
             other => panic!("unexpected diagnostic: {other:?}"),
         })
         .collect();
-    assert_eq!(rejected, ["Reader<Item = i32>", "Other"]);
+    assert_eq!(rejected, ["Reader<R, Item = i32>", "Other"]);
 
     let facts = analysis.facts();
     let conversions: Vec<_> = facts

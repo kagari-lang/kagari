@@ -1,74 +1,145 @@
-//! Select implementation shapes while deferring applicability to checked call bounds.
+//! Derive construction dependencies from the selected implementation's bounds.
 use crate::source::lower::{
     MirLoweringError,
     instances::{InstancePlanner, constructions::BoundEvidence},
 };
 use kagari_base::{identity::definition::DefinitionId, span::Span};
-use kagari_types::ty::{
-    GenericParam, NominalTy, Ty, TyKind,
-    matching::{ImplementationPattern, match_pattern},
+use kagari_sema::{
+    typeck::GenericBounds,
+    types::{NominalTyExt, TyExt, TypeSubstitution},
+};
+use kagari_types::{
+    language::operation::NativeCallableRequirement,
+    ty::{Ty, TyKind},
 };
 
 impl InstancePlanner<'_> {
-    /// A symbolic receiver can select a unique implementation shape before its
-    /// component operations are bound. Executable verification still proves every
-    /// substituted implementation bound in the caller's actual scope.
-    pub(super) fn implementation_candidate(
-        &self,
-        receiver: &Ty,
-        interface: &NominalTy,
-    ) -> Result<Option<(DefinitionId, Vec<Ty>)>, MirLoweringError> {
-        if !matches!(
-            (receiver).kind(),
-            TyKind::Struct(_) | TyKind::NativeObject(_) | TyKind::Enum(_) | TyKind::Array(_)
-        ) {
-            return Ok(None);
-        }
-        let invalid = || MirLoweringError::MissingBinding("shared operation candidate");
-        let mut selected = None;
-        for (index, implementation) in self.catalog.implementations().enumerate() {
-            if index >= 100_000 {
-                return Err(invalid());
+    pub(super) fn bound_evidence(
+        &mut self,
+        bounds: &GenericBounds,
+        substitution: &TypeSubstitution,
+        span: Span,
+    ) -> Result<BoundEvidence, MirLoweringError> {
+        let invalid = || MirLoweringError::MissingBinding("generic bound operation environment");
+        let mut requirements = vec![];
+        let mut construction_requirements = vec![];
+        for (receiver, constraints) in bounds {
+            let receiver = receiver.substitute(substitution);
+            for interface in constraints {
+                let interface = interface.substitute(substitution);
+                let closure = self
+                    .catalog
+                    .trait_closure(&interface, &receiver, &self.options.cancel)
+                    .map_err(|_| invalid())?;
+                for interface in closure {
+                    let contract = self
+                        .catalog
+                        .trait_(&interface.declaration)
+                        .ok_or_else(invalid)?;
+                    let mut sources = vec![(receiver.clone(), interface.clone())];
+                    let mut applied = TypeSubstitution::default();
+                    applied.insert_receiver(interface.declaration.clone(), receiver.clone());
+                    for (parameter, argument) in
+                        contract.generic_params.iter().zip(&interface.arguments)
+                    {
+                        applied.insert(parameter.clone(), argument.clone());
+                    }
+                    for (member, constraints) in &contract.associated_types {
+                        if contract
+                            .associated_type_parameters
+                            .get(member)
+                            .is_some_and(|family| !family.parameters.is_empty())
+                        {
+                            continue;
+                        }
+                        let projected = Ty::new(TyKind::Projection {
+                            receiver: Box::new(receiver.clone()),
+                            interface: Box::new(interface.clone()),
+                            member: member.clone(),
+                            arguments: vec![],
+                        })
+                        .with_associated_types(&interface, &receiver);
+                        for required in constraints {
+                            let TyKind::Trait(required) =
+                                Ty::interface(required.substitute(&applied))
+                                    .with_associated_types(&interface, &receiver)
+                                    .into_kind()
+                            else {
+                                unreachable!()
+                            };
+                            let closure = self
+                                .catalog
+                                .trait_closure(&required, &projected, &self.options.cancel)
+                                .map_err(|_| invalid())?;
+                            sources.extend(
+                                closure
+                                    .into_iter()
+                                    .map(|interface| (projected.clone(), interface)),
+                            );
+                        }
+                    }
+                    for (receiver, interface) in sources {
+                        if let Some(required) =
+                            self.construction_requirement(&receiver, &interface)?
+                        {
+                            construction_requirements.push(required);
+                        }
+                        let contract = self
+                            .catalog
+                            .trait_(&interface.declaration)
+                            .ok_or_else(invalid)?;
+                        for operation in &contract.methods {
+                            // A bound proves membership, not an application of a
+                            // method-local binder. Fixed static members still apply.
+                            if operation.generic_params.len() != contract.generic_params.len() {
+                                continue;
+                            }
+                            let required = NativeCallableRequirement {
+                                receiver: self.encode_type(&receiver),
+                                interface: self.encode_nominal(&interface),
+                                member: operation.id.clone(),
+                                arguments: vec![],
+                            };
+                            let required = self.normalize_callable_requirement(required)?;
+                            if !requirements.contains(&required) {
+                                requirements.push(required);
+                            }
+                        }
+                    }
+                }
             }
-            let parameters: Vec<_> = implementation
-                .generic_params
-                .iter()
-                .map(|parameter| GenericParam {
-                    owner: parameter.owner.clone(),
-                    position: parameter.position,
-                })
-                .collect();
-            let pattern_receiver = self.encode_type(&implementation.for_type);
-            let pattern_interface = self.encode_nominal(&implementation.trait_type);
-            let Some(bindings) = match_pattern(
-                ImplementationPattern {
-                    parameters: &parameters,
-                    receiver: &pattern_receiver,
-                    interface: &pattern_interface,
-                },
-                interface,
-                receiver,
-                &self.options.cancel,
-            )
-            .map_err(|_| invalid())?
-            else {
-                continue;
-            };
-            if selected.is_some() {
-                return Ok(None);
-            }
-            let arguments = parameters
-                .iter()
-                .map(|parameter| {
-                    bindings
-                        .parameter(&parameter.owner, parameter.position)
-                        .cloned()
-                })
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(invalid)?;
-            selected = Some((implementation.id.clone(), arguments));
         }
-        Ok(selected)
+        // HIR bounds are a hash map. Order
+        // selected entries by exact semantic content, not either storage order.
+        let type_order = |left: &Ty, right: &Ty| {
+            left.canonical_cmp(right, &Default::default())
+                .expect("checked callable requirement types")
+        };
+        requirements.sort_by(|left, right| {
+            type_order(&left.receiver, &right.receiver)
+                .then_with(|| {
+                    type_order(
+                        &Ty::interface(left.interface.clone()),
+                        &Ty::interface(right.interface.clone()),
+                    )
+                })
+                .then_with(|| left.member.cmp(&right.member))
+                .then_with(|| {
+                    left.arguments
+                        .iter()
+                        .zip(&right.arguments)
+                        .map(|(left, right)| type_order(left, right))
+                        .find(|order| !order.is_eq())
+                        .unwrap_or_else(|| left.arguments.len().cmp(&right.arguments.len()))
+                })
+        });
+        self.check()?;
+        let operations = self.bind_operations(requirements, span)?;
+        let constructions = self.bind_constructions(construction_requirements, span)?;
+        Ok(BoundEvidence {
+            operations,
+            constructions,
+        })
     }
 
     pub(in crate::source::lower) fn implementation_evidence(
@@ -78,7 +149,7 @@ impl InstancePlanner<'_> {
         span: Span,
     ) -> Result<BoundEvidence, MirLoweringError> {
         let implementation = self.catalog.implementation_signature(declaration).ok_or(
-            MirLoweringError::MissingBinding("shared operation implementation bounds"),
+            MirLoweringError::MissingBinding("construction implementation bounds"),
         )?;
         let substitution = implementation
             .generic_params

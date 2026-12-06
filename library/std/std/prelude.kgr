@@ -32,7 +32,7 @@ pub use core::default::Default;
 
 pub use core::future::Future;
 
-pub use core::iter::{FromIterator, Iterable, Iterator};
+pub use core::iter::{FromIterator, Iterable, Iterator, IteratorExt};
 
 pub use core::ops::Fn;
 

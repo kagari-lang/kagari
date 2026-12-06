@@ -1,32 +1,35 @@
-//! Program closure tables do not introduce module-local layout obligations.
+//! Tuple bridges and retained products are materialized in their exact supplying module.
 
-use crate::source::{
-    admission::CheckedCompilation,
-    lower::{MirLoweringError, instances::MirLoweringOptions},
-    program::{lower_program_to_mir, scheduler::Scheduler, update_requests::RequestQueue},
+use crate::{
+    bytecode::lower_program_to_bytecode,
+    source::{
+        admission::CheckedCompilation,
+        lower::{MirLoweringError, instances::MirLoweringOptions},
+        program::{
+            SourceProgramError, lower_program_to_mir, scheduler::Scheduler,
+            update_requests::RequestQueue,
+        },
+    },
 };
 use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
-    ty::{
-        GenericParam, NominalTy, Ty, TyKind,
-        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
-    },
+    ty::{NominalTy, Ty},
 };
 
-use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_core_source::include_foundation;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId};
+use kagari_bytecode::artifact::KbcArtifact;
+use kagari_core_source::{CORE_PACKAGE_ID, packaged_modules};
 use kagari_exec::{
     exec_types::{
         ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication, PublicItem,
         bridges::{InterfaceTableKey, ProtocolHelper},
     },
-    updates::{BodyApplication, DemandRequests},
+    updates::DemandRequests,
 };
 use kagari_mir::instruction::{CallTarget, Instruction};
 use kagari_sema::{db::SemanticDb, program::CheckedProgram};
 use kagari_source::{
-    diagnostic::DiagnosticKind,
     identity::FileId,
     source_database::{SourceDatabase, SourceLayer},
 };
@@ -39,48 +42,39 @@ fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
     sources.set(&path, text.into(), SourceLayer::Base).unwrap()
 }
 
-fn shared_tuple_bridge() -> CheckedProgram {
+fn concrete_tuple_bridge() -> CheckedProgram {
     let mut sources = SourceDatabase::default();
     insert(
         &mut sources,
         "provider",
-        r#"
-        use core::hash::Hash;
-        pub trait Erase {
-            fn erase<T: Hash>(self, value: T) -> Hash { value }
-        }
-        pub trait Wrap {
-            fn bridge<T: Hash>(self, eraser: Erase, value: T) -> Hash {
-                eraser.erase((value, true))
-            }
-        }
-        struct Source {}
-        impl Erase for Source {}
-        impl Wrap for Source {}
-        pub fn source() -> Wrap { Source {} }
-        pub fn eraser() -> Erase { Source {} }
-        "#,
+        include_str!(
+            "../../../../tests/fixtures/language_foundation/concrete-tuple-bridge-provider.kgr"
+        ),
     );
     let root = insert(
         &mut sources,
         "root",
-        r#"
-        use pkg::provider;
-        use core::cmp::{Eq, PartialEq};
-        use core::hash::Hash;
-        struct Key<T> { val value: T }
-        impl<T: Eq + Hash> PartialEq for Key<T> {
-            fn eq(self, other: Self) -> bool { self.value == other.value }
-        }
-        impl<T: Eq + Hash> Eq for Key<T> {}
-        impl<T: Eq + Hash> Hash for Key<T> {
-            fn hash(self) -> i64 { self.value.hash() }
-        }
-        fn main() { val view = provider::source().bridge(provider::eraser(), Key { value: 7 }); }
-        "#,
+        include_str!(
+            "../../../../tests/fixtures/language_foundation/concrete-tuple-bridge-root.kgr"
+        ),
     );
     let mut analysis = SemanticDb::default();
-    let source = include_foundation(sources.snapshot(), &Default::default()).unwrap();
+    // Compile the real Hash and Eq declarations without unrelated foundation modules.
+    let snapshot = sources.snapshot();
+    let mut assembly = snapshot.assembly();
+    let modules = ["cmp", "default", "hash", "ops", "option"];
+    assembly.add_files(
+        packaged_modules()
+            .iter()
+            .filter(|source| {
+                modules
+                    .iter()
+                    .any(|name| source.module_identity().path_eq(&[name]))
+            })
+            .cloned(),
+    );
+    assembly.add_common_aliases(&[("core".into(), PackageId::new(CORE_PACKAGE_ID))].into());
+    let source = assembly.finish(&Default::default()).unwrap();
     analysis
         .snapshot(source, &Default::default())
         .unwrap()
@@ -89,39 +83,31 @@ fn shared_tuple_bridge() -> CheckedProgram {
 }
 
 #[test]
-fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
-    let checked = shared_tuple_bridge();
-    let input = CheckedCompilation::from_program(&checked, &Default::default()).unwrap();
-    lower_program_to_mir(&input, &Default::default()).unwrap();
+fn concrete_tuple_bridges_deduplicate_by_receiver_and_keep_the_provider() {
+    let checked = concrete_tuple_bridge();
+    let input =
+        CheckedCompilation::from_core_image_source(&checked, &[], &Default::default()).unwrap();
+    let cancel = &Default::default();
+    let program = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let bytecode = lower_program_to_bytecode(&program, cancel).unwrap();
+    let bytes = KbcArtifact::from_verified(bytecode, Default::default(), cancel)
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    let artifact = KbcArtifact::from_bytes(&bytes).unwrap();
+    assert!(artifact.source.is_none());
+    artifact.into_verified(&Default::default(), cancel).unwrap();
 
-    let root_identity = checked.root().lowered.source.module_identity();
-    let modules = input.modules();
-    let root_index = modules
+    let root = program
+        .modules()
         .iter()
-        .position(|module| module.source().module_identity() == root_identity)
+        .find(|module| module.identity == *input.root())
         .unwrap();
-    let provider_index = modules
+    let provider = program
+        .modules()
         .iter()
-        .position(|module| module.source().module_identity().path_eq(&["provider"]))
+        .find(|module| module.identity.path_eq(&["provider"]))
         .unwrap();
-    let options = MirLoweringOptions::default();
-    let mut scheduler =
-        Scheduler::new(&input, root_identity, &options, RequestQueue::new(&input)).unwrap();
-    scheduler.process_pending().unwrap();
-    let before = scheduler.states[provider_index].usage;
-    scheduler
-        .discovery
-        .scan(
-            &scheduler.states,
-            modules,
-            &mut scheduler.requests,
-            root_identity,
-            &options,
-        )
-        .unwrap();
-    scheduler.close().unwrap();
-    let root = scheduler.states[root_index].state.products();
-    let provider = scheduler.states[provider_index].state.products();
     let key = root
         .structures
         .iter()
@@ -131,154 +117,83 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
         })
         .expect("the caller still owns its concrete private layout");
 
-    let closed_table = provider
-        .interface_instances
-        .iter()
-        .find(|instance| {
-            matches!(instance.arguments.as_slice(), [ty, flag]
-                if matches!(ty.kind(), TyKind::Struct(nominal) if nominal.declaration == key.declaration && nominal.arguments == key.arguments)
-                    && *flag == Ty::builtin(BuiltinType::Bool))
-        })
-        .expect("the provider must retain the closed tuple table");
-    let table = provider
-        .abi
-        .public_items
-        .iter()
-        .find_map(|item| match item {
-            PublicItem::InterfaceTable(table) if table.key == closed_table.key => Some(table),
-            _ => None,
-        })
-        .unwrap();
-    let module = modules[provider_index].source().module_identity();
-    let parameters = |role| {
-        let owner = BinderOwner::Tuple(Box::new(TupleBinder {
-            module: module.clone(),
-            protocol: TupleProtocol::Hash,
-            arity: 2,
-            role,
-        }));
-        (0..2)
-            .map(|position| GenericParam {
-                owner: owner.clone(),
-                position,
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(table.generic_params, parameters(TupleBinderRole::Table));
-    assert_eq!(
-        table.methods[0].signature.params[0].ty,
-        Ty::tuple(
-            table
-                .generic_params
-                .iter()
-                .map(GenericParam::as_type)
-                .collect()
-        )
-    );
-
-    let hash_member = Protocol::Hash
-        .definition()
-        .child(DefinitionKind::Method, "hash", 0)
-        .unwrap();
-    let wrapper_key = closed_table.key.wrapper(&hash_member).unwrap();
-    let wrapper = provider
-        .bridge_functions
-        .iter()
-        .find(|function| function.instance == wrapper_key)
-        .unwrap();
-    let wrapper_parameters = parameters(TupleBinderRole::Wrapper(hash_member));
-    assert_eq!(
-        wrapper.semantic.generic.as_ref().unwrap().parameters,
-        wrapper_parameters
-    );
-    let call = wrapper
-        .blocks
-        .iter()
-        .flat_map(|block| &block.instructions)
-        .find_map(|instruction| match instruction {
-            Instruction::Call {
-                callee: CallTarget::Shared(call),
-                ..
-            } => Some(call),
-            _ => None,
-        })
-        .expect("tuple wrapper forwards to the shared helper");
-    assert_eq!(
-        call.arguments,
-        wrapper_parameters
-            .iter()
-            .map(GenericParam::as_type)
-            .collect::<Vec<_>>()
-    );
-    let helper = provider
-        .functions
-        .iter()
-        .find(|function| function.instance == call.instance)
-        .unwrap();
-    assert!(helper.instance.arguments.is_empty());
-    assert!(helper.instance.enclosing().is_none());
-    assert_eq!(helper.instance.module(), module);
-    assert_eq!(
-        helper.instance.generated.as_deref(),
-        Some(&GeneratedEntry::ProtocolHelper(
-            ProtocolHelper::SharedTuple {
-                protocol: TupleProtocol::Hash,
-                arity: 2.try_into().unwrap(),
-            }
-        ))
-    );
-    assert_eq!(
-        helper.semantic.generic.as_ref().unwrap().parameters,
-        parameters(TupleBinderRole::Helper)
-    );
-    assert!(
-        !provider.structures.iter().any(|layout| {
-            layout.declaration == key.declaration && layout.arguments == key.arguments
-        }),
-        "closing a shared bridge table must not add a provider layout or its generic charge",
-    );
-    let after = scheduler.states[provider_index].usage;
-    assert_eq!(after.generic_admissions, before.generic_admissions);
-    assert_eq!(after.generic_products, before.generic_products + 1);
-    assert_eq!(
-        after.deferred_generic_products,
-        before.deferred_generic_products + 1
-    );
     let key = Ty::structure(NominalTy {
         declaration: key.declaration.clone(),
         arguments: key.arguments.clone(),
         associated_types: Default::default(),
     });
-    let mut available = options.clone();
-    available.max_generic_instances = before.generic_admissions;
-    let provider = &mut scheduler.states[provider_index].state;
-    provider.check_budget(&available).unwrap();
-    // A real, later layout demand must still be admitted and charged normally.
-    let requests = DemandRequests {
-        layouts: vec![key],
-        ..Default::default()
+    let module = &provider.identity;
+    let interface = NominalTy {
+        declaration: Protocol::Hash.definition(),
+        arguments: vec![],
+        associated_types: Default::default(),
     };
-    let usage = provider
-        .process(&requests, &scheduler.inputs, &options)
+    let member = interface
+        .declaration
+        .child(DefinitionKind::Method, "hash", 0)
         .unwrap();
-    assert_eq!(usage.generic_admissions, after.generic_admissions + 1);
-    assert_eq!(usage.generic_products, after.generic_products + 1);
-    assert_eq!(
-        usage.deferred_generic_products,
-        after.deferred_generic_products
-    );
-    assert!(matches!(provider.check_budget(&available),
-        Err(MirLoweringError::Diagnostic(diagnostic))
-            if matches!(diagnostic.kind, DiagnosticKind::CompileLimitExceeded {
-                resource: "generic instances", limit
-            } if limit == before.generic_admissions)
-    ));
+    assert_eq!(provider.interface_instances.len(), 2);
+    for element in [key, Ty::builtin(BuiltinType::I32)] {
+        let receiver = Ty::tuple(vec![element, Ty::builtin(BuiltinType::Bool)]);
+        let key = InterfaceTableKey::intrinsic(module.clone(), receiver.clone(), interface.clone());
+        assert!(
+            provider
+                .interface_instances
+                .contains(&InterfaceTableApplication {
+                    key: key.clone(),
+                    arguments: vec![],
+                })
+        );
+        let table = provider
+            .abi
+            .public_items
+            .iter()
+            .find_map(|item| match item {
+                PublicItem::InterfaceTable(table) if table.key == key => Some(table),
+                _ => None,
+            })
+            .unwrap();
+        assert!(table.generic_params.is_empty());
+        assert_eq!(table.methods[0].signature.params[0].ty, receiver);
+
+        let wrapper_key = key.wrapper(&member).unwrap();
+        let wrapper = provider
+            .functions
+            .iter()
+            .find(|function| function.instance == wrapper_key)
+            .unwrap();
+        assert_eq!(wrapper.semantic.params[&0], receiver);
+        let target = wrapper
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .find_map(|instruction| match instruction {
+                Instruction::Call {
+                    callee: CallTarget::Function(target),
+                    ..
+                } => Some(*target),
+                _ => None,
+            })
+            .expect("tuple wrapper forwards to a concrete helper");
+        let helper = &provider.functions[target.index()];
+        assert_eq!(helper.semantic.params[&0], receiver);
+        assert_eq!(helper.instance.module(), module);
+        assert_eq!(
+            helper.instance.generated.as_deref(),
+            Some(&GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+                protocol: Protocol::Hash,
+                receiver,
+                interface: None,
+            }))
+        );
+    }
 }
 
 #[test]
 fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
-    let checked = shared_tuple_bridge();
-    let input = CheckedCompilation::from_program(&checked, &Default::default()).unwrap();
+    let checked = concrete_tuple_bridge();
+    let input =
+        CheckedCompilation::from_core_image_source(&checked, &[], &Default::default()).unwrap();
     let provider = input
         .modules()
         .iter()
@@ -291,14 +206,11 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
         arguments: vec![],
     };
     let receiver = Ty::builtin(BuiltinType::U64);
+    let tuple = Ty::tuple(vec![receiver.clone(); 2]);
     let closed = identity(ProtocolHelper::Closed {
         protocol: Protocol::Hash,
-        receiver: receiver.clone(),
+        receiver: tuple.clone(),
         interface: None,
-    });
-    let shared = identity(ProtocolHelper::SharedTuple {
-        protocol: TupleProtocol::Hash,
-        arity: 3.try_into().unwrap(),
     });
     let options = MirLoweringOptions::default();
     let mut scheduler =
@@ -306,10 +218,6 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
     scheduler.close().unwrap();
     let requests = DemandRequests {
         functions: vec![closed.clone()],
-        shared: vec![BodyApplication {
-            body: shared.clone(),
-            arguments: vec![receiver.clone(); 3],
-        }],
         ..Default::default()
     };
     assert!(
@@ -318,7 +226,7 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
             .products()
             .functions
             .iter()
-            .all(|function| function.instance != closed && function.instance != shared)
+            .all(|function| function.instance != closed)
     );
     assert!(scheduler.apply(requests).unwrap());
     scheduler.close().unwrap();
@@ -328,48 +236,31 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
         .iter()
         .find(|function| function.instance == closed)
         .unwrap();
-    assert_eq!(closed.semantic.params[&0], receiver);
-    assert!(closed.semantic.generic.is_none());
-    let shared = functions
-        .iter()
-        .find(|function| function.instance == shared)
-        .unwrap();
-    let parameters = &shared.semantic.generic.as_ref().unwrap().parameters;
-    assert_eq!(parameters.len(), 3);
-    assert!(parameters.iter().enumerate().all(|(position, param)| param.position == position && matches!(&param.owner,
-        BinderOwner::Tuple(binder) if binder.arity == 3 && binder.module == *placement && binder.role == TupleBinderRole::Helper)));
-    assert_eq!(
-        shared.semantic.params[&0],
-        Ty::tuple(parameters.iter().map(GenericParam::as_type).collect())
-    );
-
-    // No source body constructs these tables. The retained keys must recreate
-    // both the closed table and the shared template plus its ordered application.
+    assert_eq!(closed.semantic.params[&0], tuple);
+    // Replay a closed wrapper independently of the table, as a retained call
+    // can outlive the body that originally boxed its receiver.
     let declaration = Protocol::Hash.definition();
     let member = declaration
         .child(DefinitionKind::Method, "hash", 0)
         .unwrap();
+    let interface = NominalTy {
+        declaration,
+        arguments: vec![],
+        associated_types: Default::default(),
+    };
     let closed = InterfaceTableApplication {
+        key: InterfaceTableKey::intrinsic(placement.clone(), tuple, interface.clone()),
+        arguments: vec![],
+    };
+    let constructed = InterfaceTableApplication {
         key: InterfaceTableKey::intrinsic(
             placement.clone(),
-            receiver.clone(),
-            NominalTy {
-                declaration,
-                arguments: vec![],
-                associated_types: Default::default(),
-            },
+            Ty::tuple(vec![receiver; 3]),
+            interface.clone(),
         ),
         arguments: vec![],
     };
-    let shared = InterfaceTableApplication {
-        key: InterfaceTableKey::SharedTuple {
-            module: placement.clone(),
-            protocol: TupleProtocol::Hash,
-            arity: 3.try_into().unwrap(),
-        },
-        arguments: vec![receiver; 3],
-    };
-    let applications = [closed, shared];
+    let applications = [closed, constructed];
     assert!(applications.iter().all(|application| {
         !snapshot.modules[provider]
             .interface_instances
@@ -378,7 +269,8 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
     assert!(
         scheduler
             .apply(DemandRequests {
-                constructions: applications.to_vec(),
+                functions: vec![applications[0].key.wrapper(&member).unwrap()],
+                constructions: vec![applications[1].clone()],
                 ..Default::default()
             })
             .unwrap()
@@ -396,4 +288,31 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
                 .any(|body| body.instance == wrapper)
         );
     }
+
+    let unhashable = InterfaceTableApplication {
+        key: InterfaceTableKey::intrinsic(
+            placement.clone(),
+            Ty::tuple(vec![
+                Ty::builtin(BuiltinType::F64),
+                Ty::builtin(BuiltinType::Bool),
+            ]),
+            interface,
+        ),
+        arguments: vec![],
+    };
+    assert!(
+        scheduler
+            .apply(DemandRequests {
+                constructions: vec![unhashable],
+                ..Default::default()
+            })
+            .unwrap()
+    );
+    assert!(matches!(
+        scheduler.close(),
+        Err(SourceProgramError::Lowering {
+            module,
+            error: MirLoweringError::MissingBinding("requested interface table"),
+        }) if module.as_ref() == placement
+    ));
 }

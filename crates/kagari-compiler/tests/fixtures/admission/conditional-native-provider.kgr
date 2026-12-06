@@ -1,0 +1,23 @@
+pub trait Enabled {}
+
+impl Enabled for i32 {}
+
+pub struct Cell<T> {
+    pub val value: T
+}
+
+pub trait Read<T> {
+    fn read(self) -> i32 where T: Enabled;
+}
+
+impl<T> Read<T> for Cell<T> {
+    native fn read(self) -> i32 where T: Enabled;
+}
+
+pub trait Echo {
+    fn echo<U>(self, value: U) -> U;
+}
+
+impl Echo for Cell<i32> {
+    native fn echo<U>(self, value: U) -> U;
+}

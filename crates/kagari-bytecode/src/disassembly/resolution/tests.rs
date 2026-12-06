@@ -242,7 +242,7 @@ fn verified_dynamic_dispatch_resolves_declared_member_and_signature_without_an_i
 }
 
 #[test]
-fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_selection() {
+fn indexes_preserve_owner_native_signature_exact_table_and_local_layout_selection() {
     let mut caller = module("caller");
     let mut owner = module("owner");
     let root = DefinitionId::root(owner.identity.clone()).unwrap();
@@ -270,7 +270,6 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
     let import = NativeImport {
         receiver_access: None,
         result_adapter: None,
-        generic: None,
         instance: instance.clone(),
         binding: entry.clone(),
         signature: signature.clone(),
@@ -309,7 +308,11 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
             for_type: parameter.as_type(),
             methods: vec![],
         })));
-    for arguments in [vec![], vec![integer()], vec![parameter.as_type()]] {
+    for arguments in [
+        vec![],
+        vec![integer()],
+        vec![Ty::builtin(BuiltinType::Bool)],
+    ] {
         owner.interface_tables.push(InterfaceTableRecord {
             key: table.clone().into(),
             arguments,
@@ -362,10 +365,7 @@ fn indexes_preserve_owner_native_signature_canonical_table_and_local_layout_sele
     assert_eq!(
         resolution.interface(&InterfaceTableApplication {
             key: table.into(),
-            arguments: vec![Ty::parameter(GenericParam {
-                owner: entry.into(),
-                position: 0
-            })]
+            arguments: vec![Ty::builtin(BuiltinType::Bool)]
         }),
         (1, 2)
     );

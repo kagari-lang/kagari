@@ -18,7 +18,7 @@ use kagari_exec::{
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
-    ty::Ty,
+    ty::{GenericParam, Ty},
     visibility::Visibility,
 };
 
@@ -68,16 +68,13 @@ pub(crate) fn evidence(modules: &mut [MirModule]) -> Result<UpdateEvidence, Upda
                             method_policy: Default::default(),
                             signature: FnSignatureCore {
                                 name,
-                                generic_params: function
-                                    .semantic
-                                    .generic
-                                    .as_ref()
-                                    .map_or_else(Vec::new, |body| body.parameters.clone()),
-                                bounds: function
-                                    .semantic
-                                    .generic
-                                    .as_ref()
-                                    .map_or_else(Vec::new, |body| body.bounds.clone()),
+                                generic_params: (0..function.instance.arguments.len())
+                                    .map(|position| GenericParam {
+                                        owner: (&function.instance.declaration).into(),
+                                        position,
+                                    })
+                                    .collect(),
+                                bounds: vec![],
                                 params: function
                                     .semantic
                                     .params
@@ -106,7 +103,6 @@ pub(crate) fn evidence(modules: &mut [MirModule]) -> Result<UpdateEvidence, Upda
             if !matches!(declaration.contract, NamedContract::Alias(_)) {
                 sources.push(SourceRecord {
                     declaration: declaration.declaration.clone(),
-                    generic: None,
                     tokens: vec![],
                     inputs: vec![],
                     calls: vec![],
@@ -121,7 +117,6 @@ pub(crate) fn evidence(modules: &mut [MirModule]) -> Result<UpdateEvidence, Upda
         {
             sources.push(SourceRecord {
                 declaration: slot.contract.declaration.clone(),
-                generic: None,
                 tokens: vec![SourceToken {
                     kind: 0,
                     text: "source-free initializer recipe".into(),

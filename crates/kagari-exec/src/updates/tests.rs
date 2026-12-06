@@ -9,19 +9,17 @@ mod correspondence;
 mod initializers;
 mod native;
 mod repairs;
-mod shared;
 
 use crate::declarations::{
     FnDecl, NativeDeclaration,
     callable::{CallableImplementation, MethodPolicy},
 };
 use crate::{
-    call_contracts::{
-        construction::ConstructionMethod, generic::GenericBody, interface::InterfaceCallContract,
-    },
+    call_contracts::{construction::ConstructionMethod, interface::InterfaceCallContract},
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, MAX_EXECUTABLE_NESTING,
         named::correspondence::DeclarationCorrespondence, proofs::ProofCatalog,
+        wire::module::ConcreteFunctionIdentityRecord,
     },
     ids::FunctionRef,
     native_import::NativeImport,
@@ -33,7 +31,7 @@ use crate::{
         },
         initializers::compare_initializers,
         limits::{Budget, Limits, UpdateError},
-        wire::UpdateEvidenceRecord,
+        wire::{DemandEnvelopeRecord, UpdateEvidenceRecord},
         *,
     },
 };
@@ -72,11 +70,7 @@ impl Fixture {
         let origin = self.identity(name);
         BodyRecord {
             classification: BodyClassification::Named(origin.declaration.clone()),
-            requirement: BodyRequirement {
-                origin,
-                generic: None,
-                calls,
-            },
+            requirement: BodyRequirement { origin, calls },
             signature: Signature {
                 params: vec![],
                 result: Ty::builtin(BuiltinType::I32),
@@ -107,7 +101,7 @@ impl Fixture {
         );
         let sources = vec![SourceRecord {
             declaration: hash.requirement.origin.declaration.clone(),
-            generic: None,
+
             tokens: vec![],
             inputs: vec![],
             calls: vec![],
@@ -196,11 +190,25 @@ fn retained_keys_are_bounded_before_application_and_coverage_hashes() {
     for site in 1..MAX_EXECUTABLE_NESTING {
         body = wrap(body, site as u32);
     }
-    let mut application = BodyApplication {
-        body,
-        arguments: vec![],
-    };
-    f.budget().application(&application).unwrap();
+    f.budget().application(&body).unwrap();
+    let open = wrap(
+        ConcreteFunctionIdentity {
+            arguments: vec![
+                GenericParam {
+                    owner: f.identity("base").declaration.into(),
+                    position: 0,
+                }
+                .as_type(),
+            ],
+            ..f.identity("base")
+        },
+        1,
+    );
+    assert_eq!(
+        f.budget().application(&open),
+        Err(UpdateError::InvalidEvidence)
+    );
+
     let mut short = Budget::new(
         Limits {
             records: MAX_EXECUTABLE_NESTING - 1,
@@ -209,19 +217,16 @@ fn retained_keys_are_bounded_before_application_and_coverage_hashes() {
         &f.cancel,
     )
     .unwrap();
-    assert_eq!(
-        short.application(&application),
-        Err(UpdateError::LimitExceeded)
-    );
+    assert_eq!(short.application(&body), Err(UpdateError::LimitExceeded));
 
-    application.body = wrap(application.body, MAX_EXECUTABLE_NESTING as u32);
+    body = wrap(body, MAX_EXECUTABLE_NESTING as u32);
     assert_eq!(
-        f.budget().application(&application),
+        f.budget().application(&body),
         Err(UpdateError::LimitExceeded)
     );
 
     let mut envelope = DemandEnvelope {
-        applications: vec![application.clone()],
+        applications: vec![body.clone()],
         ..Default::default()
     };
     let empty = UpdateEvidence {
@@ -241,13 +246,48 @@ fn retained_keys_are_bounded_before_application_and_coverage_hashes() {
     // A historical summary is indexed even when no application reaches it.
     envelope.applications.clear();
     envelope.bodies.push(BodyRequirement {
-        origin: application.body,
-        generic: None,
+        origin: body,
         calls: vec![],
     });
     assert_eq!(
         check_coverage(&envelope, &coverage, &catalog, &mut f.budget()),
         Err(UpdateError::LimitExceeded)
+    );
+}
+
+#[test]
+fn retained_body_wire_uses_the_exact_identity_in_both_positions() {
+    let f = Fixture::new();
+    let body = ConcreteFunctionIdentity {
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
+        ..f.identity("specialize")
+    };
+    let envelope = DemandEnvelope {
+        applications: vec![body.clone()],
+        requirements: vec![CallRequirement::RetainedBody(body.clone())],
+        ..Default::default()
+    };
+    let encoding = PortableDefinitionTable::encode([&body.declaration]).unwrap();
+    let decoding = encoding.table.decode().unwrap();
+    let codec = DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_little_endian();
+    let encoded = DemandEnvelopeRecord::encode(&envelope, &encoding, &mut f.budget()).unwrap();
+    let bytes = codec.serialize(&encoded).unwrap();
+
+    // The envelope is three vectors. RetainedBody's tag (2) is followed directly
+    // by the same identity record used in the applications vector.
+    let identity = || ConcreteFunctionIdentityRecord::encode(&body, &encoding, &f.cancel).unwrap();
+    let expected = (
+        vec![identity()],
+        Vec::<()>::new(),
+        vec![(2_u32, identity())],
+    );
+    assert_eq!(bytes, codec.serialize(&expected).unwrap());
+    let decoded: DemandEnvelopeRecord = codec.deserialize(&bytes).unwrap();
+    assert_eq!(
+        decoded.decode(&decoding, &mut f.budget()).unwrap(),
+        envelope
     );
 }
 
@@ -370,62 +410,6 @@ fn old_only_demand_requires_candidate_specialization_and_union_keeps_old_edges()
 }
 
 #[test]
-fn substitution_closes_old_shared_body_calls_without_compiling() {
-    let f = Fixture::new();
-    let mut candidate = f.evidence();
-    let mut shared = f.body("shared", vec![]);
-    let parameter = GenericParam {
-        owner: (&shared.requirement.origin.declaration).into(),
-        position: 0,
-    };
-    shared.requirement.generic = Some(GenericBody {
-        parameters: vec![parameter.clone()],
-        bounds: vec![],
-    });
-    let mut called = f.identity("specialization");
-    called.arguments.push(parameter.as_type());
-    shared
-        .requirement
-        .calls
-        .push(CallRequirement::Direct(called.clone()));
-    let shared_origin = shared.requirement.origin.clone();
-    candidate.bodies.push(shared);
-    let ty = Ty::builtin(BuiltinType::I32);
-    called.arguments = vec![ty.clone()];
-    let mut specialization = f.body("specialization", vec![]);
-    specialization.requirement.origin = called.clone();
-    candidate.targets.push(CurrentTarget {
-        application: called.clone(),
-        body: called.clone(),
-        module: 0,
-        function: FunctionRef::new(20),
-    });
-    candidate.bodies.push(specialization);
-    let mut envelope = publication_demands(&candidate, &mut f.budget()).unwrap();
-    envelope.applications.push(BodyApplication {
-        body: shared_origin,
-        arguments: vec![ty],
-    });
-    check_coverage(
-        &envelope,
-        &coverage(&candidate),
-        &f.catalog(),
-        &mut f.budget(),
-    )
-    .unwrap();
-    candidate.targets.pop();
-    assert_eq!(
-        check_coverage(
-            &envelope,
-            &coverage(&candidate),
-            &f.catalog(),
-            &mut f.budget()
-        ),
-        Err(UpdateError::MissingTarget(called))
-    );
-}
-
-#[test]
 fn bounded_wire_roundtrip_and_correspondence_do_not_depend_on_process_ids() {
     let f = Fixture::new();
     let original = f.initializer_evidence();
@@ -516,7 +500,7 @@ fn native_callback_absence_is_not_sealed_no_reentry_evidence() {
     let native = NativeImport {
         receiver_access: None,
         result_adapter: None,
-        generic: None,
+
         instance: f.identity("native"),
         binding: f.identity("binding").declaration,
         signature: Signature {

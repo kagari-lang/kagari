@@ -117,9 +117,7 @@ impl ApplicationObject {
             ApplicationRecord::Admitted(computation) => {
                 computation.relationship.interface_receiver()
             }
-            ApplicationRecord::Semantic(_)
-            | ApplicationRecord::Native(_)
-            | ApplicationRecord::StoredSelections(_) => false,
+            ApplicationRecord::Semantic(_) | ApplicationRecord::StoredSelections(_) => false,
         }
     }
 

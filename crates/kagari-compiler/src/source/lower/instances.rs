@@ -39,20 +39,15 @@ use kagari_sema::{
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     language::Protocol,
-    ty::{
-        GenericParam, NominalTy, Ty, TyKind,
-        binder::{BinderOwner, TupleBinder, TupleBinderRole},
-    },
+    ty::{NominalTy, Ty, TyKind},
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    num::NonZeroU32,
     ptr, slice,
 };
 
 use key::InstanceKey;
 
-mod adapters;
 mod callables;
 mod calls;
 mod coercions;
@@ -70,13 +65,9 @@ mod operation_dependencies;
 mod requests;
 mod results;
 pub(crate) mod selection;
-mod shared;
 pub(super) mod state;
 mod statics;
-pub(super) mod tuple_bridges;
 mod views;
-
-use tuple_bridges::{bare_tuple_protocol, tuple_protocol};
 
 #[derive(Debug, Clone)]
 pub struct MirLoweringOptions {
@@ -189,7 +180,6 @@ pub(super) struct CallableInstance {
 pub(super) struct InterfaceBridgeRequest {
     pub origin: ModuleIdentity,
     pub key: InterfaceTableKey,
-    pub parameters: Vec<GenericParam>,
     pub receiver: Ty,
     pub interface: NominalTy,
     pub span: Span,
@@ -211,9 +201,6 @@ pub(super) struct InstancePlanner<'a> {
     pub interface_bridges: Vec<InterfaceBridgeRequest>,
     pub native_targets: Vec<NativeImport>,
     pub interface_instances: Vec<InterfaceTableApplication>,
-    // Append-only table positions introduced by program construction closure,
-    // not module-local layout obligations. Their debit follows all module checks.
-    pub closed_bridge_instances: HashSet<usize>,
     keys: HashMap<InstanceKey, InstanceId>,
 
     lexical_sites: LexicalSites,
@@ -309,7 +296,6 @@ impl<'a> InstancePlanner<'a> {
 
             lexical_sites: state.lexical_sites,
             generic_count: state.generic_count,
-            closed_bridge_instances: state.closed_bridge_instances,
             operation_depth: 0,
             interfaces: state.interfaces,
             instruction_count: state.instruction_count,
@@ -331,7 +317,6 @@ impl<'a> InstancePlanner<'a> {
 
             lexical_sites: self.lexical_sites,
             generic_count: self.generic_count,
-            closed_bridge_instances: self.closed_bridge_instances,
             interfaces: self.interfaces,
             instruction_count: self.instruction_count,
             failure: self.failure,
@@ -378,7 +363,7 @@ impl<'a> InstancePlanner<'a> {
         ty: &Ty,
         span: Span,
     ) -> Result<InstanceId, MirLoweringError> {
-        self.enqueue_protocol_body(parent.origin.clone(), protocol, ty, span, None, false)
+        self.enqueue_protocol_body(parent.origin.clone(), protocol, ty, span, None)
     }
 
     pub(super) fn enqueue_selected_protocol(
@@ -387,7 +372,6 @@ impl<'a> InstancePlanner<'a> {
         ty: &Ty,
         interface: &NominalTy,
         span: Span,
-        shared_tuple: bool,
     ) -> Result<InstanceId, MirLoweringError> {
         self.enqueue_protocol_body(
             self.span_origin.clone(),
@@ -395,7 +379,6 @@ impl<'a> InstancePlanner<'a> {
             ty,
             span,
             Some(interface),
-            shared_tuple,
         )
     }
 
@@ -406,94 +389,33 @@ impl<'a> InstancePlanner<'a> {
         ty: &Ty,
         span: Span,
         interface: Option<&NominalTy>,
-        shared_tuple: bool,
     ) -> Result<InstanceId, MirLoweringError> {
         self.check()?;
         let root = self.output_root();
-        let template = match (ty.kind(), protocol) {
-            (TyKind::Tuple(items), Protocol::PartialEq | Protocol::Hash)
-                if !items.is_empty() && (shared_tuple || !ty.is_concrete()) =>
-            {
-                let tuple_protocol =
-                    tuple_protocol(protocol).expect("shared tuple helper protocol");
-                if let Some(interface) = interface
-                    && bare_tuple_protocol(interface) != Some((protocol, tuple_protocol))
-                {
-                    return Err(MirLoweringError::MissingBinding("tuple helper protocol"));
-                }
-                Some(TupleBinder {
-                    module: root.module().clone(),
-                    protocol: tuple_protocol,
-                    arity: u32::try_from(items.len())
-                        .map_err(|_| MirLoweringError::MissingBinding("tuple helper arity"))?,
-                    role: TupleBinderRole::Helper,
-                })
-            }
-            _ => None,
-        };
-        let helper = if let Some(binder) = &template {
-            ProtocolHelper::SharedTuple {
-                protocol: binder.protocol,
-                arity: NonZeroU32::new(binder.arity).expect("nonempty tuple helper"),
-            }
+        let receiver = self.encode_type(ty);
+        if !receiver.is_concrete() || !receiver.within_wire_limits() {
+            return Err(unresolved_type(ty, span));
+        }
+        let interface = if ProtocolHelper::requires_application(protocol) {
+            Some(
+                self.encode_nominal(interface.ok_or(MirLoweringError::MissingBinding(
+                    "protocol helper application",
+                ))?),
+            )
         } else {
-            let receiver = self.encode_type(ty);
-            if !receiver.is_concrete() || !receiver.within_wire_limits() {
-                return Err(unresolved_type(ty, span));
-            }
-            let interface = if ProtocolHelper::requires_application(protocol) {
-                Some(
-                    self.encode_nominal(interface.ok_or(MirLoweringError::MissingBinding(
-                        "protocol helper application",
-                    ))?),
-                )
-            } else {
-                None
-            };
-            ProtocolHelper::Closed {
-                protocol,
-                receiver,
-                interface,
-            }
+            None
         };
-        let template = template.map(|binder| BinderOwner::Tuple(Box::new(binder)));
-        let shared_arguments = template.as_ref().map(|owner| {
-            let TyKind::Tuple(items) = ty.kind() else {
-                unreachable!("a shared tuple helper has a tuple receiver");
-            };
-            (0..items.len())
-                .map(|position| {
-                    Ty::parameter(GenericParam {
-                        owner: owner.clone(),
-                        position,
-                    })
-                })
-                .collect::<Vec<_>>()
-        });
-        let receiver = shared_arguments
-            .as_ref()
-            .map(|arguments| Ty::tuple(arguments.clone()))
-            .unwrap_or_else(|| ty.clone());
-        // A shared adapter owns its binders even when first requested by a
-        // concrete call. Its body must not depend on the requester's binders.
-        let substitution = shared_arguments
-            .as_ref()
-            .map(|arguments| {
-                arguments
-                    .iter()
-                    .map(|argument| {
-                        let TyKind::Parameter(parameter) = argument.kind() else {
-                            unreachable!("canonical tuple adapter parameter");
-                        };
-                        (parameter.clone(), argument.clone())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         let key = InstanceKey {
-            generated: Some(GeneratedEntry::ProtocolHelper(helper).into()),
+            generated: Some(
+                GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+                    protocol,
+                    receiver,
+                    interface,
+                })
+                .into(),
+            ),
             declaration: root.clone(),
-            arguments: shared_arguments.unwrap_or_default(),
+            arguments: vec![],
         };
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
@@ -515,9 +437,9 @@ impl<'a> InstancePlanner<'a> {
             id,
             body: InstanceBody::Protocol(span),
             key,
-            substitution,
+            substitution: Default::default(),
             closure: None,
-            protocol: Some((protocol, receiver)),
+            protocol: Some((protocol, ty.clone())),
         });
         self.record_layout_root(ty, &Default::default(), span)?;
         Ok(id)
@@ -574,11 +496,7 @@ impl<'a> InstancePlanner<'a> {
             .ok_or(MirLoweringError::MissingBinding("default trait contract"))?;
         let count = implementation.generic_params.len();
         let method_params = &method.generic_params[contract.generic_params.len()..];
-        if arguments.len() != count + method_params.len()
-            || arguments.iter().any(|ty| {
-                !ty.is_concrete()
-                    && !matches!((ty).kind(), TyKind::Parameter(parameter) if parameter.owner.authored() == Some(declaration))
-            })
+        if arguments.len() != count + method_params.len() || !arguments.iter().all(Ty::is_concrete)
         {
             return Err(MirLoweringError::MissingBinding("default method arguments"));
         }
@@ -675,10 +593,17 @@ impl<'a> InstancePlanner<'a> {
         {
             return Ok(id);
         }
+        if !id.valid() {
+            return Err(MirLoweringError::MissingBinding(
+                "closed intrinsic bridge key",
+            ));
+        }
+        if is_bare_tuple_protocol(interface) && matches!(receiver.kind(), TyKind::Tuple(_)) {
+            self.charge_layout_instance(span)?;
+        }
         self.interface_bridges.push(InterfaceBridgeRequest {
             origin: self.span_origin.clone(),
             key: id.clone(),
-            parameters: Vec::new(),
             receiver: receiver.clone(),
             interface: interface.clone(),
             span,
@@ -723,20 +648,12 @@ impl<'a> InstancePlanner<'a> {
         arguments: &[Ty],
         span: Span,
     ) -> Result<(), MirLoweringError> {
-        let canonical;
-        let arguments = if arguments.iter().all(Ty::is_concrete) {
-            arguments
-        } else {
-            let contract = self.catalog.implementation_signature(declaration).ok_or(
-                MirLoweringError::MissingBinding("shared interface template"),
-            )?;
-            canonical = contract
-                .generic_params
-                .iter()
-                .map(|param| param.as_type())
-                .collect::<Vec<_>>();
-            canonical.as_slice()
-        };
+        self.check()?;
+        if !arguments.iter().all(Ty::is_concrete) {
+            return Err(MirLoweringError::MissingBinding(
+                "closed interface table arguments",
+            ));
+        }
         if self
             .interfaces
             .insert((declaration.clone(), arguments.to_vec()))
@@ -904,9 +821,7 @@ impl<'a> InstancePlanner<'a> {
             return Err(MirLoweringError::MissingBinding("checked type arguments"));
         }
         for argument in &arguments {
-            if !argument.is_concrete()
-                && !matches!((argument).kind(), TyKind::Parameter(parameter) if parameter.owner.authored() == Some(declaration))
-            {
+            if !argument.is_concrete() {
                 return Err(unresolved_type(argument, span));
             }
         }
@@ -1083,15 +998,20 @@ impl<'a> InstancePlanner<'a> {
             span,
         )?;
         let ty = self.catalog.normalize_type(&ty);
-        if !ty.is_concrete()
-            && !substitution
-                .values()
-                .any(|value| matches!((value).kind(), TyKind::Parameter(_)))
-        {
+        if !ty.is_concrete() {
             return Err(unresolved_type(&ty, span));
         }
         Ok(semantic_representation(&ty))
     }
+}
+
+fn is_bare_tuple_protocol(interface: &NominalTy) -> bool {
+    interface.arguments.is_empty()
+        && interface.associated_types.is_empty()
+        && matches!(
+            Protocol::from_definition(&interface.declaration),
+            Some(Protocol::PartialEq | Protocol::Eq | Protocol::Hash)
+        )
 }
 
 fn limit_diagnostic(resource: &'static str, limit: usize, span: Span) -> Diagnostic {

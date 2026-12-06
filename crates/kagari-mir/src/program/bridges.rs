@@ -4,18 +4,8 @@ use crate::{
     instruction::{CallTarget, Instruction, Terminator},
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
-use kagari_exec::{
-    call_contracts::adapter::SharedAdapterWitness,
-    exec_types::{GeneratedEntry, PublicItem},
-};
-use kagari_types::{
-    language::operation::NativeCallableRequirement,
-    ty::{
-        GenericParam, TyKind,
-        binder::{BinderOwner, TupleBinderRole},
-        substitution::TypeTransformError,
-    },
-};
+use kagari_exec::exec_types::{GeneratedEntry, PublicItem};
+use kagari_types::ty::{TyKind, substitution::TypeTransformError};
 use std::collections::HashSet;
 
 pub(crate) fn valid(
@@ -72,11 +62,10 @@ pub(crate) fn valid(
                     matches!(instruction, Instruction::LoadLocal { dst, local } if dst == arg && local.index() == index)
                 })
                 && matches!(&block.terminator, Some(Terminator::Return(Some(value))) if value == result);
-            let target_matches = match (callee, &function.semantic.generic) {
-                (CallTarget::Function(target), None) if table.generic_params.is_empty() => module
+            let target_matches = match callee {
+                CallTarget::Function(target) if table.generic_params.is_empty() => module
                     .functions
                     .get(target.index())
-                    .filter(|target| target.semantic.generic.is_none())
                     .and_then(|target| target.semantic.protocol_adapter.as_ref())
                     .is_some_and(|required| {
                         required.receiver == table.for_type
@@ -84,46 +73,6 @@ pub(crate) fn valid(
                             && required.member == member
                             && required.arguments.is_empty()
                     }),
-                (CallTarget::Shared(call), Some(body)) => {
-                    let Some(owner) = table.wrapper_binder(&member) else {
-                        return Ok(false);
-                    };
-                    if body.parameters.len() != table.generic_params.len()
-                        || !body.parameters.iter().enumerate().all(|(position, param)| {
-                            param.owner == owner && param.position == position
-                        })
-                    {
-                        return Ok(false);
-                    }
-                    let arguments: Vec<_> =
-                        body.parameters.iter().map(GenericParam::as_type).collect();
-                    let Some(applied) = table.instantiate(&arguments, &body.parameters) else {
-                        return Ok(false);
-                    };
-                    let TyKind::Trait(interface) = applied.trait_type.into_kind() else {
-                        return Ok(false);
-                    };
-                    let witness = SharedAdapterWitness {
-                        requirement: NativeCallableRequirement {
-                            receiver: applied.for_type,
-                            interface,
-                            member,
-                            arguments: Vec::new(),
-                        },
-                        call: (**call).clone(),
-                    };
-                    let Some((generic, required, _)) = witness.template() else {
-                        return Ok(false);
-                    };
-                    module
-                        .functions
-                        .iter()
-                        .find(|target| target.instance == call.instance)
-                        .is_some_and(|target| {
-                            target.semantic.generic.as_ref() == Some(&generic)
-                                && target.semantic.protocol_adapter.as_ref() == Some(&required)
-                        })
-                }
                 _ => false,
             };
             if !forwarded || !target_matches {
@@ -141,22 +90,6 @@ pub(crate) fn valid(
         ) && !wrappers.contains(&function.id)
         {
             return Ok(false);
-        }
-        let semantic = &function.semantic;
-        if let Some(BinderOwner::Tuple(tuple)) = semantic
-            .generic
-            .as_ref()
-            .and_then(|body| body.parameters.first())
-            .map(|parameter| &parameter.owner)
-        {
-            let admitted = match tuple.role {
-                TupleBinderRole::Helper => semantic.protocol_adapter.is_some(),
-                TupleBinderRole::Wrapper(_) => wrappers.contains(&function.id),
-                TupleBinderRole::Table => false,
-            };
-            if !admitted {
-                return Ok(false);
-            }
         }
     }
     Ok(true)

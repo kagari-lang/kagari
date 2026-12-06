@@ -2,13 +2,15 @@
 use crate::declarations::callable::CallableImplementation;
 use crate::{
     effects::EffectSet,
-    exec_types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
+    exec_types::{
+        ConcreteFunctionIdentity, GeneratedEntry, bridges::ProtocolHelper, proofs::ProofCatalog,
+    },
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_types::{
     callable::Signature,
     language::{Protocol, operation::NativeCallableRequirement},
-    ty::{Ty, TyKind, substitution::TypeTransformError},
+    ty::{Ty, TyKind, substitution::TypeTransformError, validation::types_in_scope},
 };
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +82,65 @@ pub struct NativeCallableApplication {
     pub signature: Signature,
     /// A common conservative callback boundary, checked independently of claims.
     pub effects: EffectSet,
+}
+
+impl NativeCallableApplication {
+    pub fn requirement(&self) -> &NativeCallableRequirement {
+        &self.requirement
+    }
+
+    pub fn structurally_valid(&self) -> bool {
+        self.structurally_valid_with(&CancellationToken::default())
+    }
+
+    pub(crate) fn structurally_valid_with(&self, cancel: &CancellationToken) -> bool {
+        let valid = |ty: &Ty| types_in_scope([ty], &[], cancel);
+        self.effects == EffectSet::native_call()
+            && match (&self.origin, self.instance.generated.as_deref()) {
+                (NativeCallableOrigin::Implementation, None) => {
+                    !self.instance.declaration.is_root()
+                }
+                (
+                    NativeCallableOrigin::ProtocolAdapter,
+                    Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed { .. })),
+                ) => {
+                    self.implementation == CallableImplementation::Script
+                        && self
+                            .instance
+                            .valid_placement(self.instance.declaration.module())
+                }
+                _ => false,
+            }
+            && self.instance.arguments.len() <= 4096
+            && self.instance.arguments.iter().all(valid)
+            && !(self.requirement.member).is_root()
+            && self.requirement.arguments.len() <= 4096
+            && self.requirement.arguments.iter().all(valid)
+            && valid(&self.requirement.receiver)
+            && valid(&Ty::interface(self.requirement.interface.clone()))
+            && self.signature.params.len() <= 4096
+            && self.signature.params.iter().all(valid)
+            && valid(&self.signature.result)
+            && match &self.implementation {
+                CallableImplementation::Script => true,
+                CallableImplementation::Native(binding) => !(binding).is_root(),
+                CallableImplementation::Required => false,
+            }
+    }
+
+    /// Validate the complete application independently of the carried selection.
+    pub fn valid(
+        &self,
+        catalog: &ProofCatalog<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<bool, TypeTransformError> {
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        if !self.structurally_valid_with(cancel) {
+            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+            return Ok(false);
+        }
+        catalog.callable_matches(&self.requirement, self, cancel)
+    }
 }
 
 mod references;

@@ -61,7 +61,6 @@ pub(crate) fn valid_module(
         if !contract.accepts_initializer_identity(&initializer.instance)
             || !initializer.params.is_empty()
             || initializer.effects.may_suspend
-            || initializer.semantic.generic.is_some()
             || initializer.semantic.protocol_adapter.is_some()
             || initializer.semantic.result.as_ref() != Some(&contract.ty)
             || initializer.return_type != semantic_representation(&contract.ty)
@@ -146,13 +145,6 @@ pub(crate) fn valid_module(
                         function.instance.declaration == contract.declaration
                             && function.instance.arguments == contract.arguments
                     }),
-                Instruction::Call {
-                    callee: CallTarget::Shared(contract),
-                    ..
-                } => modules
-                    .iter()
-                    .flat_map(|module| &module.functions)
-                    .find(|function| function.instance == contract.instance),
                 _ => None,
             };
             if let Some(target) = target

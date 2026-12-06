@@ -5,6 +5,7 @@ use core::option::{Option, Some, None};
 /// A cursor that callers can advance one item at a time. Copies share progress:
 /// an item pulled through one copy is no longer available through another.
 /// Set `Item` and implement `next` to use adapters like `map` and consumers like `find`.
+/// Import [`IteratorExt`] to use the statically dispatched generic combinators.
 /// On an iterable collection, call `values.iter().map(f)`; on a cursor, call `map` directly.
 ///
 /// Building an adapter does not pull an item or run its callback. Once an item
@@ -12,7 +13,7 @@ use core::option::{Option, Some, None};
 /// the mapped cursor doubles the only item, leaving the original cursor exhausted.
 ///
 /// ```kagari
-/// use core::iter::Iterator;
+/// use core::iter::{Iterator, IteratorExt};
 ///
 /// use core::option::{Option, Some, None};
 ///
@@ -46,12 +47,6 @@ pub trait Iterator {
     /// Advances once. `None` ends a traversal, but a later call may yield again.
     fn next(self) -> Option<Self::Item>;
 
-    /// Applies `transform` to each item as it is requested. If `transform` traps,
-    /// the input item stays consumed.
-    fn map<U>(self, transform: fn(Self::Item) -> U) -> MapIterator<Self::Item, U> {
-        MapIterator<Self::Item, U> { source: self, transform }
-    }
-
     /// Yields the original items for which `predicate` returns true. One `next` may
     /// inspect several items, but it stops at the first match or source `None`.
     fn filter(self, predicate: fn(Self::Item) -> bool) -> FilterIterator<Self::Item> {
@@ -64,14 +59,6 @@ pub trait Iterator {
         TakeIterator<Self::Item> { source: self, remaining: limit }
     }
 
-    /// If `transform` returns `Some(value)`, yields `value`. If it returns `None`,
-    /// skips that input and continues the same pull.
-    fn filter_map<U>(self, transform: fn(Self::Item) -> Option<U>) -> FilterMapIterator<
-        Self::Item, U
-    > {
-        FilterMapIterator<Self::Item, U> { source: self, transform }
-    }
-
     /// Discards the first `count` items when pulled, then yields the rest. If the
     /// source returns `None` midway, the next pull resumes the unfinished skip.
     fn skip(self, count: u64) -> SkipIterator<Self::Item> {
@@ -82,49 +69,6 @@ pub trait Iterator {
     /// the pull traps after consuming the item but before returning the pair.
     fn enumerate(self) -> EnumerateIterator<Self::Item> {
         EnumerateIterator<Self::Item> { source: self, index: 0u64 }
-    }
-
-    /// Pairs corresponding items. Calls `other.iter()` once at construction but
-    /// pulls neither side yet. Each `next` tries the left first: a left `None`
-    /// leaves the right untouched; a right `None` leaves the left item consumed.
-    fn zip<R: Iterable>(self, other: R) -> ZipIterator<Self::Item, R::Item> {
-        val right = other.iter();
-        ZipIterator<Self::Item, R::Item> { left: self, right }
-    }
-
-    /// Yields the left items followed by the right items. Calls `other.iter()` once
-    /// at construction, but pulls the right only after the first left `None`.
-    fn chain<R: Iterable<Item = Self::Item>>(self, other: R) -> ChainIterator<Self::Item> {
-        val right = other.iter();
-        ChainIterator<Self::Item> { left: self, right, switched: false }
-    }
-
-    /// Builds a destination from this cursor at its current position. Specify the
-    /// result type or use `items.collect::<Last>()` as in the `FromIterator` example.
-    fn collect<D: FromIterator<Self::Item>>(self) -> D {
-        <D as FromIterator<Self::Item>>::from_iter(self)
-    }
-
-    /// Replaces the accumulator with `step(accumulator, item)` for each item
-    /// in order. Empty input returns `initial` without calling `step`.
-    fn fold<A>(self, initial: A, step: fn(A, Self::Item) -> A) -> A {
-        var result = initial;
-        for item in self {
-            result = step(result, item);
-        }
-        result
-    }
-
-    /// Sums the remaining items using the chosen result type's `Sum` implementation.
-    /// For example, `items.sum::<Total>()` uses the addition rule in the `Sum` example.
-    fn sum<D: Sum<Self::Item>>(self) -> D {
-        <D as Sum<Self::Item>>::sum(self)
-    }
-
-    /// Multiplies the remaining factors using the chosen result type's `Product`
-    /// implementation, which also determines what an empty product returns.
-    fn product<D: Product<Self::Item>>(self) -> D {
-        <D as Product<Self::Item>>::product(self)
     }
 
     /// Counts the remaining items up to the first `None`. An empty cursor gives
@@ -176,6 +120,70 @@ pub trait Iterator {
     }
 }
 
+/// Generic combinators for every iterator, including applied `Iterator` values.
+/// The blanket implementation selects these bodies statically; iteration still
+/// uses the receiver's own `next` implementation.
+pub trait IteratorExt: Iterator {
+    /// Applies `transform` to each item as it is requested. If `transform` traps,
+    /// the input item stays consumed.
+    fn map<U>(self, transform: fn(Self::Item) -> U) -> MapIterator<Self::Item, U> {
+        MapIterator<Self::Item, U> { source: self, transform }
+    }
+
+    /// If `transform` returns `Some(value)`, yields `value`. If it returns `None`,
+    /// skips that input and continues the same pull.
+    fn filter_map<U>(self, transform: fn(Self::Item) -> Option<U>) -> FilterMapIterator<
+        Self::Item, U
+    > {
+        FilterMapIterator<Self::Item, U> { source: self, transform }
+    }
+
+    /// Pairs corresponding items. Calls `other.iter()` once at construction but
+    /// pulls neither side yet. Each `next` tries the left first: a left `None`
+    /// leaves the right untouched; a right `None` leaves the left item consumed.
+    fn zip<R: Iterable>(self, other: R) -> ZipIterator<Self::Item, R::Item> {
+        val right = other.iter();
+        ZipIterator<Self::Item, R::Item> { left: self, right }
+    }
+
+    /// Yields the left items followed by the right items. Calls `other.iter()` once
+    /// at construction, but pulls the right only after the first left `None`.
+    fn chain<R: Iterable<Item = Self::Item>>(self, other: R) -> ChainIterator<Self::Item> {
+        val right = other.iter();
+        ChainIterator<Self::Item> { left: self, right, switched: false }
+    }
+
+    /// Builds a destination from this cursor at its current position. Specify the
+    /// result type or use `items.collect::<Last>()` as in the `FromIterator` example.
+    fn collect<D: FromIterator<Self::Item>>(self) -> D {
+        <D as FromIterator<Self::Item>>::from_iter(self)
+    }
+
+    /// Replaces the accumulator with `step(accumulator, item)` for each item
+    /// in order. Empty input returns `initial` without calling `step`.
+    fn fold<A>(self, initial: A, step: fn(A, Self::Item) -> A) -> A {
+        var result = initial;
+        for item in self {
+            result = step(result, item);
+        }
+        result
+    }
+
+    /// Sums the remaining items using the chosen result type's `Sum` implementation.
+    /// For example, `items.sum::<Total>()` uses the addition rule in the `Sum` example.
+    fn sum<D: Sum<Self::Item>>(self) -> D {
+        <D as Sum<Self::Item>>::sum(self)
+    }
+
+    /// Multiplies the remaining factors using the chosen result type's `Product`
+    /// implementation, which also determines what an empty product returns.
+    fn product<D: Product<Self::Item>>(self) -> D {
+        <D as Product<Self::Item>>::product(self)
+    }
+}
+
+impl<I: Iterator> IteratorExt for I {}
+
 /// Supplies the cursor used by `for item in source`. Implement this on a
 /// collection by choosing an `Iter` type and returning a cursor from `iter`.
 /// A loop calls `iter` once, then `next` until `None` or an early exit. An iterator
@@ -206,7 +214,7 @@ impl<T> Iterable for Iterator<Item = T> {
 /// destination can choose what to retain: `Last` keeps only the final item.
 ///
 /// ```kagari
-/// use core::iter::{FromIterator, Iterable, Iterator};
+/// use core::iter::{FromIterator, Iterable, Iterator, IteratorExt};
 ///
 /// use core::option::{Option, Some, None};
 ///
@@ -240,7 +248,7 @@ pub trait FromIterator<T> {
 /// the source, supplies the addition rule and the result for empty input.
 ///
 /// ```kagari
-/// use core::iter::{Iterable, Iterator, Sum};
+/// use core::iter::{Iterable, Iterator, IteratorExt, Sum};
 ///
 /// struct Total {
 ///     val points: i32
@@ -267,7 +275,7 @@ pub trait Sum<T> {
 /// chooses the result type's multiplicative identity for empty input.
 ///
 /// ```kagari
-/// use core::iter::{Iterable, Iterator, Product};
+/// use core::iter::{Iterable, Iterator, IteratorExt, Product};
 ///
 /// struct Scale {
 ///     val factor: i32

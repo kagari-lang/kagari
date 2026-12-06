@@ -211,9 +211,6 @@ where
     F: Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
     G: Fn(&DefinitionId) -> Option<(TypeDefKind, usize)>,
 {
-    if let Some(body) = slots.generic() {
-        validator.bounds(&body.bounds)?;
-    }
     if let Some(required) = slots.protocol_adapter() {
         validator.validate_type(&required.receiver)?;
         validator.trait_application_contract(&required.interface)?;

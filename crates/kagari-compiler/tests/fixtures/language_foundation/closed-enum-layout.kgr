@@ -1,0 +1,20 @@
+struct Cell<T> {
+    val value: T
+}
+
+enum Packet<T> {
+    Data(T),
+    Empty
+}
+
+fn main(flag: bool) -> i32 {
+    val packet = if flag {
+        Packet::Data(Cell { value: 42 })
+    } else {
+        Packet::Empty
+    };
+    match packet {
+        Packet::Data(cell) => cell.value,
+        Packet::Empty => 0
+    }
+}

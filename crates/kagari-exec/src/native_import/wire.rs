@@ -1,16 +1,6 @@
 //! File-local Native imports, selected callables and result adapters.
 use crate::exec_types::identity::wire_error;
 use crate::{
-    call_contracts::wire::{GenericBodyRecord, evidence::EvidenceRecord},
-    effects::EffectSet,
-    exec_types::wire::module::{ConcreteFunctionIdentityRecord, InterfaceTableApplicationRecord},
-    native_import::{
-        NativeImport,
-        callables::{NativeCallableApplication, NativeCallableOrigin},
-        result::NativeResultAdapter,
-    },
-};
-use crate::{
     declarations::{
         reference::ReferenceAccess,
         wire::{
@@ -20,6 +10,15 @@ use crate::{
         },
     },
     type_wire::WireType,
+};
+use crate::{
+    effects::EffectSet,
+    exec_types::wire::module::{ConcreteFunctionIdentityRecord, InterfaceTableApplicationRecord},
+    native_import::{
+        NativeImport,
+        callables::{NativeCallableApplication, NativeCallableOrigin},
+        result::NativeResultAdapter,
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -35,14 +34,14 @@ use serde::{Deserialize, Serialize};
 pub struct NativeImportRecord {
     receiver_access: Option<ReferenceAccess>,
     result_adapter: Option<NativeResultAdapterRecord>,
-    generic: Option<GenericBodyRecord>,
+
     instance: ConcreteFunctionIdentityRecord,
     binding: PortableDefinitionRef,
     signature: SignatureRecord,
     #[serde(deserialize_with = "crate::decode_limits::nested")]
     requirements: Vec<GenericBoundRecord>,
     #[serde(deserialize_with = "crate::decode_limits::nested")]
-    callables: Vec<EvidenceRecord>,
+    callables: Vec<NativeCallableApplicationRecord>,
 }
 
 impl NativeImportRecord {
@@ -61,11 +60,7 @@ impl NativeImportRecord {
                 .as_ref()
                 .map(|value| NativeResultAdapterRecord::encode(value, encoding, cancel))
                 .transpose()?,
-            generic: value
-                .generic
-                .as_ref()
-                .map(|value| GenericBodyRecord::encode(value, encoding, cancel))
-                .transpose()?,
+
             instance: ConcreteFunctionIdentityRecord::encode(&value.instance, encoding, cancel)?,
             binding: encoding.reference(&value.binding).map_err(wire_error)?,
             signature: SignatureRecord::encode(&value.signature, encoding, cancel)?,
@@ -77,7 +72,7 @@ impl NativeImportRecord {
             callables: value
                 .callables
                 .iter()
-                .map(|value| EvidenceRecord::encode_operation(value, encoding, cancel))
+                .map(|value| NativeCallableApplicationRecord::encode(value, encoding, cancel))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -96,10 +91,7 @@ impl NativeImportRecord {
                 .result_adapter
                 .map(|value| value.decode(decoding, cancel))
                 .transpose()?,
-            generic: self
-                .generic
-                .map(|value| value.decode(decoding, cancel))
-                .transpose()?,
+
             instance: self.instance.decode(decoding, cancel)?,
             binding: decoding.resolve(self.binding).map_err(wire_error)?,
             signature: self.signature.decode(decoding, cancel)?,
@@ -111,7 +103,7 @@ impl NativeImportRecord {
             callables: self
                 .callables
                 .into_iter()
-                .map(|value| value.decode_operation(decoding, cancel))
+                .map(|value| value.decode(decoding, cancel))
                 .collect::<Result<_, _>>()?,
         })
     }

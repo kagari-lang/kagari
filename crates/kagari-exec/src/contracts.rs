@@ -35,7 +35,7 @@ pub fn verify_native_call(
     import: &NativeImport,
     args: &[ValueType],
 ) -> Result<(), ContractError> {
-    if !import.structurally_valid() || import.generic.is_some() {
+    if !import.structurally_valid() {
         return Err(ContractError::InvalidOperation {
             reason: "invalid provider native import",
         });

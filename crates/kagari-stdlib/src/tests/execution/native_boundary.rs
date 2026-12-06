@@ -257,7 +257,7 @@ fn selected_script_callbacks_return_directly_to_a_rust_loop() {
     );
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
-    for entry in [ProgramEntry::Main, ProgramEntry::Export("shared")] {
+    for entry in [ProgramEntry::Main, ProgramEntry::Export("specialized")] {
         assert_eq!(
             vm.execute_module(&loaded, entry, vm.execution_options())
                 .unwrap()

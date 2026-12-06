@@ -236,7 +236,6 @@ fn normalize_interface(
             Ok(InterfaceMethodSlot {
                 method: map.reference(&method.method)?,
                 target: method.target,
-                arguments: method.arguments.normalize_definitions(map)?,
             })
         })?,
         parents: map_records(&table.parents, |parent| {
@@ -269,7 +268,6 @@ fn normalize_slots(
     map: &mut DefinitionNormalization<'_>,
 ) -> Result<BytecodeSemanticSlots, DefinitionReferenceError> {
     Ok(BytecodeSemanticSlots {
-        generic: optional(slots.generic.as_ref(), map)?,
         protocol_adapter: optional(slots.protocol_adapter.as_ref(), map)?,
         result: optional(slots.result.as_ref(), map)?,
         params: slots
@@ -297,9 +295,6 @@ fn normalize_instruction(
             *future = future.normalize_definitions(map)?
         }
         I::Call { callee, .. } => match callee {
-            CallTarget::Shared { contract, .. } => {
-                **contract = contract.normalize_definitions(map)?
-            }
             CallTarget::InterfaceMethod { contract, .. } => {
                 **contract = contract.normalize_definitions(map)?
             }
@@ -325,9 +320,6 @@ fn normalize_instruction(
                 *arguments = arguments.normalize_definitions(map)?;
                 *operations = operations.normalize_definitions(map)?;
                 *constructions = constructions.normalize_definitions(map)?;
-            }
-            ConstructionTarget::Bound(required) => {
-                *required = required.normalize_definitions(map)?
             }
         },
         I::MakeStruct { arguments, .. }

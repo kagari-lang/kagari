@@ -5,7 +5,6 @@ use crate::{
     },
     module::{BytecodeFunction, BytecodeModule},
     program::BytecodeProgram,
-    trait_bounds::shared,
     verifier::{
         BytecodeVerificationError, constant_type, contract_error, expect_register_ty, field_layout,
         flow::invalid_retained_slot, function_ref_exists, ir_binary_op, module_slot_ty,
@@ -16,7 +15,7 @@ use crate::{
 use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
     contracts,
-    declarations::{TypeDefKind, callable::CallableImplementation, native::NativeStorageLayout},
+    declarations::{TypeDefKind, native::NativeStorageLayout},
     exec_types::{PublicItem, type_contract},
     native_import::foundation::FoundationNative,
     numeric_exec::NumericSignature,
@@ -33,14 +32,8 @@ pub(super) fn verify_instruction(
     instruction: &BytecodeInstruction,
     program: Option<&BytecodeProgram>,
 ) -> Result<(), BytecodeVerificationError> {
-    let parameters = function
-        .metadata
-        .semantic
-        .generic
-        .as_ref()
-        .map_or(&[][..], |body| body.parameters.as_slice());
     if let Some(arguments) = instruction.layout_arguments()
-        && !types_in_scope(arguments, parameters, &Default::default())
+        && !types_in_scope(arguments, &[], &Default::default())
     {
         return Err(BytecodeVerificationError::InvalidOperation {
             function: function.id,
@@ -49,7 +42,7 @@ pub(super) fn verify_instruction(
     }
     if let BytecodeInstruction::MakeArray { element, .. }
     | BytecodeInstruction::RepeatArray { element, .. } = instruction
-        && !types_in_scope([element], parameters, &Default::default())
+        && !types_in_scope([element], &[], &Default::default())
     {
         return Err(BytecodeVerificationError::InvalidOperation {
             function: function.id,
@@ -99,8 +92,6 @@ pub(super) fn verify_instruction(
                 })
                 || callee.metadata.semantic.result.as_ref() != nominal.arguments.first()
                 || arguments.len() != callee.metadata.params.len()
-                || (callee.metadata.semantic.generic.is_some()
-                    && callee.metadata.semantic.generic != function.metadata.semantic.generic)
             {
                 return Err(invalid());
             }
@@ -303,14 +294,6 @@ pub(super) fn verify_instruction(
                     reason: "closure capture count exceeds parameter count",
                 });
             }
-            if callee.metadata.semantic.generic.is_some()
-                && callee.metadata.semantic.generic != function.metadata.semantic.generic
-            {
-                return Err(BytecodeVerificationError::InvalidOperation {
-                    function: function.id,
-                    reason: "closure generic environment differs from its caller",
-                });
-            }
             for (index, (capture, ty)) in captures.iter().zip(&callee.metadata.params).enumerate() {
                 expect_register_ty(function, *capture, *ty, "closure capture")?;
                 let source = function.metadata.semantic.slots.get(&capture.index());
@@ -359,35 +342,11 @@ pub(super) fn verify_instruction(
                     &Ty::interface(source.clone()),
                     &Ty::interface(target.clone()),
                 ],
-                function
-                    .metadata
-                    .semantic
-                    .generic
-                    .as_ref()
-                    .map_or(&[], |body| body.parameters.as_slice()),
+                &[],
                 &Default::default(),
             ) {
                 return Err(BytecodeVerificationError::InvalidInterfaceTable);
             }
-        }
-        BytecodeInstruction::MakeInterface {
-            dst,
-            value,
-            target: BytecodeConstruction::Bound(required),
-        } => {
-            let Some(body) = function.metadata.semantic.generic.as_ref() else {
-                return Err(BytecodeVerificationError::InvalidInterfaceTable);
-            };
-            if !required.structurally_valid(&body.parameters, &Default::default()) {
-                return Err(BytecodeVerificationError::InvalidInterfaceTable);
-            }
-            expect_register_ty(function, *dst, ValueType::HeapObject, "interface dst")?;
-            expect_register_ty(
-                function,
-                *value,
-                semantic_representation(&required.receiver),
-                "interface receiver",
-            )?;
         }
         BytecodeInstruction::MakeInterface {
             dst,
@@ -420,18 +379,10 @@ pub(super) fn verify_instruction(
                 .iter()
                 .find_map(|item| match item {
                     PublicItem::InterfaceTable(table) if table.key == linked.key => {
-                        let scope = function
-                            .metadata
-                            .semantic
-                            .generic
-                            .as_ref()
-                            .map_or(&[][..], |body| body.parameters.as_slice());
-                        if linked.arguments.iter().all(Ty::is_concrete)
-                            && linked.arguments != *arguments
-                        {
+                        if linked.arguments != *arguments {
                             return None;
                         }
-                        table.instantiate(arguments, scope)
+                        table.instantiate(arguments, &[])
                     }
                     _ => None,
                 })
@@ -520,9 +471,7 @@ pub(super) fn verify_instruction(
                 reason: "enum initializer layout or payload count",
             };
             let layout = module
-                .enumerations
-                .get(enumeration.index())
-                .and_then(|layout| layout.apply(arguments, &Default::default()))
+                .closed_enumeration(*enumeration, arguments)
                 .and_then(|layout| layout.variants.get(*variant as usize).cloned())
                 .ok_or_else(invalid)?;
             if fields.len() != layout.payload.len() {
@@ -552,9 +501,7 @@ pub(super) fn verify_instruction(
                 "enum pattern value",
             )?;
             module
-                .enumerations
-                .get(enumeration.index())
-                .and_then(|layout| layout.apply(arguments, &Default::default()))
+                .closed_enumeration(*enumeration, arguments)
                 .and_then(|layout| layout.variants.get(*variant as usize).cloned())
                 .ok_or(BytecodeVerificationError::InvalidOperation {
                     function: function.id,
@@ -576,9 +523,7 @@ pub(super) fn verify_instruction(
                 "enum pattern value",
             )?;
             let ty = module
-                .enumerations
-                .get(enumeration.index())
-                .and_then(|layout| layout.apply(arguments, &Default::default()))
+                .closed_enumeration(*enumeration, arguments)
                 .and_then(|layout| layout.variants.get(*variant as usize).cloned())
                 .and_then(|variant| variant.payload.get(*index as usize).cloned())
                 .ok_or(BytecodeVerificationError::InvalidOperation {
@@ -599,14 +544,12 @@ pub(super) fn verify_instruction(
             fields,
         } => {
             expect_register_ty(function, *dst, ValueType::HeapObject, "struct dst")?;
-            let layout = module
-                .structures
-                .get(structure.index())
-                .and_then(|layout| layout.apply(arguments, &Default::default()))
-                .ok_or(BytecodeVerificationError::InvalidStructId {
+            let layout = module.closed_structure(*structure, arguments).ok_or(
+                BytecodeVerificationError::InvalidStructId {
                     function: function.id,
                     structure: *structure,
-                })?;
+                },
+            )?;
             if fields.len() != layout.fields.len() {
                 return Err(BytecodeVerificationError::InvalidOperation {
                     function: function.id,
@@ -796,56 +739,6 @@ pub(super) fn verify_call(
     program: Option<&BytecodeProgram>,
 ) -> Result<(), BytecodeVerificationError> {
     match callee {
-        CallTarget::Shared {
-            module: owner,
-            target,
-            contract,
-        } => {
-            let invalid = || BytecodeVerificationError::InvalidOperation {
-                function: function.id,
-                reason: "invalid shared call environment",
-            };
-            let owner = program
-                .and_then(|program| program.modules.get(owner.index()))
-                .or_else(|| (program.is_none() && owner.index() == 0).then_some(module))
-                .ok_or_else(invalid)?;
-            let entry = shared::entry(owner, *target).ok_or_else(invalid)?;
-            if entry.identity != &contract.instance
-                || entry.receiver_access != contract.receiver_access
-                || entry.implementation != contract.implementation
-                || !contract.structurally_valid(
-                    function
-                        .metadata
-                        .semantic
-                        .generic
-                        .as_ref()
-                        .map_or(&[], |body| body.parameters.as_slice()),
-                    &Default::default(),
-                )
-                || contract.arguments.len() != entry.body.parameters.len()
-                || contract.signature.params.len() != args.len()
-            {
-                return Err(invalid());
-            }
-            if let CallableImplementation::Native(binding) = &contract.implementation
-                && FoundationNative::for_id(binding).is_some()
-            {
-                verify_foundation_call(function, dst, args, &contract.signature)?;
-            }
-            for (arg, ty) in args.iter().zip(&contract.signature.params) {
-                expect_register_ty(
-                    function,
-                    *arg,
-                    semantic_representation(ty),
-                    "shared call argument",
-                )?;
-            }
-            verify_call_dst(
-                function,
-                dst,
-                semantic_representation(&contract.signature.result),
-            )?;
-        }
         CallTarget::ModuleFunction {
             module: target_module,
             function: target,
@@ -874,17 +767,6 @@ pub(super) fn verify_call(
                 return Err(BytecodeVerificationError::InvalidOperation {
                     function: function.id,
                     reason: "resume body cannot be called synchronously",
-                });
-            }
-            if module.functions[target.index()]
-                .metadata
-                .semantic
-                .generic
-                .is_some()
-            {
-                return Err(BytecodeVerificationError::InvalidOperation {
-                    function: function.id,
-                    reason: "shared function requires a checked generic call environment",
                 });
             }
             if record.params.len() != args.len() {
@@ -923,15 +805,7 @@ pub(super) fn verify_call(
                     function: function.id,
                     reason: "invalid linked interface method",
                 })?;
-            if !signature.value_types_valid(
-                function
-                    .metadata
-                    .semantic
-                    .generic
-                    .as_ref()
-                    .map_or(&[], |body| body.parameters.as_slice()),
-                &Default::default(),
-            ) {
+            if !signature.value_types_valid(&[], &Default::default()) {
                 return Err(BytecodeVerificationError::InvalidOperation {
                     function: function.id,
                     reason: "unbound interface method application",
@@ -961,12 +835,6 @@ pub(super) fn verify_call(
                     reason: "invalid engine import index",
                 },
             )?;
-            if contract.generic.is_some() {
-                return Err(BytecodeVerificationError::InvalidOperation {
-                    function: function.id,
-                    reason: "shared native requires a checked generic call environment",
-                });
-            }
             if FoundationNative::for_id(&contract.binding).is_some() {
                 verify_foundation_call(function, dst, args, &contract.signature)?;
             }

@@ -2,7 +2,6 @@
 use crate::{
     Runtime,
     error::RuntimeError,
-    execution_metadata::managed::sources::MetadataSource,
     frame::types::{
         arguments::{ScopedSignature, TypeArgument},
         compatibility::TypeView,
@@ -11,16 +10,12 @@ use crate::{
     native::{
         binding::NativeResult,
         context::{CallableOwner, LinkedCallable},
-        conversion::context::ConversionContext,
         function_handle::PreparedFunction,
     },
 };
-use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
-use kagari_bytecode::{
-    instruction::{BytecodeInstruction, CallTarget, NativeImportId},
-    module::CallableTarget,
-};
-use kagari_exec::{call_contracts::shared::SharedCall, ids::FunctionRef};
+use kagari_base::identity::definition::DefinitionId;
+use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
+use kagari_exec::ids::FunctionRef;
 use kagari_types::{callable::Signature, ty::Ty};
 use std::{
     slice,
@@ -31,7 +26,6 @@ use std::{
 pub(super) struct EvidenceKey {
     owner: ModuleKey,
     target: CallableTarget,
-    shared: Option<(ModuleKey, FunctionRef, usize)>,
 }
 
 /// Checked binding metadata, with no executable lease or environment root.
@@ -39,13 +33,6 @@ pub(super) struct EvidenceKey {
 pub(super) struct EntryBinding {
     route: CallRoute,
     signature: Signature,
-    shared: Option<SharedEntryWitness>,
-}
-
-#[derive(Debug)]
-struct SharedEntryWitness {
-    carrier: ModuleIdentity,
-    contract: SharedCall,
 }
 
 impl EntryBinding {
@@ -56,66 +43,19 @@ impl EntryBinding {
     pub(super) fn prepare(&self, runtime: &mut Runtime) -> NativeResult<PreparedFunction> {
         let selected = runtime.select_call_route(&self.route)?;
         let owner = selected.owner();
-        let shared = self
-            .shared
-            .as_ref()
-            .map(|witness| -> NativeResult<_> {
-                // The route's original publication also owns the witness, but
-                // only the carrier member admits its caller-side types and proofs.
-                let carrier = owner
-                    .members()
-                    .find(|member| member.bytecode.identity == witness.carrier)
-                    .ok_or_else(|| {
-                        RuntimeError::module_validation("missing shared call witness carrier")
-                    })?;
-                let contract = selected
-                    .mapping()
-                    .remap(&witness.contract, &Default::default())?;
-                Ok((carrier, contract))
-            })
-            .transpose()?;
-        let (scope, signature) = match &shared {
-            Some((carrier, contract)) => (carrier, contract.signature.clone()),
-            None => (
-                owner,
-                selected
-                    .mapping()
-                    .remap(&self.signature, &Default::default())?,
-            ),
-        };
+        let signature = selected
+            .mapping()
+            .remap(&self.signature, &Default::default())?;
         let scoped_signature = Arc::new(ScopedSignature {
-            params: runtime.resolve_type_arguments(scope, &signature.params)?,
+            params: runtime.resolve_type_arguments(owner, &signature.params)?,
             result: runtime
-                .resolve_type_arguments(scope, slice::from_ref(&signature.result))?
+                .resolve_type_arguments(owner, slice::from_ref(&signature.result))?
                 .pop()
                 .ok_or_else(missing)?,
         });
         let origin = runtime.selection_origin(owner)?;
-        let (environment, environment_root) = match &shared {
-            Some((carrier, contract)) => {
-                let mut conversion = ConversionContext::new(runtime, owner)?;
-                let execution = conversion.execution_id()?;
-                let mut protected = vec![MetadataSource::Revision {
-                    owner,
-                    source: origin,
-                }];
-                let environment = conversion
-                    .runtime_mut()
-                    .prepare_selected_shared_environment(
-                        execution,
-                        carrier,
-                        None,
-                        &selected,
-                        contract,
-                        &mut protected,
-                    )?;
-                let root = conversion.runtime_mut().retain_environment(&environment)?;
-                (Some(environment.facts().clone()), Some(root))
-            }
-            None => (None, None),
-        };
         let target = LinkedCallable {
-            environment,
+            environment: None,
             scoped_signature: OnceLock::from(scoped_signature),
             owner: CallableOwner::Resolved(owner.clone()),
             target: selected.target(),
@@ -123,7 +63,7 @@ impl EntryBinding {
             result: signature.result.clone(),
             primitive: None,
         };
-        PreparedFunction::selected(runtime, owner, target, origin, environment_root)
+        PreparedFunction::selected(runtime, owner, target, origin, None)
     }
 }
 
@@ -131,7 +71,6 @@ pub(super) struct EntryEvidence {
     pub(super) owner: ExecutableModule,
     pub(super) key: EvidenceKey,
     pub(super) signature: Arc<ScopedSignature>,
-    shared: Option<(ExecutableModule, SharedCall)>,
 }
 
 impl EntryEvidence {
@@ -187,19 +126,16 @@ impl EntryEvidence {
         };
         for owner in root.members() {
             for function in &owner.bytecode.functions {
-                if function.metadata.semantic.generic.is_some()
-                    || !function.identity.as_ref().is_some_and(|identity| {
-                        identity.declaration == declaration
-                            && same_arguments(&owner, &identity.arguments)
-                    })
-                {
+                if !function.identity.as_ref().is_some_and(|identity| {
+                    identity.declaration == declaration
+                        && same_arguments(&owner, &identity.arguments)
+                }) {
                     continue;
                 }
                 return Self::script(runtime, &owner, function.id);
             }
             for (index, import) in owner.bytecode.native_imports.iter().enumerate() {
-                if import.generic.is_none()
-                    && import.instance.declaration == declaration
+                if import.instance.declaration == declaration
                     && same_arguments(&owner, &import.instance.arguments)
                 {
                     return Self::closed(
@@ -209,57 +145,6 @@ impl EntryEvidence {
                         import.signature.params.clone(),
                         import.signature.result.clone(),
                     );
-                }
-            }
-        }
-        // A shared body alone proves no particular application. A closed call
-        // witness supplies its types, required operations and exact target.
-        for carrier in root.members() {
-            for function in &carrier.bytecode.functions {
-                if function.metadata.semantic.generic.is_some() {
-                    continue;
-                }
-                for (offset, instruction) in function.instructions.iter().enumerate() {
-                    let BytecodeInstruction::Call {
-                        callee:
-                            CallTarget::Shared {
-                                module,
-                                target,
-                                contract,
-                            },
-                        ..
-                    } = instruction
-                    else {
-                        continue;
-                    };
-                    if contract.instance.declaration != declaration
-                        || !same_arguments(&carrier, &contract.arguments)
-                    {
-                        continue;
-                    }
-                    let owner = carrier.member(*module).ok_or_else(missing)?;
-                    let signature = Arc::new(ScopedSignature {
-                        params: runtime
-                            .resolve_type_arguments(&carrier, &contract.signature.params)?,
-                        result: runtime
-                            .resolve_type_arguments(
-                                &carrier,
-                                slice::from_ref(&contract.signature.result),
-                            )?
-                            .pop()
-                            .ok_or_else(missing)?,
-                    });
-                    return Ok(Self {
-                        key: EvidenceKey {
-                            owner: owner.key(),
-                            target: *target,
-                            shared: Some((carrier.key(), function.id, offset)),
-                        },
-                        owner,
-                        signature,
-
-                        shared: Some((carrier.clone(), contract.as_ref().clone())),
-                    });
                 }
             }
         }
@@ -285,10 +170,8 @@ impl EntryEvidence {
             key: EvidenceKey {
                 owner: owner.key(),
                 target,
-                shared: None,
             },
             signature,
-            shared: None,
         })
     }
 
@@ -304,13 +187,6 @@ impl EntryEvidence {
                     .collect(),
                 result: self.signature.result.ty().clone(),
             },
-            shared: self
-                .shared
-                .as_ref()
-                .map(|(carrier, contract)| SharedEntryWitness {
-                    carrier: carrier.bytecode.identity.clone(),
-                    contract: contract.clone(),
-                }),
         })
     }
 }

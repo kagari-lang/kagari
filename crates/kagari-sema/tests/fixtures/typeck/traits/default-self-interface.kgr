@@ -1,17 +1,27 @@
 trait Other {}
 
-struct Views<T> {
-    val own: Reader<Item = T>,
-    val peer: Iterator<Item = T>,
-    val wrong_item: Reader<Item = i32>,
+trait Peer {
+    type Item;
+}
+
+trait Source<T> {
+    type View: Peer<Item = T>;
+
+    fn view(self) -> Self::View;
+}
+
+struct Views<T, R> {
+    val own: Reader<R, Item = T>,
+    val peer: Peer<Item = T>,
+    val wrong_item: Reader<R, Item = i32>,
     val unrelated: Other
 }
 
-trait Reader {
+trait Reader<R> {
     type Item;
 
-    fn views<R: Iterable<Item = Self::Item>>(self, other: R) -> Views<Self::Item> {
-        val peer = other.iter();
-        Views<Self::Item> { own: self, peer, wrong_item: self, unrelated: self }
+    fn views(self, other: R) -> Views<Self::Item, R> where R: Source<Self::Item> {
+        val peer = other.view();
+        Views<Self::Item, R> { own: self, peer, wrong_item: self, unrelated: self }
     }
 }

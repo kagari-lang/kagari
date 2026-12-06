@@ -296,7 +296,7 @@ impl<'runtime> ConversionContext<'runtime> {
             Admission::Native {
                 execution: call.pending.execution(),
                 origin,
-                metadata: call.pending.application().map(MetadataSource::Application),
+                metadata: None,
             },
         )
     }

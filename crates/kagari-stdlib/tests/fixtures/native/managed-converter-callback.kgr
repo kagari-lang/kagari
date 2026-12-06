@@ -1,3 +1,9 @@
+use example::managed::{Holder, Wrong};
+
+pub fn holder_evidence(value: Holder) {}
+
+pub fn wrong_evidence(value: Wrong) {}
+
 pub fn callback() -> fn() -> i32 {
     || 42
 }

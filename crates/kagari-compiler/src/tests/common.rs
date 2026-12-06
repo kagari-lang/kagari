@@ -19,6 +19,7 @@ use kagari_mir::{
 };
 use kagari_sema::{db::SemanticDb, program::CheckedProgram};
 use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
+use std::convert::identity;
 
 pub fn program_ok(text: &str) -> CheckedProgram {
     checked_source(text, standard::capture)
@@ -26,6 +27,23 @@ pub fn program_ok(text: &str) -> CheckedProgram {
 
 pub fn program_ok_with_io(text: &str) -> CheckedProgram {
     checked_source(text, standard::capture_with_io)
+}
+
+/// Fixtures with no library imports do not need bundled provider images.
+pub(crate) fn bare_program(text: &str) -> CheckedProgram {
+    checked_source(text, identity)
+}
+
+pub(crate) fn bare_compilation(program: &CheckedProgram) -> CheckedCompilation<'_> {
+    CheckedCompilation::from_core_image_source(program, &[], &Default::default()).unwrap()
+}
+
+pub(crate) fn bare_bytecode(text: &str) -> BytecodeProgram {
+    let program = bare_program(text);
+    let mir = lower_program_to_mir(&bare_compilation(&program), &Default::default()).unwrap();
+    lower_program_to_bytecode(&mir, &Default::default())
+        .unwrap()
+        .into_unverified()
 }
 
 fn checked_source(

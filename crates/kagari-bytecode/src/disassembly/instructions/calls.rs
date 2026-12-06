@@ -6,7 +6,6 @@ use crate::{
         resolution::{Resolution, contracts},
     },
     instruction::{CallTarget, RuntimeHelper},
-    module::CallableTarget,
     program::BytecodeProgram,
 };
 use kagari_exec::{
@@ -56,27 +55,6 @@ pub(super) fn target(
     target: &CallTarget,
 ) -> io::Result<()> {
     match target {
-        CallTarget::Shared {
-            module: owner,
-            target,
-            contract,
-        } => {
-            write!(writer, "shared.")?;
-            match target {
-                CallableTarget::Script(callee) => {
-                    write!(writer, "script ")?;
-                    function(writer, context, resolution.program, owner.index(), *callee)?;
-                }
-                CallableTarget::Native(native) => write!(
-                    writer,
-                    "native @{}:native#{}",
-                    owner.index(),
-                    native.index()
-                )?,
-            }
-            write!(writer, " contract=")?;
-            contracts::shared(writer, context, resolution, contract)
-        }
         CallTarget::ModuleFunction {
             module: owner,
             function: callee,

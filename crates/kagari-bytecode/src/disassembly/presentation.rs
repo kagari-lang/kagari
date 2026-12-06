@@ -16,10 +16,7 @@ use kagari_exec::{
         bridges::{InterfaceTableKey, ProtocolHelper},
     },
 };
-use kagari_types::ty::{
-    Ty,
-    binder::{BinderOwner, TupleBinderRole, TupleProtocol},
-};
+use kagari_types::ty::{Ty, binder::BinderOwner};
 use std::fmt::Write;
 
 /// Source-free rendering of canonical definition names and semantic types.
@@ -47,14 +44,6 @@ impl DisplayContext {
                 self.module(&key.module),
                 self.ty(&key.receiver),
                 self.ty(&Ty::interface(key.interface.clone()))
-            ),
-            InterfaceTableKey::SharedTuple {
-                module,
-                protocol,
-                arity,
-            } => format!(
-                "{}::tuple_table<{protocol:?}, {arity}>",
-                self.module(module)
             ),
         }
     }
@@ -84,9 +73,6 @@ impl DisplayContext {
         };
         let module = self.module(identity.module());
         Some(match helper {
-            ProtocolHelper::SharedTuple { protocol, arity } => {
-                format!("{module}::tuple_helper<{protocol:?}, {arity}>")
-            }
             ProtocolHelper::Closed {
                 protocol,
                 receiver,
@@ -104,29 +90,10 @@ impl DisplayContext {
         })
     }
 
-    /// Displays an authored declaration or a generated tuple template's binder.
+    /// Displays the declaration that owns the binder.
     pub(crate) fn binder_owner(&self, owner: &BinderOwner) -> String {
         match owner {
             BinderOwner::Authored(id) => self.definition(id),
-            BinderOwner::Tuple(tuple) => {
-                let protocol = match tuple.protocol {
-                    TupleProtocol::PartialEq => "PartialEq",
-                    TupleProtocol::Eq => "Eq",
-                    TupleProtocol::Hash => "Hash",
-                };
-                let role = match &tuple.role {
-                    TupleBinderRole::Helper => "helper".to_owned(),
-                    TupleBinderRole::Table => "table".to_owned(),
-                    TupleBinderRole::Wrapper(member) => {
-                        format!("wrapper<{}>", self.definition(member))
-                    }
-                };
-                format!(
-                    "tuple_binder<{}, {protocol}, {}, {role}>",
-                    self.module(&tuple.module),
-                    tuple.arity
-                )
-            }
         }
     }
 

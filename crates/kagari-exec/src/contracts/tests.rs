@@ -17,7 +17,7 @@ fn import(parameter: Ty) -> NativeImport {
     NativeImport {
         receiver_access: None,
         result_adapter: None,
-        generic: None,
+
         instance: ConcreteFunctionIdentity {
             generated: None,
             declaration: declaration.clone(),

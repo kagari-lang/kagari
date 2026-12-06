@@ -114,37 +114,18 @@ impl FrameStack {
                     "frame argument count does not match the linked function",
                 ));
             }
-            let (generic, action) = match target {
-                CallableTarget::Script(function) => (
-                    loaded.bytecode.functions[function.index()]
-                        .metadata
-                        .semantic
-                        .generic
-                        .as_ref(),
-                    ExecutionAction::Script,
-                ),
-                CallableTarget::Native(import) => (
-                    loaded.bytecode.native_imports[import.index()]
-                        .generic
-                        .as_ref(),
-                    ExecutionAction::NativeEntry,
-                ),
+            let action = match target {
+                CallableTarget::Script(_) => ExecutionAction::Script,
+                CallableTarget::Native(_) => ExecutionAction::NativeEntry,
             };
-            if callee.generic
-                && generic.is_some_and(|body| {
-                    environment.as_ref().is_none_or(|environment| {
-                        !environment.facts.types.belongs_to(&loaded)
-                            || !environment.facts.types.matches(body)
-                    })
-                })
-            {
-                return Err(RuntimeError::module_validation(
-                    "shared entry requires a call environment",
-                ));
-            }
             runtime.resources.ensure_execution_allowed()?;
             runtime.validate_executable_module(&loaded)?;
             if let Some(environment) = &environment {
+                if !environment.facts.types.belongs_to(&loaded) {
+                    return Err(RuntimeError::module_validation(
+                        "frame type environment origin",
+                    ));
+                }
                 runtime.validate_environment_in(&[environment.source], &environment.facts)?;
             }
             if invocation.is_some() && metadata.is_none() {
@@ -174,11 +155,7 @@ impl FrameStack {
                     Some(
                         runtime
                             .modules
-                            .linked_function(
-                                &loaded,
-                                function,
-                                environment.as_ref().map(|scope| scope.facts.id),
-                            )
+                            .linked_function(&loaded, function)
                             .ok_or_else(|| {
                                 RuntimeError::module_validation("missing linked function execution")
                             })?,

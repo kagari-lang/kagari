@@ -24,7 +24,7 @@ struct Item {
 }
 
 fn main() -> i32 {
-    val relay: Relay = 0;
+    val relay = 0i32;
     val source = Source { calls: 0 };
     val result = relay.relay(source, Item { value: 42 });
     if relay.relay(source, "ok") == "ok" && source.calls == 2 {

@@ -1,21 +1,22 @@
 //! File-local identity codecs. Decode with a byte-limited outer artifact codec;
 //! these records additionally bound every vector and all conversion work. No
 //! completeness, native trust or successful verification flag is serialized.
+use crate::native_import::callables::NativeCallableApplication;
+
 pub(super) mod shape;
 mod values;
 use crate::{
     call_contracts::{
-        construction::evidence::ConstructionWitness, generic::GenericBody,
-        interface::InterfaceCallContract, shared::SharedCall, witness::OperationWitness,
+        construction::evidence::ConstructionWitness, interface::InterfaceCallContract,
     },
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     ids::FunctionRef,
     native_import::NativeImport,
     source::manifest::SourceManifest,
     updates::{
-        BodyApplication, BodyClassification, BodyRecord, BodyRequirement, CallRequirement,
-        CanonicalInstruction, CanonicalOperand, CurrentTarget, DemandEnvelope, SourceRecord,
-        SourceToken, StaticInitializer, UnknownReason, UpdateEvidence,
+        BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
+        CanonicalOperand, CurrentTarget, DemandEnvelope, SourceRecord, SourceToken,
+        StaticInitializer, UnknownReason, UpdateEvidence,
         limits::{Budget, MAX_APPLICATIONS, MAX_NESTED, UpdateError},
     },
 };
@@ -57,7 +58,7 @@ pub(crate) fn call_key(
 }
 
 pub(crate) fn application_key(
-    value: &BodyApplication,
+    value: &ConcreteFunctionIdentity,
     encoding: &DefinitionEncoding,
     budget: &mut Budget<'_>,
 ) -> Result<Vec<u8>, UpdateError> {
@@ -143,7 +144,7 @@ record!(UpdateEvidence => UpdateEvidenceRecord {
 });
 record!(DemandEnvelope => DemandEnvelopeRecord {
     #[serde(deserialize_with = "crate::decode_limits::functions")]
-    applications: Vec<BodyApplication> => MAX_APPLICATIONS,
+    applications: Vec<ConcreteFunctionIdentity> => MAX_APPLICATIONS,
     #[serde(deserialize_with = "crate::decode_limits::table")]
     bodies: Vec<BodyRequirement>,
     #[serde(deserialize_with = "crate::decode_limits::table")]
@@ -151,7 +152,7 @@ record!(DemandEnvelope => DemandEnvelopeRecord {
 });
 record!(SourceRecord => SourceRecordWire {
     declaration: DefinitionId,
-    generic: Option<GenericBody>,
+
     #[serde(deserialize_with = "crate::decode_limits::table")]
     tokens: Vec<SourceToken>,
     #[serde(deserialize_with = "crate::decode_limits::nested")]
@@ -162,11 +163,7 @@ record!(SourceRecord => SourceRecordWire {
     bodies: Vec<ConcreteFunctionIdentity> => MAX_NESTED,
 });
 record!(SourceToken => SourceTokenWire { kind: u32, text: String });
-record!(BodyApplication => BodyApplicationWire {
-    body: ConcreteFunctionIdentity,
-    #[serde(deserialize_with = "crate::decode_limits::nested")]
-    arguments: Vec<Ty> => MAX_NESTED,
-});
+
 record!(BodyRecord => BodyRecordWire {
     requirement: BodyRequirement,
     classification: BodyClassification,
@@ -182,7 +179,7 @@ record!(BodyRecord => BodyRecordWire {
 });
 record!(BodyRequirement => BodyRequirementWire {
     origin: ConcreteFunctionIdentity,
-    generic: Option<GenericBody>,
+
     #[serde(deserialize_with = "crate::decode_limits::nested")]
     calls: Vec<CallRequirement> => MAX_NESTED,
 });
@@ -210,8 +207,8 @@ variants!(CanonicalOperand => CanonicalOperandWire {
     Declaration: DefinitionId, Type: Ty, Application: ConcreteFunctionIdentity, Call: u32, Table: InterfaceTableApplication,
 });
 variants!(CallRequirement => CallRequirementWire {
-    Direct: ConcreteFunctionIdentity, Shared: Box<SharedCall>, Interface: Box<InterfaceCallContract>,
-    RetainedBody: BodyApplication, Native: Box<NativeImport>, Operation: Box<OperationWitness>,
+    Direct: ConcreteFunctionIdentity, Interface: Box<InterfaceCallContract>,
+    RetainedBody: ConcreteFunctionIdentity, Native: Box<NativeImport>, Operation: Box<NativeCallableApplication>,
     Construction: Box<ConstructionWitness>, Layout: Ty, Unknown: UnknownReason,
 });
 

@@ -13,7 +13,7 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     instruction::{BytecodeInstruction as I, CallTarget, Slot},
-    module::{BytecodeFunction, BytecodeModule, CallableTarget},
+    module::{BytecodeFunction, BytecodeModule},
 };
 use kagari_exec::{
     declarations::{
@@ -174,29 +174,12 @@ impl NativeRegistry {
             } else {
                 continue;
             };
-            let arguments = identity
-                .arguments
-                .iter()
-                .cloned()
-                .chain(
-                    function
-                        .metadata
-                        .semantic
-                        .generic
-                        .iter()
-                        .flat_map(|generic| {
-                            generic
-                                .parameters
-                                .iter()
-                                .map(|parameter| parameter.as_type())
-                        }),
-                )
-                .collect::<Vec<_>>();
+            let arguments = &identity.arguments;
             let mut bindings = TypeSubstitution::default();
             let mut applied_interface = None;
             let mut applied_receiver = None;
             if let Some((table, _)) = inherited {
-                for (parameter, argument) in table.generic_params.iter().zip(&arguments) {
+                for (parameter, argument) in table.generic_params.iter().zip(arguments) {
                     bindings.bind(&parameter.owner, parameter.position, argument);
                 }
                 let TyKind::Trait(interface) = table.trait_type.kind() else {
@@ -262,7 +245,7 @@ impl NativeRegistry {
                 next: 0,
             };
             if qualified {
-                if function.metadata.semantic.generic.is_none() && !identity.arguments.is_empty() {
+                if !identity.arguments.is_empty() {
                     expression.check_specialization(function_signature(function)?)?;
                 }
                 expression.fold_identity_calls(&mut body)?;
@@ -420,64 +403,6 @@ impl Trace {
                                 Some(CallableImplementation::Native(import.binding.clone())),
                                 import.instance.arguments.clone(),
                                 import.signature.clone(),
-                            )
-                        }
-                        CallTarget::Shared {
-                            module,
-                            target,
-                            contract,
-                        } => {
-                            let owner =
-                                program.modules().get(module.index()).ok_or_else(invalid)?;
-                            let (identity, entry, types) = match target {
-                                CallableTarget::Script(id) => {
-                                    let identity = owner
-                                        .functions
-                                        .get(id.index())
-                                        .and_then(|f| f.identity.as_ref())
-                                        .ok_or_else(invalid)?;
-                                    let types = identity
-                                        .arguments
-                                        .iter()
-                                        .chain(&contract.arguments)
-                                        .cloned()
-                                        .collect();
-                                    (identity, CallableImplementation::Script, types)
-                                }
-                                CallableTarget::Native(id) => {
-                                    let import =
-                                        owner.native_imports.get(id.index()).ok_or_else(invalid)?;
-                                    let template = import.generic.as_ref().ok_or_else(invalid)?;
-                                    let mut subst = TypeSubstitution::default();
-                                    for (param, ty) in
-                                        template.parameters.iter().zip(&contract.arguments)
-                                    {
-                                        subst.bind(&param.owner, param.position, ty);
-                                    }
-                                    let types = import
-                                        .instance
-                                        .arguments
-                                        .iter()
-                                        .map(|ty| {
-                                            subst
-                                                .apply(ty, &Default::default())
-                                                .map_err(|_| invalid())
-                                        })
-                                        .collect::<NativeResult<_>>()?;
-                                    (
-                                        &import.instance,
-                                        CallableImplementation::Native(import.binding.clone()),
-                                        types,
-                                    )
-                                }
-                            };
-                            (
-                                Value::Definition(
-                                    identity.named_declaration().ok_or_else(invalid)?.clone(),
-                                ),
-                                Some(entry),
-                                types,
-                                contract.signature.clone(),
                             )
                         }
                         CallTarget::InterfaceMethod { module, contract } => {

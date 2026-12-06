@@ -649,6 +649,17 @@ fn interface_equality_rejected() {
 }
 
 #[test]
+fn concrete_tuple_bridges_box_hash_and_supply_native_array_equality() {
+    run_routes(&Case::new(
+        "concrete-tuple-protocols",
+        include_str!(
+            "../../../tests/fixtures/language/default_methods/tuple_operations/concrete_tuple_protocols.kgr"
+        ),
+        Expected::Value(|_| RootedValue::from(true)),
+    ));
+}
+
+#[test]
 fn tuple_interface_equality_rejected() {
     run_routes(&Case::new(
         "tuple_interface_equality_rejected",

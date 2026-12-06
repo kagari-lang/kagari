@@ -1,6 +1,6 @@
 use crate::db::ProjectView;
 use crate::db::SemanticDb;
-use crate::declarations::DeclarationId;
+use crate::{declarations::DeclarationId, typeck::table::CallTarget};
 use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity},
     span::Span,
@@ -9,7 +9,12 @@ use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::{language::Protocol, ty::TyKind};
+use kagari_types::{
+    language::Protocol,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+use std::slice;
 
 fn analyze(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(
@@ -350,17 +355,17 @@ fn imported_trait_parameter_bounds_reject_invalid_implementations() {
 }
 
 #[test]
-fn imported_generic_method_accepts_interface_calls() {
+fn imported_generic_method_requires_a_static_bound() {
     let mut sources = SourceDatabase::default();
     let mut root = None;
     for (name, text) in [
         (
             "api",
-            "pub trait Mapper<T> { fn map<U>(self, value: U) -> T; }",
+            include_str!("../../../tests/fixtures/analysis/external/method_generic_api.kgr"),
         ),
         (
             "root",
-            "use pkg::api::Mapper; fn use_interface(value: Mapper<i32>) -> i32 { value.map(42) + value.map(\"key\") }",
+            include_str!("../../../tests/fixtures/analysis/external/method_generic_client.kgr"),
         ),
     ] {
         sources
@@ -373,16 +378,43 @@ fn imported_generic_method_accepts_interface_calls() {
     }
     let mut db = SemanticDb::default();
     let snapshot = analyze(&mut db, &sources);
-    let analysis = snapshot.module(root.unwrap()).unwrap();
-    assert!(
-        analysis
-            .analyze(&Default::default())
-            .unwrap()
-            .diagnostics()
-            .is_empty(),
-        "{:?}",
-        analysis.analyze(&Default::default()).unwrap().diagnostics()
-    );
+    let analysis = snapshot
+        .module(root.unwrap())
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
+    let [diagnostic] = analysis.diagnostics() else {
+        panic!("expected one diagnostic: {:?}", analysis.diagnostics());
+    };
+    assert!(matches!(
+        &diagnostic.kind,
+        DiagnosticKind::InvalidInterfaceType { trait_name, reason }
+            if trait_name == "Mapper<i32>"
+                && reason.starts_with("method `Mapper.map` has method-local type parameters")
+    ));
+    assert!(analysis.clone().into_codegen().is_err());
+
+    let facts = analysis.facts();
+    let api = ModuleIdentity::new("pkg", ["api"]).unwrap();
+    let i32 = Ty::builtin(BuiltinType::I32);
+    let applications = facts
+        .lowered
+        .module
+        .nodes
+        .expressions()
+        .filter_map(|(id, _)| facts.typed.type_table.call_resolution(id))
+        .filter_map(|call| match &call.target {
+            CallTarget::TraitMethod { method, interface } if method.module() == &api => {
+                assert_eq!(interface.arguments.as_slice(), slice::from_ref(&i32));
+                assert_eq!(call.signature.as_ref().unwrap().return_type, i32);
+                Some(call.type_arguments)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(applications.len(), 2);
+    assert!(applications.contains(&vec![i32]));
+    assert!(applications.contains(&vec![Ty::builtin(BuiltinType::String)]));
 }
 
 #[test]
@@ -461,12 +493,12 @@ fn imported_interface_eligibility_checks_method_bounds() {
             (
                 "api",
                 format!(
-                    "pub trait Related<T> {{}} pub trait View {{ fn read<T: Related<{argument}>>(self, value: T); }}"
+                    "pub trait Related<T> {{}} pub trait View {{ type Item; fn read(self) where Self::Item: Related<{argument}>; }}"
                 ),
             ),
             (
                 "root",
-                "use pkg::api::View; fn accept(value: View) {}".into(),
+                "use pkg::api::View; fn accept(value: View<Item = i32>) {}".into(),
             ),
         ] {
             sources
@@ -479,26 +511,25 @@ fn imported_interface_eligibility_checks_method_bounds() {
         }
         let mut db = SemanticDb::default();
         let snapshot = analyze(&mut db, &sources);
-        let analysis = snapshot.module(root.unwrap()).unwrap();
-        assert_eq!(
-            analysis
-                .analyze(&Default::default())
-                .unwrap()
-                .diagnostics()
-                .is_empty(),
-            accepted,
-            "{argument}: {:?}",
-            analysis.analyze(&Default::default()).unwrap().diagnostics()
-        );
-        assert_eq!(
-            analysis
-                .analyze(&Default::default())
-                .unwrap()
-                .clone()
-                .into_codegen()
-                .is_ok(),
-            accepted
-        );
+        let analysis = snapshot
+            .module(root.unwrap())
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap();
+        if accepted {
+            assert!(
+                analysis.diagnostics().is_empty(),
+                "{:?}",
+                analysis.diagnostics()
+            );
+        } else {
+            assert!(analysis.diagnostics().iter().any(|diagnostic| matches!(
+                &diagnostic.kind,
+                DiagnosticKind::InvalidInterfaceType { reason, .. }
+                    if reason == "method `View.read` has a call constraint depending on erased Self"
+            )), "{:?}", analysis.diagnostics());
+        }
+        assert_eq!(analysis.clone().into_codegen().is_ok(), accepted);
     }
 }
 

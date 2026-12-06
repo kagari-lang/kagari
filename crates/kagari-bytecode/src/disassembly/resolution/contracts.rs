@@ -7,13 +7,10 @@ use crate::disassembly::{
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
     call_contracts::{
-        adapter::SharedAdapterWitness,
         construction::evidence::{ConstructionSelection, ConstructionWitness},
         interface::{InterfaceCallContract, TypeNormalization},
-        shared::SharedCall,
-        witness::{OperationWitness, SharedMethodWitness},
     },
-    declarations::{callable::CallableImplementation, reference::ReferenceAccess},
+    declarations::callable::CallableImplementation,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
 };
@@ -33,14 +30,6 @@ pub(in crate::disassembly) fn types(
         write!(writer, "{}", context.ty(value))?;
     }
     write!(writer, "]")
-}
-
-pub(in crate::disassembly) fn access(value: Option<ReferenceAccess>) -> &'static str {
-    match value {
-        None => "none",
-        Some(ReferenceAccess::Shared) => "shared",
-        Some(ReferenceAccess::Mutable) => "mutable",
-    }
 }
 
 pub(in crate::disassembly) fn instance(
@@ -124,39 +113,6 @@ fn requirement(
     write!(writer, "}}")
 }
 
-pub(in crate::disassembly) fn shared(
-    writer: &mut impl Write,
-    context: &DisplayContext,
-    resolution: &Resolution<'_>,
-    call: &SharedCall,
-) -> io::Result<()> {
-    let SharedCall {
-        receiver_access,
-        instance: callee,
-        implementation: selected,
-        arguments,
-        signature: applied,
-        operations: witnesses,
-        constructions: capabilities,
-    } = call;
-    write!(
-        writer,
-        "{{receiver_access={}, instance=",
-        access(*receiver_access)
-    )?;
-    instance(writer, context, callee)?;
-    write!(writer, ", implementation=")?;
-    implementation(writer, context, selected)?;
-    write!(writer, ", arguments=")?;
-    types(writer, context, arguments)?;
-    write!(writer, ", signature=")?;
-    signature(writer, context, applied)?;
-    write!(writer, ", operations=")?;
-    operations(writer, context, resolution, witnesses)?;
-    constructions(writer, context, resolution, capabilities)?;
-    write!(writer, "}}")
-}
-
 pub(in crate::disassembly) fn interface(
     writer: &mut impl Write,
     context: &DisplayContext,
@@ -210,7 +166,7 @@ fn operations(
     writer: &mut impl Write,
     context: &DisplayContext,
     resolution: &Resolution<'_>,
-    operations: &[OperationWitness],
+    operations: &[NativeCallableApplication],
 ) -> io::Result<()> {
     // Verified witness trees have bounded depth. This follows only stored facts,
     // not executable references or recursive function/interface declarations.
@@ -219,95 +175,52 @@ fn operations(
         if index != 0 {
             write!(writer, ", ")?;
         }
-        witness(writer, context, resolution, operation)?;
+        selected(writer, context, resolution, operation)?;
     }
     write!(writer, "]")
 }
 
-pub(in crate::disassembly) fn witness(
+pub(in crate::disassembly) fn selected(
     writer: &mut impl Write,
     context: &DisplayContext,
     resolution: &Resolution<'_>,
-    witness: &OperationWitness,
+    application: &NativeCallableApplication,
 ) -> io::Result<()> {
-    match witness {
-        OperationWitness::Selected(application) => {
-            let NativeCallableApplication {
-                origin,
-                requirement: required,
-                instance: callee,
-                implementation: selected,
-                signature: applied,
-                effects: recorded,
-            } = application.as_ref();
-            let origin = match origin {
-                NativeCallableOrigin::Implementation => "implementation",
-                NativeCallableOrigin::ProtocolAdapter => "protocol_adapter",
-            };
-            write!(writer, "selected{{target=")?;
-            match selected {
-                CallableImplementation::Script => {
-                    let (owner, slot) = resolution.script(callee);
-                    write!(writer, "@{owner}:{slot}")?;
-                }
-                CallableImplementation::Native(_) => {
-                    let (owner, slot) = resolution.native(application).expect("native witness");
-                    write!(writer, "@{owner}:native#{slot}")?;
-                }
-                CallableImplementation::Required => {
-                    unreachable!("verified witnesses have executable targets")
-                }
-            }
-            write!(writer, ", origin={origin}, requirement=")?;
-            requirement(writer, context, required)?;
-            write!(writer, ", instance=")?;
-            instance(writer, context, callee)?;
-            write!(writer, ", implementation=")?;
-            implementation(writer, context, selected)?;
-            write!(writer, ", signature=")?;
-            signature(writer, context, applied)?;
-            write!(writer, ", recorded_effects={}}}", effects(*recorded))
+    let NativeCallableApplication {
+        origin,
+        requirement: required,
+        instance: callee,
+        implementation: selected,
+        signature: applied,
+        effects: recorded,
+    } = application;
+    let origin = match origin {
+        NativeCallableOrigin::Implementation => "implementation",
+        NativeCallableOrigin::ProtocolAdapter => "protocol_adapter",
+    };
+    write!(writer, "selected{{target=")?;
+    match selected {
+        CallableImplementation::Script => {
+            let (owner, slot) = resolution.script(callee);
+            write!(writer, "@{owner}:{slot}")?;
         }
-        OperationWitness::SharedMethod(method) => {
-            let SharedMethodWitness {
-                requirement: required,
-                implementation: selected,
-                operations: witnesses,
-                constructions: capabilities,
-            } = method.as_ref();
-            let (owner, slot) = resolution.interface(selected);
-            write!(
-                writer,
-                "shared_method{{target=@{owner}:interface#{slot}, requirement="
-            )?;
-            requirement(writer, context, required)?;
-            write!(writer, ", implementation=")?;
-            table_application(writer, context, selected)?;
-            write!(writer, ", operations=")?;
-            operations(writer, context, resolution, witnesses)?;
-            constructions(writer, context, resolution, capabilities)?;
-            write!(writer, "}}")
+        CallableImplementation::Native(_) => {
+            let (owner, slot) = resolution.native(application).expect("native witness");
+            write!(writer, "@{owner}:native#{slot}")?;
         }
-        OperationWitness::SharedAdapter(adapter) => {
-            let SharedAdapterWitness {
-                requirement: required,
-                call,
-            } = adapter.as_ref();
-            let (owner, slot) = resolution.script(&call.instance);
-            write!(
-                writer,
-                "shared_adapter{{target=@{owner}:{slot}, requirement="
-            )?;
-            requirement(writer, context, required)?;
-            write!(writer, ", call=")?;
-            shared(writer, context, resolution, call)?;
-            write!(writer, "}}")
-        }
-        OperationWitness::Forward(required) => {
-            write!(writer, "forward")?;
-            requirement(writer, context, required)
+        CallableImplementation::Required => {
+            unreachable!("verified witnesses have executable targets")
         }
     }
+    write!(writer, ", origin={origin}, requirement=")?;
+    requirement(writer, context, required)?;
+    write!(writer, ", instance=")?;
+    instance(writer, context, callee)?;
+    write!(writer, ", implementation=")?;
+    implementation(writer, context, selected)?;
+    write!(writer, ", signature=")?;
+    signature(writer, context, applied)?;
+    write!(writer, ", recorded_effects={}}}", effects(*recorded))
 }
 
 fn constructions(
@@ -342,7 +255,6 @@ fn constructions(
                 constructions(writer, context, resolution, capabilities)?;
             }
             ConstructionSelection::Interface => write!(writer, "interface")?,
-            ConstructionSelection::Forward => write!(writer, "forward")?,
         }
         write!(writer, "}}")?;
     }

@@ -59,10 +59,7 @@ pub(crate) fn verify(
             let Some(identity) = &function.identity else {
                 continue;
             };
-            if !required.contains(&identity.declaration)
-                || !identity.arguments.is_empty()
-                || function.metadata.semantic.generic.is_some()
-            {
+            if !required.contains(&identity.declaration) || !identity.arguments.is_empty() {
                 continue;
             }
             if identity.declaration.module() != &module.identity

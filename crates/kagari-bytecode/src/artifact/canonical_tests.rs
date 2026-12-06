@@ -533,7 +533,6 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
     import.modules[0].native_imports.push(NativeImport {
         receiver_access: None,
         result_adapter: None,
-        generic: None,
         instance: ConcreteFunctionIdentity {
             generated: None,
             declaration: declaration.clone(),

@@ -74,8 +74,11 @@ impl Ord for Rank {
 
 trait Run {
     fn run(self) -> bool;
+
     fn selected_default(self) -> bool;
+
     fn constructed(self) -> bool;
+
     fn late_constructed(self) -> bool;
 }
 
@@ -87,18 +90,21 @@ impl Run for Saved {
     fn run(self) -> bool {
         (self.callback)(0)
     }
+
     fn selected_default(self) -> bool {
         (self.callback)(1)
     }
+
     fn constructed(self) -> bool {
         (self.callback)(2)
     }
+
     fn late_constructed(self) -> bool {
         (self.callback)(3)
     }
 }
 
 pub fn make() -> Run {
-    val keeper: Keep = 0;
+    val keeper = 0;
     Saved { callback: keeper.keep(Rank { value: 1 }, Rank { value: 2 }) }
 }

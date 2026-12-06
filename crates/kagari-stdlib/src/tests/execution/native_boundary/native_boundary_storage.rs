@@ -111,6 +111,11 @@ fn root_scanning_traces_only_gc_managed_boundaries() {
         None,
     );
     let loaded = vm.select_program(&program).unwrap();
+    // Materialize the revision's lazy String constants before measuring graph growth.
+    drop(
+        vm.execute_module(&loaded, ProgramEntry::Main, vm.execution_options())
+            .unwrap(),
+    );
     vm.collect_garbage().unwrap();
     let baseline = vm.gc_stats();
     let root = vm

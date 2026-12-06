@@ -11,7 +11,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_exec::call_contracts::witness::OperationWitness;
+use kagari_exec::declarations::callable::CallableImplementation;
 use kagari_runtime::{
     Runtime, RuntimeConfig,
     module::{ExecutableModule, InstalledProgram},
@@ -212,7 +212,7 @@ fn inherited_closed_dispatch_cost_does_not_scale_with_unused_methods() {
 }
 
 #[test]
-fn cached_native_receiver_defaults_release_their_program_and_gc_values() {
+fn concrete_native_receiver_defaults_do_not_cache_per_receiver_state() {
     let provider = namespaces::module("example", "snapshots").unwrap();
     let (installation, program) = checked_provider::compile(
         provider.clone(),
@@ -261,12 +261,16 @@ fn cached_native_receiver_defaults_release_their_program_and_gc_values() {
         panic!("expected Native default in the interface table");
     };
     let import = &owner.bytecode.native_imports[target.index()];
-    // A concrete selection would succeed without building the receiver cache.
-    assert!(
-        matches!(&import.callables[..], [OperationWitness::Forward(required)]
-        if required.member == method("Snapshot", "copy")
-            && import.signature.params.first() == Some(&required.receiver))
+    let [selected] = import.callables.as_slice() else {
+        panic!("expected one concrete callback for the Native default");
+    };
+    assert_eq!(selected.requirement.member, method("Snapshot", "copy"));
+    assert_eq!(
+        import.signature.params.first(),
+        Some(&selected.requirement.receiver)
     );
+    assert_eq!(selected.implementation, CallableImplementation::Script);
+    assert!(selected.structurally_valid());
 
     vm.collect_garbage().unwrap();
     let published = vm.gc_stats();
@@ -280,7 +284,7 @@ fn cached_native_receiver_defaults_release_their_program_and_gc_values() {
         .return_value;
     vm.collect_garbage().unwrap();
     let cold = vm.gc_stats();
-    let mut prepared = None;
+    let mut steady_growth = None;
     for expected in 3..=5 {
         let copy = vm
             .invoke_interface_method(&receiver, &snapshot, &[])
@@ -297,18 +301,12 @@ fn cached_native_receiver_defaults_release_their_program_and_gc_values() {
         vm.collect_garbage().unwrap();
         let stats = vm.gc_stats();
         assert_eq!(stats.root_registrations, cold.root_registrations);
-        if let Some((objects, first_growth)) = prepared {
-            assert_eq!(stats.objects, objects);
-            assert!(
-                growth < first_growth,
-                "warm dispatch allocated {growth} bytes; cold allocated {first_growth}"
-            );
-        } else {
-            assert!(
-                stats.objects > cold.objects,
-                "first call should retain receiver preparation"
-            );
-            prepared = Some((stats.objects, growth));
+        assert_eq!(stats.objects, cold.objects);
+        if expected > 3 {
+            if let Some(previous) = steady_growth {
+                assert_eq!(growth, previous, "warm dispatch allocation cost changed");
+            }
+            steady_growth = Some(growth);
         }
     }
     drop(receiver);

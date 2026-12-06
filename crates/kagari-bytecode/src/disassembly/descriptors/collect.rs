@@ -11,7 +11,9 @@ use crate::{
     module::CallableTarget,
 };
 use kagari_exec::{
-    call_contracts::witness::OperationWitness, exec_types::InterfaceTableApplication,
+    call_contracts::construction::evidence::{ConstructionSelection, ConstructionWitness},
+    exec_types::InterfaceTableApplication,
+    native_import::callables::NativeCallableApplication,
 };
 use kagari_types::ty::{Ty, TyKind};
 
@@ -52,21 +54,22 @@ impl References {
                 self.insert((owner, Category::Enum, enumeration.index()), pending)
             }
             BytecodeInstruction::MakeInterface {
-                target: BytecodeConstruction::Bound(_),
-                ..
-            } => {}
-            BytecodeInstruction::MakeInterface {
                 target:
                     BytecodeConstruction::Declared {
                         module,
                         implementation,
+                        operations,
+                        constructions,
                         ..
                     },
                 ..
-            } => self.insert(
-                (module.index(), Category::Interface, implementation.index()),
-                pending,
-            ),
+            } => {
+                self.insert(
+                    (module.index(), Category::Interface, implementation.index()),
+                    pending,
+                );
+                self.evidence(resolution, operations, constructions, pending);
+            }
             BytecodeInstruction::ReadPath { path, .. }
             | BytecodeInstruction::SetPath { path, .. }
             | BytecodeInstruction::ModifyPath { path, .. }
@@ -77,14 +80,6 @@ impl References {
                 CallTarget::Native(import) => {
                     self.insert((owner, Category::Native, import.index()), pending)
                 }
-                CallTarget::Shared {
-                    module,
-                    target,
-                    contract,
-                } => {
-                    self.callable(module.index(), *target, pending);
-                    self.operations(resolution, &contract.operations, pending);
-                }
                 CallTarget::InterfaceMethod { module, contract } => {
                     let reference = resolution
                         .trait_reference(module.index(), contract.interface.declaration.clone());
@@ -93,7 +88,12 @@ impl References {
                         TraitSource::Contract => Category::TraitContract,
                     };
                     self.insert((reference.owner, category, reference.slot), pending);
-                    self.operations(resolution, &contract.operations, pending);
+                    self.evidence(
+                        resolution,
+                        &contract.operations,
+                        &contract.constructions,
+                        pending,
+                    );
                 }
                 CallTarget::ModuleFunction { .. }
                 | CallTarget::Function(_)
@@ -149,20 +149,35 @@ impl References {
     fn operations(
         &mut self,
         resolution: &Resolution<'_>,
-        operations: &[OperationWitness],
+        operations: &[NativeCallableApplication],
         pending: &mut Vec<Reference>,
     ) {
-        for operation in operations.iter().flat_map(OperationWitness::walk) {
-            match operation {
-                OperationWitness::Selected(call) => {
-                    if let Some((owner, slot)) = resolution.native(call) {
-                        self.insert((owner, Category::Native, slot), pending);
-                    }
-                }
-                OperationWitness::SharedMethod(method) => {
-                    self.interface(resolution, &method.implementation, pending)
-                }
-                OperationWitness::SharedAdapter(_) | OperationWitness::Forward(_) => {}
+        for call in operations {
+            if let Some((owner, slot)) = resolution.native(call) {
+                self.insert((owner, Category::Native, slot), pending);
+            }
+        }
+    }
+
+    fn evidence(
+        &mut self,
+        resolution: &Resolution<'_>,
+        operations: &[NativeCallableApplication],
+        constructions: &[ConstructionWitness],
+        pending: &mut Vec<Reference>,
+    ) {
+        self.operations(resolution, operations, pending);
+        let mut witnesses: Vec<_> = constructions.iter().collect();
+        while let Some(witness) = witnesses.pop() {
+            if let ConstructionSelection::Declared {
+                implementation,
+                operations,
+                constructions,
+            } = &witness.selection
+            {
+                self.interface(resolution, implementation, pending);
+                self.operations(resolution, operations, pending);
+                witnesses.extend(constructions);
             }
         }
     }

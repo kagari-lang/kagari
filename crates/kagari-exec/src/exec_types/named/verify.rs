@@ -20,7 +20,7 @@ use kagari_types::{
     language::conversion::{is_library_forwarding_trait, library_forwarding_header_valid},
     ownership::trait_impl_orphan_error,
     ty::{
-        GenericParam, Ty, TyKind,
+        Ty, TyKind,
         matching::impl_headers_overlap,
         substitution::TypeSubstitution,
         validation::{Parameters, bounds_valid, parameters, type_valid},
@@ -28,8 +28,6 @@ use kagari_types::{
     visibility::Visibility,
 };
 use std::collections::{BTreeMap, HashMap};
-
-mod bounds;
 
 /// Declaration signature checking before and after dependency proof admission.
 #[derive(Clone, Copy)]
@@ -369,24 +367,14 @@ pub(super) fn signature_matches_with_lookup<'a>(
     let NamedContract::Function(function) = &record.contract else {
         return false;
     };
-    let arguments = identity
-        .arguments
-        .iter()
-        .cloned()
-        .chain(
-            semantic
-                .generic()
-                .into_iter()
-                .flat_map(|body| body.parameters.iter().map(GenericParam::as_type)),
-        )
-        .collect::<Vec<_>>();
+    let arguments = &identity.arguments;
     if arguments.len() != function.signature.generic_params.len()
         || function.signature.params.len() != semantic.params().len()
     {
         return false;
     }
     let mut substitution = TypeSubstitution::default();
-    for (parameter, argument) in function.signature.generic_params.iter().zip(&arguments) {
+    for (parameter, argument) in function.signature.generic_params.iter().zip(arguments) {
         substitution.bind(&parameter.owner, parameter.position, argument);
     }
     let apply = |ty| substitution.apply(ty, cancel).ok();
@@ -403,17 +391,10 @@ pub(super) fn signature_matches_with_lookup<'a>(
         && apply(&function.signature.return_type)
             .zip(semantic.result())
             .is_some_and(|(expected, actual)| scope.matches(&expected, actual, cancel))
-        && semantic.generic().is_none_or(|body| {
-            bounds::requirements_match(record, &body.bounds, &substitution, cancel, lookup)
-                == Ok(true)
-        })
 }
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod bound_tests;
 
 #[cfg(test)]
 mod projection_tests;

@@ -85,7 +85,6 @@ impl ClosedFrames<'_, '_, '_> {
         }
         let callee = &owner.execution().functions[target.index()];
         if callee.needs_runtime_links()
-            || callee.frame.generic
             || callee.frame.may_suspend
             || callee.frame.slot_layout.managed_count != 0
         {

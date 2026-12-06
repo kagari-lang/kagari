@@ -1,6 +1,8 @@
 //! File-local semantic slot types and generic callable facts.
-use crate::{call_contracts::wire::GenericBodyRecord, slots::SemanticSlots};
-use crate::{declarations::wire::native::NativeCallableRequirementRecord, type_wire::WireType};
+use crate::{
+    declarations::wire::native::NativeCallableRequirementRecord, slots::SemanticSlots,
+    type_wire::WireType,
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
@@ -15,7 +17,6 @@ use std::collections::BTreeMap;
 /// File-local SemanticSlots facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 pub struct SemanticSlotsRecord {
-    generic: Option<GenericBodyRecord>,
     protocol_adapter: Option<NativeCallableRequirementRecord>,
     #[serde(deserialize_with = "crate::decode_limits::slot_map")]
     params: BTreeMap<usize, WireType>,
@@ -36,11 +37,6 @@ impl SemanticSlotsRecord {
     ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            generic: value
-                .generic
-                .as_ref()
-                .map(|value| GenericBodyRecord::encode(value, encoding, cancel))
-                .transpose()?,
             protocol_adapter: value
                 .protocol_adapter
                 .as_ref()
@@ -68,10 +64,6 @@ impl SemanticSlotsRecord {
     ) -> Result<SemanticSlots, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(SemanticSlots {
-            generic: self
-                .generic
-                .map(|value| value.decode(decoding, cancel))
-                .transpose()?,
             protocol_adapter: self
                 .protocol_adapter
                 .map(|value| value.decode(decoding, cancel))

@@ -18,14 +18,9 @@ use kagari_bytecode::{
     module::BytecodeModule, program::ModuleRef, source_package::VerifiedSourcePackage,
 };
 use kagari_exec::{
-    exec_types::{PublicItem, identity::AbiDeclarations},
-    exports::ProgramExports,
-    updates::UpdateEvidence,
+    exec_types::identity::AbiDeclarations, exports::ProgramExports, updates::UpdateEvidence,
 };
-use kagari_types::ty::{
-    GenericParam,
-    binder::{BinderOwner, TupleBinder},
-};
+use kagari_types::ty::{GenericParam, binder::BinderOwner};
 use std::{collections::HashSet, sync::Arc};
 
 impl VerifiedProgram {
@@ -83,7 +78,6 @@ fn identity_error(error: DefinitionReferenceError) -> RuntimeError {
 #[derive(Debug)]
 pub(super) struct LocalDefinitions {
     declarations: HashSet<DefinitionId>,
-    tuple_binders: HashSet<TupleBinder>,
 }
 
 impl LocalDefinitions {
@@ -114,34 +108,7 @@ impl LocalDefinitions {
                 .filter(|slot| slot.contract.supplier == module.identity)
                 .map(|slot| slot.contract.declaration.clone()),
         );
-        // Only binder declarations in verified tables or bodies admit tuple slots;
-        // references to a tuple binder elsewhere do not make it available.
-        let table_parameters = module.public_items.iter().filter_map(|item| match item {
-            PublicItem::InterfaceTable(table) => Some(&table.generic_params),
-            _ => None,
-        });
-        let body_parameters = module
-            .functions
-            .iter()
-            .filter_map(|function| Some(&function.metadata.semantic.generic.as_ref()?.parameters));
-        let mut tuple_binders = HashSet::new();
-        for parameters in table_parameters.chain(body_parameters) {
-            cancel
-                .check()
-                .map_err(|_| DefinitionReferenceError::Cancelled)?;
-            let Some(BinderOwner::Tuple(binder)) = parameters.first().map(|param| &param.owner)
-            else {
-                continue;
-            };
-            // Verified tuple declarations carry one exact owner and ordered slots.
-            if binder.module == module.identity {
-                tuple_binders.insert(binder.as_ref().clone());
-            }
-        }
-        Ok(Self {
-            declarations: ids,
-            tuple_binders,
-        })
+        Ok(Self { declarations: ids })
     }
 }
 
@@ -173,10 +140,6 @@ impl<'a> LexicalDefinitions<'a> {
                 self.contains(id)
             }
             BinderOwner::Authored(id) => !id.is_root() && self.contains(id),
-            BinderOwner::Tuple(binder) => self.any_local(|member| {
-                parameter.position < binder.arity as usize
-                    && member.tuple_binders.contains(binder.as_ref())
-            }),
         }
     }
 

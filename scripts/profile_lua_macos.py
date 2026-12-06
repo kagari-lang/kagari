@@ -13,13 +13,9 @@ import threading
 import time
 
 from benchmark_lua import ROOT, command, machine
+from benchmark_results import FORMS
 
 WORKLOADS = ("arithmetic", "branches", "calls", "fibonacci", "arrays", "maps")
-
-
-FORMS = ("direct", "helper", "concrete_generic", "interface", "shared_generic",
-         "capture_cell", "field", "native", "byte_state", "host_callback",
-         "string_constants", "string_calls")
 
 
 def sample(name: str, executable: Path, output: Path, source_forms: bool) -> None:

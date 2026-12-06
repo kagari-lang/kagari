@@ -1,35 +1,27 @@
-//! Generic calls retain selections from the supplying generation.
+//! Concrete callable selections retain their supplying generations.
 #[cfg(feature = "execution-diagnostics")]
 use crate::diagnostics::{self, Event};
-use kagari_types::{
-    language::operation::NativeCallableRequirement,
-    ty::{Ty, TyKind},
-};
+use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
     Runtime,
     error::RuntimeError,
     execution::roots::SessionId,
     execution_metadata::{
-        groups::{AdmittedOperationGroup, OperationId},
-        managed::sources::MetadataSource,
-        operation::BoundOperation,
+        groups::OperationId, managed::sources::MetadataSource, operation::BoundOperation,
     },
     frame::types::{TypeEnvironment, compatibility::TypeView, operations::OperationBindings},
     module::ExecutableModule,
-    native::registry::callable_primitive,
-    objects::{
-        constructions::ConstructionEvidence, interfaces::description::InterfaceResultBinding,
-    },
+    objects::interfaces::description::InterfaceResultBinding,
 };
 use std::sync::Arc;
 
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget};
 use kagari_exec::{
-    call_contracts::witness::{OperationWitness, SharedMethodWitness},
     declarations::callable::CallableImplementation,
     exec_types as abi,
     exec_types::{InterfaceTableApplication, PublicItem},
+    native_import::callables::NativeCallableApplication,
 };
 
 pub(super) fn interface_binding(
@@ -43,59 +35,20 @@ pub(super) fn interface_binding(
         .members()
         .find(|owner| &owner.bytecode.identity == module)
         .ok_or_else(invalid)?;
-    let shared = application.arguments.iter().any(|ty| !ty.is_concrete());
+    if !application.arguments.iter().all(Ty::is_concrete) {
+        return Err(invalid());
+    }
     let table = owner
         .bytecode
         .interface_tables
         .iter()
-        .position(|table| {
-            table.key == application.key
-                && if shared {
-                    table.arguments.iter().any(|ty| !ty.is_concrete())
-                } else {
-                    table.arguments == application.arguments
-                }
-        })
+        .position(|table| table.key == application.key && table.arguments == application.arguments)
         .ok_or_else(invalid)?;
     Ok(InterfaceResultBinding {
         owner,
         table,
         arguments: application.arguments.clone(),
         environment,
-    })
-}
-
-struct OperationScope<'a> {
-    owner: &'a ExecutableModule,
-    environment: Option<TypeEnvironment>,
-}
-
-pub(super) fn resolve_requirement(
-    environment: Option<&TypeEnvironment>,
-    required: &NativeCallableRequirement,
-) -> Result<NativeCallableRequirement, RuntimeError> {
-    let resolve = |ty: &Ty| {
-        if ty.is_concrete() {
-            return Ok(ty.clone());
-        }
-        environment
-            .ok_or_else(|| RuntimeError::module_validation("missing generic call environment"))?
-            .types
-            .resolve(ty)
-    };
-    let TyKind::Trait(interface) = resolve(&Ty::interface(required.interface.clone()))?.into_kind()
-    else {
-        return Err(RuntimeError::module_validation("constraint interface type"));
-    };
-    Ok(NativeCallableRequirement {
-        receiver: resolve(&required.receiver)?,
-        interface,
-        member: required.member.clone(),
-        arguments: required
-            .arguments
-            .iter()
-            .map(resolve)
-            .collect::<Result<_, _>>()?,
     })
 }
 
@@ -107,7 +60,7 @@ impl Runtime {
         execution: SessionId,
         owner: &ExecutableModule,
         environment: Option<TypeEnvironment>,
-        witnesses: &[OperationWitness],
+        witnesses: &[NativeCallableApplication],
         protected: &mut Vec<MetadataSource<'_>>,
     ) -> Result<OperationBindings, RuntimeError> {
         if witnesses.is_empty() {
@@ -115,10 +68,6 @@ impl Runtime {
         }
         self.validate_executable_module(owner)?;
         let environment_id = environment.as_ref().map(|environment| environment.id);
-        let snapshot = environment
-            .as_ref()
-            .map(|environment| self.environment_snapshot_in(protected, environment))
-            .transpose()?;
         if let Some(prepared) = self
             .modules
             .operation_bindings(owner, environment_id, witnesses)
@@ -128,185 +77,128 @@ impl Runtime {
         }
         #[cfg(feature = "execution-diagnostics")]
         diagnostics::record(Event::OperationPreparation);
-        let scope = OperationScope { owner, environment };
-        let invalid = || RuntimeError::module_validation("generic call operation environment");
+        let invalid = || RuntimeError::module_validation("invalid selected operation");
         let mut operations = OperationBindings::default();
-        for (index, witness) in witnesses.iter().enumerate() {
+        for (index, selected) in witnesses.iter().enumerate() {
             if index.is_multiple_of(1024) {
                 self.resources.poll_execution()?;
             }
-            let (operation, dictionary) = match witness {
-                OperationWitness::SharedAdapter(adapter) => {
-                    let dictionary = self.bind_shared_adapter(
-                        execution,
-                        scope.owner,
-                        scope.environment.clone(),
-                        adapter,
-                        protected,
-                    )?;
-                    let id = OperationId {
-                        group: dictionary.record().id(),
-                        member: 0,
-                    };
-                    protected.try_reserve(1).map_err(|_| {
-                        RuntimeError::resource_limit("operation preparation sources")
-                    })?;
-                    protected.push(MetadataSource::Operations(dictionary.source()));
-                    (id, dictionary.record().clone())
-                }
-                OperationWitness::SharedMethod(selected) => {
-                    let (id, dictionary) =
-                        self.bind_shared_method(execution, &scope, selected, protected)?;
-                    protected.try_reserve(1).map_err(|_| {
-                        RuntimeError::resource_limit("operation preparation sources")
-                    })?;
-                    protected.push(MetadataSource::Operations(dictionary.source()));
-                    (id, dictionary.record().clone())
-                }
-                OperationWitness::Forward(required) => {
-                    let receiver = TypeView::new(
-                        &required.receiver,
-                        scope.owner,
-                        scope.environment.as_ref().map(|env| env.types.as_ref()),
+            let module = selected.instance.module();
+            let owner = owner
+                .members()
+                .find(|owner| &owner.bytecode.identity == module)
+                .ok_or_else(invalid)?;
+            let target = match &selected.implementation {
+                CallableImplementation::Script => owner
+                    .bytecode
+                    .functions
+                    .iter()
+                    .find(|function| function.identity.as_ref() == Some(&selected.instance))
+                    .map(|function| CallableTarget::Script(function.id)),
+                CallableImplementation::Native(binding) => owner
+                    .bytecode
+                    .native_imports
+                    .iter()
+                    .position(|import| {
+                        import.instance == selected.instance
+                            && import.binding == *binding
+                            && import.signature == selected.signature
+                    })
+                    .map(|index| CallableTarget::Native(NativeImportId::new(index))),
+                _ => None,
+            }
+            .ok_or_else(invalid)?;
+            let module = selected.requirement.interface.declaration.module();
+            let slot = owner
+                .members()
+                .find(|member| &member.bytecode.identity == module)
+                .and_then(|member| {
+                    abi::trait_contract(
+                        &member.bytecode.identity,
+                        &member.bytecode.public_items,
+                        &member.bytecode.trait_contracts,
+                        &selected.requirement.interface.declaration,
                     )
-                    .identity()
-                    .ok_or_else(invalid)?;
-                    let required = resolve_requirement(scope.environment.as_ref(), required)?;
-                    let snapshot = snapshot.as_ref().ok_or_else(invalid)?;
-                    let id = snapshot
-                        .operation(&required, &receiver)
-                        .ok_or_else(invalid)?;
-                    (
-                        id,
-                        snapshot.groups.get(&id.group).ok_or_else(invalid)?.clone(),
-                    )
-                }
-                OperationWitness::Selected(selected) => {
-                    let module = selected.instance.module();
-                    let owner = scope
-                        .owner
-                        .members()
-                        .find(|owner| &owner.bytecode.identity == module)
-                        .ok_or_else(invalid)?;
-                    let target = match &selected.implementation {
-                        CallableImplementation::Script => owner
-                            .bytecode
-                            .functions
-                            .iter()
-                            .find(|function| function.identity.as_ref() == Some(&selected.instance))
-                            .map(|function| CallableTarget::Script(function.id)),
-                        CallableImplementation::Native(binding) => owner
-                            .bytecode
-                            .native_imports
-                            .iter()
-                            .position(|import| {
-                                import.instance == selected.instance
-                                    && import.binding == *binding
-                                    && import.signature == selected.signature
-                            })
-                            .map(|index| CallableTarget::Native(NativeImportId::new(index))),
-                        _ => None,
-                    }
-                    .ok_or_else(invalid)?;
-                    let module = selected.requirement.interface.declaration.module();
-                    let slot = owner
-                        .members()
-                        .find(|member| &member.bytecode.identity == module)
-                        .and_then(|member| {
-                            abi::trait_contract(
-                                &member.bytecode.identity,
-                                &member.bytecode.public_items,
-                                &member.bytecode.trait_contracts,
-                                &selected.requirement.interface.declaration,
-                            )
-                            .and_then(|contract| {
-                                contract.methods.iter().position(|method| {
-                                    selected.requirement.member.name()
-                                        == Some(method.signature.name.as_str())
-                                })
-                            })
+                    .and_then(|contract| {
+                        contract.methods.iter().position(|method| {
+                            selected.requirement.member.name()
+                                == Some(method.signature.name.as_str())
                         })
-                        .ok_or_else(invalid)? as u32;
-                    // The callable is already selected and proved. Read outputs
-                    // from its pinned implementation table; never search for a
-                    // different implementation while resolving a projection.
-                    let mut associated_interface = selected.requirement.interface.clone();
-                    for table in &owner.bytecode.interface_tables {
-                        if !table.methods.iter().any(|method| {
-                            method.method == selected.requirement.member && method.target == target
-                        }) {
-                            continue;
-                        }
-                        let Some(template) =
-                            owner
-                                .bytecode
-                                .public_items
-                                .iter()
-                                .find_map(|item| match item {
-                                    PublicItem::InterfaceTable(template)
-                                        if template.key == table.key =>
-                                    {
-                                        Some(template)
-                                    }
-                                    _ => None,
-                                })
-                        else {
-                            continue;
-                        };
-                        let Some(applied) = template.instantiate(&table.arguments, &[]) else {
-                            continue;
-                        };
-                        let TyKind::Trait(interface) = applied.trait_type.into_kind() else {
-                            continue;
-                        };
-                        if applied.for_type == selected.requirement.receiver
-                            && interface.declaration == associated_interface.declaration
-                            && interface.arguments == associated_interface.arguments
-                            && selected
-                                .requirement
-                                .interface
-                                .associated_types
-                                .iter()
-                                .all(|(id, ty)| interface.associated_types.get(id) == Some(ty))
-                        {
-                            associated_interface = interface;
-                        }
-                    }
-                    let receiver_identity = Arc::new(
-                        TypeView::new(&selected.requirement.receiver, &owner, None)
-                            .identity()
-                            .ok_or_else(invalid)?,
-                    );
-                    let dictionary = self.alloc_operation_group(
-                        execution,
-                        vec![BoundOperation {
-                            requirement_key: selected.requirement.clone(),
-                            interface_key: associated_interface.clone(),
-                            receiver_identity,
-                            application: None,
-                            associated_interface,
-                            generic: None,
-                            slot,
-                            primitive: callable_primitive(selected),
-                            requirement: selected.requirement.clone(),
-                            owner,
-                            target,
-                            signature: selected.signature.clone(),
-                        }],
-                        protected,
-                    )?;
-                    let id = OperationId {
-                        group: dictionary.record().id(),
-                        member: 0,
-                    };
-                    protected.try_reserve(1).map_err(|_| {
-                        RuntimeError::resource_limit("operation preparation sources")
-                    })?;
-                    protected.push(MetadataSource::Operations(dictionary.source()));
-                    (id, dictionary.record().clone())
+                    })
+                })
+                .ok_or_else(invalid)? as u32;
+            // The callable is already selected and proved. Read outputs
+            // from its pinned implementation table; never search for a
+            // different implementation while resolving a projection.
+            let mut associated_interface = selected.requirement.interface.clone();
+            for table in &owner.bytecode.interface_tables {
+                if !table.methods.iter().any(|method| {
+                    method.method == selected.requirement.member && method.target == target
+                }) {
+                    continue;
                 }
+                let Some(template) =
+                    owner
+                        .bytecode
+                        .public_items
+                        .iter()
+                        .find_map(|item| match item {
+                            PublicItem::InterfaceTable(template) if template.key == table.key => {
+                                Some(template)
+                            }
+                            _ => None,
+                        })
+                else {
+                    continue;
+                };
+                let Some(applied) = template.instantiate(&table.arguments, &[]) else {
+                    continue;
+                };
+                let TyKind::Trait(interface) = applied.trait_type.into_kind() else {
+                    continue;
+                };
+                if applied.for_type == selected.requirement.receiver
+                    && interface.declaration == associated_interface.declaration
+                    && interface.arguments == associated_interface.arguments
+                    && selected
+                        .requirement
+                        .interface
+                        .associated_types
+                        .iter()
+                        .all(|(id, ty)| interface.associated_types.get(id) == Some(ty))
+                {
+                    associated_interface = interface;
+                }
+            }
+            let receiver_identity = Arc::new(
+                TypeView::new(&selected.requirement.receiver, &owner, None)
+                    .identity()
+                    .ok_or_else(invalid)?,
+            );
+            let dictionary = self.alloc_operation_group(
+                execution,
+                vec![BoundOperation {
+                    requirement_key: selected.requirement.clone(),
+                    interface_key: associated_interface.clone(),
+                    receiver_identity,
+                    associated_interface,
+                    slot,
+                    requirement: selected.requirement.clone(),
+                    owner,
+                    target,
+                    signature: selected.signature.clone(),
+                }],
+                protected,
+            )?;
+            let id = OperationId {
+                group: dictionary.record().id(),
+                member: 0,
             };
-            operations.push(&dictionary, operation)?;
+            protected
+                .try_reserve(1)
+                .map_err(|_| RuntimeError::resource_limit("operation preparation sources"))?;
+            protected.push(MetadataSource::Operations(dictionary.source()));
+            operations.push(dictionary.record(), id)?;
         }
         self.publish_operation_bindings(
             owner,
@@ -316,45 +208,5 @@ impl Runtime {
             protected,
         )?;
         Ok(operations)
-    }
-}
-
-impl Runtime {
-    fn bind_shared_method(
-        &mut self,
-        execution: SessionId,
-        scope: &OperationScope<'_>,
-        selected: &SharedMethodWitness,
-        protected: &mut Vec<MetadataSource<'_>>,
-    ) -> Result<(OperationId, AdmittedOperationGroup), RuntimeError> {
-        let binding = interface_binding(
-            scope.owner,
-            &selected.implementation,
-            self.construction_dependencies(
-                execution,
-                scope.owner,
-                scope.environment.clone(),
-                ConstructionEvidence {
-                    operations: &selected.operations,
-                    constructions: &selected.constructions,
-                },
-                protected,
-            )?,
-        )?;
-        let required = resolve_requirement(scope.environment.as_ref(), &selected.requirement)?;
-        let receiver = TypeView::new(
-            &selected.requirement.receiver,
-            scope.owner,
-            scope.environment.as_ref().map(|env| env.types.as_ref()),
-        )
-        .identity()
-        .ok_or_else(|| RuntimeError::module_validation("shared operation receiver identity"))?;
-        let group = self.bind_table_operations(execution, &binding, protected)?;
-        let id = group
-            .record()
-            .operation(&required, &receiver)
-            .or_else(|| group.record().selected_method(&required, &receiver))
-            .ok_or_else(|| RuntimeError::module_validation("shared constraint method selection"))?;
-        Ok((id, group))
     }
 }

@@ -361,6 +361,51 @@ body checks alone does not explain the measured gain. These are generated worklo
 on one machine, not SDK startup, full compilation, incremental cache hit rates,
 or evidence that inference-heavy workloads need no further investigation.
 
+## RE00 concrete execution, Windows 2026-12-06
+
+Baseline `d8962fdd1` and the RE00 working tree were built with Rust 1.100.0
+(`0ef1bc386`), workspace release (`opt-level=3`), on Windows 11 x64 (build 26300,
+Core i9-12900K, 24 logical CPUs). Cargo used default parallelism and reused
+build products. The interpreter driver used `kagari` features `source,native,stdlib`
+and vendored Lua 5.4. See the [baseline overlay and commands](../benchmarks/lua-comparison/README.md#re00-baseline-and-shared-generic-migration).
+It paired seven alternating fresh processes per revision on 11 identical input
+workloads, with three warmups and 11 timed execution samples per process. The
+forms fixture uses a fixed array for `byte_state`; it is not the historic Vec
+workload. The driver checked fixture identity and result checksums.
+
+All 11 interpreter workloads passed the `1.05` median paired ratio limit;
+ratios ranged from `0.956` (fixed-slot interface) to `1.037` (field).
+The same-source suite's paired `source_to_artifact` ratio was `0.962` and its
+`program_link` ratio `0.994`. Lua controls varied across runs; the small
+individual ratios are not isolated causal speedups. The legacy method-generic
+interface and its fixed-signature replacement both returned `569840` but use
+different dispatch contracts. Their separate seven-process medians were
+`119.497 ms` and `39.440 ms`; this is a **migration delta**, not a strict pair
+or a claim about unchanged interface dispatch.
+
+A separate same-source `kg emit` workload used `Identity::identity<T>`, a
+statically bounded `forward<S: Identity, T>` wrapper, eight receiver struct
+impls (four default and four explicit override), and eight distinct value
+structs. `main` applied all 64 receiver/value combinations. The CLI used the
+same release profile and `source,stdlib,native` SDK features with CLI JIT/AOT
+disabled. After one warmup per binary, ten fresh processes per side ran in
+alternating order, separately from the Lua runs. Wall time includes process
+startup, file reads, compile, serialization and output writes; outputs were
+byte-identical across repeated runs of each revision.
+
+| Measure | Baseline | RE00 |
+| --- | ---: | ---: |
+| `kg emit` median (min–max), ms | 394.3 (385.7–404.5) | 375.2 (369.0–398.3) |
+| User `.kbc`, bytes | 2,028,492 | 1,932,152 |
+| Closed `forward` plus `identity` bodies | 128 | 128 |
+| Additional generic `identity` bodies | 8 | 0 |
+| Core image, bytes | 357,178 | 334,522 |
+| Std image, bytes | 407,477 | 383,741 |
+
+This sample demonstrates the removal of extra generic bodies and a smaller
+artifact, not a general bound on specialization growth, peak memory, or
+throughput across platforms.
+
 ## Single-run HIR frontend, macOS
 
 HC01–HC04 remove retained source analysis reuse. Compare baseline `2f73c4cce` with the

@@ -187,15 +187,6 @@ struct FrameEnvironment<'call> {
     source: MetadataSource<'call>,
 }
 
-impl FrameEnvironment<'_> {
-    fn admitted(environment: AdmittedEnvironment) -> Self {
-        Self {
-            facts: environment.facts().clone(),
-            source: MetadataSource::Environment(environment.source()),
-        }
-    }
-}
-
 struct FrameDispatch<'call> {
     origin: RevisionSource<'call>,
     metadata: Option<MetadataSource<'call>>,

@@ -44,7 +44,6 @@ pub(super) fn verify(
         let metadata = &function.metadata;
         if excluded.contains(&function.id)
             || metadata.effects.may_suspend
-            || metadata.semantic.generic.is_some()
             || metadata.semantic.protocol_adapter.is_some()
             || !scalar(metadata.return_type)
             || metadata

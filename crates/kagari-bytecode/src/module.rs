@@ -1,5 +1,8 @@
 use crate::{
-    instruction::{BytecodeInstruction, ConstantOperand, JumpTarget, NativeImportId, PathId, Slot},
+    instruction::{
+        BytecodeInstruction, ConstantOperand, EnumId, JumpTarget, NativeImportId, PathId, Slot,
+        StructId,
+    },
     program::ModuleRef,
 };
 use kagari_base::{
@@ -10,8 +13,6 @@ use kagari_base::{
 use kagari_exec::abi::representation::ValueType;
 
 use kagari_exec::{
-    abi::representation::semantic_representation,
-    call_contracts::generic::GenericBody,
     declarations::{NativeDeclaration, TypeDeclaration, path::HostPathDeclaration},
     effects::EffectSet,
     exec_types::{
@@ -30,7 +31,7 @@ use kagari_types::{
     ty::{NominalTy, Ty},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, iter};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default)]
 pub struct BytecodeModule {
@@ -61,6 +62,21 @@ pub struct BytecodeModule {
     pub trait_references: Vec<TraitContract>,
     pub trait_contracts: Vec<TraitContract>,
     pub functions: BytecodeFunctionBuffer,
+}
+
+impl BytecodeModule {
+    /// An instruction must name its closed layout, not a declaration blueprint.
+    pub(crate) fn closed_enumeration(&self, id: EnumId, arguments: &[Ty]) -> Option<&EnumLayout> {
+        self.enumerations
+            .get(id.index())
+            .filter(|layout| arguments.iter().all(Ty::is_concrete) && layout.arguments == arguments)
+    }
+
+    pub(crate) fn closed_structure(&self, id: StructId, arguments: &[Ty]) -> Option<&StructLayout> {
+        self.structures
+            .get(id.index())
+            .filter(|layout| arguments.iter().all(Ty::is_concrete) && layout.arguments == arguments)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,7 +163,6 @@ pub struct InstructionOrigin {
 /// Full callable and slot facts projected from MIR, independent of MIR namespaces.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BytecodeSemanticSlots {
-    pub generic: Option<GenericBody>,
     pub protocol_adapter: Option<NativeCallableRequirement>,
     pub params: BTreeMap<usize, Ty>,
     pub result: Option<Ty>,
@@ -166,45 +181,10 @@ impl BytecodeSemanticSlots {
     pub fn protocol_adapter_valid(&self, identity: Option<&ConcreteFunctionIdentity>) -> bool {
         semantic_slots::protocol_adapter_valid(
             self.protocol_adapter.as_ref(),
-            self.generic.as_ref(),
             &self.params,
             self.result.as_ref(),
             identity,
         )
-    }
-
-    pub fn generic_layout_valid(
-        &self,
-        slots: &[ValueType],
-        parameter_slots: &[Slot],
-        result: ValueType,
-    ) -> bool {
-        if parameter_slots
-            .iter()
-            .any(|slot| slot.index() >= slots.len())
-        {
-            return false;
-        }
-        slots
-            .iter()
-            .enumerate()
-            .map(|(index, &repr)| (repr, self.slots.get(&index)))
-            .chain(
-                parameter_slots
-                    .iter()
-                    .enumerate()
-                    .map(|(index, slot)| (slots[slot.index()], self.params.get(&index))),
-            )
-            .chain(iter::once((result, self.result.as_ref())))
-            .all(|(repr, ty)| {
-                let generic =
-                    ty.is_some_and(|ty| semantic_representation(ty) == ValueType::Generic);
-                if repr == ValueType::Generic || generic {
-                    self.generic.is_some() && generic && repr == ValueType::Generic
-                } else {
-                    true
-                }
-            })
     }
 }
 
@@ -212,8 +192,8 @@ impl BytecodeSemanticSlots {
 pub struct InterfaceTableRecord {
     /// Optional dynamic surface that hides a concrete associated iterator.
     pub view: Option<InterfaceViewRecord>,
-    /// Ordered impl arguments. An empty record for a generic template retains
-    /// static method instances and cannot be selected by MakeInterface.
+    /// Ordered concrete impl arguments. An empty record for a generic template
+    /// has no executable slots and cannot be selected by construction.
     pub arguments: Vec<Ty>,
     pub key: InterfaceTableKey,
     pub methods: Vec<InterfaceMethodSlot>,
@@ -245,10 +225,6 @@ pub struct InterfaceResultAdapter {
 pub struct InterfaceMethodSlot {
     pub method: DefinitionId,
     pub target: CallableTarget,
-    /// Arguments for the target's shared entry, expressed in the table and
-    /// method binder scopes. Receiver arguments are captured when boxing;
-    /// method arguments are supplied by each call.
-    pub arguments: Vec<Ty>,
 }
 
 /// A checked executable entry owned by the module carrying this target.
@@ -377,10 +353,6 @@ mod references;
 pub(crate) mod slots;
 
 impl FunctionTypeFacts for BytecodeSemanticSlots {
-    fn generic(&self) -> Option<&GenericBody> {
-        self.generic.as_ref()
-    }
-
     fn protocol_adapter(&self) -> Option<&NativeCallableRequirement> {
         self.protocol_adapter.as_ref()
     }

@@ -1,7 +1,6 @@
 //! Share applied interface descriptions while keeping receiver views independent.
 pub(crate) mod cache;
 pub(crate) mod description;
-mod operations;
 use crate::{
     Runtime,
     error::RuntimeError,
@@ -24,7 +23,6 @@ use crate::{
     },
 };
 use kagari_base::identity::DefinitionKind;
-use kagari_bytecode::module::CallableTarget;
 use kagari_exec::exec_types::{self as abi, PublicItem};
 use kagari_types::ty::{Ty, TyKind, substitution::TypeSubstitution};
 use std::sync::Arc;
@@ -231,6 +229,9 @@ impl Runtime {
                 .methods
                 .iter()
                 .filter(|slot| slot.method == method_id);
+            if !method.signature.generic_params.is_empty() {
+                return Err(invalid());
+            }
             let Some(slot) = candidates.next() else {
                 return Err(invalid());
             };
@@ -253,26 +254,6 @@ impl Runtime {
                 .transpose()?;
             methods.push(Some(InterfaceMethodBinding {
                 identity: Default::default(),
-                requires_receiver_operations: Self::receiver_operations_required(
-                    implementation,
-                    slot.target,
-                ),
-                parameters: method.signature.generic_params.clone(),
-                entry_parameters: match slot.target {
-                    CallableTarget::Script(target) => implementation.bytecode.functions
-                        [target.index()]
-                    .metadata
-                    .semantic
-                    .generic
-                    .as_ref(),
-                    CallableTarget::Native(target) => implementation.bytecode.native_imports
-                        [target.index()]
-                    .generic
-                    .as_ref(),
-                }
-                .map(|body| body.parameters.clone())
-                .unwrap_or_default(),
-                entry_arguments: slot.arguments.clone(),
                 result_adapter,
                 method: method_id,
                 target: slot.target,
@@ -288,11 +269,7 @@ impl Runtime {
         let receiver_table = InterfaceResultBinding {
             owner: implementation.clone(),
             table: table_index,
-            arguments: template
-                .generic_params
-                .iter()
-                .map(|parameter| parameter.as_type())
-                .collect(),
+            arguments: concrete_arguments.clone(),
             environment: environment.clone(),
         };
         let interface_type = Ty::interface(interface_type.clone());

@@ -16,10 +16,9 @@ use crate::{
     },
     value_check::scoped::{self, CheckError},
 };
-use kagari_types::ty::{NominalTy, Ty, TyKind};
+use kagari_types::ty::NominalTy;
 
 use kagari_bytecode::instruction::ConstructionTarget;
-use kagari_exec::call_contracts::construction::evidence::ConstructionRequirement;
 use kagari_gc::{error::GcError, object::Gc};
 
 impl<'call> ConversionContext<'call> {
@@ -68,12 +67,7 @@ impl<'call> ConversionContext<'call> {
             arguments,
             operations,
             constructions,
-        } = target
-        else {
-            return Err(RuntimeError::module_validation(
-                "declared interface construction contract",
-            ));
-        };
+        } = target;
         let execution = self.execution_id()?;
         let mut sources = self.interface_sources()?;
         let environment = self.runtime.construction_dependencies(
@@ -110,69 +104,6 @@ impl<'call> ConversionContext<'call> {
     }
 
     /// Use the caller's admitted construction capability, not a table search.
-    pub(crate) fn make_bound_interface(
-        &mut self,
-        environment: &TypeEnvironment,
-        required: &ConstructionRequirement,
-        data: &ValueView<'_>,
-    ) -> NativeResult<ValueView<'call>> {
-        self.poll()?;
-        self.with_values(|slots| data.get(slots).map(|_| ()))?;
-        let invalid = || RuntimeError::module_validation("generic construction capability");
-        let sources = self.interface_sources()?;
-        let types = self.runtime.type_arguments(
-            self.owner,
-            Some(environment.types.clone()),
-            &[
-                required.receiver.clone(),
-                Ty::interface(required.interface.clone()),
-            ],
-        )?;
-        let receiver = types[0].identity(self.owner).ok_or_else(invalid)?;
-        let target = types[1].identity(self.owner).ok_or_else(invalid)?;
-        let snapshot = self
-            .runtime
-            .environment_snapshot_in(&sources, environment)?;
-        let binding = snapshot
-            .record
-            .constructions
-            .selected(&receiver, &target)
-            .ok_or_else(invalid)?
-            .clone();
-        let TyKind::Trait(target) = binding.interface.ty().kind() else {
-            return Err(invalid());
-        };
-        if let Some(selection) = &binding.selection {
-            let arguments = self.runtime.type_arguments(
-                &binding.owner,
-                selection.environment.as_ref().map(|env| env.types.clone()),
-                &selection.arguments,
-            )?;
-            let execution = self.execution_id()?;
-            let prepared = self.runtime.prepare_interface_description(
-                execution,
-                InterfaceRequest {
-                    implementation: &selection.owner,
-                    table: selection.table,
-                    arguments: &arguments,
-                    environment: selection.environment.as_ref(),
-                    view: false,
-                },
-                &sources,
-            )?;
-            let source = prepared.description.interface_type().clone();
-            let value = self.publish_interface(prepared, data, &sources)?;
-            self.upcast_interface(&value, &source, target)
-        } else {
-            let TyKind::Trait(source) = types[0].ty().kind() else {
-                return Err(invalid());
-            };
-            self.upcast_interface(data, source, target)
-        }
-    }
-
-    /// A parent view uses the original object's fixed metadata graph. It never
-    /// searches mutable receiver data or reselects a replacement table/body.
     pub(crate) fn upcast_interface(
         &mut self,
         original: &ValueView<'_>,

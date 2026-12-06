@@ -336,7 +336,7 @@ struct ArithmeticSource {}
 impl SharedArithmetic for ArithmeticSource {}
 
 pub fn shared_operator_values() -> i32 {
-    val arithmetic: SharedArithmetic = ArithmeticSource {};
+    val arithmetic = ArithmeticSource {};
     if arithmetic.negate(-42) != 42 {
         return 0;
     }
@@ -385,7 +385,7 @@ trait FeatureErase {
 impl FeatureErase for i32 {}
 
 pub fn bound_interface_values() -> i32 {
-    val eraser: FeatureErase = 0;
+    val eraser = 0;
     val marker = eraser.mark(0);
     eraser.erase(42).read()
 }

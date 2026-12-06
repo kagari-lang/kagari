@@ -79,8 +79,6 @@ pub fn import_verified_evidence(
             let previous = &mut sources[index];
             if !allowed
                 || !previous_allowed
-                || previous.generic.is_some()
-                || source.generic.is_some()
                 || !previous.tokens.is_empty()
                 || !source.tokens.is_empty()
                 || !previous.inputs.is_empty()

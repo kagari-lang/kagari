@@ -210,7 +210,7 @@ fn async_execution_checks_receiver_data_owned_only_by_an_admitted_computation() 
     let interface = runtime.make_interface(&owner, 0, &value).unwrap();
     let description = runtime.interface_description(&interface).unwrap();
     let method = runtime
-        .resolve_interface_method_slot(&interface, description.interface_type(), 0, &[])
+        .resolve_interface_method_slot(&interface, description.interface_type(), 0)
         .unwrap();
     let method = method.admit(&mut runtime).unwrap();
     let entry = owner

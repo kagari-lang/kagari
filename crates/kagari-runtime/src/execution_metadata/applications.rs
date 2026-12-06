@@ -14,7 +14,7 @@ use crate::{
     },
     frame::types::{TypeEnvironment, arguments::ScopedSignature},
     module::dispatch::SelectedTarget,
-    native::{application::NativeApplication, stored_selection::StoredSelection},
+    native::stored_selection::StoredSelection,
     objects::{interfaces::description::InterfaceResultBinding, method_view::MethodFacts},
 };
 use kagari_gc::{error::GcError, object::Gc, root::Root};
@@ -25,8 +25,7 @@ use std::sync::Arc;
 pub(crate) struct MethodApplication {
     pub(crate) signature: Signature,
     pub(crate) scoped_signature: Option<ScopedSignature>,
-    /// Applied entry facts in the relationship's publication, not a code selection.
-    /// MethodView transports these immutable facts for each admitted computation.
+    /// Closed signature and adapter dependencies stay in the relationship's publication.
     pub(crate) environment: Option<TypeEnvironment>,
     pub(crate) result_adapter: Option<InterfaceResultBinding>,
 }
@@ -37,14 +36,12 @@ pub(crate) struct MethodApplication {
 pub(crate) struct MethodComputation {
     pub(crate) relationship: MethodFacts,
     pub(crate) selected: SelectedTarget,
-    pub(crate) environment: Option<TypeEnvironment>,
 }
 
 #[derive(Debug)]
 pub(crate) enum ApplicationRecord {
     Semantic(MethodApplication),
     Admitted(MethodComputation),
-    Native(Arc<NativeApplication>),
     StoredSelections(Arc<[StoredSelection]>),
 }
 
@@ -63,9 +60,8 @@ impl ApplicationRecord {
             Self::Admitted(computation) => {
                 computation.relationship.trace(visit)?;
                 visit(MetadataEdge::Program(computation.selected.owner()))?;
-                &computation.environment
+                return Ok(());
             }
-            Self::Native(application) => return application.trace(visit),
             Self::StoredSelections(selections) => {
                 for selection in selections.iter() {
                     selection.trace(visit)?;
@@ -167,6 +163,7 @@ impl Runtime {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn application_in(
         &mut self,
         execution: SessionId,
@@ -214,9 +211,6 @@ impl Runtime {
                 if let Some(adapter) = &application.result_adapter {
                     self.validate_executable_module(&adapter.owner)?;
                 }
-            }
-            ApplicationRecord::Native(application) => {
-                self.validate_executable_module(&application.owner)?
             }
             ApplicationRecord::StoredSelections(selections) => {
                 for (index, selection) in selections.iter().enumerate() {
@@ -286,6 +280,7 @@ impl Runtime {
 
     /// Select only inside the explicitly protected actual graph. The ID alone
     /// cannot recover a managed application or authorize execution.
+    #[cfg(test)]
     pub(crate) fn application_record_in(
         &mut self,
         protected: &[MetadataSource<'_>],

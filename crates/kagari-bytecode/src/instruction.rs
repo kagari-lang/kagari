@@ -1,14 +1,12 @@
-use crate::{module::CallableTarget, program::ModuleRef};
+use crate::program::ModuleRef;
 use kagari_exec::{
     abi::representation::ValueType,
     builtin_bridges::RuntimePrimitive,
     call_contracts::{
-        construction::evidence::{ConstructionRequirement, ConstructionWitness},
-        interface::InterfaceCallContract,
-        shared::SharedCall,
-        witness::OperationWitness,
+        construction::evidence::ConstructionWitness, interface::InterfaceCallContract,
     },
     ids::FunctionRef,
+    native_import::callables::NativeCallableApplication,
     numeric_exec::{NumericConversion, NumericOperation},
 };
 use kagari_types::{
@@ -30,10 +28,9 @@ pub enum ConstructionTarget {
         module: ModuleRef,
         implementation: InterfaceTableRef,
         arguments: Vec<Ty>,
-        operations: Vec<OperationWitness>,
+        operations: Vec<NativeCallableApplication>,
         constructions: Vec<ConstructionWitness>,
     },
-    Bound(ConstructionRequirement),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -262,11 +259,6 @@ impl Hash for ConstantOperand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallTarget {
-    Shared {
-        module: ModuleRef,
-        target: CallableTarget,
-        contract: Box<SharedCall>,
-    },
     ModuleFunction {
         module: ModuleRef,
         function: FunctionRef,

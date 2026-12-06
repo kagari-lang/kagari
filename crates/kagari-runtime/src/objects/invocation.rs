@@ -6,7 +6,7 @@ use crate::{
     execution_metadata::{
         MetadataEdge,
         applications::{AdmittedApplication, ApplicationRecord, MethodComputation},
-        groups::{AdmittedOperationGroup, OperationId},
+        groups::OperationId,
         managed::{ProtectedMetadata, sources::MetadataSource},
     },
     objects::{
@@ -59,7 +59,6 @@ impl MethodInvocation {
 
     pub(crate) fn from_operation(
         runtime: &mut Runtime,
-        execution: SessionId,
         id: OperationId,
         protected: &[MetadataSource<'_>],
     ) -> Result<Self, RuntimeError> {
@@ -78,16 +77,12 @@ impl MethodInvocation {
             .get(id)
             .ok_or_else(|| RuntimeError::module_validation("selected method operation member"))?;
         runtime.validate_executable_module(&operation.owner)?;
-        let application = operation
-            .application
-            .map(|id| runtime.application_in(execution, id, protected))
-            .transpose()?;
         Ok(Self {
             selection: SelectionView::Operation {
                 id,
                 operation: SelectedOperation { id, group },
             },
-            application,
+            application: None,
             dispatch: MethodDispatch::Live,
         })
     }
@@ -125,7 +120,7 @@ impl MethodInvocation {
         }
     }
 
-    /// Freeze one call, publishing its selected body and transported environment
+    /// Freeze one call, publishing its selected body and lexical relationship
     /// into the destination suffix. Reusable relationship handles remain live.
     pub(crate) fn admit(
         mut self,
@@ -136,35 +131,6 @@ impl MethodInvocation {
         let view = self.view(runtime, protected)?;
         if self.is_admitted() {
             return Ok(self);
-        }
-        let environment = self
-            .application
-            .as_ref()
-            .and_then(|application| match application.record().as_ref() {
-                ApplicationRecord::Semantic(application) => application.environment.as_ref(),
-                _ => None,
-            })
-            .map(|facts| {
-                let environment = runtime
-                    .copy_environment_in(execution, facts, protected)?
-                    .ok_or_else(|| {
-                        RuntimeError::module_validation(
-                            "method application environment is not protected",
-                        )
-                    })?;
-                runtime.transport_environment(
-                    execution,
-                    view.proof_implementation(),
-                    &view.selected,
-                    &environment,
-                )
-            })
-            .transpose()?;
-        protected
-            .try_reserve(2)
-            .map_err(|_| RuntimeError::resource_limit("method admission sources"))?;
-        if let Some(environment) = &environment {
-            protected.push(MetadataSource::Environment(environment.source()));
         }
         // A newly selected ordinary body may open current publication. Retained
         // computations below use their own admitted Application graph exclusively.
@@ -183,9 +149,6 @@ impl MethodInvocation {
             ApplicationRecord::Admitted(MethodComputation {
                 relationship: view.facts.clone(),
                 selected: view.selected.clone(),
-                environment: environment
-                    .as_ref()
-                    .map(|environment| environment.facts().clone()),
             }),
             &sources,
         );
@@ -201,7 +164,7 @@ impl MethodInvocation {
         protected: &[MetadataSource<'_>],
     ) -> Result<MethodView, RuntimeError> {
         self.authenticate(runtime, protected)?;
-        let mut view = MethodView {
+        let view = MethodView {
             facts: self.snapshot(),
             selected: match &self.dispatch {
                 MethodDispatch::Live => {
@@ -228,7 +191,6 @@ impl MethodInvocation {
                     }
                 },
             },
-            selected_environment: None,
         };
         if let MethodDispatch::Admitted(application) = &self.dispatch {
             let ApplicationRecord::Admitted(computation) = application.record().as_ref() else {
@@ -250,7 +212,6 @@ impl MethodInvocation {
                     "admitted method outside its publication scope",
                 ));
             }
-            view.selected_environment = computation.environment.clone();
         }
         Ok(view)
     }
@@ -326,40 +287,8 @@ impl MethodInvocation {
                 }) {
                     return Err(GcError::Representation.into());
                 }
-                if let ApplicationRecord::Admitted(computation) = application.record().as_ref()
-                    && let Some(environment) = &computation.environment
-                {
-                    graph
-                        .environment(cx, environment, resources)?
-                        .ok_or(GcError::Representation)?;
-                }
             }
             Ok(())
         })
-    }
-
-    pub(super) fn receiver_operations(
-        &self,
-        runtime: &mut Runtime,
-        execution: SessionId,
-        protected: &[MetadataSource<'_>],
-    ) -> Result<Option<AdmittedOperationGroup>, RuntimeError> {
-        let view = self.facts(runtime, protected)?;
-        if view.receiver_table().is_none() {
-            return Ok(None);
-        }
-        match &self.selection {
-            SelectionView::Interface { description, slot } => {
-                runtime.interface_receiver_operations(execution, description, *slot, protected)
-            }
-            SelectionView::Operation { id, .. } => {
-                let dictionary = runtime.operation_group_in(execution, id.group, protected)?;
-                runtime.bind_receiver_operations(
-                    view.proof_implementation(),
-                    view.proof_target(),
-                    &dictionary,
-                )
-            }
-        }
     }
 }

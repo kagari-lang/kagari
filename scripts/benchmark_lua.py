@@ -16,9 +16,30 @@ import statistics
 import subprocess
 import time
 
-from benchmark_results import process_summary, validate_baseline
+from benchmark_results import (
+    MIGRATIONS, ORIGINAL, EvidenceError, forms_fixtures, process_summary, validate_baseline,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
+BENCHMARK = Path("benchmarks/lua-comparison")
+WORKLOADS = BENCHMARK / "workloads"
+
+
+def fixture_hashes(names: tuple[str, ...]) -> dict[str, str]:
+    return {name: hashlib.sha256((ROOT / WORKLOADS / name).read_bytes()).hexdigest()
+            for name in names}
+
+
+def process_fixture_hashes(stderr: Path) -> dict[str, str]:
+    observed = {}
+    for line in stderr.read_bytes().splitlines():
+        if not line.startswith(b"BENCH_FIXTURE,"):
+            continue
+        _, name, data = line.decode("ascii").split(",", 2)
+        if name in observed:
+            raise EvidenceError(f"duplicate fixture {name} in {stderr}")
+        observed[name] = hashlib.sha256(bytes.fromhex(data)).hexdigest()
+    return observed
 
 
 def command(*args: str) -> str:
@@ -65,13 +86,16 @@ def main() -> None:
     parser.add_argument("--runs", type=int, help="Fixed process count; default: 7 paired, 1 freeze, otherwise 2")
     parser.add_argument("--interpreter-only", action="store_true",
                         help="Skip native backend preparation and execution")
-    parser.add_argument("--workload", help="Measure only one workload from the original suite")
-    parser.add_argument("--numeric-matrix", action="store_true",
-                        help="Measure bounded numeric/bit/cast loops in every numeric domain")
-    parser.add_argument("--source-forms", action="store_true",
-                        help="Measure recurrence forms, byte state, strings and host callbacks")
-    parser.add_argument("--execution-controls", action="store_true",
-                        help="Measure parked owned roots and ordered retirement separately")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--workload", choices=ORIGINAL, help="Select one original workload")
+    selection.add_argument("--numeric-matrix", action="store_true",
+                           help="Measure bounded numeric/bit/cast loops in every numeric domain")
+    selection.add_argument("--source-forms", action="store_true",
+                           help="Measure unchanged recurrence forms, byte state, strings and host callbacks")
+    selection.add_argument("--shared-generic-migration", choices=MIGRATIONS,
+                           help="Measure the legacy or fixed-interface workload; not a strict pair")
+    selection.add_argument("--execution-controls", action="store_true",
+                           help="Measure parked owned roots and ordered retirement separately")
     parser.add_argument("--baseline-executable", type=Path,
                         help="Interleave the selected unchanged workloads with a saved release binary")
     parser.add_argument("--baseline-report", type=Path,
@@ -79,12 +103,13 @@ def main() -> None:
     parser.add_argument("--freeze-baseline", type=Path,
                         help="Save this ordinary binary and matrix report after successful measurements")
     args = parser.parse_args()
-    if args.numeric_matrix or args.source_forms or args.execution_controls or args.baseline_executable:
+    migration = args.shared_generic_migration
+    if migration and (args.baseline_executable or args.freeze_baseline):
+        parser.error("run legacy and fixed migration variants separately, without strict pairing or freezing")
+    suite = ("forms-migration" if migration else "forms" if args.source_forms else
+             "controls" if args.execution_controls else "numeric" if args.numeric_matrix else "original")
+    if suite != "original" or args.baseline_executable:
         args.interpreter_only = True
-    if args.workload and (args.numeric_matrix or args.source_forms or args.execution_controls):
-        parser.error("--workload cannot be combined with an expanded matrix")
-    if sum((args.numeric_matrix, args.source_forms, args.execution_controls)) > 1:
-        parser.error("select one expanded matrix")
     if args.runs is None:
         args.runs = 7 if args.baseline_executable else 1 if args.freeze_baseline else 2
     if args.runs < 1:
@@ -98,7 +123,9 @@ def main() -> None:
     if args.baseline_executable and args.numeric_matrix:
         parser.error("numeric diagnostics are outside paired interpreter acceptance")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    suffix = "-controls" if args.execution_controls else "-forms" if args.source_forms else "-numeric" if args.numeric_matrix else ""
+    suffix = f"-{suite}" if suite != "original" else ""
+    if migration:
+        suffix += f"-{migration}"
     if args.baseline_executable:
         suffix += "-paired"
     output = ROOT / "target/lua-comparison" / (stamp + suffix + ("-check" if args.check else ""))
@@ -107,24 +134,35 @@ def main() -> None:
                 "git_status": command("git", "status", "--short"),
                 "rustc": command("rustc", "-Vv"), "cargo": command("cargo", "-V"),
                 "machine": machine(), "profile": "release (workspace defaults, opt-level=3)",
-                "features": "kagari source,native; mlua lua54,vendored",
+                "features": "kagari source,native,stdlib; mlua lua54,vendored",
                 "parallelism": "Cargo default; benchmark single thread; processes sequential",
                 "cache": "Rust build reused when available; fresh process/state per run; warmed execution measured separately from setup",
                 "samples_per_process": 1 if args.check else 11,
                 "warmups_per_route": 0 if args.check else 3,
                 "setup_samples_per_workload": 1,
-                "workloads": "owned execution controls" if args.execution_controls else "source forms, byte state, strings and host callbacks" if args.source_forms else "numeric matrix" if args.numeric_matrix else args.workload or "original seven",
-                "setup_scope": "excluded; lifecycle only" if args.execution_controls else "one matrix module per process" if args.numeric_matrix or args.source_forms else "per workload",
+                "workloads": {"controls": "owned execution controls", "numeric": "numeric matrix",
+                              "forms": "unchanged source forms, byte state, strings and host callbacks",
+                              "forms-migration": f"shared generic migration ({migration}); not a strict pair",
+                              "original": args.workload or "original seven"}[suite],
+                "setup_scope": "excluded; lifecycle only" if args.execution_controls else
+                               "per workload" if suite == "original" else "one matrix module per process",
                 "runs": args.runs, "check": args.check,
                 "paired": bool(args.baseline_executable),
-                "suite": "controls" if args.execution_controls else "forms" if args.source_forms else "numeric" if args.numeric_matrix else "original",
+                "suite": suite,
                 "workload": args.workload,
                 "interpreter_only": args.interpreter_only,
                 "environment": {key: os.environ[key] for key in (
                     "CARGO_BUILD_JOBS", "CARGO_TARGET_DIR", "RUSTFLAGS", "CFLAGS", "CC", "DEVELOPER_DIR"
                 ) if key in os.environ}}
-    metadata["workload_sha256"] = workload_digest(metadata["suite"])
-    metadata["lock_sha256"] = hashlib.sha256((ROOT / "Cargo.lock").read_bytes()).hexdigest()
+    names = forms_fixtures(suite, migration)
+    if migration:
+        metadata["migration"] = migration
+    if names:
+        metadata["fixture_sha256"] = fixture_hashes(names)
+    metadata["workload_sha256"] = workload_digest(suite, migration)
+    # Checkout newline conversion does not change Cargo's lockfile inputs.
+    lock = (ROOT / "Cargo.lock").read_bytes().replace(b"\r\n", b"\n")
+    metadata["lock_sha256"] = hashlib.sha256(lock).hexdigest()
     print(f"Output: {output}", flush=True)
     start = time.perf_counter()
     with (output / "build.log").open("w", encoding="utf-8") as log:
@@ -145,6 +183,7 @@ def main() -> None:
         baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
         validate_baseline(metadata, baseline)
     rows = []
+    process_fixtures = []
     routes = []
     for pair in range(args.runs):
         variants = ["baseline", "candidate"] if pair % 2 == 0 else ["candidate", "baseline"]
@@ -161,16 +200,26 @@ def main() -> None:
             argv.append("--numeric-matrix")
         if args.source_forms:
             argv.append("--source-forms")
+        if migration:
+            argv.append(f"--shared-generic-migration={migration}")
+        if names:
+            argv.append("--fixture-evidence")
         if args.execution_controls:
             argv.append("--execution-controls")
         reverse = (pair // 2) % 2 if args.baseline_executable else pair % 2
         if reverse:
             argv.append("--reverse")
         start = time.perf_counter()
+        stderr_path = output / f"run-{run}.stderr.log"
         with (output / f"run-{run}.csv").open("w", encoding="utf-8", newline="") as stdout, \
-                (output / f"run-{run}.stderr.log").open("w", encoding="utf-8") as stderr:
+                stderr_path.open("wb") as stderr:
             subprocess.run(argv, cwd=ROOT, stdout=stdout, stderr=stderr, check=True)
         metadata[f"run_{run}_wall_seconds"] = time.perf_counter() - start
+        if names:
+            observed = process_fixture_hashes(stderr_path)
+            if observed != metadata["fixture_sha256"]:
+                raise EvidenceError(f"fixture bytes differ in process {run} ({variant}): {stderr_path}")
+            process_fixtures.append(observed)
         with (output / f"run-{run}.csv").open(encoding="utf-8", newline="") as raw:
             measured = csv.DictReader(raw)
             for row in measured:
@@ -186,10 +235,14 @@ def main() -> None:
     for path, digest in images.items():
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f"benchmark image changed during measurement: {path}")
+    if workload_digest(suite, migration) != metadata["workload_sha256"]:
+        raise EvidenceError("benchmark inputs changed during build or measurement")
     summary = []
     for variant in sorted({row["variant"] for row in rows}):
         summary.extend(dict(row, variant=variant) for row in summarize([row for row in rows if row["variant"] == variant]))
     report = {"metadata": metadata, "summary": summary, "raw": rows}
+    if names:
+        report["process_fixtures"] = process_fixtures
     if args.interpreter_only and not args.numeric_matrix:
         report["processes"] = process_summary(report)
     if args.baseline_executable:
@@ -214,15 +267,17 @@ def main() -> None:
             print(f"{row['variant']} {row['workload']} {row['phase']}: {row['median_ns'] / 1000:.3f} us")
         print(f"Build wall time (excluded from execution): {metadata['build_wall_seconds']:.3f}s")
         return
+    if migration:
+        print(f"\nShared generic migration ({migration}); not a strict pair.")
     print("\nExecution median per complete workload (microseconds):")
     results = {(row["workload"], row["engine"]): row["median_ns"] / 1_000
                for row in summary if row["phase"] == "execute" and row["variant"] == "candidate"}
     if args.workload:
         names = (args.workload,)
-    elif args.numeric_matrix or args.source_forms:
-        names = sorted({name for name, engine in results if engine == "kagari_vm"})
+    elif suite == "original":
+        names = ORIGINAL
     else:
-        names = ("entry", "arithmetic", "branches", "calls", "fibonacci", "arrays", "maps")
+        names = sorted({name for name, engine in results if engine == "kagari_vm"})
     for name in names:
         vm, lua = results[name, "kagari_vm"], results[name, "lua54"]
         jit = results.get((name, "kagari_jit"))
@@ -231,15 +286,18 @@ def main() -> None:
     print(f"Build wall time (excluded from execution): {metadata['build_wall_seconds']:.3f}s")
 
 
-def workload_digest(suite: str) -> str:
-    """One checksum covers the selected harness and fixtures, not runtime sources."""
-    source = Path("benchmarks/lua-comparison/src")
-    paths = [source / "main.rs", source / "workloads.rs"]
+def workload_digest(suite: str, migration: str | None = None) -> str:
+    """Hash the harness and selected suite inputs, not runtime sources."""
+    source = BENCHMARK / "src"
+    paths = [source / "main.rs"]
     if suite == "original":
-        paths += sorted(path.relative_to(ROOT) for path in (ROOT / "benchmarks/lua-comparison/workloads").glob("*"))
+        # Keep the full original inventory so a focused run can use a full freeze.
+        paths.append(source / "workloads.rs")
+        paths.extend(WORKLOADS / f"{name}.{extension}" for name in ORIGINAL for extension in ("kgr", "lua"))
     else:
-        paths.append(source / {"forms": "forms.rs", "controls": "execution_controls.rs",
-                               "numeric": "numeric.rs"}[suite])
+        paths.append(source / {"forms": "forms.rs", "forms-migration": "forms.rs",
+                               "controls": "execution_controls.rs", "numeric": "numeric.rs"}[suite])
+        paths.extend(WORKLOADS / name for name in forms_fixtures(suite, migration))
     digest = hashlib.sha256()
     for path in paths:
         data = (ROOT / path).read_bytes()

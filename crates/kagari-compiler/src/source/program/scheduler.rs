@@ -106,7 +106,6 @@ impl<'a> Scheduler<'a> {
 
     fn process_pending(&mut self) -> Result<bool, SourceProgramError> {
         let mut available = self.options.clone();
-        let mut deferred = 0usize;
         let mut processed = false;
         for (index, module) in self.modules.iter().enumerate() {
             let identity = module.source().module_identity();
@@ -138,27 +137,19 @@ impl<'a> Scheduler<'a> {
             }
             let usage = self.states[index].usage;
             debit(&mut available, usage, identity, self.options)?;
-            deferred += usage.deferred_generic_products;
         }
-        debit_deferred(&mut available, deferred, self.root, self.options)?;
         Ok(processed)
     }
 
     pub fn apply(&mut self, batch: DemandRequests) -> Result<bool, SourceProgramError> {
         self.requests
-            .apply(
-                batch,
-                self.inputs.catalog(),
-                self.root,
-                &self.options.cancel,
-            )
+            .apply(batch, &self.options.cancel)
             .map_err(|error| lowering_error(self.root, error, self.options))
     }
 
     /// Clone retained products only at a candidate barrier.
     pub fn snapshot(&self) -> Result<ProgramSnapshot, SourceProgramError> {
         let mut available = self.options.clone();
-        let mut deferred = 0usize;
         let mut snapshot = ProgramSnapshot {
             modules: Vec::new(),
             classifications: Vec::new(),
@@ -178,9 +169,7 @@ impl<'a> Scheduler<'a> {
             snapshot.classifications.extend(classifications);
             snapshot.source_bodies.extend(source_bodies);
             debit(&mut available, retained.usage, identity, self.options)?;
-            deferred += retained.usage.deferred_generic_products;
         }
-        debit_deferred(&mut available, deferred, self.root, self.options)?;
         Ok(snapshot)
     }
 }
@@ -191,30 +180,14 @@ fn debit(
     owner: &ModuleIdentity,
     options: &MirLoweringOptions,
 ) -> Result<(), SourceProgramError> {
-    let ordinary = usage.generic_products - usage.deferred_generic_products;
     available.max_generic_instances = available
         .max_generic_instances
-        .checked_sub(ordinary)
+        .checked_sub(usage.generic_products)
         .ok_or_else(|| limit_error(owner, "generic instances", options.max_generic_instances))?;
     available.max_instructions = available
         .max_instructions
         .checked_sub(usage.instructions)
         .ok_or_else(|| limit_error(owner, "generated instructions", options.max_instructions))?;
-    Ok(())
-}
-
-fn debit_deferred(
-    available: &mut MirLoweringOptions,
-    count: usize,
-    root: &ModuleIdentity,
-    options: &MirLoweringOptions,
-) -> Result<(), SourceProgramError> {
-    // These concrete generated tables were added by program closure, after all
-    // module-local checks. Do not move their debit into a later module's prefix.
-    available.max_generic_instances = available
-        .max_generic_instances
-        .checked_sub(count)
-        .ok_or_else(|| limit_error(root, "generic instances", options.max_generic_instances))?;
     Ok(())
 }
 

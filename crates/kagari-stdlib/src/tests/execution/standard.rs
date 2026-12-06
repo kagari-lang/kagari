@@ -2,10 +2,18 @@ use crate::tests::execution::common::{
     compile_print_test_bytecode, compile_test_bytecode, load_bytecode_program, load_test_module,
     output_runtime, round_trip_bytecode,
 };
+use kagari_base::cancellation::CancellationToken;
+use kagari_compiler::{
+    bytecode::lower_program_to_bytecode,
+    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+};
+use kagari_core_source::include_foundation;
 use kagari_runtime::{
-    RuntimeConfig, host::HostError, module::entry::ProgramEntry,
+    Runtime, RuntimeConfig, host::HostError, module::entry::ProgramEntry,
     native::conversion::context::ConversionContext,
 };
+use kagari_sema::db::SemanticDb;
+use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
@@ -73,6 +81,55 @@ fn executes_bytecode_foundation_collection_bindings() {
     let after = runtime.gc_stats();
     assert_eq!(after.objects, baseline.objects);
     assert_eq!(after.root_registrations, baseline.root_registrations);
+}
+
+#[test]
+fn core_only_native_reductions_execute_selected_iter_and_next_from_bytecode() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let root = sources
+        .set(
+            "foundation-reductions.kgr",
+            include_str!("../../../tests/fixtures/execution/foundation-reductions.kgr").into(),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let sources = include_foundation(sources.snapshot(), &cancel).unwrap();
+    let snapshot = SemanticDb::default().snapshot(sources, &cancel).unwrap();
+    let checked = snapshot.check_program(root, &cancel).unwrap();
+    let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
+    let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
+    let program = lower_program_to_bytecode(&mir, &cancel)
+        .unwrap()
+        .into_unverified();
+    for name in ["sum", "product"] {
+        let imports = program
+            .modules
+            .iter()
+            .flat_map(|module| &module.native_imports);
+        assert!(
+            imports.into_iter().any(|import| {
+                import.binding.name() == Some(name)
+                    && matches!(import.callables.as_slice(), [iter, next]
+                    if iter.requirement.member.name() == Some("iter")
+                        && next.requirement.member.name() == Some("next")
+                        && iter.structurally_valid() && next.structurally_valid())
+            }),
+            "missing concrete Native {name} with iterator callbacks"
+        );
+    }
+    let mut runtime = Runtime::default();
+    let loaded = load_bytecode(
+        &mut runtime,
+        "foundation-reductions",
+        round_trip_bytecode(program),
+    )
+    .unwrap();
+    let result: (i32, i32, i32, i32) = runtime
+        .execute_typed(&loaded, ProgramEntry::Main, (), &Default::default())
+        .unwrap();
+    assert_eq!(result, (42, 24, 0, 1));
+    assert_eq!(runtime.resources().counters().current_call_depth, 0);
 }
 
 #[test]

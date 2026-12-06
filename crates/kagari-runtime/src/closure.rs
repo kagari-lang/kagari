@@ -162,20 +162,6 @@ impl ClosureRecord {
                 "closure capture contract mismatch",
             ));
         }
-        if function_metadata
-            .semantic
-            .generic
-            .as_ref()
-            .is_some_and(|body| {
-                environment.as_ref().is_none_or(|environment| {
-                    !environment.types.belongs_to(owner) || !environment.types.matches(body)
-                })
-            })
-        {
-            return Err(RuntimeError::module_validation(
-                "closure generic environment",
-            ));
-        }
         let types = environment
             .as_ref()
             .map(|environment| environment.types.clone());
@@ -264,13 +250,7 @@ impl ClosureRecord {
             .native_imports
             .get(import.index())
             .ok_or_else(|| RuntimeError::module_validation("native closure import"))?;
-        if signature.params.len() != imported.signature.params.len()
-            || imported.generic.as_ref().is_some_and(|body| {
-                environment.as_ref().is_none_or(|environment| {
-                    !environment.types.belongs_to(&owner) || !environment.types.matches(body)
-                })
-            })
-        {
+        if signature.params.len() != imported.signature.params.len() {
             return Err(RuntimeError::module_validation(
                 "native closure signature scope",
             ));

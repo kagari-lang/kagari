@@ -650,7 +650,7 @@ optional numeric implementations return zero for an empty sum and one for an
 empty product; integer overflow traps at the declared scalar width. Bundled
 Vec, HashSet and HashMap construction is deferred.
 
-The standard prelude re-exports `core::iter::{Iterator, Iterable}`:
+The standard prelude re-exports `core::iter::{Iterator, Iterable, IteratorExt}`:
 
 ```kagari
 trait Iterator {
@@ -664,10 +664,14 @@ trait Iterable {
 }
 ```
 
-`Iterator` supplies these default methods, with `T = Self::Item`. An `Iterable`
-container supplies `iter()`, not the adapters: use `values.iter().map(f)`.
-A cursor, including an `Iterator` interface value, can call `map(f)` directly.
-Iterator method overrides retain precedence.
+`Iterator` supplies the non-generic defaults below. The methods with their own
+type parameters are supplied by `IteratorExt`, a blanket extension trait for
+all iterators. These helpers do not occupy interface slots and cannot be
+overridden by an `Iterator` implementation. Without the standard prelude,
+import `core::iter::IteratorExt` to use them. In the table, `T = Self::Item`.
+An `Iterable` container supplies `iter()`, not the adapters: use
+`values.iter().map(f)`. A cursor, including an `Iterator` interface value, can
+call `map(f)` directly once the extension trait is in scope.
 
 | Method | Result |
 | --- | --- |

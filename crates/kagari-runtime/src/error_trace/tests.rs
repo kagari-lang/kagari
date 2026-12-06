@@ -1,7 +1,6 @@
 use crate::interpreter_tests::common::{load_bytecode_program, round_trip_bytecode};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
-    module::CallableTarget,
     program::verify_program,
     verifier::BytecodeVerificationError,
 };
@@ -55,14 +54,8 @@ fn packaged_result_preserves_only_propagated_origins() {
                 else {
                     return None;
                 };
-                let id = match callee {
-                    CallTarget::Native(id) => id,
-                    CallTarget::Shared {
-                        module,
-                        target: CallableTarget::Native(id),
-                        ..
-                    } if module.index() == owner_index => id,
-                    _ => return None,
+                let CallTarget::Native(id) = callee else {
+                    return None;
                 };
                 let import = &owner.native_imports[id.index()];
                 (import.instance.declaration == *binding && import.binding == *binding)

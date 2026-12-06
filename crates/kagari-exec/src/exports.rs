@@ -270,7 +270,6 @@ pub fn public_function_matches(
         return false;
     };
     path.module() == owner
-        && semantic.generic().is_none()
         && function.signature.generic_params.is_empty()
         && function.implementation == CallableImplementation::Script
         && function.signature.params.len() == semantic.params().len()
@@ -306,8 +305,7 @@ pub fn entry_function_matches(
     let Ok(path) = free_function(id) else {
         return false;
     };
-    semantic.generic().is_none()
-        && semantic.params().is_empty()
+    semantic.params().is_empty()
         && semantic.result().is_some()
         && !native.iter().any(|record| &record.declaration == id)
         && (!items.iter().any(

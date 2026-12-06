@@ -11,9 +11,7 @@ pub(crate) mod operation;
 
 use crate::{
     execution_metadata::{
-        applications::ApplicationId,
-        environments::EnvironmentId,
-        groups::{OperationGroupId, OperationId},
+        applications::ApplicationId, environments::EnvironmentId, groups::OperationId,
     },
     frame::types::TypeEnvironment,
     module::ExecutableModule,
@@ -29,7 +27,6 @@ pub(crate) enum MetadataEdge<'a> {
     Environment(EnvironmentId),
     EnvironmentFacts(&'a TypeEnvironment),
     Operation(OperationId),
-    Group(OperationGroupId),
     InterfaceDescription(&'a InterfaceDescription),
     Application(ApplicationId),
     Binding(&'a InterfaceResultBinding),

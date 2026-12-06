@@ -7,7 +7,7 @@ use crate::{
         wire::leaf::{CallableImplementationRecord, NominalTyRecord},
     },
     decode_limits,
-    type_wire::{WireType, binder::BinderOwnerRecord, identity::IdentityTransformError},
+    type_wire::{WireType, binder::BinderOwnerRecord},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -38,10 +38,7 @@ impl GenericParamRecord {
         cancel: &CancellationToken,
     ) -> Result<Self, DefinitionReferenceError> {
         let owner = BinderOwnerRecord::encode(&value.owner, encoding, cancel)?;
-        value
-            .owner
-            .validate_position(value.position)
-            .map_err(IdentityTransformError::from)?;
+
         Ok(Self {
             owner,
             position: value.position,
@@ -56,9 +53,7 @@ impl GenericParamRecord {
         cancel: &CancellationToken,
     ) -> Result<GenericParam, DefinitionReferenceError> {
         let owner = self.owner.decode(decoding, cancel)?;
-        owner
-            .validate_position(self.position)
-            .map_err(IdentityTransformError::from)?;
+
         Ok(GenericParam {
             owner,
             position: self.position,

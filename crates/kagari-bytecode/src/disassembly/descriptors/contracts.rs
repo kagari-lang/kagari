@@ -6,9 +6,9 @@ use crate::disassembly::{
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
-    call_contracts::witness::OperationWitness,
     declarations::{callable::CallableImplementation, reference::ReferenceAccess},
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+    native_import::callables::NativeCallableApplication,
 };
 use kagari_types::{
     callable::Signature,
@@ -172,11 +172,11 @@ pub(super) fn operations(
     context: &DisplayContext,
     resolution: &Resolution<'_>,
     prefix: &str,
-    operations: &[OperationWitness],
+    operations: &[NativeCallableApplication],
 ) -> io::Result<()> {
     for (index, operation) in operations.iter().enumerate() {
         write!(writer, "{prefix}operation#{index} ")?;
-        contracts::witness(writer, context, resolution, operation)?;
+        contracts::selected(writer, context, resolution, operation)?;
         writeln!(writer)?;
     }
     Ok(())

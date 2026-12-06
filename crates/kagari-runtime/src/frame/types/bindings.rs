@@ -11,14 +11,10 @@ use crate::{
     },
 };
 use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::call_contracts::generic::GenericBody;
-use kagari_types::{
-    language::operation::NativeCallableRequirement,
-    ty::{
-        GenericParam, NominalTy, Ty, TyKind,
-        binder::BinderOwner,
-        substitution::{normalize_projections, substitute_parameters},
-    },
+use kagari_types::ty::{
+    GenericParam, NominalTy, Ty,
+    binder::BinderOwner,
+    substitution::{normalize_projections, substitute_parameters},
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -210,29 +206,6 @@ impl TypeBindings {
             .or_else(|| self.parent.as_ref()?.argument(owner, position))
     }
 
-    pub(crate) fn matches(&self, body: &GenericBody) -> bool {
-        let mut offset = 0;
-        let mut environment = Some(self);
-        while let Some(current) = environment {
-            let end = offset + current.parameters.len();
-            let Some(parameters) = body.parameters.get(offset..end) else {
-                return false;
-            };
-            if !parameters
-                .iter()
-                .zip(current.parameters.iter())
-                .all(|(expected, actual)| {
-                    expected.owner == actual.owner && expected.position == actual.position
-                })
-            {
-                return false;
-            }
-            offset = end;
-            environment = current.parent.as_deref();
-        }
-        offset == body.parameters.len()
-    }
-
     pub(crate) fn resolve(&self, ty: &Ty) -> Result<Ty, RuntimeError> {
         let result = substitute_parameters(
             ty,
@@ -297,27 +270,5 @@ impl TypeBindings {
                     .as_ref()
                     .and_then(|parent| parent.associated_output(receiver, interface, member))
             })
-    }
-
-    pub(crate) fn resolve_requirement(
-        &self,
-        required: &NativeCallableRequirement,
-    ) -> Result<NativeCallableRequirement, RuntimeError> {
-        let TyKind::Trait(interface) = self
-            .resolve(&Ty::interface(required.interface.clone()))?
-            .into_kind()
-        else {
-            return Err(RuntimeError::module_validation("constraint interface type"));
-        };
-        Ok(NativeCallableRequirement {
-            receiver: self.resolve(&required.receiver)?,
-            interface,
-            member: required.member.clone(),
-            arguments: required
-                .arguments
-                .iter()
-                .map(|ty| self.resolve(ty))
-                .collect::<Result<_, _>>()?,
-        })
     }
 }

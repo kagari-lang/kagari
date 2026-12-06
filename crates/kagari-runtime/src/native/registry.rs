@@ -16,7 +16,7 @@ use crate::{
     native::{
         binding::{BindingEntry, LinkedNativeFunction, NativeBinding, NativeResult},
         catalog::DeclarationCatalog,
-        context::{CallableOwner, LinkedCallable, LinkedOperation},
+        context::{CallableOwner, LinkedCallable},
         host::path::LinkedPathOperation,
         result::LinkedResultAdapter,
         storage::NativeStorage,
@@ -33,7 +33,6 @@ use kagari_bytecode::{
 };
 use kagari_exec::{
     builtin_bridges::RuntimePrimitive,
-    call_contracts::witness::OperationWitness,
     declarations::{
         NativeDeclaration, TraitDef, callable::CallableImplementation,
         verify::validate_native_declarations,
@@ -372,10 +371,7 @@ impl NativeRegistry {
         let selected = import
             .callables
             .iter()
-            .map(|operation| {
-                let OperationWitness::Selected(callable) = operation else {
-                    return Ok(LinkedOperation::Forward(operation.requirement().clone()));
-                };
+            .map(|callable| {
                 let (slot, owner) = program
                     .modules()
                     .iter()
@@ -400,7 +396,7 @@ impl NativeRegistry {
                     CallableImplementation::Required => None,
                 }
                 .ok_or_else(|| RuntimeError::module_validation("native callable target"))?;
-                Ok(LinkedOperation::Ready(LinkedCallable {
+                Ok(LinkedCallable {
                     environment: None,
                     scoped_signature: OnceLock::new(),
                     owner: CallableOwner::Program(ModuleRef::new(slot)),
@@ -408,7 +404,7 @@ impl NativeRegistry {
                     params: callable.signature.params.clone().into_boxed_slice(),
                     result: callable.signature.result.clone(),
                     primitive: callable_primitive(callable),
-                }))
+                })
             })
             .collect::<NativeResult<Vec<_>>>()?;
         Ok(Arc::new(LinkedNativeFunction {

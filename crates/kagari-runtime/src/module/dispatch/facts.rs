@@ -6,8 +6,7 @@ use crate::{
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_bytecode::{instruction::NativeImportId, module::CallableTarget, program::ModuleRef};
 use kagari_exec::{
-    call_contracts::generic::GenericBody, exec_types::ConcreteFunctionIdentity,
-    native_import::NativeImport, updates::BodyClassification,
+    exec_types::ConcreteFunctionIdentity, native_import::NativeImport, updates::BodyClassification,
 };
 use kagari_types::callable::Signature;
 use std::{collections::HashMap, sync::Arc};
@@ -18,7 +17,6 @@ pub(super) type Placement = (ModuleRef, CallableTarget);
 pub(super) enum RouteSelection {
     Named {
         application: ConcreteFunctionIdentity,
-        shared: bool,
     },
     Native {
         provider: ModuleIdentity,
@@ -31,7 +29,6 @@ pub(super) enum RouteSelection {
 pub(super) struct TargetRecord {
     pub(super) selection: Arc<RouteSelection>,
     pub(super) signature: Signature,
-    pub(super) generic: Option<GenericBody>,
     pub(super) classification: Option<BodyClassification>,
     pub(super) binders: Vec<DefinitionId>,
 }
@@ -82,7 +79,6 @@ impl DispatchFacts {
                     }
                     RouteSelection::Named {
                         application: target.application.clone(),
-                        shared: body.requirement.generic.is_some(),
                     }
                 } else {
                     if matches!(body.classification, BodyClassification::Named(_)) {
@@ -94,13 +90,12 @@ impl DispatchFacts {
                     RouteSelection::Named { application, .. } => &application.declaration,
                     _ => &identity.declaration,
                 };
-                let binders = target_owners(body.requirement.generic.as_ref(), declaration);
+                let binders = target_owners(declaration);
                 targets.insert(
                     placement,
                     TargetRecord {
                         selection: Arc::new(selection),
                         signature: body.signature.clone(),
-                        generic: body.requirement.generic.clone(),
                         classification: Some(body.classification.clone()),
                         binders,
                     },
@@ -115,12 +110,8 @@ impl DispatchFacts {
                             import: Arc::new(import.clone()),
                         }),
                         signature: import.signature.clone(),
-                        generic: import.generic.clone(),
                         classification: None,
-                        binders: target_owners(
-                            import.generic.as_ref(),
-                            &import.instance.declaration,
-                        ),
+                        binders: target_owners(&import.instance.declaration),
                     },
                 );
             }
@@ -141,7 +132,7 @@ impl DispatchFacts {
     }
 }
 
-fn target_owners(body: Option<&GenericBody>, declaration: &DefinitionId) -> Vec<DefinitionId> {
+fn target_owners(declaration: &DefinitionId) -> Vec<DefinitionId> {
     let mut owners = Vec::new();
     // The selected member fixes its original impl owner even for nongeneric
     // methods in semantically equivalent inherent blocks.
@@ -149,15 +140,6 @@ fn target_owners(body: Option<&GenericBody>, declaration: &DefinitionId) -> Vec<
     while let Some(id) = next {
         owners.push(id.clone());
         next = id.parent();
-    }
-    if let Some(body) = body {
-        for parameter in &body.parameters {
-            if let Some(owner) = parameter.owner.authored()
-                && !owners.contains(owner)
-            {
-                owners.push(owner.clone());
-            }
-        }
     }
     owners
 }

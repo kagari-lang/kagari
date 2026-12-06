@@ -238,8 +238,6 @@ impl InterfaceResultAdapterRecord {
 pub(in crate::artifact) struct InterfaceMethodSlotRecord {
     method: PortableDefinitionRef,
     target: CallableTarget,
-    #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
-    arguments: Vec<WireType>,
 }
 
 impl InterfaceMethodSlotRecord {
@@ -256,13 +254,6 @@ impl InterfaceMethodSlotRecord {
                 .reference(&value.method)
                 .map_err(definition_error)?,
             target: value.target,
-            arguments: value
-                .arguments
-                .iter()
-                .map(|value| {
-                    Ok::<_, DefinitionReferenceError>(WireType::encode(value, encoding, cancel)?)
-                })
-                .collect::<Result<_, _>>()?,
         })
     }
 
@@ -277,11 +268,6 @@ impl InterfaceMethodSlotRecord {
         Ok(InterfaceMethodSlot {
             method: decoding.resolve(self.method).map_err(definition_error)?,
             target: self.target,
-            arguments: self
-                .arguments
-                .into_iter()
-                .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))
-                .collect::<Result<_, _>>()?,
         })
     }
 }

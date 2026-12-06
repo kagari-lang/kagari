@@ -2,13 +2,11 @@
 use crate::{
     function::MirModule,
     instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
-    program::shared,
     verify::ValidatedMirModule,
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_exec::{
     builtin_bridges::RuntimePrimitive,
-    call_contracts::witness::OperationWitness,
     declarations::callable::CallableImplementation,
     exec_types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, proofs::ProofCatalog,
@@ -16,14 +14,7 @@ use kagari_exec::{
     native_import::{callables::NativeCallableOrigin, foundation::FoundationNative},
     operations::BinaryOp,
 };
-use kagari_types::{
-    callable::Signature,
-    language::Protocol,
-    ty::{
-        GenericParam,
-        substitution::{TypeSubstitution, TypeTransformError},
-    },
-};
+use kagari_types::{callable::Signature, language::Protocol, ty::substitution::TypeTransformError};
 
 use std::collections::HashSet;
 
@@ -74,18 +65,6 @@ pub(super) fn validate(
                 }
             }
             if let Instruction::MakeInterface {
-                target: MirConstruction::Bound(required),
-                ..
-            } = instruction
-            {
-                let Some(body) = function.semantic.generic.as_ref() else {
-                    return Ok(false);
-                };
-                if !required.bound_valid(catalog, &body.parameters, &body.bounds, cancel)? {
-                    return Ok(false);
-                }
-            }
-            if let Instruction::MakeInterface {
                 target:
                     MirConstruction::Declared {
                         implementation,
@@ -95,29 +74,21 @@ pub(super) fn validate(
                 ..
             } = instruction
             {
-                let body = function.semantic.generic.as_ref();
                 let Some(table) = closure
                     .iter()
                     .filter(|owner| implementation.module() == &owner.identity)
                     .flat_map(|owner| &owner.abi.public_items)
                     .find_map(|item| match item {
-                        PublicItem::InterfaceTable(table) if table.key == *implementation => table
-                            .instantiate(
-                                arguments,
-                                body.map_or(&[], |body| body.parameters.as_slice()),
-                            ),
+                        PublicItem::InterfaceTable(table) if table.key == *implementation => {
+                            table.instantiate(arguments, &[])
+                        }
                         _ => None,
                     })
                 else {
                     return Ok(false);
                 };
                 for bound in &table.bounds {
-                    if !catalog.constraints_hold(
-                        &bound.ty,
-                        &bound.constraints,
-                        body.map_or(&[], |body| body.bounds.as_slice()),
-                        cancel,
-                    )? {
+                    if !catalog.constraints_hold(&bound.ty, &bound.constraints, &[], cancel)? {
                         return Ok(false);
                     }
                 }
@@ -130,14 +101,7 @@ pub(super) fn validate(
                 let Some(contract) = catalog.trait_contract(&call.interface.declaration) else {
                     return Ok(false);
                 };
-                let body = function.semantic.generic.as_ref();
-                if !call.check(
-                    contract,
-                    catalog,
-                    body.map_or(&[], |body| body.parameters.as_slice()),
-                    body.map_or(&[], |body| body.bounds.as_slice()),
-                    cancel,
-                )? {
+                if !call.check(contract, catalog, &[], &[], cancel)? {
                     return Ok(false);
                 }
             }
@@ -145,24 +109,13 @@ pub(super) fn validate(
 
         if let Some(required) = &function.semantic.protocol_adapter
             && catalog
-                .implicit_callable_signature(
-                    required,
-                    function
-                        .semantic
-                        .generic
-                        .as_ref()
-                        .map_or(&[], |body| body.bounds.as_slice()),
-                    cancel,
-                )?
+                .implicit_callable_signature(required, &[], cancel)?
                 .is_none()
         {
             return Ok(false);
         }
     }
     if !native_slots_valid(caller, catalog, cancel)? {
-        return Ok(false);
-    }
-    if !shared::valid(caller, closure, catalog, cancel)? {
         return Ok(false);
     }
     if caller
@@ -205,38 +158,6 @@ pub(super) fn validate(
         if let Some(entry) = FoundationNative::for_id(&import.binding)
             && (!entry.declaration_matches(declaration)
                 || !entry.schema_matches(&owner.identity, &owner.abi.public_items))
-        {
-            return Ok(false);
-        }
-    }
-    for operation in caller.operation_witnesses() {
-        let OperationWitness::SharedAdapter(adapter) = operation else {
-            continue;
-        };
-        let Some((body, required, signature)) = adapter.template() else {
-            return Ok(false);
-        };
-        let Some(target) = closure
-            .iter()
-            .find(|owner| adapter.call.instance.module() == &owner.identity)
-            .and_then(|owner| {
-                owner
-                    .functions
-                    .iter()
-                    .find(|function| function.instance == adapter.call.instance)
-            })
-        else {
-            return Ok(false);
-        };
-        if target.semantic.generic.as_ref() != Some(&body)
-            || target.semantic.protocol_adapter.as_ref() != Some(&required)
-            || target.semantic.params.len() != signature.params.len()
-            || signature
-                .params
-                .iter()
-                .enumerate()
-                .any(|(index, ty)| target.semantic.params.get(&index) != Some(ty))
-            || target.semantic.result.as_ref() != Some(&signature.result)
         {
             return Ok(false);
         }
@@ -348,8 +269,6 @@ fn native_slots_valid(
                     .collect::<Result<_, _>>()?,
                 result: catalog.normalize(&method.signature.return_type, cancel)?,
             };
-            let mut assumptions = table.bounds.clone();
-            assumptions.extend(method.signature.bounds.clone());
             let (target_instance, binding) = match &method.implementation {
                 CallableImplementation::Native(binding) => (
                     ConcreteFunctionIdentity {
@@ -361,59 +280,11 @@ fn native_slots_valid(
                 ),
                 _ => continue,
             };
-            let mut found = false;
-            for target in &module.native_targets {
-                if target.instance.declaration != target_instance.declaration
-                    || target.binding != binding
-                {
-                    continue;
-                }
-                let Some(body) = &target.generic else {
-                    found |= target.instance == target_instance && target.signature == signature;
-                    continue;
-                };
-                if body.parameters.len() != target_instance.arguments.len()
-                    || target.instance.arguments
-                        != body
-                            .parameters
-                            .iter()
-                            .map(GenericParam::as_type)
-                            .collect::<Vec<_>>()
-                {
-                    continue;
-                }
-                let mut substitution = TypeSubstitution::default();
-                for (parameter, argument) in body.parameters.iter().zip(&target_instance.arguments)
-                {
-                    substitution.bind(&parameter.owner, parameter.position, argument);
-                }
-                let actual = Signature {
-                    params: target
-                        .signature
-                        .params
-                        .iter()
-                        .map(|ty| catalog.normalize(&substitution.apply(ty, cancel)?, cancel))
-                        .collect::<Result<_, _>>()?,
-                    result: catalog.normalize(
-                        &substitution.apply(&target.signature.result, cancel)?,
-                        cancel,
-                    )?,
-                };
-                if actual != signature {
-                    continue;
-                }
-                let mut valid = true;
-                for bound in substitution.apply_bounds(&body.bounds, cancel)? {
-                    valid &= catalog.constraints_hold(
-                        &bound.ty,
-                        &bound.constraints,
-                        &assumptions,
-                        cancel,
-                    )?;
-                }
-                found |= valid;
-            }
-            if !found {
+            if !module.native_targets.iter().any(|target| {
+                target.instance == target_instance
+                    && target.binding == binding
+                    && target.signature == signature
+            }) {
                 return Ok(false);
             }
         }

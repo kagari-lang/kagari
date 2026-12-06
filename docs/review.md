@@ -81,22 +81,15 @@ not a separate review finding. Reconfirm affected behavior when activating a tas
 
 ## Map callback representation
 
-In [core](../library/core/core/iter.kgr), `Iterator.map<U>` returns `MapIterator<Self::Item, U>`.
+In [core](../library/core/core/iter.kgr), `IteratorExt::map<U>` returns `MapIterator<Self::Item, U>`.
 For `Iterator<Item = T>`, the result is `MapIterator<T, U>` regardless of the cursor's
 concrete type. The adapter stores `source: Iterator<Item = T>` and calls `source.next()`
 through that interface. The separate `fn(T) -> U` transform runs only on `Some`.
 
-**Why the direct return fails:** changing the trait method's result to `MapIterator<Self, U>`
-breaks HIR checking of core's `impl<T> Iterable for Iterator<Item = T>`. Binding `Item = T`
-resolves `Self::Item`, not the concrete `Self` nested in the proposed result. Under the
-[interface compatibility rules](spec/traits.md#interface-compatibility-rules), `map` is
-then not interface-compatible. That rejects the *whole* `Iterator<Item = T>` interface,
-not just calls to `map`: the identity `Iterable` impl needs that interface as both its
-receiver and its `Iter` output. The method's generic `U` is not the problem.
-
-**Decision:** erase the source at the field boundary. Keep `map` on `Iterator`,
-its named result and existing override dispatch. The other [core iterator adapters](spec/builtins.md#iteration-protocols)
-use the same interface fields without exposing concrete source types in their results.
+`map` is a static extension, not a slot in an `Iterator` vtable. The adapter
+still erases the source at its field boundary: its named result depends on the
+item and callback result types, not on the concrete source. The deferred
+comparison below varies the callback representation, not that source contract.
 
 The source representation and the callback representation are separate decisions.
 [Rust 1.85.0's `Map<I, F>`](https://github.com/rust-lang/rust/blob/1.85.0/library/core/src/iter/adapters/map.rs)

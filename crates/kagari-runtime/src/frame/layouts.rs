@@ -62,15 +62,9 @@ impl ExecutionFrame {
         let site = prepared_site
             .or_else(|| layouts.site(self.instruction_offset()))
             .ok_or_else(|| RuntimeError::module_validation("missing prepared layout site"))?;
-        layouts.resolve(
-            runtime,
-            self.loaded(),
-            self.environment
-                .as_ref()
-                .map(|environment| environment.facts()),
-            links.applied_layouts.as_deref(),
-            site,
-        )
+        layouts
+            .get(site)
+            .ok_or_else(|| RuntimeError::module_validation("missing prepared layout operand"))
     }
 
     pub(super) fn field_layout(

@@ -2,7 +2,6 @@
 use crate::{
     RootedInterfaceMethod, Runtime,
     error::RuntimeError,
-    execution_metadata::managed::sources::MetadataSource,
     frame::ExecutionStack,
     native::{
         binding::NativeResult,
@@ -15,7 +14,6 @@ use crate::{
         interfaces::{Interface, binding::InterfaceMethod},
         typed::NativeContext,
     },
-    objects::application::MethodApplicationInput,
     session::{ExecutionEntry, ExecutionOptions, ExecutionPhase, ExecutionSession},
     value_check,
 };
@@ -88,31 +86,7 @@ impl<S> Interface<S> {
         let TyKind::Trait(interface) = member.interface.ty().kind() else {
             unreachable!("checked interface binding")
         };
-        let arguments_types = binding
-            .record
-            .application
-            .as_ref()
-            .map_or(&[][..], |application| application.arguments.as_slice());
-        let application = binding.record.application.as_ref();
-        let witness = application
-            .map(|application| MetadataSource::HostEnvironment(&application.environment));
-        let sources = witness.as_slice();
-        let method = runtime.prepare_interface_method_slot(
-            &self.root,
-            interface,
-            member.slot,
-            MethodApplicationInput {
-                arguments: arguments_types,
-                operations: application.map_or_else(Default::default, |application| {
-                    application.operations.clone()
-                }),
-                constructions: application.map_or_else(Default::default, |application| {
-                    application.constructions.clone()
-                }),
-                sources,
-            },
-        )?;
-        Ok(method)
+        runtime.resolve_interface_method_slot(&self.root, interface, member.slot)
     }
 }
 

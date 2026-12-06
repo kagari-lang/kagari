@@ -10,9 +10,7 @@ use crate::{
         binding::{Codec, NativeBinding, NativeResult},
         builder::ModuleBuilder,
         catalog::DeclarationCatalog,
-        context::{
-            CallableOwner, LinkedCallable, LinkedOperation, NativeCall, NativeEntry, ScriptCall,
-        },
+        context::{CallableOwner, LinkedCallable, NativeCall, ScriptCall},
         conversion::{
             arguments::ArgumentValues,
             context::{ConversionContext, native::NativeContract},
@@ -81,7 +79,7 @@ fn call_scalar_equal(
     let mut context = NativeCall::new(
         runtime,
         owner,
-        NativeEntry::Closed(&function),
+        &function,
         origin,
         ArgumentValues::scalars(&arguments),
         |_, _, _, _, _| panic!("scalar native callback must use direct entry"),
@@ -95,7 +93,7 @@ fn payload_with_selections(
     runtime: &mut Runtime,
     owner: &ExecutableModule,
     ty: Ty,
-    selected: &[LinkedOperation],
+    selected: &[LinkedCallable],
 ) -> RootedValue {
     let applied = runtime
         .resolve_type_arguments(owner, &[ty])
@@ -115,7 +113,7 @@ fn payload_with_selections(
     let execution = conversion.execution_id().unwrap();
     let selections = selected
         .iter()
-        .map(|operation| StoredSelection::new(owner, operation.ready().unwrap()))
+        .map(|operation| StoredSelection::new(owner, operation))
         .collect::<NativeResult<Vec<_>>>()
         .unwrap();
     let source = MetadataSource::Revision {
@@ -304,16 +302,14 @@ fn stored_selections_select_current_with_frame_roots_and_checked_calls() {
             Ty::builtin(BuiltinType::Bool),
         ),
     ]
-    .map(|(name, params, result)| {
-        LinkedOperation::Ready(LinkedCallable {
-            environment: None,
-            scoped_signature: OnceLock::new(),
-            owner: CallableOwner::Program(old.slot()),
-            target: CallableTarget::Native(import(name)),
-            params: params.into(),
-            result,
-            primitive: None,
-        })
+    .map(|(name, params, result)| LinkedCallable {
+        environment: None,
+        scoped_signature: OnceLock::new(),
+        owner: CallableOwner::Program(old.slot()),
+        target: CallableTarget::Native(import(name)),
+        params: params.into(),
+        result,
+        primitive: None,
     });
     let ty = old.bytecode.native_imports[probe.index()].signature.params[0].clone();
     let value = payload_with_selections(&mut runtime, &old, ty, &selected);
@@ -354,7 +350,7 @@ fn stored_selections_select_current_with_frame_roots_and_checked_calls() {
                     call_scalar_equal(
                         runtime,
                         &old,
-                        selected[1].ready().unwrap(),
+                        &selected[1],
                         RevisionSource::Host(old_native_body.revision())
                     )
                     .unwrap()
@@ -374,7 +370,7 @@ fn stored_selections_select_current_with_frame_roots_and_checked_calls() {
             call_scalar_equal(
                 _session.runtime_mut(),
                 &old,
-                selected[1].ready().unwrap(),
+                &selected[1],
                 RevisionSource::Host(old_native_body.revision())
             )
             .unwrap_err()

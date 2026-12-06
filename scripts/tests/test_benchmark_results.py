@@ -1,5 +1,6 @@
 """Process evidence must fail closed and preserve the declared paired estimator."""
 import copy
+import hashlib
 from pathlib import Path
 import sys
 import tempfile
@@ -8,8 +9,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from benchmark_lua import summarize, workload_digest
-from benchmark_results import ORIGINAL, EvidenceError, compare, expected_rows, validate_report
+from benchmark_lua import process_fixture_hashes, summarize, workload_digest
+from benchmark_results import ORIGINAL, EvidenceError, compare, expected_rows, validate_baseline, validate_report
 
 
 def metadata(paired=False, runs=1):
@@ -49,18 +50,46 @@ class BenchmarkResultsTests(unittest.TestCase):
     def test_workload_identity_tracks_inputs_without_tracking_runtime_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("src/main.rs", "src/workloads.rs", "src/profile.rs",
-                         "workloads/calls.kgr", "workloads/calls.lua"):
-                path = root / "benchmarks/lua-comparison" / name
+            benchmark = root / "benchmarks/lua-comparison"
+            originals = [f"workloads/{name}.{ext}" for name in ORIGINAL for ext in ("kgr", "lua")]
+            forms = ["workloads/source_forms.kgr", "workloads/source_forms_numeric.kgr"]
+            migration = [f"workloads/source_forms_shared_generic_{variant}.kgr" for variant in ("legacy", "fixed")]
+            for name in ["src/main.rs", "src/workloads.rs", "src/forms.rs", "src/profile.rs",
+                         *originals, *forms, *migration]:
+                path = benchmark / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(name)
             with patch("benchmark_lua.ROOT", root):
                 original = workload_digest("original")
+                strict = workload_digest("forms")
+                legacy = workload_digest("forms-migration", "legacy")
+                fixed = workload_digest("forms-migration", "fixed")
                 (root / "runtime.rs").write_text("changed runtime")
-                (root / "benchmarks/lua-comparison/src/profile.rs").write_text("changed profiler")
+                (benchmark / "src/profile.rs").write_text("changed profiler")
+                (benchmark / migration[1]).write_text("changed fixed fixture")
+                self.assertEqual(workload_digest("forms-migration", "legacy"), legacy)
+                self.assertNotEqual(workload_digest("forms-migration", "fixed"), fixed)
+                self.assertEqual(workload_digest("forms"), strict)
+                for index, name in enumerate(forms):
+                    with self.subTest(fixture=name):
+                        (benchmark / name).write_text(f"changed input {index}")
+                        new_strict = workload_digest("forms")
+                        self.assertNotEqual(new_strict, strict)
+                        strict = new_strict
                 self.assertEqual(workload_digest("original"), original)
-                (root / "benchmarks/lua-comparison/workloads/calls.kgr").write_text("changed input")
+                (benchmark / "workloads/calls.kgr").write_text("changed input")
                 self.assertNotEqual(workload_digest("original"), original)
+
+    def test_process_evidence_hashes_exact_embedded_bytes_and_rejects_duplicates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stderr = Path(directory) / "process.stderr.log"
+            source = b"// non-ASCII: \xc3\xa9\r\n"
+            line = b"BENCH_FIXTURE,source_forms.kgr," + source.hex().encode() + b"\r\n"
+            stderr.write_bytes(b"unrelated diagnostic\n" + line)
+            self.assertEqual(process_fixture_hashes(stderr), {"source_forms.kgr": hashlib.sha256(source).hexdigest()})
+            stderr.write_bytes(line + line)
+            with self.assertRaisesRegex(EvidenceError, "duplicate fixture"):
+                process_fixture_hashes(stderr)
 
     def test_setup_and_lua_changes_are_diagnostics_only(self):
         report = fixture(after=[88] * 7)
@@ -165,7 +194,9 @@ class BenchmarkResultsTests(unittest.TestCase):
 
     def test_forms_require_separate_setup_and_all_expected_workloads(self):
         report = fixture()["baseline"]
-        report["metadata"].update(suite="forms", workload=None, setup_samples_per_workload=1)
+        fixtures = {"source_forms.kgr": "0" * 64, "source_forms_numeric.kgr": "1" * 64}
+        report["metadata"].update(suite="forms", workload=None, fixture_sha256=fixtures)
+        report["process_fixtures"] = [fixtures.copy()]
         report["raw"] = []
         for (phase, workload, engine), count in expected_rows(report["metadata"]).items():
             for sample in range(count):
@@ -177,6 +208,28 @@ class BenchmarkResultsTests(unittest.TestCase):
         missing["raw"] = [row for row in missing["raw"] if row["workload"] != "forms_helper"]
         with self.assertRaises(EvidenceError):
             validate_report(missing)
+        with self.assertRaisesRegex(EvidenceError, "unexpected row"):
+            with_legacy = copy.deepcopy(report)
+            with_legacy["raw"].append(dict(report["raw"][0], workload="forms_shared_generic"))
+            validate_report(with_legacy)
+        for evidence in ([], [{"source_forms.kgr": "0" * 64}], [{**fixtures, "source_forms.kgr": "2" * 64}]):
+            with self.subTest(evidence=evidence):
+                with self.assertRaises(EvidenceError):
+                    validate_report(dict(report, process_fixtures=evidence))
+        current = dict(report["metadata"], baseline_binary_sha256=report["metadata"]["binary_sha256"])
+        validate_baseline(current, report)
+        current["fixture_sha256"] = {**fixtures, "source_forms_numeric.kgr": "2" * 64}
+        with self.assertRaisesRegex(EvidenceError, "baseline fixture manifest differs"):
+            validate_baseline(current, report)
+
+    def test_migration_is_not_a_strict_pair(self):
+        config = dict(metadata(), suite="forms-migration", workload=None, migration="fixed")
+        rows = expected_rows(config)
+        self.assertEqual({workload for _, workload, _ in rows}, {"forms_shared_generic", "forms_migration_module"})
+        with self.assertRaisesRegex(EvidenceError, "migration is not a strict pair"):
+            expected_rows(dict(config, paired=True))
+        with self.assertRaisesRegex(EvidenceError, "migration is not a strict pair"):
+            validate_baseline(config, fixture()["baseline"])
 
     def test_session_controls_keep_retirement_and_collection_separate(self):
         report = fixture()["baseline"]

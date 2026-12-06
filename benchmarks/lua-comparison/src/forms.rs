@@ -2,8 +2,9 @@
 #[cfg(feature = "diagnostics")]
 use crate::diagnostics;
 
-use crate::{Options, profile};
+use crate::{Options, profile, standard_builder};
 use kagari::{
+    BytecodeArtifact,
     context::ExecutionContext,
     declaration_export::ModuleDecl,
     engine::{
@@ -21,13 +22,60 @@ use kagari_runtime::{
 };
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
+    source::SourceFile,
     source_database::{CapturedSource, SourceDatabase},
 };
 use mlua::{Error as LuaError, Function, Lua};
-use std::{hint::black_box, slice, time::Instant};
+use std::{fmt::Write, hint::black_box, slice, time::Instant};
 
 const N: i32 = 5_000;
 const SOURCE: &str = include_str!("../workloads/source_forms.kgr");
+const NATIVE_SOURCE: &str = include_str!("../workloads/source_forms_numeric.kgr");
+const FORMS: &[&str] = &[
+    "direct",
+    "helper",
+    "concrete_generic",
+    "interface",
+    "capture_cell",
+    "field",
+    "native",
+    "byte_state",
+    "host_callback",
+    "string_constants",
+    "string_calls",
+];
+
+#[derive(Clone, Copy)]
+pub(super) enum Migration {
+    Legacy,
+    Fixed,
+}
+
+impl Migration {
+    fn fixture(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Legacy => (
+                "source_forms_shared_generic_legacy.kgr",
+                include_str!("../workloads/source_forms_shared_generic_legacy.kgr"),
+            ),
+            Self::Fixed => (
+                "source_forms_shared_generic_fixed.kgr",
+                include_str!("../workloads/source_forms_shared_generic_fixed.kgr"),
+            ),
+        }
+    }
+}
+
+fn emit_fixture(enabled: bool, name: &str, source: &str) {
+    if enabled {
+        // Report the embedded compiler inputs, not a second read from the working tree.
+        let mut hex = String::with_capacity(source.len() * 2);
+        for byte in source.bytes() {
+            write!(hex, "{byte:02x}").unwrap();
+        }
+        eprintln!("BENCH_FIXTURE,{name},{hex}");
+    }
+}
 
 fn native_step(_: &mut NativeCall<'_>, state: i32) -> NativeResult<i32> {
     host_step(state)
@@ -118,12 +166,18 @@ fn lua_source(name: &str) -> String {
     )
 }
 
-pub(super) fn run(options: &Options) {
+fn compile_forms(options: &Options) -> (KagariEngine, BytecodeArtifact) {
+    emit_fixture(options.fixture_evidence, "source_forms.kgr", SOURCE);
+    emit_fixture(
+        options.fixture_evidence,
+        "source_forms_numeric.kgr",
+        NATIVE_SOURCE,
+    );
     let cancel = Default::default();
     let bench = PackageId::new("bench");
     let native = ModuleDecl::from_source(
         ModuleIdentity::new(bench.clone(), ["numeric"]).unwrap(),
-        include_str!("../workloads/source_forms_numeric.kgr"),
+        NATIVE_SOURCE,
     )
     .unwrap();
     let mut bindings = NativeBindings::new(&native);
@@ -190,30 +244,49 @@ pub(super) fn run(options: &Options) {
     let artifact = engine
         .emit_artifact(&checked, Default::default())
         .expect("source forms emission");
+    setup("source_to_artifact", "forms_module", start);
+    (engine, artifact)
+}
+
+fn compile_migration(options: &Options, migration: Migration) -> (KagariEngine, BytecodeArtifact) {
+    let (name, source) = migration.fixture();
+    emit_fixture(options.fixture_evidence, name, source);
+    let engine = standard_builder().build().unwrap();
+    let start = Instant::now();
+    let artifact = engine
+        .compile_to_artifact(SourceFile::new(name, source), Default::default())
+        .expect("shared generic migration compilation");
+    setup("source_to_artifact", "forms_migration_module", start);
+    (engine, artifact)
+}
+
+fn setup(phase: &str, module: &str, start: Instant) {
     println!(
-        "source_to_artifact,forms_module,kagari_vm,{N},1,0,{},0",
+        "{phase},{module},kagari_vm,{N},1,0,{},0",
         start.elapsed().as_nanos()
     );
+}
+
+pub(super) fn run(options: &Options) {
+    let (module, names, (engine, artifact)) = match options.shared_generic_migration {
+        Some(migration) => (
+            "forms_migration_module",
+            ["shared_generic"].as_slice(),
+            compile_migration(options, migration),
+        ),
+        None => ("forms_module", FORMS, compile_forms(options)),
+    };
     let start = Instant::now();
     let prepared = Program::from_artifact(artifact, &Default::default(), &Default::default())
         .expect("forms verification");
-    println!(
-        "artifact_prepare,forms_module,kagari_vm,{N},1,0,{},0",
-        start.elapsed().as_nanos()
-    );
+    setup("artifact_prepare", module, start);
     let context = ExecutionContext::default();
     let start = Instant::now();
     let mut runtime = engine.runtime(context.clone());
-    println!(
-        "runtime_init,forms_module,kagari_vm,{N},1,0,{},0",
-        start.elapsed().as_nanos()
-    );
+    setup("runtime_init", module, start);
     let start = Instant::now();
     let loaded = runtime.load_program(&prepared, Default::default()).unwrap();
-    println!(
-        "program_link,forms_module,kagari_vm,{N},1,0,{},0",
-        start.elapsed().as_nanos()
-    );
+    setup("program_link", module, start);
     let lua = Lua::new();
     lua.globals()
         .set(
@@ -222,20 +295,7 @@ pub(super) fn run(options: &Options) {
                 .unwrap(),
         )
         .unwrap();
-    let mut names = [
-        "direct",
-        "helper",
-        "concrete_generic",
-        "interface",
-        "shared_generic",
-        "capture_cell",
-        "field",
-        "native",
-        "byte_state",
-        "host_callback",
-        "string_constants",
-        "string_calls",
-    ];
+    let mut names = names.to_vec();
     if let Some(selected) = &options.profile {
         assert!(
             names.contains(&selected.as_str()),

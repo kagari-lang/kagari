@@ -343,7 +343,6 @@ impl<'a> Interpreter<'a> {
             CallTarget::Native(_)
                 | CallTarget::Function(_)
                 | CallTarget::ModuleFunction { .. }
-                | CallTarget::Shared { .. }
                 | CallTarget::InterfaceMethod { .. }
                 | CallTarget::ClosureRegister { .. }
         ) {

@@ -6,6 +6,8 @@
 //! records never certify their own completeness. Import publications and retained
 //! demands through one `DeclarationCorrespondence` before comparing them.
 
+use crate::native_import::callables::NativeCallableApplication;
+
 pub mod admission;
 pub mod correspondence;
 pub mod demands;
@@ -17,8 +19,7 @@ pub mod wire;
 
 use crate::{
     call_contracts::{
-        construction::evidence::ConstructionWitness, generic::GenericBody,
-        interface::InterfaceCallContract, shared::SharedCall, witness::OperationWitness,
+        construction::evidence::ConstructionWitness, interface::InterfaceCallContract,
     },
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication,
@@ -28,10 +29,7 @@ use crate::{
     source::manifest::SourceManifest,
 };
 use kagari_base::identity::definition::DefinitionId;
-use kagari_types::{
-    callable::Signature,
-    ty::{NominalTy, Ty},
-};
+use kagari_types::{callable::Signature, ty::Ty};
 use serde::{Deserialize, Serialize};
 
 /// Mandatory publication record. An empty record is valid only for an actually empty
@@ -57,7 +55,7 @@ pub struct UpdateEvidence {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceRecord {
     pub declaration: DefinitionId,
-    pub generic: Option<GenericBody>,
+
     pub tokens: Vec<SourceToken>,
     pub inputs: Vec<CanonicalOperand>,
     pub calls: Vec<CallRequirement>,
@@ -125,14 +123,6 @@ impl BodyClassification {
     }
 }
 
-/// Exact body-origin application plus a shared body's binder arguments. Generated
-/// origins belong to their enclosing computation, not a signature-based match.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct BodyApplication {
-    pub body: ConcreteFunctionIdentity,
-    pub arguments: Vec<Ty>,
-}
-
 /// Canonical executable before optional simplification. `format` identifies the
 /// producer's instruction vocabulary. Registers/blocks are locally numbered;
 /// references to definitions and types must use typed operands, never raw slots.
@@ -156,7 +146,6 @@ pub struct BodyRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BodyRequirement {
     pub origin: ConcreteFunctionIdentity,
-    pub generic: Option<GenericBody>,
     pub calls: Vec<CallRequirement>,
 }
 
@@ -189,11 +178,11 @@ pub enum CanonicalOperand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallRequirement {
     Direct(ConcreteFunctionIdentity),
-    Shared(Box<SharedCall>),
     Interface(Box<InterfaceCallContract>),
-    RetainedBody(BodyApplication),
+    /// Exact body origin, including the enclosing computation for generated entries.
+    RetainedBody(ConcreteFunctionIdentity),
     Native(Box<NativeImport>),
-    Operation(Box<OperationWitness>),
+    Operation(Box<NativeCallableApplication>),
     Construction(Box<ConstructionWitness>),
     Layout(Ty),
     Unknown(UnknownReason),
@@ -227,7 +216,8 @@ pub struct CurrentTarget {
 /// Monotonic union owned by the installation, never a candidate-supplied baseline.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DemandEnvelope {
-    pub applications: Vec<BodyApplication>,
+    /// Exact body origins retained across publications.
+    pub applications: Vec<ConcreteFunctionIdentity>,
     pub bodies: Vec<BodyRequirement>,
     pub requirements: Vec<CallRequirement>,
 }
@@ -241,31 +231,15 @@ pub struct DemandEnvelope {
 pub struct DemandRequests {
     /// Script targets or native import applications, prepared by the function planner.
     pub functions: Vec<ConcreteFunctionIdentity>,
-    /// Exact shared entry plus checked binder arguments; not a monomorphization.
-    pub shared: Vec<BodyApplication>,
-    pub interfaces: Vec<InterfaceRequest>,
+
     pub constructions: Vec<InterfaceTableApplication>,
     pub layouts: Vec<Ty>,
 }
 
 impl DemandRequests {
     pub fn is_empty(&self) -> bool {
-        self.functions.is_empty()
-            && self.shared.is_empty()
-            && self.interfaces.is_empty()
-            && self.constructions.is_empty()
-            && self.layouts.is_empty()
+        self.functions.is_empty() && self.constructions.is_empty() && self.layouts.is_empty()
     }
-}
-
-/// A closed checked dispatch application lacking candidate method coverage. This
-/// carries the complete associated-output bindings, not a replacement impl query.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct InterfaceRequest {
-    pub interface: NominalTy,
-    pub receiver: Option<Ty>,
-    pub method_slot: u32,
-    pub arguments: Vec<Ty>,
 }
 
 #[cfg(test)]

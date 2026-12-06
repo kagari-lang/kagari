@@ -1,4 +1,4 @@
-//! Extract shared construction demands from MIR's checked callable structure.
+//! Extract concrete construction demands from MIR's checked callable structure.
 use crate::{
     function::{MirFunction, MirModule},
     instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction},
@@ -77,19 +77,6 @@ pub fn function_construction(
                 });
                 steps.push(ConstructionStep::Dispatch(call.as_ref().clone()));
             }
-            Instruction::Call {
-                callee: CallTarget::Shared(call),
-                ..
-            } => {
-                steps.push(ConstructionStep::Evidence {
-                    operations: call.operations.clone(),
-                    constructions: call.constructions.clone(),
-                });
-                steps.push(ConstructionStep::Call {
-                    body: call.instance.clone(),
-                    arguments: call.arguments.clone(),
-                });
-            }
             Instruction::MakeClosure {
                 function: target, ..
             }
@@ -101,13 +88,7 @@ pub fn function_construction(
                     .ok_or(TypeTransformError::InvalidContract)?;
                 steps.push(ConstructionStep::Call {
                     body: target.instance.clone(),
-                    arguments: target
-                        .semantic
-                        .generic
-                        .as_ref()
-                        .map_or_else(Vec::new, |body| {
-                            body.parameters.iter().map(|p| p.as_type()).collect()
-                        }),
+                    arguments: vec![],
                 });
             }
             _ => {}
@@ -115,11 +96,7 @@ pub fn function_construction(
     }
     Ok(ConstructionBody {
         identity: function.instance.clone(),
-        parameters: function
-            .semantic
-            .generic
-            .as_ref()
-            .map_or_else(Vec::new, |body| body.parameters.clone()),
+        parameters: vec![],
         steps,
     })
 }

@@ -5,10 +5,7 @@ use crate::{
     execution_metadata::{
         MetadataEdge, application_key::AdapterIdentity, managed::sources::MetadataSource,
     },
-    frame::types::{
-        TypeEnvironment, arguments::TypeArgument, bindings::AssociatedInterface,
-        compatibility::TypeIdentity,
-    },
+    frame::types::{TypeEnvironment, bindings::AssociatedInterface, compatibility::TypeIdentity},
     module::{
         ExecutableModule, ModuleKey,
         dispatch::{SelectedTarget, identity::PublicationDefinitions},
@@ -28,7 +25,6 @@ pub(crate) struct ConstructionKey {
 pub(crate) struct ConstructionBinding {
     pub(crate) lookup_scope: Option<Arc<PublicationDefinitions>>,
     pub(crate) key: ConstructionKey,
-    pub(crate) interface: TypeArgument,
     pub(crate) owner: ExecutableModule,
     pub(crate) selection: Option<InterfaceResultBinding>,
     pub(crate) associated: AssociatedInterface,
@@ -41,7 +37,7 @@ pub(crate) struct ConstructionIdentity {
 }
 
 /// Programs retain finite checked table applications. Only explicit selections
-/// authorize a bound construction; mere program membership never grants one.
+/// carry selected construction dependencies and associated outputs.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ConstructionScope {
     programs: Arc<Vec<ExecutableModule>>,
@@ -90,6 +86,10 @@ impl ConstructionScope {
         Ok(scope)
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.selections.is_empty()
+    }
+
     pub(crate) fn programs(&self) -> &[ExecutableModule] {
         &self.programs
     }
@@ -103,22 +103,6 @@ impl ConstructionScope {
                 .map(|binding| binding.key.clone())
                 .collect(),
         }
-    }
-
-    pub(crate) fn selected(
-        &self,
-        receiver: &TypeIdentity,
-        interface: &TypeIdentity,
-    ) -> Option<&ConstructionBinding> {
-        self.selections.iter().find(|binding| {
-            if binding.lookup_scope.is_some() {
-                binding.key.receiver.same_contract(receiver)
-                    && binding.key.interface.same_contract(interface)
-            } else {
-                binding.key.receiver.as_ref() == receiver
-                    && binding.key.interface.as_ref() == interface
-            }
-        })
     }
 
     pub(crate) fn insert(&mut self, binding: ConstructionBinding) {

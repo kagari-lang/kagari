@@ -82,8 +82,8 @@ pub fn validate_inventory(
 /// `direct_declarations` must come from checked named callable records and
 /// verified inherited method records, not from call edges or materialized targets.
 /// `native_imports` must enumerate the actual executable native-import inventory,
-/// including templates used only through shared calls or function values. Every
-/// variant is checked against its registered declaration; explicit native edges
+/// including applications used only through function values. Every variant is
+/// checked against its registered declaration; explicit native edges
 /// must retain an exact supplied import.
 pub fn validate_semantics<'a>(
     evidence: &'a UpdateEvidence,
@@ -111,7 +111,6 @@ pub fn validate_executable_edges(
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
     if declared.requirement.origin != actual.requirement.origin
-        || declared.requirement.generic != actual.requirement.generic
         || declared.classification != actual.classification
         || declared.signature != actual.signature
         || declared.captures != actual.captures
@@ -224,14 +223,6 @@ pub(crate) fn validate_shape(
         nested(source.inputs.len())?;
         nested(source.calls.len())?;
         nested(source.bodies.len())?;
-        if source.generic.as_ref().is_some_and(|generic| {
-            generic
-                .parameters
-                .iter()
-                .any(|param| param.owner.authored().is_none())
-        }) {
-            return Err(UpdateError::InvalidEvidence);
-        }
         for operand in &source.inputs {
             operand_valid(operand, source.calls.len())?;
         }
@@ -256,22 +247,6 @@ pub(crate) fn validate_shape(
         nested(body.captures.len())?;
         nested(body.requirement.calls.len())?;
         nested(body.signature.params.len())?;
-        if let Some(generic) = &body.requirement.generic {
-            nested(generic.parameters.len())?;
-            nested(generic.bounds.len())?;
-            let intrinsic = matches!(
-                &body.classification,
-                BodyClassification::IntrinsicAdapter(_)
-            );
-            if !generic.valid(&body.requirement.origin, budget.cancel)
-                || generic
-                    .parameters
-                    .iter()
-                    .any(|param| param.owner.authored().is_some() == intrinsic)
-            {
-                return Err(UpdateError::InvalidEvidence);
-            }
-        }
         for instruction in body.instructions.iter().chain(&body.actual_instructions) {
             budget.visit()?;
             nested(instruction.operands.len())?;
@@ -310,16 +285,10 @@ pub(crate) fn validate_shape(
         for body in &source.bodies {
             budget.visit()?;
             budget.key(body)?;
-            let Some(record) = body_ids.get(body) else {
+            if !body_ids.contains_key(body) {
                 return Err(UpdateError::MissingBody(body.clone()));
-            };
-            if (record.requirement.generic.is_some()
-                && matches!(
-                    &record.classification,
-                    BodyClassification::IntrinsicAdapter(_)
-                ))
-                || owners.insert(body, source.declaration.clone()).is_some()
-            {
+            }
+            if owners.insert(body, source.declaration.clone()).is_some() {
                 return Err(UpdateError::InvalidEvidence);
             }
         }

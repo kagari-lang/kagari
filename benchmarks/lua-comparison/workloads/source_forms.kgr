@@ -1,5 +1,7 @@
 use bench::numeric::native_step;
 
+use alloc::string::String;
+
 use core::ops::Add;
 
 fn step(state: i32) -> i32 {
@@ -19,14 +21,6 @@ impl Step for i32 {
         (state * 3 + 7) % 251
     }
 }
-
-trait Forward {
-    fn forward<T>(self, value: T) -> T {
-        value
-    }
-}
-
-impl Forward for i32 {}
 
 struct Counter {
     var value: i32
@@ -75,19 +69,6 @@ pub fn interface() -> i32 {
     var i = 0;
     while i < 5000 {
         state = receiver.step(state);
-        sum += state;
-        i += 1;
-    }
-    sum
-}
-
-pub fn shared_generic() -> i32 {
-    val receiver: Forward = 0;
-    var state = 1;
-    var sum = 0;
-    var i = 0;
-    while i < 5000 {
-        state = receiver.forward((state * 3 + 7) % 251);
         sum += state;
         i += 1;
     }
@@ -181,7 +162,7 @@ pub fn string_calls() -> i32 {
 }
 
 pub fn byte_state() -> i32 {
-    val memory: Vec<u8> = Vec::from([0u8; 256]);
+    val memory = [0u8; 256];
     var state = 1u8;
     var sum = 0;
     var i = 0;

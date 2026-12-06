@@ -27,7 +27,7 @@ trait Relay {
 impl Relay for i32 {}
 
 fn main() -> i32 {
-    val relay: Relay = 0;
+    val relay = 0;
     val source = Source { value: 1 };
     val text: String = relay.relay(source, "a", "b");
     if text == "b" {

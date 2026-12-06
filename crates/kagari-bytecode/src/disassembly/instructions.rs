@@ -240,18 +240,6 @@ pub(crate) fn write_instruction(
         BytecodeInstruction::MakeInterface {
             dst,
             value,
-            target: BytecodeConstruction::Bound(required),
-        } => write!(
-            writer,
-            "make_interface s{}, value=s{}, bound={} : {}",
-            dst.index(),
-            value.index(),
-            context.ty(&required.receiver),
-            context.ty(&Ty::interface(required.interface.clone()))
-        ),
-        BytecodeInstruction::MakeInterface {
-            dst,
-            value,
             target:
                 BytecodeConstruction::Declared {
                     module: owner,

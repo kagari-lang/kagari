@@ -10,14 +10,11 @@ use crate::{
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
     abi::representation::ValueType,
-    call_contracts::{
-        construction::evidence::{
-            ConstructionRequirement, ConstructionSelection, ConstructionWitness,
-        },
-        generic::GenericBody,
-        witness::OperationWitness,
+    call_contracts::construction::evidence::{
+        ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
     declarations::{FnDecl, TraitDef, callable::CallableImplementation},
+    effects::EffectSet,
     exec_types::{
         ClosureKind, GeneratedEntry, InterfaceTable, InterfaceTableApplication, ModuleContract,
         PublicItem,
@@ -25,10 +22,12 @@ use kagari_exec::{
         named::{ImplementationContract, NamedContract, NamedDeclaration},
         proofs::{ProofCatalog, implementation::Implementation},
     },
+    native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
     slots::SemanticSlots,
     updates::limits::MAX_APPLICATIONS,
 };
 use kagari_types::{
+    callable::Signature,
     declaration::{FnSignatureCore, Param},
     language::{Protocol, operation::NativeCallableRequirement},
     scalar::BuiltinType,
@@ -124,7 +123,6 @@ fn fixture() -> MirProgram {
         EvidenceInputs {
             sources: vec![SourceRecord {
                 declaration: declaration.clone(),
-                generic: None,
                 tokens: vec![],
                 inputs: vec![],
                 calls: vec![],
@@ -596,6 +594,8 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
     let read = root.child(DefinitionKind::Trait, "Read", 0).unwrap();
     let view = root.child(DefinitionKind::Trait, "View", 0).unwrap();
     let selected = root.child(DefinitionKind::Impl, "", 0).unwrap();
+    let read_impl = root.child(DefinitionKind::Impl, "", 1).unwrap();
+    let receiver = Ty::builtin(BuiltinType::I32);
     let nominal = |declaration| NominalTy {
         declaration,
         arguments: vec![],
@@ -632,8 +632,30 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         owner: (&selected).into(),
         position: 0,
     };
+    let mut read_method = read_contract.methods[0].clone();
+    read_method.implementation = CallableImplementation::Script;
+    read_method.signature.params[0].ty = receiver.clone();
+    let method_identity = read_impl.child(DefinitionKind::Method, "read", 0).unwrap();
+    module.abi.named_declarations.push(NamedDeclaration {
+        declaration: method_identity.clone(),
+        visibility: Visibility::Private,
+        ambiguous_local_body: None,
+        contract: NamedContract::Function(read_method.clone()),
+    });
     module.abi.public_items.extend([
         PublicItem::Trait(read_contract),
+        PublicItem::InterfaceTable(Box::new(InterfaceTable {
+            method_origins: vec![],
+            key: read_impl.clone().into(),
+            name: "Read for i32".into(),
+            generic_params: vec![],
+            bounds: vec![],
+            trait_type: Ty::interface(nominal(read.clone())),
+            for_type: receiver.clone(),
+            methods: vec![read_method],
+            associated_consts: vec![],
+            associated_type_families: vec![],
+        })),
         PublicItem::Trait(contract("View")),
         PublicItem::InterfaceTable(Box::new(InterfaceTable {
             method_origins: Vec::new(),
@@ -652,26 +674,48 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         })),
     ]);
     let function = &mut module.functions[0];
-    let parameter = GenericParam {
-        owner: (&function.instance.declaration).into(),
-        position: 0,
-    };
-    let generic = GenericBody {
-        parameters: vec![parameter.clone()],
-        bounds: vec![GenericBound {
-            ty: parameter.as_type(),
-            constraints: vec![nominal(read.clone())],
-        }],
-    };
     let requirement = ConstructionRequirement {
-        receiver: Ty::tuple(vec![parameter.as_type()]),
+        receiver: Ty::tuple(vec![receiver.clone()]),
         interface: nominal(view.clone()),
     };
     let application = InterfaceTableApplication {
         key: selected.clone().into(),
-        arguments: vec![parameter.as_type()],
+        arguments: vec![receiver.clone()],
     };
-    function.semantic.generic = Some(generic.clone());
+    let operation = NativeCallableApplication {
+        origin: NativeCallableOrigin::Implementation,
+        requirement: NativeCallableRequirement {
+            receiver: receiver.clone(),
+            interface: nominal(read.clone()),
+            member: read.child(DefinitionKind::Method, "read", 0).unwrap(),
+            arguments: vec![],
+        },
+        instance: ConcreteFunctionIdentity {
+            generated: None,
+            declaration: method_identity,
+            arguments: vec![],
+        },
+        implementation: CallableImplementation::Script,
+        signature: Signature {
+            params: vec![receiver.clone()],
+            result: receiver.clone(),
+        },
+        effects: EffectSet::native_call(),
+    };
+    let construction = ConstructionWitness {
+        requirement: ConstructionRequirement {
+            receiver,
+            interface: nominal(read.clone()),
+        },
+        selection: ConstructionSelection::Declared {
+            implementation: InterfaceTableApplication {
+                key: read_impl.into(),
+                arguments: vec![],
+            },
+            operations: vec![],
+            constructions: vec![],
+        },
+    };
     function
         .semantic
         .registers
@@ -692,21 +736,8 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         target: ConstructionTarget::Declared {
             implementation: selected.clone().into(),
             arguments: application.arguments.clone(),
-            operations: vec![OperationWitness::Forward(Box::new(
-                NativeCallableRequirement {
-                    receiver: parameter.as_type(),
-                    interface: nominal(read.clone()),
-                    member: read.child(DefinitionKind::Method, "read", 0).unwrap(),
-                    arguments: vec![],
-                },
-            ))],
-            constructions: vec![ConstructionWitness {
-                requirement: ConstructionRequirement {
-                    receiver: parameter.as_type(),
-                    interface: nominal(read.clone()),
-                },
-                selection: ConstructionSelection::Forward,
-            }],
+            operations: vec![operation.clone()],
+            constructions: vec![construction.clone()],
         },
     }];
     let modules = [&*module];
@@ -737,17 +768,8 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         panic!()
     };
     assert_eq!(implementation, &application);
-    assert!(matches!(
-        operations.as_slice(),
-        [OperationWitness::Forward(_)]
-    ));
-    assert!(matches!(
-        constructions.as_slice(),
-        [ConstructionWitness {
-            selection: ConstructionSelection::Forward,
-            ..
-        }]
-    ));
+    assert_eq!(operations, &[operation]);
+    assert_eq!(constructions, &[construction]);
     let catalog = ProofCatalog::new(
         module
             .abi
@@ -778,12 +800,8 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         &cancel,
     )
     .unwrap();
-    assert!(
-        witness
-            .valid(&catalog, &generic.parameters, &generic.bounds, &cancel)
-            .unwrap()
-    );
-    for change in 0..4 {
+    assert!(witness.valid(&catalog, &[], &[], &cancel).unwrap());
+    for change in 0..6 {
         let mut wrong = module.functions[0].clone();
         match change {
             0 => {
@@ -811,10 +829,15 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
                 else {
                     unreachable!()
                 };
-                if change == 2 {
-                    operations.clear();
-                } else {
-                    constructions.clear();
+                match change {
+                    2 => operations.clear(),
+                    3 => constructions.clear(),
+                    4 => operations[0].signature.result = Ty::builtin(BuiltinType::I8),
+                    5 => {
+                        operations[0].instance.declaration =
+                            selected.child(DefinitionKind::Method, "read", 0).unwrap()
+                    }
+                    _ => unreachable!(),
                 }
             }
         }
@@ -830,11 +853,7 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
         let CallRequirement::Construction(witness) = &body.requirement.calls[0] else {
             unreachable!()
         };
-        assert!(
-            !witness
-                .valid(&catalog, &generic.parameters, &generic.bounds, &cancel)
-                .unwrap()
-        );
+        assert!(!witness.valid(&catalog, &[], &[], &cancel).unwrap());
     }
 }
 

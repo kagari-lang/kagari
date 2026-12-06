@@ -11,12 +11,8 @@ use crate::{
 };
 use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
-    call_contracts::receiver::accepts_owned,
     contracts::{self, ContractError},
-    declarations::{
-        TypeDefKind, callable::CallableImplementation, host::PathAccess,
-        native::NativeStorageLayout,
-    },
+    declarations::{TypeDefKind, host::PathAccess, native::NativeStorageLayout},
     exec_types::{PublicItem, type_contract},
     native_import::foundation::FoundationNative,
     numeric_exec::NumericSignature,
@@ -61,20 +57,15 @@ pub(super) fn verify(
         | Instruction::WriteAggregateField { field, .. } => Some(&field.owner),
         _ => None,
     };
-    let parameters = function
-        .semantic
-        .generic
-        .as_ref()
-        .map_or(&[][..], |body| body.parameters.as_slice());
     if let Some(aggregate) = aggregate
         && (!aggregate.associated_types.is_empty()
-            || !types_in_scope(&aggregate.arguments, parameters, context.cancel))
+            || !types_in_scope(&aggregate.arguments, &[], context.cancel))
     {
         return Err(context.error(Error::InvalidStructInitializer));
     }
     if let Instruction::MakeArray { element, .. } | Instruction::RepeatArray { element, .. } =
         instruction
-        && !types_in_scope([element], parameters, context.cancel)
+        && !types_in_scope([element], &[], context.cancel)
     {
         context.check_cancel()?;
         return Err(contract(ContractError::InvalidOperation {
@@ -102,8 +93,6 @@ pub(super) fn verify(
                     .matches_creation(Some(&function.instance), true)
                 || callee.semantic.result.as_ref() != nominal.arguments.first()
                 || arguments.len() != callee.params.len()
-                || (callee.semantic.generic.is_some()
-                    && callee.semantic.generic != function.semantic.generic)
             {
                 return Err(invalid());
             }
@@ -292,51 +281,12 @@ pub(super) fn verify(
             }
         }
         Instruction::Call { dst, callee, args } => match callee {
-            CallTarget::Shared(call) => {
-                if !call.structurally_valid(
-                    function
-                        .semantic
-                        .generic
-                        .as_ref()
-                        .map_or(&[], |body| body.parameters.as_slice()),
-                    &Default::default(),
-                ) {
-                    return Err(context.error(Error::UnsupportedCall));
-                }
-                if args.len() != call.signature.params.len() {
-                    return Err(context.error(Error::CallArity {
-                        expected: call.signature.params.len(),
-                        found: args.len(),
-                    }));
-                }
-                for (index, (arg, param)) in args.iter().zip(&call.signature.params).enumerate() {
-                    if index == 0 && !accepts_owned(call.receiver_access, param) {
-                        return Err(context.error(Error::UnsupportedCall));
-                    }
-                    context.expect(
-                        arg.ty,
-                        semantic_representation(param),
-                        "shared call argument",
-                    )?;
-                }
-                contracts::verify_call_dst(
-                    dst.map(|v| v.ty),
-                    semantic_representation(&call.signature.result),
-                )
-                .map_err(contract)?;
-                if let CallableImplementation::Native(binding) = &call.implementation
-                    && FoundationNative::for_id(binding).is_some()
-                {
-                    verify_foundation_call(function, *dst, args, &call.signature)
-                        .map_err(contract)?;
-                }
-            }
             CallTarget::Function(target) => {
                 let callee = module
                     .functions
                     .get(target.index())
                     .ok_or_else(|| context.error(Error::InvalidCall(*target)))?;
-                if callee.semantic.generic.is_some() || callee.effects.may_suspend {
+                if callee.effects.may_suspend {
                     return Err(context.error(Error::InvalidCall(*target)));
                 }
                 if args.len() != callee.params.len() {
@@ -374,16 +324,7 @@ pub(super) fn verify(
                             &Default::default(),
                         )
                         .ok()
-                        .and_then(|signature| {
-                            signature.physical_types(
-                                function
-                                    .semantic
-                                    .generic
-                                    .as_ref()
-                                    .map_or(&[], |body| body.parameters.as_slice()),
-                                &Default::default(),
-                            )
-                        })
+                        .and_then(|signature| signature.physical_types(&[], &Default::default()))
                         .ok_or_else(|| context.error(Error::InvalidInterfaceTable))?;
                     if args.len() != params.len() {
                         return Err(context.error(Error::CallArity {
@@ -511,11 +452,6 @@ pub(super) fn verify(
                     found: captures.len(),
                 }));
             }
-            if callee.semantic.generic.is_some()
-                && callee.semantic.generic != function.semantic.generic
-            {
-                return Err(context.error(Error::InvalidInterfaceTable));
-            }
             for (index, (capture, param)) in captures.iter().zip(&callee.params).enumerate() {
                 context.expect(capture.ty, param.ty, "closure capture")?;
                 let source = function.semantic.registers.get(&capture.temp.index());
@@ -545,37 +481,11 @@ pub(super) fn verify(
                     &Ty::interface(source.clone()),
                     &Ty::interface(target.clone()),
                 ],
-                function
-                    .semantic
-                    .generic
-                    .as_ref()
-                    .map_or(&[], |body| body.parameters.as_slice()),
+                &[],
                 context.cancel,
             ) {
                 return Err(context.error(Error::InvalidInterfaceTable));
             }
-        }
-        Instruction::MakeInterface {
-            dst,
-            value,
-            target: MirConstruction::Bound(required),
-        } => {
-            let Some(body) = function.semantic.generic.as_ref() else {
-                return Err(context.error(Error::InvalidInterfaceTable));
-            };
-            if !required.structurally_valid(&body.parameters, context.cancel)
-                || function.semantic.registers.get(&value.temp.index()) != Some(&required.receiver)
-                || function.semantic.registers.get(&dst.temp.index())
-                    != Some(&Ty::interface(required.interface.clone()))
-            {
-                return Err(context.error(Error::InvalidInterfaceTable));
-            }
-            context.expect(dst.ty, ValueType::HeapObject, "interface destination")?;
-            context.expect(
-                value.ty,
-                semantic_representation(&required.receiver),
-                "interface receiver",
-            )?;
         }
         Instruction::MakeInterface {
             dst,
@@ -601,14 +511,7 @@ pub(super) fn verify(
                 return Err(context.error(Error::InvalidInterfaceTable));
             };
             let table = table
-                .instantiate(
-                    arguments,
-                    function
-                        .semantic
-                        .generic
-                        .as_ref()
-                        .map_or(&[], |body| &body.parameters),
-                )
+                .instantiate(arguments, &[])
                 .ok_or_else(|| context.error(Error::InvalidInterfaceTable))?;
             context.expect(
                 value.ty,
@@ -629,9 +532,8 @@ pub(super) fn verify(
                 .iter()
                 .find(|layout| {
                     layout.declaration == enumeration.declaration
-                        && layout.accepts(&enumeration.arguments)
+                        && layout.arguments == enumeration.arguments
                 })
-                .and_then(|layout| layout.apply(&enumeration.arguments, context.cancel))
                 .and_then(|layout| layout.variants.get(*variant).cloned())
                 .ok_or_else(|| context.error(Error::InvalidEnumInitializer))?;
             if fields.len() != variant.payload.len() {
@@ -655,9 +557,8 @@ pub(super) fn verify(
                 .iter()
                 .find(|layout| {
                     layout.declaration == enumeration.declaration
-                        && layout.accepts(&enumeration.arguments)
+                        && layout.arguments == enumeration.arguments
                 })
-                .and_then(|layout| layout.apply(&enumeration.arguments, context.cancel))
                 .and_then(|layout| layout.variants.get(*variant).cloned())
                 .ok_or_else(|| context.error(Error::InvalidEnumInitializer))?;
         }
@@ -674,9 +575,8 @@ pub(super) fn verify(
                 .iter()
                 .find(|layout| {
                     layout.declaration == enumeration.declaration
-                        && layout.accepts(&enumeration.arguments)
+                        && layout.arguments == enumeration.arguments
                 })
-                .and_then(|layout| layout.apply(&enumeration.arguments, context.cancel))
                 .and_then(|layout| layout.variants.get(*variant).cloned())
                 .and_then(|variant| variant.payload.get(*index).cloned())
                 .ok_or_else(|| context.error(Error::InvalidEnumInitializer))?;

@@ -356,7 +356,7 @@ fn receiver_access_valid(function: &FnDecl, parent: Option<DefinitionKind>) -> b
             })
 }
 
-/// Check type expressions against explicit authored or generated generic binders.
+/// Check type expressions against explicit authored generic binders.
 fn is_member(id: &DefinitionId, owner: &DefinitionId, kind: DefinitionKind) -> bool {
     id.parent() == Some(owner)
         && id.kind() == Some(kind)

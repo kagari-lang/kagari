@@ -254,10 +254,6 @@ fn admission_error(error: UpdateError) -> ReloadValidationError {
             "candidate is missing required native application {}",
             display(&application)
         ),
-        UpdateError::UnresolvedSymbolicRoute(application) => format!(
-            "candidate has no checked shared route for {}",
-            display(&application)
-        ),
         error => error.to_string(),
     };
     ReloadValidationError::UpdateEvidence(message)

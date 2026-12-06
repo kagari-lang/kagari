@@ -9,7 +9,6 @@ use crate::{
     execution_metadata::{
         application_key::{ApplicationArguments, ApplicationKey},
         applications::{ApplicationRecord, MethodApplication},
-        groups::AdmittedOperationGroup,
         managed::sources::MetadataSource,
     },
     frame::types::{
@@ -23,27 +22,8 @@ use crate::{
 use kagari_types::callable::Signature;
 use std::slice;
 
-/// Cohesive checked application input. Witnesses keep their own actual Host or
-/// execution sources through semantic application publication.
-pub(crate) struct MethodApplicationInput<'input> {
-    pub(crate) arguments: &'input [TypeArgument],
-    pub(crate) operations: OperationBindings,
-    pub(crate) constructions: ConstructionScope,
-    pub(crate) sources: &'input [MetadataSource<'input>],
-}
-
-impl<'input> MethodApplicationInput<'input> {
-    pub(crate) fn plain(arguments: &'input [TypeArgument]) -> Self {
-        Self {
-            arguments,
-            operations: OperationBindings::default(),
-            constructions: ConstructionScope::default(),
-            sources: &[],
-        }
-    }
-}
-
 impl Runtime {
+    /// Prepare a closed signature and its evidence without selecting the body.
     pub(crate) fn apply_method_invocation(
         &mut self,
         execution: SessionId,
@@ -53,7 +33,7 @@ impl Runtime {
         protected: &mut Vec<MetadataSource<'_>>,
     ) -> Result<MethodInvocation, RuntimeError> {
         let view = method.facts(self, protected)?;
-        if arguments.values().len() != view.type_parameters().len() {
+        if !view.accepts_application(arguments.values()) {
             return Err(RuntimeError::module_validation(
                 "interface method type arguments",
             ));
@@ -61,32 +41,16 @@ impl Runtime {
         for argument in arguments.values() {
             argument.validate(self)?;
         }
-        if view.type_parameters().is_empty()
-            && view.entry_parameters().is_empty()
-            && view.receiver_environment().is_none()
+        if view.receiver_environment().is_none()
             && operations.is_empty()
+            && arguments.constructions().is_empty()
         {
-            drop(view);
             return Ok(method);
         }
         let owner = view.proof_implementation().clone();
         let identity = view.identity();
         drop(view);
-        let receiver_operations = method.receiver_operations(self, execution, protected)?;
-        if let Some(group) = &receiver_operations {
-            protected
-                .try_reserve(1)
-                .map_err(|_| RuntimeError::resource_limit("method dictionary sources"))?;
-            protected.push(MetadataSource::Operations(group.source()));
-        }
-        let key = ApplicationKey::new(
-            identity,
-            arguments,
-            receiver_operations
-                .as_ref()
-                .map(|group| group.record().id()),
-            &operations,
-        );
+        let key = ApplicationKey::new(identity, arguments, &operations);
         let cached = self
             .modules
             .method_application(&owner, &key)
@@ -101,14 +65,8 @@ impl Runtime {
             }
             prepared
         } else {
-            let prepared = self.prepare_method_application(
-                execution,
-                &method,
-                arguments,
-                operations,
-                receiver_operations.as_ref(),
-                protected,
-            )?;
+            let prepared = self
+                .prepare_method_application(execution, &method, arguments, operations, protected)?;
             let prepared = self.alloc_application(
                 execution,
                 ApplicationRecord::Semantic(prepared),
@@ -131,7 +89,6 @@ impl Runtime {
         method: &MethodInvocation,
         arguments: &ApplicationArguments,
         operations: OperationBindings,
-        receiver_operations: Option<&AdmittedOperationGroup>,
         protected: &mut Vec<MetadataSource<'_>>,
     ) -> Result<MethodApplication, RuntimeError> {
         #[cfg(feature = "execution-diagnostics")]
@@ -147,11 +104,7 @@ impl Runtime {
             .unwrap_or_default();
         supplied.extend(operations);
         let operations = supplied;
-        let mut binders = EnvironmentRecord::new(
-            view.proof_implementation(),
-            view.type_parameters().to_vec(),
-            arguments.values().to_vec(),
-        )?;
+        let mut binders = EnvironmentRecord::new(view.proof_implementation(), vec![], vec![])?;
         let mut constructions = ConstructionScope::new(view.proof_implementation());
         if let Some(receiver) = &receiver {
             constructions.extend(&receiver.record.constructions);
@@ -159,9 +112,6 @@ impl Runtime {
         constructions.extend(arguments.constructions());
         binders.set_constructions(constructions.clone());
         binders.include(view.receiver_environment().cloned())?;
-        if let Some(group) = receiver_operations {
-            binders.add_receiver(group.record())?;
-        }
         // Associated results need selected output facts while the signature is
         // resolved, before publishing the executable application.
         binders.extend_operations(operations.clone());
@@ -197,36 +147,10 @@ impl Runtime {
         };
         let scoped_signature = (result.has_origin() || params.iter().any(TypeArgument::has_origin))
             .then_some(ScopedSignature { params, result });
-        let environment = if view.entry_parameters().is_empty() {
-            None
-        } else {
-            let mut environment = EnvironmentRecord::new(
-                view.proof_implementation(),
-                view.entry_parameters().to_vec(),
-                self.type_arguments(
-                    view.proof_implementation(),
-                    Some(binders.facts().types.clone()),
-                    view.entry_arguments(),
-                )?,
-            )?;
-            environment.set_constructions(constructions);
-            if let Some(group) = receiver_operations {
-                environment.add_receiver(group.record())?;
-            }
-            environment.extend_operations(operations);
-            {
-                protected
-                    .try_reserve(1)
-                    .map_err(|_| RuntimeError::resource_limit("method entry sources"))?;
-                let environment = self.alloc_environment(execution, environment, protected)?;
-                protected.push(MetadataSource::Environment(environment.source()));
-                Some(environment.facts().clone())
-            }
-        };
         Ok(MethodApplication {
             signature,
             scoped_signature,
-            environment,
+            environment: Some(binders.facts().clone()),
             result_adapter,
         })
     }

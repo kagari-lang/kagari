@@ -16,7 +16,7 @@ use kagari_base::{
 use kagari_exec::{
     abi::representation::ValueType,
     builtin_bridges::RuntimePrimitive,
-    call_contracts::wire::{InterfaceCallContractRecord, SharedCallRecord},
+    call_contracts::wire::InterfaceCallContractRecord,
     declarations::wire::{leaf::NominalTyRecord, path::PathDeclarationRecord},
     decode_limits::ReservedZero,
     native_import::wire::NativeImportRecord,
@@ -123,7 +123,6 @@ impl PathRefRecord {
 /// File-local CallTarget facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 pub(crate) enum CallTargetRecord {
-    Shared(Box<SharedCallRecord>),
     SourceFunction(Box<SourceFunctionContractRecord>),
     Function(InstanceId),
     InterfaceMethod(Box<InterfaceCallContractRecord>),
@@ -163,11 +162,6 @@ impl CallTargetRecord {
     ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match value {
-            CallTarget::Shared(field0) => Self::Shared(Box::new(SharedCallRecord::encode(
-                field0.as_ref(),
-                encoding,
-                cancel,
-            )?)),
             CallTarget::SourceFunction(field0) => Self::SourceFunction(Box::new(
                 SourceFunctionContractRecord::encode(field0.as_ref(), encoding, cancel)?,
             )),
@@ -206,9 +200,6 @@ impl CallTargetRecord {
     ) -> Result<CallTarget, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(match self {
-            Self::Shared(field0) => {
-                CallTarget::Shared(Box::new((*field0).decode(decoding, cancel)?))
-            }
             Self::SourceFunction(field0) => {
                 CallTarget::SourceFunction(Box::new((*field0).decode(decoding, cancel)?))
             }

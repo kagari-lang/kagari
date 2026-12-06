@@ -179,9 +179,6 @@ impl DefinitionReferences for InterfaceMethodSlot {
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         visit(&self.method)?;
-        for value0 in &self.arguments {
-            (value0).visit_definition_ids(visit, cancel)?;
-        }
         Ok(())
     }
 }

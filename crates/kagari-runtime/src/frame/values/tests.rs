@@ -416,7 +416,7 @@ fn method_frame_keeps_its_complete_computation_after_host_sources_retire() {
         .unwrap();
     let description = runtime.interface_description(&value).unwrap();
     let method = runtime
-        .resolve_interface_method_slot(&value, description.interface_type(), 0, &[])
+        .resolve_interface_method_slot(&value, description.interface_type(), 0)
         .unwrap();
     let admitted = method.admit(&mut runtime).unwrap();
     drop((value, method));

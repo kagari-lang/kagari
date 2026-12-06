@@ -6,7 +6,7 @@ use crate::{
     module::ExecutableModule,
     native::{
         binding::NativeResult,
-        context::{LinkedCallable, LinkedOperation},
+        context::LinkedCallable,
         conversion::context::{ConversionContext, native::NativeContract},
         payload::{data::NativeData, managed::ManagedSchema},
     },
@@ -46,7 +46,7 @@ pub struct StorageContext<'scope, 'call> {
     pub(crate) conversion: &'scope mut ConversionContext<'call>,
     pub(crate) owner: &'scope ExecutableModule,
     pub(crate) applied: &'scope TypeArgument,
-    pub(crate) selected: &'scope [LinkedOperation],
+    pub(crate) selected: &'scope [LinkedCallable],
 }
 
 impl<'scope, 'call> StorageContext<'scope, 'call> {
@@ -81,12 +81,9 @@ impl<'scope, 'call> StorageContext<'scope, 'call> {
     }
 
     pub fn selected(&self, slot: usize) -> NativeResult<&'scope LinkedCallable> {
-        self.selected
-            .get(slot)
-            .and_then(LinkedOperation::ready)
-            .ok_or_else(|| {
-                RuntimeError::module_validation("native storage requires a prepared callable slot")
-            })
+        self.selected.get(slot).ok_or_else(|| {
+            RuntimeError::module_validation("native storage requires a prepared callable slot")
+        })
     }
 
     pub fn ty(&self) -> &'scope Ty {

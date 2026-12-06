@@ -32,10 +32,11 @@ use std::sync::{
 };
 
 #[test]
-fn generic_native_default_uses_the_interface_callers_type_arguments() {
+fn native_default_and_override_use_concrete_type_arguments() {
     let calls = Arc::new(AtomicUsize::new(0));
+    let provider = namespaces::module("example", "generic_defaults").unwrap();
     let (installation, program) = checked_provider::compile(
-        namespaces::module("example", "generic_defaults").unwrap(),
+        provider.clone(),
         include_str!("../../../../tests/fixtures/native/interface-default-generic-provider.kgr"),
         include_str!("../../../../tests/fixtures/native/generic-native-default.kgr"),
         |target, _| {
@@ -59,27 +60,29 @@ fn generic_native_default_uses_the_interface_callers_type_arguments() {
             )
         },
     );
-    for mutation in 0..3 {
+    for wrong_signature in [false, true] {
         let mut forged = program.clone();
         let import = forged
             .modules
             .iter_mut()
             .flat_map(|owner| &mut owner.native_imports)
-            .find(|import| import.generic.is_some())
+            .find(|import| {
+                import.instance.module() == &provider && !import.instance.arguments.is_empty()
+            })
             .unwrap();
-        match mutation {
-            0 => import.generic = None,
-            1 => import.generic.as_mut().unwrap().parameters[0].position += 1,
-            _ => import.signature.result = Type::bool().abi().clone(),
+        if wrong_signature {
+            import.signature.result = Type::bool().abi().clone();
+        } else {
+            import.instance.arguments.pop().unwrap();
         }
         assert!(
             verify_program(&forged, &Default::default()).is_err(),
-            "native mutation {mutation}"
+            "forged native application (signature changed: {wrong_signature})"
         );
     }
     let decoded = round_trip_program(program);
     let mut runtime = installation.runtime(Default::default());
-    let loaded = load_bytecode(&mut runtime, "shared-native", decoded).unwrap();
+    let loaded = load_bytecode(&mut runtime, "concrete-native", decoded).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
     let mut vm = runtime;
@@ -364,7 +367,7 @@ fn generic_native_default_uses_the_callers_ordering_operation() {
 }
 
 #[test]
-fn a_shared_method_calls_an_ordinary_generic_native_function() {
+fn a_specialized_method_calls_an_ordinary_generic_native_function() {
     let module = generic_identity_module();
     let program = compile_program(
         include_str!("../../../../tests/fixtures/native/shared-generic-native.kgr"),
@@ -376,7 +379,7 @@ fn a_shared_method_calls_an_ordinary_generic_native_function() {
     let decoded = round_trip_program(program);
     let mut runtime = authored_standard::STANDARD.runtime(Default::default());
     module.install(&mut runtime).unwrap();
-    let loaded = load_bytecode(&mut runtime, "shared-helper", decoded).unwrap();
+    let loaded = load_bytecode(&mut runtime, "concrete-helper", decoded).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
     let mut vm = runtime;
@@ -432,7 +435,7 @@ pub(super) fn generic_identity_module() -> NativeModule {
 }
 
 #[test]
-fn shared_native_returns_preserve_the_callers_layout_generation() {
+fn concrete_native_returns_preserve_the_callers_layout_generation() {
     let module = generic_identity_module();
     let source = include_str!("../../../../tests/fixtures/native/shared-native-layout.kgr");
     let mut runtime = authored_standard::STANDARD.runtime(Default::default());
@@ -571,7 +574,7 @@ fn generic_native_default_calls_the_selected_receiver_operation() {
 }
 
 #[test]
-fn a_shared_native_helper_calls_a_generic_constraint_member() {
+fn a_specialized_native_helper_calls_a_generic_constraint_member() {
     let mut module =
         ModuleBuilder::new("example::generic_operation", test_library::catalog()).unwrap();
     let mut declaration = module.define_trait("Identity").unwrap();

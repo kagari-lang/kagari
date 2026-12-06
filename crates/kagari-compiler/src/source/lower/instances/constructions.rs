@@ -2,23 +2,18 @@
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_base::span::Span;
 use kagari_exec::{
-    call_contracts::{
-        construction::evidence::{
-            ConstructionRequirement, ConstructionSelection, ConstructionWitness,
-        },
-        witness::OperationWitness,
+    call_contracts::construction::evidence::{
+        ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
     exec_types::InterfaceTableApplication,
+    native_import::callables::NativeCallableApplication,
 };
 use kagari_sema::aggregates::implementations::ImplementationSearchLimits;
-use kagari_types::{
-    language::Protocol,
-    ty::{NominalTy, Ty, TyKind},
-};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 use std::cmp::Ordering;
 
 pub(in crate::source::lower) struct BoundEvidence {
-    pub(in crate::source::lower) operations: Vec<OperationWitness>,
+    pub(in crate::source::lower) operations: Vec<NativeCallableApplication>,
     pub(in crate::source::lower) constructions: Vec<ConstructionWitness>,
 }
 
@@ -124,28 +119,16 @@ impl InstancePlanner<'_> {
         let invalid = || MirLoweringError::MissingBinding("selected interface construction");
         let receiver = required.receiver.clone();
         let interface = required.interface.clone();
-        if let TyKind::Tuple(items) = receiver.kind()
-            && !receiver.is_concrete()
-            && matches!(
-                Protocol::from_definition(&interface.declaration),
-                Some(Protocol::PartialEq | Protocol::Eq | Protocol::Hash)
-            )
-        {
-            let implementation = self.tuple_interface_bridge(items, &interface, span)?;
-            let bounds = items
+        if !receiver.is_concrete()
+            || !interface
+                .arguments
                 .iter()
-                .cloned()
-                .map(|item| (item, vec![interface.clone()]))
-                .collect();
-            let evidence = self.bound_evidence(&bounds, &Default::default(), span)?;
-            return Ok(ConstructionWitness {
-                requirement: required,
-                selection: ConstructionSelection::Declared {
-                    implementation,
-                    operations: evidence.operations,
-                    constructions: evidence.constructions,
-                },
-            });
+                .chain(interface.associated_types.values())
+                .all(Ty::is_concrete)
+        {
+            return Err(MirLoweringError::MissingBinding(
+                "closed construction requirement",
+            ));
         }
         if let TyKind::Trait(source) = receiver.kind()
             && self
@@ -160,16 +143,7 @@ impl InstancePlanner<'_> {
                 selection: ConstructionSelection::Interface,
             });
         }
-        if matches!(
-            (receiver).kind(),
-            TyKind::Parameter(_) | TyKind::Projection { .. } | TyKind::SelfType(_)
-        ) {
-            return Ok(ConstructionWitness {
-                requirement: required,
-                selection: ConstructionSelection::Forward,
-            });
-        }
-        let mut selected = self
+        let selected = self
             .catalog
             .concrete_interface_implementation(
                 &interface,
@@ -182,9 +156,7 @@ impl InstancePlanner<'_> {
                 &self.options.cancel,
             )
             .map_err(|_| invalid())?;
-        if selected.is_none() && !receiver.is_concrete() {
-            selected = self.implementation_candidate(&required.receiver, &required.interface)?;
-        }
+
         let selection = if let Some((declaration, arguments)) = selected {
             let evidence = self.implementation_evidence(&declaration, &arguments, span)?;
             self.record_interface(&declaration, &arguments, span)?;
@@ -211,8 +183,6 @@ impl InstancePlanner<'_> {
                 operations: vec![],
                 constructions: vec![],
             }
-        } else if !receiver.is_concrete() {
-            ConstructionSelection::Forward
         } else {
             return Err(invalid());
         };

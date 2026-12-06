@@ -116,8 +116,8 @@ pub fn interface_views<'a>(
             &Ty::self_type(parent.declaration.clone()),
             cancel,
         )?;
-        // The caller validates the binder scope. Shared bodies preserve their
-        // parameters here just as they do in the surrounding interface type.
+        // The caller validates the scope of any declaration parameters carried
+        // by the surrounding interface application.
         parent.associated_types.insert(iter, bound);
     }
     Ok(closure)

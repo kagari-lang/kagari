@@ -1,13 +1,12 @@
-//! Closed interface conversion facts, cached at their exact function/environment.
+//! Closed interface conversions linked in their supplying member.
 use crate::{
     Runtime,
     error::RuntimeError,
-    execution_metadata::environments::EnvironmentId,
-    frame::types::{TypeEnvironment, arguments::TypeArgument},
+    frame::types::arguments::TypeArgument,
     module::{ExecutableModule, execution::interfaces::PreparedUpcast},
 };
 use kagari_types::ty::{NominalTy, TyKind};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub(crate) struct ClosedUpcast {
@@ -32,22 +31,8 @@ impl ClosedUpcast {
 }
 
 #[derive(Debug)]
-enum UpcastBinding {
-    Closed(ClosedUpcast),
-    Scoped(usize),
-}
-
-#[derive(Debug)]
 pub(crate) struct FunctionUpcasts {
-    entries: Box<[UpcastBinding]>,
-    scoped: usize,
-}
-
-#[derive(Debug)]
-pub(crate) struct AppliedUpcasts {
-    entries: Box<[OnceLock<ClosedUpcast>]>,
-    #[cfg(debug_assertions)]
-    environment: EnvironmentId,
+    entries: Box<[ClosedUpcast]>,
 }
 
 impl FunctionUpcasts {
@@ -59,66 +44,15 @@ impl FunctionUpcasts {
         if operands.is_empty() {
             return Ok(None);
         }
-        let mut scoped = 0;
         let entries = operands
             .iter()
-            .map(|operand| {
-                if operand.is_closed() {
-                    prepare(runtime, owner, operand, None).map(UpcastBinding::Closed)
-                } else {
-                    let index = scoped;
-                    scoped += 1;
-                    Ok(UpcastBinding::Scoped(index))
-                }
-            })
+            .map(|operand| prepare(runtime, owner, operand))
             .collect::<Result<_, _>>()?;
-        Ok(Some(Arc::new(Self { entries, scoped })))
+        Ok(Some(Arc::new(Self { entries })))
     }
 
-    pub(super) fn is_scoped(&self) -> bool {
-        self.scoped != 0
-    }
-
-    pub(super) fn application(&self, environment: EnvironmentId) -> Arc<AppliedUpcasts> {
-        #[cfg(not(debug_assertions))]
-        let _ = environment;
-        Arc::new(AppliedUpcasts {
-            entries: (0..self.scoped).map(|_| OnceLock::new()).collect(),
-            #[cfg(debug_assertions)]
-            environment,
-        })
-    }
-
-    pub(crate) fn resolve<'a>(
-        &'a self,
-        runtime: &Runtime,
-        owner: &ExecutableModule,
-        environment: Option<&TypeEnvironment>,
-        active: Option<&'a AppliedUpcasts>,
-        index: usize,
-        operand: &PreparedUpcast,
-    ) -> Result<&'a ClosedUpcast, RuntimeError> {
-        match self
-            .entries
-            .get(index)
-            .ok_or_else(|| RuntimeError::module_validation("missing upcast binding"))?
-        {
-            UpcastBinding::Closed(closed) => Ok(closed),
-            UpcastBinding::Scoped(index) => {
-                let environment = environment
-                    .ok_or_else(|| RuntimeError::module_validation("missing upcast environment"))?;
-                let active = active
-                    .ok_or_else(|| RuntimeError::module_validation("missing upcast application"))?;
-                #[cfg(debug_assertions)]
-                debug_assert_eq!(active.environment, environment.id);
-                let cell = &active.entries[*index];
-                if cell.get().is_none() {
-                    let closed = prepare(runtime, owner, operand, Some(environment))?;
-                    let _ = cell.set(closed);
-                }
-                Ok(cell.get().expect("published upcast facts"))
-            }
-        }
+    pub(crate) fn get(&self, index: usize) -> Option<&ClosedUpcast> {
+        self.entries.get(index)
     }
 }
 
@@ -126,13 +60,9 @@ fn prepare(
     runtime: &Runtime,
     owner: &ExecutableModule,
     operand: &PreparedUpcast,
-    environment: Option<&TypeEnvironment>,
 ) -> Result<ClosedUpcast, RuntimeError> {
-    let mut types = runtime.type_arguments(
-        owner,
-        environment.map(|environment| environment.types.clone()),
-        &[operand.source.clone(), operand.target.clone()],
-    )?;
+    let mut types =
+        runtime.resolve_type_arguments(owner, &[operand.source.clone(), operand.target.clone()])?;
     let target = types.pop().expect("two checked upcast types");
     let source = types.pop().expect("two checked upcast types");
     if !matches!(

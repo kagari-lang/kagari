@@ -2,14 +2,114 @@ use kagari_base::identity::wire::PortableDefinitionTable;
 
 use super::*;
 use crate::call_contracts::construction::evidence::ConstructionRequirement;
-use crate::exec_types::InterfaceTableApplication;
+use crate::{
+    declarations::callable::CallableImplementation,
+    effects::EffectSet,
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+    native_import::callables::NativeCallableOrigin,
+};
 use bincode::{DefaultOptions, Options};
 use kagari_base::identity::definition::DefinitionId;
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, references::DefinitionReferences};
 use kagari_types::{
+    callable::Signature,
+    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
+
+#[test]
+fn concrete_operation_leaf_round_trips_only_in_an_operation_position() {
+    let cancel = CancellationToken::default();
+    let root = DefinitionId::root(ModuleIdentity::single_file("operation-wire.kgr")).unwrap();
+    let interface = root.child(DefinitionKind::Trait, "Convert", 0).unwrap();
+    let implementation = root.child(DefinitionKind::Impl, "ConvertI32", 0).unwrap();
+    let member = interface
+        .child(DefinitionKind::Method, "convert", 0)
+        .unwrap();
+    let target = implementation
+        .child(DefinitionKind::Method, "convert", 0)
+        .unwrap();
+    let scalar = Ty::builtin(BuiltinType::I32);
+    let view = NominalTy {
+        declaration: interface,
+        arguments: vec![],
+        associated_types: Default::default(),
+    };
+    let operation = NativeCallableApplication {
+        origin: NativeCallableOrigin::Implementation,
+        requirement: NativeCallableRequirement {
+            receiver: scalar.clone(),
+            interface: view.clone(),
+            member,
+            arguments: vec![],
+        },
+        instance: ConcreteFunctionIdentity {
+            declaration: target,
+            arguments: vec![],
+            generated: None,
+        },
+        implementation: CallableImplementation::Script,
+        signature: Signature {
+            params: vec![],
+            result: scalar.clone(),
+        },
+        effects: EffectSet::native_call(),
+    };
+    let construction = ConstructionWitness {
+        requirement: ConstructionRequirement {
+            receiver: scalar,
+            interface: view,
+        },
+        selection: ConstructionSelection::Declared {
+            implementation: InterfaceTableApplication {
+                key: implementation.into(),
+                arguments: vec![],
+            },
+            operations: vec![operation],
+            constructions: vec![],
+        },
+    };
+    let mut ids = Vec::new();
+    construction
+        .visit_definition_ids(
+            &mut |id| {
+                ids.push(id.clone());
+                Ok(())
+            },
+            &cancel,
+        )
+        .unwrap();
+    let encoding = PortableDefinitionTable::encode(&ids).unwrap();
+    let decoding = encoding.table.decode().unwrap();
+    let record = EvidenceRecord::encode_construction(&construction, &encoding, &cancel).unwrap();
+    let codec = DefaultOptions::new().with_fixint_encoding();
+    let bytes = codec.serialize(&record).unwrap();
+    let record: EvidenceRecord = codec.deserialize(&bytes).unwrap();
+    assert_eq!(
+        record.decode_construction(&decoding, &cancel).unwrap(),
+        construction
+    );
+
+    let mut record: EvidenceRecord = codec.deserialize(&bytes).unwrap();
+    let Node::Construction {
+        selection:
+            Selection::Declared {
+                operations,
+                constructions,
+                ..
+            },
+        ..
+    } = &mut record.nodes[0]
+    else {
+        panic!("expected declared construction root");
+    };
+    (*operations, *constructions) = (0, 1);
+    assert!(matches!(
+        record.decode_construction(&decoding, &cancel),
+        Err(DefinitionReferenceError::InvalidContract)
+    ));
+}
 
 #[test]
 fn construction_records_reject_forged_shapes_and_bound_depth() {

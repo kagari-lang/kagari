@@ -8,9 +8,9 @@ trait Relay {
 
 impl Relay for i32 {}
 
-pub fn evidence() -> i32 {
-    val relay: Relay = 0;
-    relay.relay(42)
+pub fn evidence() -> bool {
+    val relay = 0i32;
+    relay.relay(true)
 }
 
 pub fn invoke(f: fn(i32) -> i32) -> i32 {

@@ -4,20 +4,15 @@ mod requests;
 mod witnesses;
 use crate::exec_types::identity::wire_error;
 
-use crate::declarations::callable::CallableImplementation;
 use crate::{
-    call_contracts::{
-        construction::ConstructionMethod, generic::GenericBody, interface::InterfaceCallContract,
-        shared::SharedCall,
-    },
+    call_contracts::{construction::ConstructionMethod, interface::InterfaceCallContract},
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, proofs::ProofCatalog},
     native_import::NativeImport,
     updates::{
-        BodyApplication, BodyClassification, BodyRecord, CallRequirement, DemandEnvelope,
-        DemandRequests, InterfaceRequest, UpdateEvidence,
-        admission::nested,
+        BodyClassification, BodyRecord, CallRequirement, DemandEnvelope, DemandRequests,
+        UpdateEvidence,
         demands::requests::{Request, Requests},
-        limits::{Budget, UpdateError, check_application_arguments},
+        limits::{Budget, UpdateError},
         wire::{application_key, body_key, call_key, shape::LeafShape},
     },
 };
@@ -25,7 +20,7 @@ use kagari_base::identity::{
     references::DefinitionReferenceError, references::DefinitionReferences,
     wire::PortableDefinitionTable,
 };
-use kagari_types::ty::{Ty, substitution::TypeSubstitution};
+use kagari_types::ty::Ty;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// A checked installed native application and optional trusted complete closure.
@@ -38,8 +33,8 @@ pub struct NativeClosure<'a> {
 
 /// Candidate-owned checked catalogs, after executable/linked witness verification.
 /// Methods enumerate all admissible checked implementations, including new receivers.
-/// Prior contracts and retained symbolic routes must have passed declaration
-/// preservation; no method, construction or native record here authenticates itself.
+/// Prior contracts must have passed declaration preservation; no method,
+/// construction or native record here authenticates itself.
 pub struct Coverage<'a> {
     pub evidence: &'a UpdateEvidence,
     pub methods: &'a [ConstructionMethod],
@@ -49,7 +44,7 @@ pub struct Coverage<'a> {
 }
 
 /// Retain every current application, including named functions never directly called,
-/// plus all body summaries and checked shared templates. Unknown values/reentry may
+/// plus all body summaries. Unknown values and reentry may
 /// reach those applications; replacing source reachability cannot erase that demand.
 pub fn publication_demands(
     evidence: &UpdateEvidence,
@@ -59,12 +54,9 @@ pub fn publication_demands(
     for body in &evidence.bodies {
         budget.visit()?;
         budget.records(1)?;
-        let application = BodyApplication {
-            body: body.requirement.origin.clone(),
-            arguments: parameters(body.requirement.generic.as_ref()),
-        };
-        budget.application(&application)?;
-        result.applications.push(application);
+        let origin = &body.requirement.origin;
+        budget.application(origin)?;
+        result.applications.push(origin.clone());
         result.bodies.push(body.requirement.clone());
     }
     for target in &evidence.targets {
@@ -109,7 +101,6 @@ pub fn union_demands(
     let mut applications = HashSet::new();
     for application in previous.applications.iter().chain(&candidate.applications) {
         budget.visit()?;
-        nested(application.arguments.len())?;
         let key = application_key(application, &encoding, budget)?;
         if !applications.contains(&key) {
             budget.application(application)?;
@@ -138,12 +129,9 @@ pub fn union_demands(
 
 /// Check candidate coverage without compiling or selecting replacement impls.
 /// Unknown does not imply empty closure: publication demands retain all known current
-/// applications, and verified symbolic routes stay shared. Every known concrete
-/// edge still requires a candidate target. Missing registration is an error.
-/// `catalog` must contain the candidate's linked proof contracts in the same
-/// correspondence scope as coverage and history. Retained shared calls are checked
-/// against candidate binders/signatures using their historical caller assumptions.
-/// Proof facts come from the candidate, not from the historical publication.
+/// applications. Every known concrete edge requires a candidate target, and
+/// missing native registration is an error. `catalog` must contain the candidate's
+/// linked proof contracts in the same correspondence scope as coverage and history.
 pub fn check_coverage(
     envelope: &DemandEnvelope,
     coverage: &Coverage<'_>,
@@ -157,10 +145,10 @@ pub fn check_coverage(
 /// Inputs share one DeclarationCorrespondence scope. The compiler applies these
 /// requests through its existing planner, unions the resulting candidate summaries,
 /// and repeats with the same budget until empty; it then runs strict admission.
-/// Missing retained certificates and unsupported symbolic routes are errors, not
-/// requests to reconstruct historical code. Runtime must never invoke a compiler.
-/// Uses the same candidate catalog and historical caller-scope checks as coverage;
-/// an existing but incompatible body is an error, not a compilation request.
+/// Missing retained certificates are errors, not requests to reconstruct historical
+/// code. Runtime must never invoke a compiler.
+/// Uses the same candidate catalog and exact closure checks as coverage; an
+/// existing but incompatible body is an error, not a compilation request.
 /// Missing native applications use the existing function-product queue; a request
 /// is not registration evidence, and strict coverage still requires checked imports.
 pub fn expand_requests(
@@ -252,38 +240,23 @@ fn walk(
         walker.direct(target.application.clone(), envelope, budget)?;
     }
     for application in &envelope.applications {
-        walker.enqueue(application.clone(), envelope, budget)?;
+        walker.enqueue(application, budget)?;
     }
     for call in &envelope.requirements {
-        walker.call(call, &TypeSubstitution::default(), None, envelope, budget)?;
+        walker.call(call, envelope, budget)?;
     }
-    // Complete checked dynamic catalogs must not hide an absent executable behind
-    // a symbolic caller whose concrete receiver is not known until execution.
+    // Candidate method inventories must name exact, available executables.
     for method in coverage.methods {
         budget.visit()?;
-        walker.current(
-            BodyApplication {
-                body: method.body.clone(),
-                arguments: method.arguments.clone(),
-            },
-            envelope,
-            budget,
-        )?;
-    }
-    while let Some((index, arguments)) = walker.pending.pop_front() {
-        budget.visit()?;
-        let body = &envelope.bodies[index];
-        let generic = body.generic.as_ref();
-        let params = generic.map_or(&[][..], |generic| generic.parameters.as_slice());
-        if params.len() != arguments.len() {
+        if !method.parameters.is_empty() || !method.arguments.is_empty() {
             return Err(UpdateError::InvalidEvidence);
         }
-        let mut bindings = TypeSubstitution::default();
-        for (parameter, argument) in params.iter().zip(&arguments) {
-            bindings.bind(&parameter.owner, parameter.position, argument);
-        }
-        for call in &body.calls {
-            walker.call(call, &bindings, generic, envelope, budget)?;
+        walker.current(&method.body, envelope, budget)?;
+    }
+    while let Some(index) = walker.pending.pop_front() {
+        budget.visit()?;
+        for call in &envelope.bodies[index].calls {
+            walker.call(call, envelope, budget)?;
         }
     }
     Ok(walker.requests.finish())
@@ -297,63 +270,37 @@ struct Walker<'a> {
     current_bodies: HashMap<&'a ConcreteFunctionIdentity, &'a BodyRecord>,
     bodies: HashMap<&'a ConcreteFunctionIdentity, Vec<usize>>,
     targets: HashMap<&'a ConcreteFunctionIdentity, &'a ConcreteFunctionIdentity>,
-    pending: VecDeque<(usize, Vec<Ty>)>,
-    seen: HashSet<(usize, Vec<Ty>)>,
+    pending: VecDeque<usize>,
+    seen: HashSet<usize>,
     native_indices: HashMap<ConcreteFunctionIdentity, Vec<usize>>,
-    native_seen: HashSet<(usize, BodyApplication)>,
+    native_seen: HashSet<usize>,
     native_validated: HashSet<usize>,
 }
 
 impl Walker<'_> {
     fn enqueue(
         &mut self,
-        application: BodyApplication,
-        envelope: &DemandEnvelope,
+        body: &ConcreteFunctionIdentity,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
-        budget.key(&application.body)?;
-        self.enqueue_bounded_body(application, envelope, budget)
+        budget.key(body)?;
+        self.enqueue_bounded_body(body, budget)
     }
 
     fn enqueue_bounded_body(
         &mut self,
-        application: BodyApplication,
-        envelope: &DemandEnvelope,
+        body: &ConcreteFunctionIdentity,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
-        check_application_arguments(&application.arguments)?;
         let indices = self
             .bodies
-            .get(&application.body)
-            .ok_or_else(|| UpdateError::MissingBody(application.body.clone()))?;
-        for index in indices {
+            .get(body)
+            .ok_or_else(|| UpdateError::MissingBody(body.clone()))?;
+        for &index in indices {
             budget.visit()?;
-            let generic = envelope.bodies[*index].generic.as_ref();
-            let arity = generic.map_or(0, |generic| generic.parameters.len());
-            if arity != application.arguments.len() {
-                return Err(UpdateError::InvalidEvidence);
-            }
-            // A checked symbolic route is visited once in its owning binder scope.
-            // Expanding f<T> -> f<Vec<T>> symbolically would invent an unbounded
-            // specialization demand. Concrete historical applications still expand.
-            let arguments = if application.arguments.iter().all(Ty::is_concrete) {
-                application.arguments.clone()
-            } else if generic.is_some() {
-                parameters(generic)
-            } else {
-                return Err(UpdateError::UnresolvedSymbolicRoute(
-                    application.body.clone(),
-                ));
-            };
-            check_application_arguments(&arguments)?;
-            let key = (*index, arguments);
-            if !self.seen.contains(&key) {
-                budget.application(&BodyApplication {
-                    body: application.body.clone(),
-                    arguments: key.1.clone(),
-                })?;
-                self.seen.insert(key.clone());
-                self.pending.push_back(key);
+            if self.seen.insert(index) {
+                budget.application(body)?;
+                self.pending.push_back(index);
             }
         }
         Ok(())
@@ -361,22 +308,23 @@ impl Walker<'_> {
 
     fn current(
         &mut self,
-        application: BodyApplication,
+        body: &ConcreteFunctionIdentity,
         envelope: &DemandEnvelope,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
-        budget.key(&application.body)?;
-        if self.current_bodies.contains_key(&application.body) {
-            return self.enqueue_bounded_body(application, envelope, budget);
+        budget.key(body)?;
+        if self.current_bodies.contains_key(body) {
+            return self.enqueue_bounded_body(body, budget);
         }
-        let natives = self.find_natives(&application.body, None, budget)?;
+        let natives = self.find_natives(body, None, budget)?;
         if !natives.is_empty() {
             for index in natives {
-                self.native_arguments(index, &application.arguments, envelope, budget)?;
+                self.native(index, envelope, budget)?;
             }
             return Ok(());
         }
-        self.requests.missing(Request::Shared(application), budget)
+        self.requests
+            .missing(Request::Function(body.clone()), budget)
     }
 
     fn direct(
@@ -387,19 +335,9 @@ impl Walker<'_> {
     ) -> Result<(), UpdateError> {
         budget.visit()?;
         budget.key(&instance)?;
-        if let Some(target) = self.targets.get(&instance) {
-            if let Some(body) = self.current_bodies.get(target) {
-                // Concrete environments come from SharedCall, not identity
-                // arguments, which may belong to a specialized receiver instead.
-                let arguments = parameters(body.requirement.generic.as_ref());
-                return self.enqueue(
-                    BodyApplication {
-                        body: (*target).clone(),
-                        arguments,
-                    },
-                    envelope,
-                    budget,
-                );
+        if let Some(&target) = self.targets.get(&instance) {
+            if self.current_bodies.contains_key(target) {
+                return self.enqueue(target, budget);
             }
         } else {
             // Checked generated adapters are exact body-owned routes, not named
@@ -408,40 +346,15 @@ impl Walker<'_> {
             if let Some(body) = self.current_bodies.get(&instance)
                 && matches!(&body.classification, BodyClassification::IntrinsicAdapter(origin) if origin == &instance)
             {
-                return self.enqueue(
-                    BodyApplication {
-                        body: instance,
-                        arguments: parameters(body.requirement.generic.as_ref()),
-                    },
-                    envelope,
-                    budget,
-                );
+                return self.enqueue(&instance, budget);
             }
             let natives = self.find_natives(&instance, None, budget)?;
             if !natives.is_empty() {
                 for index in natives {
-                    self.native(index, &TypeSubstitution::default(), envelope, budget)?;
+                    self.native(index, envelope, budget)?;
                 }
                 return Ok(());
             }
-        }
-        if !instance.arguments.iter().all(Ty::is_concrete) {
-            if let Some(indices) = self.bodies.get(&instance) {
-                for index in indices {
-                    budget.visit()?;
-                    if let Some(generic) = &envelope.bodies[*index].generic {
-                        let arguments = parameters(Some(generic));
-                        return self.requests.missing(
-                            Request::Shared(BodyApplication {
-                                body: instance,
-                                arguments,
-                            }),
-                            budget,
-                        );
-                    }
-                }
-            }
-            return Err(UpdateError::UnresolvedSymbolicRoute(instance));
         }
         self.requests.missing(Request::Function(instance), budget)
     }
@@ -449,8 +362,6 @@ impl Walker<'_> {
     fn call(
         &mut self,
         call: &CallRequirement,
-        bindings: &TypeSubstitution<'_>,
-        symbolic_scope: Option<&GenericBody>,
         envelope: &DemandEnvelope,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
@@ -459,7 +370,7 @@ impl Walker<'_> {
             return Err(UpdateError::LimitExceeded);
         }
         self.depth += 1;
-        let result = self.call_inner(call, bindings, symbolic_scope, envelope, budget);
+        let result = self.call_inner(call, envelope, budget);
         self.depth -= 1;
         result
     }
@@ -467,35 +378,13 @@ impl Walker<'_> {
     fn call_inner(
         &mut self,
         call: &CallRequirement,
-        bindings: &TypeSubstitution<'_>,
-        symbolic_scope: Option<&GenericBody>,
         envelope: &DemandEnvelope,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
         match call {
-            CallRequirement::Direct(instance) => {
-                let instance = apply_instance(instance, bindings, budget)?;
-                // A checked template edge is instantiated by its concrete entry
-                // applications, not by inventing specializations for binder symbols.
-                if symbolic_scope.is_some() && !instance.arguments.iter().all(Ty::is_concrete) {
-                    return Ok(());
-                }
-                self.direct(instance, envelope, budget)
-            }
-            CallRequirement::RetainedBody(application) => self.enqueue(
-                BodyApplication {
-                    body: application.body.clone(),
-                    arguments: apply(&application.arguments, bindings, budget)?,
-                },
-                envelope,
-                budget,
-            ),
-            CallRequirement::Shared(call) => {
-                self.shared(call, bindings, symbolic_scope, envelope, budget)
-            }
-            CallRequirement::Interface(call) => {
-                self.interface(call, bindings, symbolic_scope, envelope, budget)
-            }
+            CallRequirement::Direct(instance) => self.direct(instance.clone(), envelope, budget),
+            CallRequirement::RetainedBody(body) => self.enqueue(body, budget),
+            CallRequirement::Interface(call) => self.interface(call, envelope, budget),
             CallRequirement::Native(import) => {
                 let natives = self.find_natives(&import.instance, Some(&import.binding), budget)?;
                 if natives.is_empty() {
@@ -506,7 +395,7 @@ impl Walker<'_> {
                 let mut matched = false;
                 for index in natives {
                     if self.coverage.natives[index].import == import.as_ref() {
-                        self.native(index, bindings, envelope, budget)?;
+                        self.native(index, envelope, budget)?;
                         matched = true;
                     }
                 }
@@ -516,28 +405,22 @@ impl Walker<'_> {
                     Err(UpdateError::InvalidEvidence)
                 }
             }
-            CallRequirement::Operation(operation) => {
-                self.operation(operation, bindings, symbolic_scope, envelope, budget)
-            }
+            CallRequirement::Operation(operation) => self.operation(operation, envelope, budget),
             CallRequirement::Construction(construction) => {
-                self.witness(construction, bindings, symbolic_scope, envelope, budget)
+                self.witness(construction, envelope, budget)
             }
             CallRequirement::Layout(ty) => {
-                let ty = bindings.apply(ty, budget.cancel)?;
                 if !ty.is_concrete() {
-                    return if symbolic_scope.is_some() {
-                        Ok(())
-                    } else {
-                        Err(UpdateError::MissingCoverage)
-                    };
+                    return Err(UpdateError::InvalidEvidence);
                 }
+                ty.check_leaf(budget)?;
                 for layout in self.coverage.layouts {
                     budget.visit()?;
-                    if *layout == ty {
+                    if layout == ty {
                         return Ok(());
                     }
                 }
-                self.requests.missing(Request::Layout(ty), budget)
+                self.requests.missing(Request::Layout(ty.clone()), budget)
             }
             // This is not a complete target-set proof. The envelope still requires
             // every previously published target and checked route, independently of
@@ -546,174 +429,38 @@ impl Walker<'_> {
         }
     }
 
-    fn shared(
-        &mut self,
-        call: &SharedCall,
-        bindings: &TypeSubstitution<'_>,
-        symbolic_scope: Option<&GenericBody>,
-        envelope: &DemandEnvelope,
-        budget: &mut Budget<'_>,
-    ) -> Result<(), UpdateError> {
-        // Check in the historical caller's binder scope: substituting only type
-        // arguments would detach forwarded witnesses from their declared authority.
-        budget.key(&call.instance)?;
-        let natives = if let CallableImplementation::Native(ref binding) = call.implementation {
-            let natives = self.find_natives(&call.instance, Some(binding), budget)?;
-            if natives.is_empty() {
-                self.requests
-                    .missing(Request::Native(call.instance.clone()), budget)?;
-            }
-            natives
-        } else {
-            vec![]
-        };
-        let contract = match call.implementation {
-            CallableImplementation::Script => self
-                .current_bodies
-                .get(&call.instance)
-                .map(|body| (body.requirement.generic.as_ref(), &body.signature)),
-            CallableImplementation::Native(_) => None,
-            _ => return Err(UpdateError::InvalidEvidence),
-        };
-        if let Some((generic, signature)) = contract {
-            let generic = generic.ok_or(UpdateError::InvalidEvidence)?;
-            let parameters = symbolic_scope.map_or(&[][..], |body| body.parameters.as_slice());
-            let assumptions = symbolic_scope.map_or(&[][..], |body| body.bounds.as_slice());
-            if !call.check(
-                generic,
-                signature,
-                self.catalog,
-                parameters,
-                assumptions,
-                budget.cancel,
-            )? {
-                budget.check()?;
-                return Err(UpdateError::InvalidEvidence);
-            }
-        }
-        for index in &natives {
-            let import = self.coverage.natives[*index].import;
-            let generic = import
-                .generic
-                .as_ref()
-                .ok_or(UpdateError::InvalidEvidence)?;
-            if !call.check(
-                generic,
-                &import.signature,
-                self.catalog,
-                symbolic_scope.map_or(&[], |body| body.parameters.as_slice()),
-                symbolic_scope.map_or(&[], |body| body.bounds.as_slice()),
-                budget.cancel,
-            )? {
-                return Err(UpdateError::InvalidEvidence);
-            }
-        }
-        let arguments = apply(&call.arguments, bindings, budget)?;
-        match call.implementation {
-            CallableImplementation::Script => {
-                let application = BodyApplication {
-                    body: call.instance.clone(),
-                    arguments,
-                };
-                if contract.is_some() {
-                    self.current(application, envelope, budget)?;
-                } else {
-                    self.requests
-                        .missing(Request::Shared(application), budget)?;
-                }
-            }
-            CallableImplementation::Native(_) => {
-                for index in natives {
-                    self.native_arguments(index, &arguments, envelope, budget)?;
-                }
-            }
-            _ => return Err(UpdateError::InvalidEvidence),
-        }
-        for operation in &call.operations {
-            self.operation(operation, bindings, symbolic_scope, envelope, budget)?;
-        }
-        for construction in &call.constructions {
-            self.witness(construction, bindings, symbolic_scope, envelope, budget)?;
-        }
-        Ok(())
-    }
-
     fn interface(
         &mut self,
         call: &InterfaceCallContract,
-        bindings: &TypeSubstitution<'_>,
-        symbolic_scope: Option<&GenericBody>,
         envelope: &DemandEnvelope,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
-        let interface = bindings.apply_nominal(&call.interface, budget.cancel)?;
-        let receiver = call
-            .receiver
-            .as_ref()
-            .map(|ty| bindings.apply(ty, budget.cancel))
-            .transpose()?;
-        let arguments = apply(&call.arguments, bindings, budget)?;
-        let concrete = Ty::interface(interface.clone()).is_concrete()
-            && receiver.as_ref().is_none_or(Ty::is_concrete)
-            && arguments.iter().all(Ty::is_concrete);
-        if !concrete && symbolic_scope.is_none() {
-            return Err(UpdateError::MissingCoverage);
+        let interface = &call.interface;
+        let ty = Ty::interface(interface.clone());
+        if call.receiver.is_some() || !call.arguments.is_empty() || !ty.is_concrete() {
+            return Err(UpdateError::InvalidEvidence);
         }
-        let mut found = false;
-        if concrete {
-            for method in self.coverage.methods {
-                budget.visit()?;
-                if method.slot != call.method_slot
-                    || method.interface.declaration != interface.declaration
-                    || method.interface.arguments != interface.arguments
-                    || !interface
-                        .associated_types
-                        .iter()
-                        .all(|(id, ty)| method.interface.associated_types.get(id) == Some(ty))
-                    || receiver
-                        .as_ref()
-                        .is_some_and(|receiver| *receiver != method.receiver)
-                {
-                    continue;
-                }
-                if method.parameters.len() != arguments.len() {
-                    return Err(UpdateError::InvalidEvidence);
-                }
-                let mut method_bindings = TypeSubstitution::default();
-                for (parameter, argument) in method.parameters.iter().zip(&arguments) {
-                    method_bindings.bind(&parameter.owner, parameter.position, argument);
-                }
-                self.current(
-                    BodyApplication {
-                        body: method.body.clone(),
-                        arguments: apply(&method.arguments, &method_bindings, budget)?,
-                    },
-                    envelope,
-                    budget,
-                )?;
-                found = true;
+        ty.check_leaf(budget)?;
+        // Dynamic coverage tracks current admissible implementations, including newly added receivers.
+        for method in self.coverage.methods {
+            budget.visit()?;
+            if method.slot != call.method_slot
+                || method.interface.declaration != interface.declaration
+                || method.interface.arguments != interface.arguments
+                || !interface
+                    .associated_types
+                    .iter()
+                    .all(|(id, ty)| method.interface.associated_types.get(id) == Some(ty))
+            {
+                continue;
             }
-            // A verified boxed-interface call ranges over the admissible inventory;
-            // an empty set does not assert that any receiver can be constructed.
-            // Concrete selections still require coverage, and historical targets
-            // remain independent demands even when this dynamic set is empty.
-            if !found && receiver.is_some() {
-                self.requests.missing(
-                    Request::Interface(InterfaceRequest {
-                        interface,
-                        receiver,
-                        method_slot: call.method_slot,
-                        arguments,
-                    }),
-                    budget,
-                )?;
-            }
+            self.current(&method.body, envelope, budget)?;
         }
         for operation in &call.operations {
-            self.operation(operation, bindings, symbolic_scope, envelope, budget)?;
+            self.operation(operation, envelope, budget)?;
         }
         for construction in &call.constructions {
-            self.witness(construction, bindings, symbolic_scope, envelope, budget)?;
+            self.witness(construction, envelope, budget)?;
         }
         Ok(())
     }
@@ -721,66 +468,16 @@ impl Walker<'_> {
     fn construction(
         &mut self,
         application: &InterfaceTableApplication,
-        bindings: &TypeSubstitution<'_>,
-        symbolic_scope: Option<&GenericBody>,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
-        let applied = InterfaceTableApplication {
-            key: application.key.clone(),
-            arguments: apply(&application.arguments, bindings, budget)?,
-        };
-        if !applied.arguments.iter().all(Ty::is_concrete) {
-            return if symbolic_scope.is_some() {
-                Ok(())
-            } else {
-                Err(UpdateError::UnresolvedSymbolicConstruction(Box::new(
-                    applied,
-                )))
-            };
-        }
-        applied.check_leaf(budget)?;
+        application.check_leaf(budget)?;
         for available in self.coverage.constructions {
             budget.visit()?;
-            if *available == applied {
+            if available == application {
                 return Ok(());
             }
         }
         self.requests
-            .missing(Request::Construction(applied), budget)
+            .missing(Request::Construction(application.clone()), budget)
     }
-}
-
-fn parameters(generic: Option<&GenericBody>) -> Vec<Ty> {
-    generic.map_or_else(Vec::new, |generic| {
-        generic
-            .parameters
-            .iter()
-            .map(|parameter| parameter.as_type())
-            .collect()
-    })
-}
-
-fn apply(
-    arguments: &[Ty],
-    bindings: &TypeSubstitution<'_>,
-    budget: &mut Budget<'_>,
-) -> Result<Vec<Ty>, UpdateError> {
-    nested(arguments.len())?;
-    budget.visit()?;
-    arguments
-        .iter()
-        .map(|ty| bindings.apply(ty, budget.cancel).map_err(Into::into))
-        .collect()
-}
-
-fn apply_instance(
-    instance: &ConcreteFunctionIdentity,
-    bindings: &TypeSubstitution<'_>,
-    budget: &mut Budget<'_>,
-) -> Result<ConcreteFunctionIdentity, UpdateError> {
-    Ok(ConcreteFunctionIdentity {
-        generated: instance.generated.clone(),
-        declaration: instance.declaration.clone(),
-        arguments: apply(&instance.arguments, bindings, budget)?,
-    })
 }

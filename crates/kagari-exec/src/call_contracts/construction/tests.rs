@@ -92,7 +92,7 @@ impl Fixture {
 }
 
 #[test]
-fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
+fn methodless_construction_requires_exact_selected_evidence() {
     let fixture = Fixture::new();
     let cancel = CancellationToken::default();
     let lookup = |id: &DefinitionId| (*id == fixture.marker).then_some(&fixture.contract);
@@ -112,25 +112,6 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
             interface: fixture.interface()
         }]
     );
-    let catalog = ProofCatalog::new(
-        vec![],
-        [],
-        [(fixture.marker.clone(), &fixture.contract)],
-        [],
-        &cancel,
-    )
-    .unwrap();
-    let forwarded = ConstructionWitness {
-        requirement: requirements[0].clone(),
-        selection: ConstructionSelection::Forward,
-    };
-    assert!(
-        forwarded
-            .valid(&catalog, parameters, &bounds, &cancel)
-            .unwrap()
-    );
-    assert!(!forwarded.valid(&catalog, parameters, &[], &cancel).unwrap());
-    assert!(!forwarded.valid(&catalog, &[], &bounds, &cancel).unwrap());
     let root = DefinitionId::root(ModuleIdentity::single_file("construction.kgr")).unwrap();
     let declaration = root.child(DefinitionKind::Impl, "MarkerForI32", 0).unwrap();
     let table = InterfaceTable {
@@ -156,7 +137,7 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
     let mut substitution = TypeSubstitution::default();
     substitution.bind(&fixture.parameter.owner, 0, &table.for_type);
     let mut selected = ConstructionWitness {
-        requirement: forwarded.requirement.apply(&substitution, &cancel).unwrap(),
+        requirement: requirements[0].apply(&substitution, &cancel).unwrap(),
         selection: ConstructionSelection::Declared {
             implementation: InterfaceTableApplication {
                 key: declaration.into(),
@@ -218,6 +199,17 @@ fn methodless_construction_requires_exact_selected_or_forwarded_evidence() {
             witness.valid(&bridge_catalog, &[], &[], &cancel).unwrap(),
             expected
         );
+        if !expected {
+            let assumed = GenericBound {
+                ty: receiver,
+                constraints: vec![hash.clone()],
+            };
+            assert!(
+                !witness
+                    .valid(&bridge_catalog, &[], &[assumed], &cancel)
+                    .unwrap()
+            );
+        }
     }
     selected.requirement.receiver = Ty::builtin(BuiltinType::Bool);
     assert!(!selected.valid(&catalog, &[], &[], &cancel).unwrap());
@@ -417,7 +409,7 @@ fn construction_capabilities_include_parents_and_immediate_associated_bounds() {
 }
 
 #[test]
-fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
+fn closed_construction_inventory_collects_evidence_and_preserves_limits() {
     let fixture = Fixture::new();
     let root = DefinitionId::root(ModuleIdentity::single_file("construction.kgr")).unwrap();
     let entry = root.child(DefinitionKind::Function, "main", 0).unwrap();
@@ -428,7 +420,7 @@ fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
     let callee = ConcreteFunctionIdentity {
         generated: None,
         declaration: fixture.parameter.owner.authored().unwrap().clone(),
-        arguments: vec![],
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
     };
     let scalar = Ty::builtin(BuiltinType::I32);
     let bodies = [
@@ -441,28 +433,28 @@ fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
             parameters: vec![],
             steps: vec![ConstructionStep::Call {
                 body: callee.clone(),
-                arguments: vec![scalar.clone()],
+                arguments: vec![],
             }],
         },
         ConstructionBody {
             identity: callee,
-            parameters: vec![fixture.parameter.clone()],
+            parameters: vec![],
             steps: vec![
                 ConstructionStep::Interface(InterfaceTableApplication {
                     key: direct.clone().into(),
-                    arguments: vec![fixture.parameter.as_type()],
+                    arguments: vec![scalar.clone()],
                 }),
                 ConstructionStep::Evidence {
                     operations: vec![],
                     constructions: vec![ConstructionWitness {
                         requirement: ConstructionRequirement {
-                            receiver: fixture.parameter.as_type(),
+                            receiver: scalar.clone(),
                             interface: fixture.interface(),
                         },
                         selection: ConstructionSelection::Declared {
                             implementation: InterfaceTableApplication {
                                 key: implementation.clone().into(),
-                                arguments: vec![fixture.parameter.as_type()],
+                                arguments: vec![scalar.clone()],
                             },
                             operations: vec![],
                             constructions: vec![],
@@ -494,5 +486,17 @@ fn closed_construction_evidence_substitutes_calls_and_bounds_expansion() {
     assert_eq!(
         closed_constructions(&bodies, &[], 16, &cancel),
         Err(TypeTransformError::Cancelled)
+    );
+
+    // Distinct importing environments can contribute separate summaries for one Native key.
+    let mut repeated = Vec::from(bodies);
+    repeated.push(ConstructionBody {
+        identity: repeated[1].identity.clone(),
+        parameters: vec![],
+        steps: vec![],
+    });
+    assert_eq!(
+        closed_constructions(&repeated, &[], 2, &Default::default()),
+        Err(TypeTransformError::LimitExceeded)
     );
 }

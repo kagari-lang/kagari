@@ -16,7 +16,6 @@ use kagari_types::{
     visibility::Visibility,
 };
 pub mod private_types;
-mod tuple_bridge;
 use crate::declarations::verify::{
     function_valid, scalar_const_valid, trait_reference_valid, trait_valid, type_definition_valid,
 };
@@ -142,9 +141,6 @@ pub fn validate(
                         InterfaceTableKey::Intrinsic(key) => {
                             closed_bridge_valid(table, &key.receiver, &key.interface, cancel)
                                 && bridge_keys.insert(&table.key)
-                        }
-                        InterfaceTableKey::SharedTuple { .. } => {
-                            bridge_keys.insert(&table.key) && tuple_bridge::valid(table, cancel)
                         }
                     }
             }

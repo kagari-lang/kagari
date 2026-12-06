@@ -277,9 +277,6 @@ pub enum EngineFault {
     #[error("missing linked direct route")]
     MissingLinkedDirectRoute,
 
-    #[error("missing linked shared contract")]
-    MissingLinkedSharedContract,
-
     #[error("missing prepared call")]
     MissingPreparedCall,
 

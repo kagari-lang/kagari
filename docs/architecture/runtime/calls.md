@@ -206,8 +206,9 @@ mutual, async and compiled tail replacement remain deferred.
 
 ## Alternate call kinds and measured costs
 
-Shared generics, interfaces and created closures/Futures retain their checked
-application/environment facts and actual receiver/capture edges. Named function
+Generic script calls enter concrete applications. Interfaces and created
+closures/Futures retain checked type and layout provenance and actual
+receiver/capture edges. Named function
 values follow current routes; created computations keep selected bodies/providers.
 Static initialization uses its own authority and managed state cells. Compiled
 script entry consumes verified native ABI/evidence and the same safety helpers;

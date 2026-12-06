@@ -19,6 +19,7 @@ use kagari_exec::{
 
 mod artifacts;
 mod byte_literals;
+mod closed_artifact;
 mod host_contracts;
 mod identities;
 mod interfaces;

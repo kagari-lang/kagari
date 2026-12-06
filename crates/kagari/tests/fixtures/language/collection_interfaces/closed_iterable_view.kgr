@@ -1,0 +1,40 @@
+struct Cursor {
+    var done: bool
+}
+
+impl Iterator for Cursor {
+    type Item = i32;
+
+    fn next(self) -> Option<i32> {
+        if self.done {
+            None
+        } else {
+            self.done = true;
+            Some(42)
+        }
+    }
+}
+
+struct Values {}
+
+impl Iterable for Values {
+    type Item = i32;
+    type Iter = Cursor;
+
+    fn iter(self) -> Cursor {
+        Cursor { done: false }
+    }
+}
+
+fn erase(value: Iterable<Item = i32, Iter = Cursor>) -> Iterable<Item = i32> {
+    value
+}
+
+fn main() -> i32 {
+    val values = erase(Values {});
+    var total = 0;
+    for value in values {
+        total += value;
+    }
+    total
+}

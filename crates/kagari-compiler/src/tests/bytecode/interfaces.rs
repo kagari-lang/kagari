@@ -1,14 +1,23 @@
-use crate::tests::common::compilation;
 use crate::tests::standard::capture;
-use crate::{source::program::lower_program_to_mir, tests::bytecode::*};
-use kagari_base::identity::ModuleIdentity;
+use crate::tests::{bytecode::closed_artifact::assert_closed, common::compilation};
+use crate::{
+    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    tests::bytecode::*,
+};
+use kagari_base::identity::{ModuleIdentity, PackageId};
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget as KagaribytecodeCallTarget, Slot},
     module::CallableTarget,
-    program::verify_program,
+    program::{BytecodeProgram, verify_program},
 };
-use kagari_exec::ids::FunctionRef;
+use kagari_core_source::{CORE_PACKAGE_ID, packaged_modules};
+use kagari_exec::{
+    call_contracts::{
+        construction::evidence::ConstructionSelection, interface::InterfaceCallContract,
+    },
+    ids::FunctionRef,
+};
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
     instruction::{CallTarget, Instruction},
@@ -44,11 +53,26 @@ fn erased_iterator_identity_uses_only_next_from_the_cursor_vtable() {
             SourceLayer::Base,
         )
         .unwrap();
+    let sources = sources.snapshot();
+    let mut assembly = sources.assembly();
+    let modules = ["cmp", "default", "iter", "ops", "option"];
+    assembly.add_files(
+        packaged_modules()
+            .iter()
+            .filter(|source| {
+                modules
+                    .iter()
+                    .any(|name| source.module_identity().path_eq(&[name]))
+            })
+            .cloned(),
+    );
+    assembly.add_common_aliases(&[("core".into(), PackageId::new(CORE_PACKAGE_ID))].into());
     let snapshot = SemanticDb::default()
-        .snapshot(capture(sources.snapshot()), &cancel)
+        .snapshot(assembly.finish(&cancel).unwrap(), &cancel)
         .unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
-    let mir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
+    let input = CheckedCompilation::from_core_image_source(&checked, &[], &cancel).unwrap();
+    let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
     let bytecode = crate::bytecode::lower_program_to_bytecode(&mir, &cancel).unwrap();
     let program = bytecode.into_unverified();
     let function = program.modules[program.root.index()]
@@ -68,6 +92,111 @@ fn erased_iterator_identity_uses_only_next_from_the_cursor_vtable() {
         })
         .collect();
     assert_eq!(dynamic, [(Protocol::Iterator.definition(), 0)]);
+
+    let maps = program
+        .modules
+        .iter()
+        .flat_map(|module| &module.functions)
+        .filter_map(|function| {
+            let identity = function.identity.as_ref()?;
+            (identity.declaration.name() == Some("map")).then_some(identity)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        maps.len(),
+        2,
+        "one application per receiver, including the erased cursor"
+    );
+    assert!(
+        maps.iter()
+            .all(|identity| identity.arguments.iter().all(Ty::is_concrete))
+    );
+    assert!(maps.iter().any(|identity| {
+        matches!(identity.arguments[0].kind(), TyKind::Trait(interface) if interface.declaration == Protocol::Iterator.definition())
+    }));
+}
+
+#[test]
+fn concrete_static_only_bound_keeps_construction_and_fixed_operation_evidence() {
+    let program = common::bare_bytecode(include_str!(
+        "../../../tests/fixtures/language_foundation/static-only-bound-evidence.kgr"
+    ));
+    let cancel = Default::default();
+    let artifact = KbcArtifact::from_program(program, Default::default(), &cancel).unwrap();
+    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+    assert!(decoded.source.is_none() && decoded.portable_mir.is_none());
+    let verified = decoded.into_verified(&Default::default(), &cancel).unwrap();
+    let program = verified.bytecode().program();
+    assert_closed(program);
+    let root = &program.modules[program.root.index()];
+    assert!(root.functions.iter().any(|function| {
+        function.identity.as_ref().is_some_and(|identity| {
+            identity.declaration.name() == Some("apply")
+                && identity.arguments == [Ty::builtin(BuiltinType::I32)]
+        })
+    }));
+
+    for missing in 0..3 {
+        let mut edited = program.clone();
+        let call = bounded_consume(&mut edited);
+        assert_eq!(call.operations.len(), 2);
+        assert!(
+            call.operations
+                .iter()
+                .any(|operation| operation.requirement.member.name() == Some("fixed"))
+        );
+        let [construction] = call.constructions.as_mut_slice() else {
+            panic!("expected the Read construction, not a value of static-only Algorithms");
+        };
+        assert_eq!(
+            construction.requirement.interface.declaration.name(),
+            Some("Read")
+        );
+        let ConstructionSelection::Declared {
+            operations,
+            constructions,
+            ..
+        } = &mut construction.selection
+        else {
+            panic!("expected a declared Wrap<Value> implementation");
+        };
+        assert!(constructions.is_empty());
+        let [fixed] = operations.as_slice() else {
+            panic!("expected one nested fixed operation")
+        };
+        assert_eq!(fixed.requirement.member.name(), Some("fixed"));
+        match missing {
+            0 => call
+                .operations
+                .retain(|operation| operation.requirement.member.name() != Some("fixed")),
+            1 => operations.clear(),
+            _ => call.constructions.clear(),
+        }
+        assert!(matches!(
+            verify_program(&edited, &cancel),
+            Err(BytecodeVerificationError::InvalidHostInterface(_))
+        ));
+    }
+}
+
+fn bounded_consume(program: &mut BytecodeProgram) -> &mut InterfaceCallContract {
+    program.modules[program.root.index()]
+        .functions
+        .iter_mut()
+        .find(|function| function.name == "main")
+        .unwrap()
+        .instructions
+        .iter_mut()
+        .find_map(|instruction| match instruction {
+            BytecodeInstruction::Call {
+                callee: KagaribytecodeCallTarget::InterfaceMethod { contract, .. },
+                ..
+            } if contract.interface.declaration.name() == Some("Consume") => {
+                Some(contract.as_mut())
+            }
+            _ => None,
+        })
+        .unwrap()
 }
 
 #[test]

@@ -3,16 +3,18 @@ struct Item {
 }
 
 trait Capture {
-    fn identity<U>(self, value: U) -> U {
+    fn identity(self, value: Item) -> Item {
         value
     }
+
     fn code(self) -> i32 {
         helper()
     }
-    fn capture<T>(self, value: T) -> fn() -> i32 {
+
+    fn capture(self, value: Item) -> fn() -> i32 {
         || {
             val source: Capture = 1;
-            val held: T = source.identity(value);
+            val held: Item = source.identity(value);
             source.code()
         }
     }

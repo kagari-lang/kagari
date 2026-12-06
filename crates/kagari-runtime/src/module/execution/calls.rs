@@ -12,8 +12,7 @@ use kagari_bytecode::{
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_exec::{
-    abi::representation::ValueType,
-    call_contracts::{interface::InterfaceCallContract, witness::OperationWitness},
+    abi::representation::ValueType, call_contracts::interface::InterfaceCallContract,
 };
 use kagari_types::ty::Ty;
 
@@ -31,10 +30,6 @@ pub(crate) enum PreparedCallTarget {
         module: ModuleRef,
         target: CallableTarget,
     },
-    Shared {
-        module: ModuleRef,
-        target: CallableTarget,
-    },
     Interface {
         closed: bool,
         receiver: Option<Slot>,
@@ -42,21 +37,12 @@ pub(crate) enum PreparedCallTarget {
     Closure(Box<PreparedClosureCall>),
 }
 
-/// A closure's verified physical contract or scoped-signature marker.
-/// Runtime links supply lexical types; no active value/window is retained here.
+/// The physical call contract; the closure retains its own checked provenance.
 #[derive(Debug)]
 pub(crate) struct PreparedClosureCall {
     pub register: Slot,
-    pub signature: PreparedClosureSignature,
-}
-
-#[derive(Debug)]
-pub(crate) enum PreparedClosureSignature {
-    Physical {
-        params: Box<[ValueType]>,
-        result: ValueType,
-    },
-    Scoped,
+    pub params: Box<[ValueType]>,
+    pub result: ValueType,
 }
 
 impl ExecutionModule {
@@ -84,10 +70,6 @@ impl ExecutionModule {
                         module: slot,
                         target: CallableTarget::Native(import),
                     },
-                    CallTarget::Shared { module, target, .. } => {
-                        prepared.has_call_contracts = true;
-                        PreparedCallTarget::Shared { module, target }
-                    }
                     CallTarget::InterfaceMethod {
                         module,
                         ref contract,
@@ -114,23 +96,11 @@ impl ExecutionModule {
                         register,
                         ref params,
                         return_type,
-                    } => {
-                        let signature = if return_type == ValueType::Generic
-                            || params.contains(&ValueType::Generic)
-                        {
-                            prepared.has_call_contracts = true;
-                            PreparedClosureSignature::Scoped
-                        } else {
-                            PreparedClosureSignature::Physical {
-                                params: params.clone().into_boxed_slice(),
-                                result: return_type,
-                            }
-                        };
-                        PreparedCallTarget::Closure(Box::new(PreparedClosureCall {
-                            register,
-                            signature,
-                        }))
-                    }
+                    } => PreparedCallTarget::Closure(Box::new(PreparedClosureCall {
+                        register,
+                        params: params.clone().into_boxed_slice(),
+                        result: return_type,
+                    })),
                     _ => continue,
                 };
                 prepared.has_call_contracts |= matches!(target, PreparedCallTarget::Static { .. });
@@ -180,25 +150,4 @@ fn closed_interface_contract(contract: &InterfaceCallContract) -> bool {
     contract.receiver.is_none()
         && Ty::interface(contract.interface.clone()).is_concrete()
         && contract.arguments.iter().all(Ty::is_concrete)
-        && contract
-            .operations
-            .iter()
-            .flat_map(OperationWitness::walk)
-            .all(|operation| match operation {
-                OperationWitness::Selected(_) => true,
-                OperationWitness::Forward(_) => false,
-                OperationWitness::SharedAdapter(adapter) => {
-                    adapter.call.arguments.iter().all(Ty::is_concrete)
-                }
-                OperationWitness::SharedMethod(selected) => {
-                    selected
-                        .implementation
-                        .arguments
-                        .iter()
-                        .all(Ty::is_concrete)
-                        && selected.requirement.receiver.is_concrete()
-                        && Ty::interface(selected.requirement.interface.clone()).is_concrete()
-                        && selected.requirement.arguments.iter().all(Ty::is_concrete)
-                }
-            })
 }

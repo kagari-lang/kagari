@@ -1,9 +1,7 @@
 //! Execute a compiler-selected native result conversion without trait lookup.
 use crate::{
-    Runtime,
     error::RuntimeError,
-    frame::types::{TypeEnvironment, arguments::TypeArgument},
-    module::{ExecutableModule, VerifiedProgram},
+    module::VerifiedProgram,
     native::{binding::NativeResult, conversion::context::ConversionContext},
     objects::interfaces::InterfaceRequest,
     value::view::ValueView,
@@ -17,8 +15,6 @@ pub(crate) struct LinkedResultAdapter {
     owner: ModuleRef,
     table: usize,
     arguments: Vec<Ty>,
-    applied: Option<Vec<TypeArgument>>,
-    environment: Option<TypeEnvironment>,
 }
 
 impl LinkedResultAdapter {
@@ -40,26 +36,7 @@ impl LinkedResultAdapter {
             owner,
             table,
             arguments: adapter.implementation.arguments.clone(),
-            applied: None,
-            environment: None,
         }))
-    }
-
-    pub(crate) fn apply(
-        &self,
-        runtime: &Runtime,
-        owner: &ExecutableModule,
-        environment: TypeEnvironment,
-    ) -> NativeResult<Self> {
-        Ok(Self {
-            applied: Some(runtime.type_arguments(
-                owner,
-                Some(environment.types.clone()),
-                &self.arguments,
-            )?),
-            environment: Some(environment),
-            ..self.clone()
-        })
     }
 
     pub(crate) fn convert<'call>(
@@ -68,16 +45,9 @@ impl LinkedResultAdapter {
         value: ValueView<'_>,
     ) -> NativeResult<ValueView<'call>> {
         let owner = cx.owner();
-        let resolved;
-        let arguments = match &self.applied {
-            Some(arguments) => arguments,
-            None => {
-                resolved = cx
-                    .runtime()
-                    .resolve_type_arguments(owner, &self.arguments)?;
-                &resolved
-            }
-        };
+        let arguments = cx
+            .runtime()
+            .resolve_type_arguments(owner, &self.arguments)?;
         let implementation = owner
             .member(self.owner)
             .ok_or_else(|| RuntimeError::module_validation("native result owner"))?;
@@ -85,8 +55,8 @@ impl LinkedResultAdapter {
             InterfaceRequest {
                 implementation: &implementation,
                 table: self.table,
-                arguments,
-                environment: self.environment.as_ref(),
+                arguments: &arguments,
+                environment: None,
                 view: false,
             },
             &value,

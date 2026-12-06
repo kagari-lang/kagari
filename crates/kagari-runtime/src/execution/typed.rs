@@ -41,7 +41,7 @@ impl Runtime {
             runtime.validate_executable_module(&owner)?;
             let body = &owner.bytecode.functions[function.index()];
             let semantic = &body.metadata.semantic;
-            if semantic.generic.is_some() || arguments.len() != usize::from(body.parameter_count) {
+            if arguments.len() != usize::from(body.parameter_count) {
                 return Err(RuntimeError::module_validation(
                     "scoped entry requires a closed signature and exact argument count",
                 ));
@@ -132,9 +132,6 @@ impl Runtime {
             || RuntimeError::module_validation("typed entry requires a closed semantic signature");
         // A source-free boundary consumes an existing concrete entry. It cannot
         // infer generic arguments or synthesize missing operation witnesses.
-        if semantic.generic.is_some() {
-            return Err(invalid());
-        }
         let params = (0..usize::from(body.parameter_count))
             .map(|index| semantic.params.get(&index).cloned().ok_or_else(invalid))
             .collect::<Result<Vec<_>, _>>()?;

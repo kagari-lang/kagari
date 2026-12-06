@@ -1,0 +1,9 @@
+trait Echo<T> {
+    fn echo(self, value: T) -> T;
+}
+
+trait IntEcho: Echo<i32> {}
+
+fn use_interface(receiver: IntEcho) -> i32 {
+    receiver.echo(42)
+}

@@ -32,7 +32,6 @@ pub(super) fn exclude_entries(
 
 pub(super) fn candidates(function: &MirFunction) -> Vec<usize> {
     if function.effects.may_suspend
-        || function.semantic.generic.is_some()
         || function.semantic.protocol_adapter.is_some()
         || !scalar(function.return_type)
         || function.locals.iter().any(|local| !scalar(local.ty))

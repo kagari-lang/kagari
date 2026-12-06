@@ -1,0 +1,20 @@
+trait Forward<T> {
+    fn forward(self, value: T) -> T {
+        value
+    }
+}
+
+impl Forward<i32> for i32 {}
+
+pub fn shared_generic() -> i32 {
+    val receiver: Forward<i32> = 0;
+    var state = 1;
+    var sum = 0;
+    var i = 0;
+    while i < 5000 {
+        state = receiver.forward((state * 3 + 7) % 251);
+        sum += state;
+        i += 1;
+    }
+    sum
+}

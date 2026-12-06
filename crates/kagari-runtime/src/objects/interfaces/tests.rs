@@ -3,7 +3,6 @@ use crate::test_support::bytecode::load_bytecode;
 use crate::{
     Runtime,
     error::RuntimeErrorKind,
-    execution::roots::ExecutionRoots,
     execution_metadata::{
         application_key::{
             ApplicationArguments, ApplicationKey, InterfaceMethodIdentity, MethodIdentity,
@@ -209,7 +208,6 @@ fn application_publication_checks_actual_sources_without_retaining_receivers() {
             result_adapter: None,
         })),
         &ApplicationArguments::new(&loaded, vec![], ConstructionScope::new(&loaded)).unwrap(),
-        None,
         &Default::default(),
     );
     drop(description);
@@ -366,122 +364,6 @@ fn application_publication_checks_actual_sources_without_retaining_receivers() {
 }
 
 #[test]
-fn receiver_dictionary_publication_keeps_actual_edges_until_last_interface_root() {
-    let (mut runtime, _program, _loaded, _table, value) = fixture();
-    let description = runtime.interface_description(&value).unwrap();
-    let parent = runtime
-        .upcast_interface(
-            &value,
-            description.interface_type(),
-            &description.parents[0].interface,
-        )
-        .unwrap();
-    let other_description = runtime.interface_description(&parent).unwrap();
-    let roots = runtime.collected_gc_stats().root_registrations;
-    let execution = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let dictionary = runtime
-        .alloc_operation_group(execution, vec![], &[])
-        .unwrap();
-    let record = dictionary.record().clone();
-    runtime
-        .memory
-        .scope(&runtime.resources, |cx, source| {
-            ExecutionRoots::with(source, cx, |slots| {
-                let owner = object(slots.scope(), &value)?;
-                let dictionary = dictionary.resolve(slots)?;
-                assert!(InterfaceObject::receiver_operations(slots.scope(), owner).is_none());
-                assert_eq!(
-                    InterfaceObject::publish_receiver_operations(
-                        slots.scope(),
-                        owner,
-                        &other_description,
-                        dictionary
-                    ),
-                    Err(GcError::Representation)
-                );
-                assert!(InterfaceObject::receiver_operations(slots.scope(), owner).is_none());
-                InterfaceObject::publish_receiver_operations(
-                    slots.scope(),
-                    owner,
-                    &description,
-                    dictionary,
-                )?;
-                assert_eq!(
-                    InterfaceObject::publish_receiver_operations(
-                        slots.scope(),
-                        owner,
-                        &description,
-                        dictionary
-                    ),
-                    Err(GcError::Representation)
-                );
-                Ok(())
-            })
-        })
-        .unwrap();
-    runtime
-        .memory
-        .retire_execution(&runtime.resources, execution)
-        .unwrap();
-    runtime.collect_garbage().unwrap();
-    assert_eq!(
-        runtime
-            .operation_group_record(&dictionary)
-            .unwrap_err()
-            .kind(),
-        RuntimeErrorKind::ModuleValidation
-    );
-    assert_eq!(runtime.collected_gc_stats().root_registrations, roots);
-    // The interface's fixed metadata graph admits the same actual dictionary;
-    // keeping its pure Arc record does not keep a managed source alive.
-    let next = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    let copied = runtime
-        .operation_group_in(
-            next,
-            record.id(),
-            &[MetadataSource::RootedInterface(&value)],
-        )
-        .unwrap();
-    assert!(Arc::ptr_eq(copied.record(), &record));
-    let count = runtime.gc_stats().objects;
-    assert!(
-        runtime
-            .interface_receiver_operations(
-                next,
-                &description,
-                0,
-                &[MetadataSource::RootedInterface(&value)]
-            )
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(runtime.gc_stats().objects, count);
-    runtime
-        .memory
-        .retire_execution(&runtime.resources, next)
-        .unwrap();
-    drop(value);
-    runtime.collect_garbage().unwrap();
-    let destination = runtime.memory.enter_execution(&runtime.resources).unwrap();
-    assert_eq!(
-        runtime
-            .operation_group_in(
-                destination,
-                record.id(),
-                &[MetadataSource::RootedInterface(&parent)]
-            )
-            .unwrap_err()
-            .kind(),
-        RuntimeErrorKind::ModuleValidation
-    );
-    runtime
-        .memory
-        .retire_execution(&runtime.resources, destination)
-        .unwrap();
-    assert!(!runtime.is_quarantined());
-}
-
-#[test]
 fn parent_cache_and_prepared_method_keep_views_until_last_root() {
     let (mut runtime, program, loaded, _table, value) = fixture();
     runtime.collect_garbage().unwrap();
@@ -531,7 +413,7 @@ fn parent_cache_and_prepared_method_keep_views_until_last_root() {
     assert_eq!(runtime.gc_stats().objects, count);
 
     let method = runtime
-        .resolve_interface_method_slot(&value, &target, 0, &[])
+        .resolve_interface_method_slot(&value, &target, 0)
         .unwrap();
     assert_eq!(method.receiver(&mut runtime).unwrap().as_i32(), Some(7));
     assert_eq!(
@@ -870,7 +752,7 @@ fn invalid_interface_inspection_preserves_declaration_and_slot_error_kinds() {
         .unwrap();
     assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
     let error = runtime
-        .resolve_interface_method_slot(&value, &target, usize::MAX, &[])
+        .resolve_interface_method_slot(&value, &target, usize::MAX)
         .err()
         .unwrap();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
@@ -878,7 +760,7 @@ fn invalid_interface_inspection_preserves_declaration_and_slot_error_kinds() {
     // A genuine root survives collection; the removed naked-ID API's stale
     // wrapper witness is replaced by current foreign-root admission.
     runtime
-        .resolve_interface_method_slot(&value, &target, 0, &[])
+        .resolve_interface_method_slot(&value, &target, 0)
         .unwrap();
     let mut foreign = Runtime::default();
     assert_eq!(

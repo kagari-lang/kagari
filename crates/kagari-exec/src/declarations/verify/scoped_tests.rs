@@ -23,9 +23,8 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{
         GenericBound, GenericParam, NominalTy, Ty, TyKind,
-        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
         substitution::{MAX_TYPE_NODES, TypeTransformError},
-        validation::{Parameters, native_bounds_valid, types_in_scope},
+        validation::Parameters,
     },
 };
 
@@ -482,32 +481,6 @@ fn native_declarations_validate_scoped_binders_and_canonical_constraints() {
         validate(&wrong_owner),
         Err(DeclarationValidationError::Invalid)
     );
-    let mut generated = declaration.clone();
-    generated.function.signature.generic_params[0].owner =
-        BinderOwner::Tuple(Box::new(TupleBinder {
-            module: module.clone(),
-            protocol: TupleProtocol::PartialEq,
-            arity: 1,
-            role: TupleBinderRole::Helper,
-        }));
-    let parameter = generated.function.signature.generic_params[0].as_type();
-    generated.function.signature.return_type = parameter.clone();
-    generated.function.signature.bounds[0].ty = parameter;
-    assert!(types_in_scope(
-        [&generated.function.signature.return_type],
-        &generated.function.signature.generic_params,
-        &cancel
-    ));
-    assert!(native_bounds_valid(
-        &generated.function.signature.bounds,
-        &generated.function.signature.generic_params,
-        &cancel
-    ));
-    assert_eq!(
-        validate(&generated),
-        Err(DeclarationValidationError::Invalid)
-    );
-
     let mut wrong_name = declaration.clone();
     wrong_name.function.signature.name = "other".into();
     assert_eq!(

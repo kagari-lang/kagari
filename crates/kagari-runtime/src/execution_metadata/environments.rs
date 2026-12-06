@@ -19,7 +19,9 @@ use crate::{
     frame::types::{EnvironmentRecord, TypeEnvironment, compatibility::TypeIdentity},
 };
 use kagari_gc::{error::GcError, object::Gc, root::Root};
-use kagari_types::{language::operation::NativeCallableRequirement, ty::NominalTy};
+#[cfg(test)]
+use kagari_types::language::operation::NativeCallableRequirement;
+use kagari_types::ty::NominalTy;
 use std::{collections::HashMap, sync::Arc};
 
 /// A never-reused semantic identity, not a table locator or heap capability.
@@ -91,6 +93,7 @@ impl EnvironmentSnapshot {
             .operation_slot(&self.groups, receiver, interface, slot)
     }
 
+    #[cfg(test)]
     pub(crate) fn operation(
         &self,
         required: &NativeCallableRequirement,

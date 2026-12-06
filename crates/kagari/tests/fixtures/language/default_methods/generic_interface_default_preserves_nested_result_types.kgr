@@ -9,7 +9,7 @@ struct Number {}
 impl Wrap for Number {}
 
 fn main() -> i32 {
-    val source: Wrap = Number {};
+    val source = Number {};
     match source.wrap(42) {
         Some(inner) => match inner {
             Some(value) => value,

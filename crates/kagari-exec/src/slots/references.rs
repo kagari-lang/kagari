@@ -18,9 +18,6 @@ impl DefinitionReferences for SemanticSlots {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        if let Some(value0) = self.generic.as_ref() {
-            (value0).visit_definition_ids(visit, cancel)?;
-        }
         if let Some(value0) = self.protocol_adapter.as_ref() {
             (value0).visit_definition_ids(visit, cancel)?;
         }
@@ -47,11 +44,6 @@ impl NormalizeDefinitions for SemanticSlots {
     ) -> Result<Self, DefinitionReferenceError> {
         mapper.check()?;
         Ok(SemanticSlots {
-            generic: self
-                .generic
-                .as_ref()
-                .map(|value| (value).normalize_definitions(mapper))
-                .transpose()?,
             protocol_adapter: self
                 .protocol_adapter
                 .as_ref()

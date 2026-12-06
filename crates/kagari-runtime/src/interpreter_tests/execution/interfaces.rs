@@ -1,7 +1,7 @@
 use crate::native::interfaces::Interface;
 #[cfg(test)]
 use crate::test_support::bytecode::load_bytecode;
-use kagari_types::ty::{NominalTy, Ty, TyKind};
+use kagari_types::ty::{Ty, TyKind};
 
 use super::*;
 use crate::{
@@ -109,10 +109,10 @@ fn interface_method_slots_follow_trait_order_even_when_impl_order_differs() {
         .make_interface(&loaded, 0, &RootedValue::from(7i32))
         .unwrap();
     let first = runtime
-        .resolve_interface_method_slot(&boxed, interface, 0, &[])
+        .resolve_interface_method_slot(&boxed, interface, 0)
         .unwrap();
     let second = runtime
-        .resolve_interface_method_slot(&boxed, interface, 1, &[])
+        .resolve_interface_method_slot(&boxed, interface, 1)
         .unwrap();
     let method = |name| {
         loaded.bytecode.interface_tables[0]
@@ -145,7 +145,7 @@ fn interface_method_slots_follow_trait_order_even_when_impl_order_differs() {
     );
     assert!(
         runtime
-            .resolve_interface_method_slot(&boxed, interface, 2, &[])
+            .resolve_interface_method_slot(&boxed, interface, 2)
             .is_err()
     );
     let mut wrong = interface.clone();
@@ -158,7 +158,7 @@ fn interface_method_slots_follow_trait_order_even_when_impl_order_differs() {
     wrong.declaration = other;
     assert!(
         runtime
-            .resolve_interface_method_slot(&boxed, &wrong, 0, &[])
+            .resolve_interface_method_slot(&boxed, &wrong, 0)
             .is_err()
     );
 }
@@ -234,15 +234,17 @@ fn static_bound_calls_preserve_explicit_self_typed_arguments_and_checked_signatu
             .iter_mut()
             .flat_map(|module| &mut module.functions)
             .flat_map(|function| &mut function.instructions)
-            .find_map(|instruction| match instruction {
-                BytecodeInstruction::Call {
-                    dst,
-                    callee: CallTarget::InterfaceMethod { contract, .. },
-                    args,
-                } if contract.receiver.is_some() && args.len() == 2 => Some((dst, args)),
-                _ => None,
+            .find_map(|instruction| {
+                let BytecodeInstruction::Call { dst, callee, args } = instruction else {
+                    return None;
+                };
+                (matches!(
+                    callee,
+                    CallTarget::Function(_) | CallTarget::ModuleFunction { .. }
+                ) && args.len() == 2)
+                    .then_some((dst, args))
             })
-            .expect("shared static call with an explicit Self-typed argument");
+            .expect("concrete static call with an explicit Self-typed argument");
         match corruption {
             0 => {
                 args.pop();
@@ -482,10 +484,15 @@ fn source_interface_dispatch_selects_current_method_and_descendant_after_reload(
 }
 
 #[test]
-fn generic_interface_and_retained_closure_keep_their_environment_after_reload() {
+fn fixed_interface_and_retained_closure_select_current_inner_calls_after_reload() {
     let source = include_str!("../../../tests/fixtures/execution/generic-interface-capture.kgr");
     let mut runtime = test_runtime(Default::default());
-    let old = load_bytecode(&mut runtime, "shared-reload", compile_test_bytecode(source)).unwrap();
+    let old = load_bytecode(
+        &mut runtime,
+        "fixed-interface-reload",
+        compile_test_bytecode(source),
+    )
+    .unwrap();
     let _old_program = old;
     let old = runtime.select_program(&_old_program).unwrap();
     let interface = runtime
@@ -509,7 +516,7 @@ fn generic_interface_and_retained_closure_keep_their_environment_after_reload() 
     let candidate = runtime
         .stage_reload_program(
             &_old_program,
-            Some("shared-reload".into()),
+            Some("fixed-interface-reload".into()),
             compile_test_bytecode(&source.replace("42", "43")),
         )
         .unwrap();
@@ -747,7 +754,7 @@ fn interface_instruction_uses_a_reachable_dependency_table() {
 }
 
 #[test]
-fn shared_calls_retain_the_callers_nominal_layout_generation() {
+fn fixed_slots_keep_nominal_layout_provenance() {
     let source = include_str!("../../../tests/fixtures/execution/interface-generic-provenance.kgr");
     check_type_provenance_installations(source, 1);
 }
@@ -823,11 +830,6 @@ fn check_type_provenance_installations(source: &str, item_constructions: usize) 
             .alloc_struct(item_layout(&old), &[RootedValue::from(1i32)])
             .unwrap();
         let current_layout = item_layout(&second);
-        let item_type = Ty::structure(NominalTy {
-            declaration: current_layout.layout().declaration.clone(),
-            arguments: vec![],
-            associated_types: Default::default(),
-        });
         let current_item = runtime
             .alloc_struct(current_layout, &[RootedValue::from(1i32)])
             .unwrap();
@@ -843,11 +845,8 @@ fn check_type_provenance_installations(source: &str, item_constructions: usize) 
                 _ => None,
             })
             .unwrap();
-        let arguments = runtime
-            .resolve_type_arguments(&second, &[item_type])
-            .unwrap();
         let method = runtime
-            .resolve_interface_method_slot(&interface, trait_type, 0, &arguments)
+            .resolve_interface_method_slot(&interface, trait_type, 0)
             .unwrap();
         runtime
             .validate_interface_method_arguments(&method, &[RootedValue::from(7i32), current_item])
@@ -867,14 +866,6 @@ fn check_type_provenance_installations(source: &str, item_constructions: usize) 
                     &method,
                     &[RootedValue::from(7i32), foreign_item]
                 )
-                .is_err()
-        );
-        let foreign_arguments = runtime
-            .resolve_type_arguments(&foreign, slice::from_ref(arguments[0].ty()))
-            .unwrap();
-        assert!(
-            runtime
-                .resolve_interface_method_slot(&interface, trait_type, 0, &foreign_arguments)
                 .is_err()
         );
     }
@@ -936,7 +927,7 @@ fn check_type_provenance_installations(source: &str, item_constructions: usize) 
 }
 
 #[test]
-fn shared_aggregate_fields_retain_the_callers_nominal_generation() {
+fn concrete_aggregate_fields_retain_the_callers_nominal_generation() {
     check_type_provenance_installations(
         include_str!("../../../tests/fixtures/execution/interface-aggregate-provenance.kgr"),
         1,
@@ -944,7 +935,7 @@ fn shared_aggregate_fields_retain_the_callers_nominal_generation() {
 }
 
 #[test]
-fn shared_closure_signatures_distinguish_nominal_generations() {
+fn concrete_closure_signatures_distinguish_nominal_generations() {
     let source = include_str!("../../../tests/fixtures/execution/interface-closure-signature.kgr");
     let mut runtime = test_runtime(Default::default());
     let old = load_bytecode(&mut runtime, "closure-scope", compile_test_bytecode(source)).unwrap();
@@ -988,17 +979,6 @@ fn shared_closure_signatures_distinguish_nominal_generations() {
             .run(|runtime, stack, value| stack.retain_result(runtime, value))
             .unwrap()
     };
-    let item = current
-        .bytecode
-        .structures
-        .iter()
-        .find(|layout| layout.declaration.name() == Some("Item"))
-        .unwrap();
-    let ty = Ty::structure(NominalTy {
-        declaration: item.declaration.clone(),
-        arguments: vec![],
-        associated_types: Default::default(),
-    });
     let interface = old
         .bytecode
         .public_items
@@ -1011,15 +991,9 @@ fn shared_closure_signatures_distinguish_nominal_generations() {
             _ => None,
         })
         .unwrap();
-    for (owner, receiver, valid) in [
-        (&old, &receiver, false),
-        (&current, &current_receiver, true),
-    ] {
-        let arguments = runtime
-            .resolve_type_arguments(owner, slice::from_ref(&ty))
-            .unwrap();
+    for (receiver, valid) in [(&receiver, false), (&current_receiver, true)] {
         let method = runtime
-            .resolve_interface_method_slot(receiver, interface, 0, &arguments)
+            .resolve_interface_method_slot(receiver, interface, 0)
             .unwrap();
         assert_eq!(
             runtime

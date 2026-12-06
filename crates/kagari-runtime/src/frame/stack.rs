@@ -4,10 +4,7 @@ use crate::{
     error::{RuntimeError, fault::EngineFault},
     execution::{roots::SessionId, space},
     execution_metadata::managed::sources::MetadataSource,
-    frame::{
-        ExecutionFrame, FrameDispatch, FrameEntry, FrameEnvironment, FrameStack,
-        arguments::FrameArguments,
-    },
+    frame::{ExecutionFrame, FrameDispatch, FrameEntry, FrameStack, arguments::FrameArguments},
     module::{ExecutableModule, managed::source::RevisionSource},
     native::conversion::arguments::ArgumentValues,
     session::SessionState,
@@ -217,10 +214,6 @@ impl FrameStack {
             .as_ref()
             .ok_or_else(|| RuntimeError::module_validation("method computation root"))?;
         let metadata = MetadataSource::HostApplication(source);
-        let environment = view.environment().map(|facts| FrameEnvironment {
-            facts: facts.clone(),
-            source: metadata,
-        });
         let origin = method.body_origin()?;
         drop(view);
         // The host lease remains alive until the window has published all edges.
@@ -236,7 +229,7 @@ impl FrameStack {
                 prepared: None,
                 entry: FrameEntry::Call,
                 invocation: Some(method.invocation.clone()),
-                environment,
+                environment: None,
             },
         )
         .map(|_| ())

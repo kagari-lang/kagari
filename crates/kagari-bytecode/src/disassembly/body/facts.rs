@@ -69,31 +69,6 @@ fn contracts(
     context: &DisplayContext,
     semantic: &BytecodeSemanticSlots,
 ) -> io::Result<()> {
-    if let Some(generic) = &semantic.generic {
-        writeln!(writer, "  generic:")?;
-        for (index, parameter) in generic.parameters.iter().enumerate() {
-            writeln!(
-                writer,
-                "    parameter#{index}: owner={} position={}",
-                context.binder_owner(&parameter.owner),
-                parameter.position
-            )?;
-        }
-        for (index, bound) in generic.bounds.iter().enumerate() {
-            write!(
-                writer,
-                "    bound#{index}: type={} constraints=[",
-                context.ty(&bound.ty)
-            )?;
-            for (index, constraint) in bound.constraints.iter().enumerate() {
-                if index != 0 {
-                    write!(writer, ", ")?;
-                }
-                write!(writer, "{}", context.ty(&Ty::interface(constraint.clone())))?;
-            }
-            writeln!(writer, "]")?;
-        }
-    }
     if let Some(adapter) = &semantic.protocol_adapter {
         write!(
             writer,

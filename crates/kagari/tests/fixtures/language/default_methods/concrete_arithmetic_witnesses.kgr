@@ -1,0 +1,25 @@
+use std::ops::{Add, Sub};
+
+trait AddRunner<T: Add<i32, Output = i32>> {
+    fn add(self, left: T, right: i32) -> i32 {
+        left + right
+    }
+}
+
+trait SubRunner<T: Sub<i32, Output = i32>> {
+    fn sub(self, left: T, right: i32) -> i32 {
+        left - right
+    }
+}
+
+struct Source {}
+
+impl<T: Add<i32, Output = i32>> AddRunner<T> for Source {}
+
+impl<T: Sub<i32, Output = i32>> SubRunner<T> for Source {}
+
+fn main() -> i32 {
+    val add: AddRunner<i32> = Source {};
+    val sub: SubRunner<i32> = Source {};
+    add.add(20, 22) + sub.sub(1, 1)
+}

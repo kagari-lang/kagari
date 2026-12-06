@@ -9,9 +9,7 @@ use kagari_base::{
         wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
-use kagari_types::ty::binder::TupleProtocol;
 use serde::{Deserialize, Serialize};
-use std::num::NonZeroU32;
 
 #[derive(Serialize, Deserialize)]
 pub enum InterfaceTableKeyRecord {
@@ -20,11 +18,6 @@ pub enum InterfaceTableKeyRecord {
         module: PortableDefinitionRef,
         receiver: WireType,
         interface: NominalTyRecord,
-    },
-    SharedTuple {
-        module: PortableDefinitionRef,
-        protocol: TupleProtocol,
-        arity: NonZeroU32,
     },
 }
 
@@ -48,13 +41,6 @@ impl InterfaceTableKeyRecord {
                 module: module()?,
                 receiver: WireType::encode(&key.receiver, encoding, cancel)?,
                 interface: NominalTyRecord::encode(&key.interface, encoding, cancel)?,
-            },
-            InterfaceTableKey::SharedTuple {
-                protocol, arity, ..
-            } => Self::SharedTuple {
-                module: module()?,
-                protocol: *protocol,
-                arity: *arity,
             },
         })
     }
@@ -83,15 +69,6 @@ impl InterfaceTableKeyRecord {
                 receiver.decode(decoding, cancel)?,
                 interface.decode(decoding, cancel)?,
             ),
-            Self::SharedTuple {
-                module: owner,
-                protocol,
-                arity,
-            } => InterfaceTableKey::SharedTuple {
-                module: module(owner)?,
-                protocol,
-                arity,
-            },
         })
     }
 }

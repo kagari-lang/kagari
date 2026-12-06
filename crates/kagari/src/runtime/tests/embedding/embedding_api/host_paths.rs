@@ -162,7 +162,6 @@ fn host_path_artifact(
     let import = NativeImport {
         receiver_access: None,
         result_adapter: None,
-        generic: None,
         instance: ConcreteFunctionIdentity {
             generated: None,
             declaration: make.declaration.clone(),

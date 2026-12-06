@@ -24,11 +24,7 @@ impl NormalizeDefinitions for NativeImport {
                 .as_ref()
                 .map(|value| (value).normalize_definitions(mapper))
                 .transpose()?,
-            generic: self
-                .generic
-                .as_ref()
-                .map(|value| (value).normalize_definitions(mapper))
-                .transpose()?,
+
             instance: self.instance.normalize_definitions(mapper)?,
             binding: mapper.reference(&self.binding)?,
             signature: self.signature.normalize_definitions(mapper)?,
@@ -50,9 +46,6 @@ impl DefinitionReferences for NativeImport {
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         if let Some(value0) = self.result_adapter.as_ref() {
-            (value0).visit_definition_ids(visit, cancel)?;
-        }
-        if let Some(value0) = self.generic.as_ref() {
             (value0).visit_definition_ids(visit, cancel)?;
         }
         self.instance.visit_definition_ids(visit, cancel)?;

@@ -26,9 +26,8 @@ impl ShapeBudget {
             TyKind::Infer(_) | TyKind::Unknown | TyKind::Error => {
                 return Err(TypeTransformError::InvalidContract);
             }
-            TyKind::Parameter(GenericParam { owner, position }) => {
+            TyKind::Parameter(GenericParam { owner, .. }) => {
                 owner.validate()?;
-                owner.validate_position(*position)?;
                 0
             }
             TyKind::Range(..) | TyKind::Array(_) => 1,

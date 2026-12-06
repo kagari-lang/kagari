@@ -78,4 +78,12 @@ pub native fn projected<T: Producer<Good>>();
 
 pub native fn check<T: Marker + Family<Good>>();
 
-pub native fn produce<T: Marker>() -> Read<Item = Good>;
+pub trait Produced {
+    type Item;
+}
+
+impl<T> Produced for Box<T> {
+    type Item = Good;
+}
+
+pub native fn produce<T: Marker>() -> Produced<Item = Good>;

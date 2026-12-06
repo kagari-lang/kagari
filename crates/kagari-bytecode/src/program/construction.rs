@@ -1,4 +1,4 @@
-//! Recheck closed shared construction coverage using executable slots alone.
+//! Recheck concrete construction coverage using executable slots alone.
 use crate::{
     artifact::MAX_ARTIFACT_TABLE_RECORDS,
     instruction::{BytecodeInstruction, CallTarget, ConstructionTarget as BytecodeConstruction},
@@ -14,7 +14,7 @@ use kagari_exec::{
     },
     exec_types::{InterfaceTableApplication, PublicItem, trait_contract},
 };
-use kagari_types::ty::{NominalTy, Ty, TyKind, substitution::TypeSubstitution};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 use std::{fmt, sync::Arc};
 
@@ -89,35 +89,6 @@ pub(super) fn verify(
                         });
                         steps.push(ConstructionStep::Dispatch(contract.as_ref().clone()));
                     }
-                    BytecodeInstruction::Call {
-                        callee:
-                            CallTarget::Shared {
-                                module: owner,
-                                target,
-                                contract,
-                            },
-                        ..
-                    } => {
-                        steps.push(ConstructionStep::Evidence {
-                            operations: contract.operations.clone(),
-                            constructions: contract.constructions.clone(),
-                        });
-                        let owner = &program.modules[owner.index()];
-                        let identity = match target {
-                            CallableTarget::Script(target) => {
-                                owner.functions[target.index()].identity.as_ref()
-                            }
-                            CallableTarget::Native(target) => {
-                                Some(&owner.native_imports[target.index()].instance)
-                            }
-                        };
-                        if let Some(identity) = identity {
-                            steps.push(ConstructionStep::Call {
-                                body: identity.clone(),
-                                arguments: contract.arguments.clone(),
-                            });
-                        }
-                    }
                     BytecodeInstruction::MakeClosure {
                         function: target, ..
                     }
@@ -128,14 +99,7 @@ pub(super) fn verify(
                         if let Some(identity) = &target.identity {
                             steps.push(ConstructionStep::Call {
                                 body: identity.clone(),
-                                arguments: target
-                                    .metadata
-                                    .semantic
-                                    .generic
-                                    .as_ref()
-                                    .map_or_else(Vec::new, |body| {
-                                        body.parameters.iter().map(|p| p.as_type()).collect()
-                                    }),
+                                arguments: vec![],
                             });
                         }
                     }
@@ -144,12 +108,7 @@ pub(super) fn verify(
             }
             bodies.push(ConstructionBody {
                 identity: identity.clone(),
-                parameters: function
-                    .metadata
-                    .semantic
-                    .generic
-                    .as_ref()
-                    .map_or_else(Vec::new, |body| body.parameters.clone()),
+                parameters: vec![],
                 steps,
             });
         }
@@ -173,10 +132,6 @@ pub(super) fn verify(
             let Some(table) = template.instantiate(&linked.arguments, &[]) else {
                 continue;
             };
-            let mut bindings = TypeSubstitution::default();
-            for (parameter, argument) in template.generic_params.iter().zip(&linked.arguments) {
-                bindings.bind(&parameter.owner, parameter.position, argument);
-            }
             let TyKind::Trait(interface) = table.trait_type.kind() else {
                 continue;
             };
@@ -212,29 +167,13 @@ pub(super) fn verify(
                 else {
                     continue;
                 };
-                let Some(method) = table
-                    .methods
-                    .iter()
-                    .find(|method| method.signature.name == name)
-                else {
-                    continue;
-                };
-                let arguments = if matches!(slot.target, CallableTarget::Native(id) if module.native_imports[id.index()].generic.is_none())
-                {
-                    vec![]
-                } else {
-                    slot.arguments
-                        .iter()
-                        .map(|ty| bindings.apply(ty, cancel).map_err(|_| invalid()))
-                        .collect::<Result<Vec<_>, _>>()?
-                };
                 methods.push(ConstructionMethod {
                     interface: interface.clone(),
                     receiver: table.for_type.clone(),
                     slot: method_slot as u32,
                     body: identity.clone(),
-                    parameters: method.signature.generic_params.clone(),
-                    arguments,
+                    parameters: vec![],
+                    arguments: vec![],
                 });
             }
         }

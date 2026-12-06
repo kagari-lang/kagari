@@ -2,12 +2,9 @@ use super::*;
 use bincode::{DefaultOptions, Options};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
-    language::{Protocol, binding},
+    language::binding,
     scalar::BuiltinType,
-    ty::{
-        GenericParam, NominalTy, Ty, TyKind,
-        binder::{BinderOwner, TupleBinder, TupleBinderRole, TupleProtocol},
-    },
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 
 fn path(kind: DefinitionKind, name: &str) -> DefinitionId {
@@ -47,22 +44,12 @@ fn fixture(reverse: bool) -> Vec<Ty> {
         arguments: vec![param.clone()],
         associated_types: Default::default(),
     };
-    let wrapper = GenericParam {
-        owner: BinderOwner::Tuple(Box::new(TupleBinder {
-            module: ModuleIdentity::single_file("bridge.kgr"),
-            protocol: TupleProtocol::PartialEq,
-            arity: 2,
-            role: TupleBinderRole::Wrapper(
-                Protocol::PartialEq
-                    .definition()
-                    .child(DefinitionKind::Method, "eq", 0)
-                    .unwrap(),
-            ),
-        })),
+    let method_parameter = GenericParam {
+        owner: path(DefinitionKind::Method, "apply").into(),
         position: 1,
     };
     vec![
-        wrapper.as_type(),
+        method_parameter.as_type(),
         Ty::interface(nominal.clone()),
         Ty::new(TyKind::Projection {
             arguments: vec![Ty::builtin(BuiltinType::Bool)],

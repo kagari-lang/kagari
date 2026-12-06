@@ -3,7 +3,7 @@ struct Item {
 }
 
 trait Capture {
-    fn capture<T>(self, value: T) -> fn() -> T {
+    fn capture(self, value: Item) -> fn() -> Item {
         || value
     }
 }

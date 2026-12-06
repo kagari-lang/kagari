@@ -1,0 +1,11 @@
+trait Transform {
+    fn apply<K: Ord>(self, value: K) -> K;
+}
+
+fn forward<T: Transform, K: Ord>(receiver: T, value: K) -> K {
+    receiver.apply(value)
+}
+
+fn call<T: Transform>(receiver: T) -> i32 {
+    forward(receiver, 42)
+}

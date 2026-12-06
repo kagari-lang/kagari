@@ -10,21 +10,14 @@ use crate::{
             CallRoute,
             bindings::{PreparedSelection, PublishedRoutes},
         },
-        execution::{
-            ExecutionFunction,
-            calls::{PreparedCallTarget, PreparedClosureSignature},
-        },
+        execution::{ExecutionFunction, calls::PreparedCallTarget},
     },
 };
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget},
     module::{BytecodeFunction, CallableTarget},
 };
-use kagari_exec::{
-    call_contracts::{interface::InterfaceCallContract, shared::SharedCall},
-    ids::FunctionRef,
-};
-use kagari_types::ty::Ty;
+use kagari_exec::{call_contracts::interface::InterfaceCallContract, ids::FunctionRef};
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -32,15 +25,10 @@ pub(crate) enum LinkedCall {
     Physical,
     Direct(BoundRoute),
     SelfTail(Box<TailLink>),
-    Shared {
-        route: BoundRoute,
-        contract: Box<SharedCall>,
-    },
     Interface {
         contract: Box<InterfaceCallContract>,
         prepared: Option<Arc<ScopedInterfaceCall>>,
     },
-    Closure(Option<Box<Ty>>),
 }
 
 /// Only candidate sites carry these extra facts. Ordinary direct bindings keep
@@ -86,7 +74,7 @@ impl LinkedCall {
     pub(super) fn rebound(&self, routes: &PublishedRoutes) -> Result<Self, RuntimeError> {
         let mut result = self.clone();
         let binding = match &mut result {
-            Self::Direct(binding) | Self::Shared { route: binding, .. } => binding,
+            Self::Direct(binding) => binding,
             Self::SelfTail(tail) => &mut tail.binding,
             _ => return Ok(result),
         };
@@ -141,18 +129,6 @@ impl Runtime {
                 };
                 match (&call.target, callee) {
                     (
-                        PreparedCallTarget::Shared { module, target },
-                        CallTarget::Shared { contract, .. },
-                    ) => Ok(LinkedCall::Shared {
-                        route: BoundRoute::new(
-                            owner
-                                .member(*module)
-                                .ok_or_else(invalid)?
-                                .bind_call_route(*target)?,
-                        ),
-                        contract: contract.clone(),
-                    }),
-                    (
                         PreparedCallTarget::Interface { closed, .. },
                         CallTarget::InterfaceMethod { contract, .. },
                     ) => {
@@ -168,20 +144,6 @@ impl Runtime {
                             contract: contract.clone(),
                             prepared,
                         })
-                    }
-                    (
-                        PreparedCallTarget::Closure(closure),
-                        CallTarget::ClosureRegister { register, .. },
-                    ) if matches!(&closure.signature, PreparedClosureSignature::Scoped) => {
-                        Ok(LinkedCall::Closure(
-                            function
-                                .metadata
-                                .semantic
-                                .slots
-                                .get(&register.index())
-                                .cloned()
-                                .map(Box::new),
-                        ))
                     }
                     (
                         PreparedCallTarget::Static { module, target },

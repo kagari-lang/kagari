@@ -34,18 +34,8 @@ impl OperationGroupObject {
             if index.is_multiple_of(1024) {
                 resources.poll_closed()?;
             }
-            pending.try_reserve(4)?;
+            pending.try_reserve(1)?;
             pending.push(MetadataEdge::Program(&operation.owner));
-            pending.extend(operation.application.map(MetadataEdge::Application));
-            if let Some(generic) = &operation.generic {
-                pending.push(MetadataEdge::Binding(&generic.receiver_table));
-                pending.extend(
-                    generic
-                        .receiver_environment
-                        .iter()
-                        .map(MetadataEdge::EnvironmentFacts),
-                );
-            }
         }
         // Group membership is physical containment, not a self-ID edge. Individual
         // members keep their visibility/evidence while sharing dictionary storage.

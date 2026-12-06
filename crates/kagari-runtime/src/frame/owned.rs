@@ -39,14 +39,7 @@ impl FrameStack {
             }
             let prepared = runtime
                 .modules
-                .linked_function(
-                    &frame.loaded,
-                    function,
-                    frame
-                        .environment()
-                        .as_ref()
-                        .map(|environment| environment.id),
-                )
+                .linked_function(&frame.loaded, function)
                 .ok_or_else(|| RuntimeError::module_validation("missing resumed call table"))?;
             links.push((index, prepared));
         }
