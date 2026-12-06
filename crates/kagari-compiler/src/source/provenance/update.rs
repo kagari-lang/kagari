@@ -318,7 +318,7 @@ pub(in crate::source) fn collect(
 ) -> Result<SourceEvidence, DefinitionReferenceError> {
     let hir = &module.lowered.module;
     let mut result = SourceEvidence::default();
-    for function in &hir.functions {
+    for function in &hir.headers.functions {
         let typed = module
             .typed
             .signatures()
@@ -339,7 +339,7 @@ pub(in crate::source) fn collect(
             budget,
         )?);
     }
-    for item in &hir.consts {
+    for item in &hir.headers.consts {
         result.bodies.push(provenance(
             module,
             ResolvedName::Const(item.id),
@@ -348,9 +348,9 @@ pub(in crate::source) fn collect(
         )?);
     }
     let mut builders = Vec::new();
-    for item in &hir.statics {
-        let initializer = item
-            .initializer_span
+    for item in &hir.headers.statics {
+        let initializer = hir
+            .static_initializer_span(item.id)
             .ok_or(DefinitionReferenceError::InvalidContract)?;
         let body = builder(
             module,

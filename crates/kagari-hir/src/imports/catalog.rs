@@ -3,6 +3,7 @@
 use crate::{
     collections::{HashMap, HashSet},
     declarations::{DeclarationBudget, SourceDeclarations},
+    hir::path::PathNames,
     imports::{
         BindingCandidate, BindingOrigin, DirectiveId, InstalledPrefixId, LocalName, NamespaceId,
         ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
@@ -11,7 +12,7 @@ use crate::{
         solver::{ImportSolveError, Observation, PendingGlobs},
     },
     lower::LoweredModule,
-    resolver::table::NameTable,
+    resolver::{resolved::ResolvedName, table::NameTable},
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -23,6 +24,7 @@ use smallvec::SmallVec;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    iter,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -208,6 +210,40 @@ impl NamespaceCatalog {
         unit: &SourceUnit,
     ) -> Option<&Arc<SourceDeclarations>> {
         self.declarations.get(unit)
+    }
+
+    /// Returns the declaration identity for an exact address in this catalog.
+    /// This checks membership, not access: callers must select the target via lookup.
+    pub fn source_definition(&self, source: &SourceDeclRef) -> Option<&DefinitionId> {
+        self.source_declarations(&source.unit)?
+            .source_definition(source.item)
+    }
+
+    /// Projects a graph lookup target to its semantic name. Only the exact
+    /// owning unit can use a local declaration slot.
+    pub fn resolved_name(
+        &self,
+        target: &ResolvedTarget,
+        importer: Option<&SourceUnit>,
+    ) -> Option<ResolvedName> {
+        match target {
+            ResolvedTarget::Namespace(ns) => self
+                .namespaces
+                .contains_key(ns)
+                .then_some(ResolvedName::Namespace(*ns)),
+            ResolvedTarget::Source(source) => {
+                let declarations = self.source_declarations(&source.unit)?;
+                if importer == Some(&source.unit)
+                    && let Some(local) = source.item.local()
+                {
+                    return Some(local);
+                }
+                declarations
+                    .source_definition(source.item)
+                    .cloned()
+                    .map(ResolvedName::Definition)
+            }
+        }
     }
 
     pub(crate) fn member(
@@ -492,31 +528,6 @@ impl NamespaceCatalog {
         })
     }
 
-    /// Walks borrowed suffix components from an existing root lookup.
-    ///
-    /// Empty components are skipped. A failed root/component stops traversal unchanged;
-    /// successful steps append provenance. No local bindings or import records are added.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Cancelled` if cancellation is observed during traversal.
-    pub fn resolve_path(
-        &self,
-        ctx: &LookupContext<'_>,
-        root: LookupResult,
-        suffix: &[String],
-        namespace: NameNamespace,
-        cancel: &CancellationToken,
-    ) -> Result<LookupResult, Cancelled> {
-        self.resolve_components(
-            ctx,
-            root,
-            suffix.iter().map(String::as_str),
-            namespace,
-            cancel,
-        )
-    }
-
     fn resolve_components<'a>(
         &self,
         ctx: &LookupContext<'_>,
@@ -559,6 +570,16 @@ impl NamespaceCatalog {
         &self,
         ctx: &LookupContext<'_>,
         path: &[String],
+        namespace: NameNamespace,
+        cancel: &CancellationToken,
+    ) -> Result<LookupResult, Cancelled> {
+        self.absolute_components(ctx, path.iter().map(String::as_str), namespace, cancel)
+    }
+
+    fn absolute_components<'a>(
+        &'a self,
+        ctx: &LookupContext<'_>,
+        path: impl Iterator<Item = &'a str>,
         namespace: NameNamespace,
         cancel: &CancellationToken,
     ) -> Result<LookupResult, Cancelled> {
@@ -734,6 +755,45 @@ impl NamespaceCatalog {
         namespace: NameNamespace,
         cancel: &CancellationToken,
     ) -> Result<LookupResult, Cancelled> {
+        let (root, suffix) = name.split_once("::").unwrap_or((name, ""));
+        // A nonempty textual suffix selects the type namespace even if traversal
+        // skips all of its components.
+        let suffix = (!suffix.is_empty()).then(|| suffix.split("::"));
+        self.lookup_components(names, root, suffix, namespace, cancel)
+    }
+
+    /// Resolves borrowed names, including paths whose terminal is stored separately.
+    pub fn resolve_path(
+        &self,
+        names: &NameTable,
+        path: PathNames<'_>,
+        namespace: NameNamespace,
+        cancel: &CancellationToken,
+    ) -> Option<LookupHit> {
+        self.lookup_path(names, path, namespace, cancel).ok()?.hit()
+    }
+
+    pub(crate) fn lookup_path(
+        &self,
+        names: &NameTable,
+        path: PathNames<'_>,
+        namespace: NameNamespace,
+        cancel: &CancellationToken,
+    ) -> Result<LookupResult, Cancelled> {
+        let mut segments = path.iter();
+        let root = segments.next().unwrap_or_default();
+        let suffix = (segments.len() != 0).then_some(segments);
+        self.lookup_components(names, root, suffix, namespace, cancel)
+    }
+
+    fn lookup_components<'a>(
+        &'a self,
+        names: &NameTable,
+        root: &'a str,
+        suffix: Option<impl Iterator<Item = &'a str>>,
+        namespace: NameNamespace,
+        cancel: &CancellationToken,
+    ) -> Result<LookupResult, Cancelled> {
         let Some(unit) = &names.unit else {
             return Ok(LookupResult::Missing);
         };
@@ -741,32 +801,17 @@ impl NamespaceCatalog {
             return Ok(LookupResult::StaleSource);
         }
         let ctx = LookupContext::new(unit);
-        let (root, suffix) = name.split_once("::").unwrap_or((name, ""));
-        // Root lookup stays literal; its category uses raw suffix emptiness even
-        // when parsing below discards every suffix component.
-        let result = self.scope_hit(
-            names,
-            root,
-            if suffix.is_empty() {
-                namespace
-            } else {
-                NameNamespace::Type
-            },
-        );
-        if matches!(result, LookupResult::Missing) {
-            let path = name
-                .split("::")
-                .filter(|component| !component.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            self.absolute(&ctx, &path, namespace, cancel)
+        let root_namespace = if suffix.is_some() {
+            NameNamespace::Type
         } else {
-            let suffix = suffix
-                .split("::")
-                .filter(|component| !component.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            self.resolve_path(&ctx, result, &suffix, namespace, cancel)
+            namespace
+        };
+        let result = self.scope_hit(names, root, root_namespace);
+        let suffix = suffix.into_iter().flatten();
+        if matches!(result, LookupResult::Missing) {
+            self.absolute_components(&ctx, iter::once(root).chain(suffix), namespace, cancel)
+        } else {
+            self.resolve_components(&ctx, result, suffix, namespace, cancel)
         }
     }
 }
@@ -804,13 +849,9 @@ impl NamespaceCatalog {
     fn package_path<'a>(
         &'a self,
         identity: &'a ModuleIdentity,
-        path: &'a [String],
+        path: impl Iterator<Item = &'a str>,
     ) -> Option<(&'a PackageId, Vec<&'a str>)> {
-        let mut segments = path
-            .iter()
-            .map(String::as_str)
-            .filter(|segment| !segment.is_empty())
-            .peekable();
+        let mut segments = path.filter(|segment| !segment.is_empty()).peekable();
         let (package, mut components) = match segments.next()? {
             "crate" => (identity.package(), vec![]),
             "self" => (identity.package(), identity.segments().collect()),
@@ -972,7 +1013,7 @@ impl NamespaceCatalog {
     ) {
         let Some((package, components)) = self
             .module_for_unit(importer)
-            .and_then(|owner| self.package_path(owner, path))
+            .and_then(|owner| self.package_path(owner, path.iter().map(String::as_str)))
         else {
             return;
         };

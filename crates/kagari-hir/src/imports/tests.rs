@@ -336,9 +336,13 @@ fn wildcard_import_expands_authored_native_module_declarations() {
     assert!(matches!(
         imports
             .scope
-            .lookup("echo", NameNamespace::Value)
+            .lookup(
+                &snapshot.module_graph().catalog,
+                "echo",
+                NameNamespace::Value
+            )
             .and_then(|b| b.target()),
-        Some(ResolvedName::Source(_))
+        Some(ResolvedName::Definition(_))
     ));
     assert!(
         snapshot
@@ -566,7 +570,7 @@ fn package_projection_resolves_rootless_imports_and_only_links_used_packages() {
         activation
             .imports
             .scope
-            .lookup("extension", NameNamespace::Type)
+            .lookup(&graph.catalog, "extension", NameNamespace::Type)
             .is_none()
     );
     let reachable = graph.reachable_order(&consumer, &cancel).unwrap();

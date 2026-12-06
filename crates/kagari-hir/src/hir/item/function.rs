@@ -3,12 +3,10 @@
 use crate::hir::{
     ids::{BlockId, FunctionId, GenericParamId, ParamId, TypeRefId},
     item::behavior::TraitBound,
-    origin::NodeOrigin,
 };
-use kagari_base::span::Span;
 use kagari_types::visibility::Visibility;
 
-/// A function declaration's signature and implementation, stored in `Module.functions`.
+/// A function declaration's signature and implementation, stored in `ModuleItems.functions`.
 ///
 /// ```text
 /// pub fn echo<T: PartialEq>(x: T) -> T where T: Eq { x }
@@ -17,24 +15,24 @@ use kagari_types::visibility::Visibility;
 ///     generic_params: [g],
 ///     bounds: [TraitBound { target: "T", target_ref: t_where, traits: [eq_ref] }],
 ///     params: [Param { id: p, name: "x", ty: t_param }],
-///     return_type: Some(t_result), implementation: Script(b),
+///     return_type: Some(t_result), implementation: Script,
 /// }
-/// t_where, t_param, t_result -> HirNodes.type_ref -> TypeKind::Named("T")
+/// t_where, t_param, t_result -> HirNodes.type_ref -> TypeKind::Named(["T"])
 /// partial_eq_ref / eq_ref -> TraitRef { ty: ... } -> trait type syntax
-/// b -> HirNodes.block -> BlockData { statements: [], tail_expr: Some(x_expr) }
+/// b = Module.function_body(f); b -> HirNodes.block -> block with tail x_expr
 /// x_expr -> HirNodes.expr -> Name { name: "x", explicit_type: None }
 /// ```
 ///
 /// The traits require matching declarations from the installed foundation.
 /// Symbolic IDs are allocator outputs, not written syntax or promised indices.
-/// `f.index()` selects the function row carrying the origin; the stored
-/// `id` repeats that identity for consumers holding only `&Function`.
+/// `f.index()` selects the function header; `Module::item_site` uses
+/// `Item::Function(f)` to find its exact source ranges.
 ///
 /// Omitting `pub` selects `Private`; omitting generics/`where` leaves those buffers
 /// empty. Omitting `-> T` sets `return_type` to `None` (checked as unit), whereas
 /// `-> ()` stores `Some(unit_type)`. `async fn` sets `is_async`, while its written
 /// result type still describes the completed body. Trait requirements use `Required`;
-/// authored native declarations use `Native`. An empty `{}` is `Script(empty_block)`.
+/// authored native declarations use `Native`. An empty `{}` is `Script` with an empty block.
 /// Missing bodies in recovered syntax also use `Required`, without making them legal.
 ///
 /// Method signatures/bodies use this same collection: their `kind` is
@@ -44,15 +42,12 @@ use kagari_types::visibility::Visibility;
 /// parameters use `LocalId` in `ExprKind::Closure`. Named local `fn` declarations
 /// use `Local` and retain their declaring block without capturing its values.
 ///
-/// Lowering assigns `HirOwner::Body(BodyOwner::Function(f))` to signature/body
-/// nodes. Type annotations enter `HirNodes.types`, not the semantic type table;
-/// resolution, checking and compiler lowering consume these source records later.
+/// Signature type syntax is owned by `HirOwner::Declaration`, including for
+/// local functions. Executable nodes and `ParamId`s belong to
+/// `HirOwner::Body(BodyOwner::Function(f))`. Type annotations enter `HirNodes.types`;
+/// the semantic type table is populated during checking.
 #[derive(Debug, Clone)]
 pub struct Function {
-    /// Source range in the matching lowering.
-    pub origin: NodeOrigin,
-    /// Exact written name when available.
-    pub name_span: Option<Span>,
     /// Slot in the enclosing module's function collection.
     pub id: FunctionId,
     /// Module, local, trait method or implementation method origin.
@@ -71,11 +66,11 @@ pub struct Function {
     pub params: Vec<Param>,
     /// Explicit result type syntax, absent when omitted.
     pub return_type: Option<TypeRefId>,
-    /// Required member, authored script block or native declaration marker.
+    /// Required, script or native declaration kind.
     pub implementation: FunctionImplementation,
 }
 
-/// Structural implementation owned by a function declaration, not a runtime binding.
+/// Implementation kind of a function declaration, not a runtime binding.
 ///
 /// A native declaration alone grants no installation authority. Real forwarding
 /// defaults remain ordinary Script bodies and their calls are checked normally.
@@ -83,20 +78,10 @@ pub struct Function {
 pub enum FunctionImplementation {
     /// A trait member awaiting an implementation, or a missing body during recovery.
     Required,
-    /// A script block in the enclosing module's body table.
-    Script(BlockId),
+    /// A script declaration whose root is in the enclosing module's body table.
+    Script,
     /// An authored native declaration, without executable evidence.
     Native,
-}
-
-impl FunctionImplementation {
-    /// Returns the authored block only for a script implementation.
-    pub fn script_body(&self) -> Option<BlockId> {
-        match self {
-            Self::Script(body) => Some(*body),
-            Self::Required | Self::Native => None,
-        }
-    }
 }
 
 /// Declaration origin used by namespace collection and method-specific checking.
@@ -109,7 +94,7 @@ impl FunctionImplementation {
 ///
 /// | `fn run() {}` inside a block | `Local { block }` | `StmtKind::Function(f)` |
 ///
-/// All origins use `Module.functions`. This tag neither identifies the particular
+/// All origins use `ModuleItems.functions`. This tag neither identifies the particular
 /// trait/impl nor chooses the runtime calling convention. `User` also covers
 /// declaration-only installed functions; a closure remains an expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,8 +114,8 @@ pub enum FunctionKind {
 /// ```text
 /// fn add(x: i32) -> i32 { x + 1 }
 /// Param { id: p, name: "x", ty: t }
-/// t -> HirNodes.type_ref(t) -> TypeKind::Named("i32")
-/// p -> Module.parameter(p) -> name_span; resolved uses of x refer to Param(p)
+/// t -> HirNodes.type_ref(t) -> TypeKind::Named(["i32"])
+/// p -> Module.parameter(p) for its header and Module.parameter_site(p) for its name range
 /// ```
 ///
 /// `id` is allocated, not derived from the spelling. Its index is the position in
@@ -142,21 +127,10 @@ pub enum FunctionKind {
 /// inference-enabled `None`.
 #[derive(Debug, Clone)]
 pub struct Param {
-    /// Source range in the matching lowering.
-    pub origin: NodeOrigin,
-    /// Exact written name when available.
-    pub name_span: Option<Span>,
     /// Arena/function-qualified identity whose index is its position in `Function.params`.
     pub id: ParamId,
     /// Source name, including `self` where applicable.
     pub name: String,
     /// Parameter type syntax; missing required types use a placeholder.
     pub ty: TypeRefId,
-}
-
-impl Param {
-    /// Returns the binding name range, with the parameter extent as a recovery anchor.
-    pub fn binding_span(&self) -> Span {
-        self.origin.diagnostic_name(self.name_span)
-    }
 }

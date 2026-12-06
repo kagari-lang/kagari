@@ -7,7 +7,10 @@ use crate::{
         ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
     },
     callable::{AppliedCallSignature, CallableSignature},
-    hir::{expr::ExprKind, ids::ExprId},
+    hir::{
+        expr::{ExprKind, ExprList},
+        ids::ExprId,
+    },
     imports::{functions::ImportedFunction, types::aliases::resolved_alias},
     language::semantics as traits,
     resolver::resolved::ResolvedName,
@@ -16,27 +19,27 @@ use crate::{
         body::BodyChecker,
         completion, inference, members,
         table::CallTarget,
-        ty::{TypeContext, display_type_id, resolve_named_type},
+        ty::{TypeContext, display_type_id, resolve_path_reference},
     },
     types::{GenericParameterType, TypeId, TypeSubstitution},
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::language::Protocol;
-use std::iter;
+use std::{fmt::Display, iter};
 
 impl<'a> BodyChecker<'a> {
     pub(super) fn infer_function_call_type(
         &mut self,
         call_expr: ExprId,
         callee: ExprId,
-        args: &[ExprId],
+        args: ExprList<'_>,
         env: &mut BodyTypeEnv,
         expected: Option<&TypeId>,
     ) -> TypeId {
         if let Some(imported) = self
             .names
             .expr_resolution(callee)
-            .and_then(|name| self.imported_functions.get(name))
+            .and_then(|name| self.imported_functions.get(&name))
             .or_else(|| self.associated_function(callee))
         {
             let local = imported.id.unit.matches(self.lowered, &self.names.catalog);
@@ -61,7 +64,7 @@ impl<'a> BodyChecker<'a> {
         let Some(ResolvedName::Function(id)) = self.names.expr_resolution(callee) else {
             let callee_ty = self.infer_expr_type(callee, env);
             if let TypeId::Function { params, result } = &callee_ty {
-                let arguments = self.infer_typed_args(args, params.iter().cloned(), env);
+                let arguments = self.infer_typed_args(args.iter(), params.iter().cloned(), env);
                 self.type_table
                     .insert_call(call_expr, CallTarget::Value, Some(callee));
                 self.record_applied_signature(
@@ -86,7 +89,7 @@ impl<'a> BodyChecker<'a> {
             if let Some((interface, TypeId::Function { params, result })) =
                 self.callable_contract(&callee_ty, env)
             {
-                let arguments = self.infer_typed_args(args, params.iter().cloned(), env);
+                let arguments = self.infer_typed_args(args.iter(), params.iter().cloned(), env);
                 self.record_operator(call_expr, callee, &callee_ty, interface, env);
                 self.check_call_arity("callable", params.len(), args.len(), callee);
                 for (index, ty) in params.iter().enumerate() {
@@ -100,7 +103,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 return *result;
             }
-            self.infer_call_args(args, env);
+            self.infer_call_args(args.iter(), env);
             let Ok(completes) = completion::expr_can_complete(
                 &self.lowered.module,
                 self.names,
@@ -120,13 +123,13 @@ impl<'a> BodyChecker<'a> {
                     Diagnostic::error(DiagnosticKind::InvalidCallTarget {
                         type_name: display_type_id(&callee_ty),
                     })
-                    .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(callee)),
                 );
             }
             return TypeId::Error;
         };
         let Some(function) = self.signatures.function(id) else {
-            self.infer_call_args(args, env);
+            self.infer_call_args(args.iter(), env);
             return self.infer_expr_type(callee, env);
         };
         self.type_table
@@ -146,7 +149,7 @@ impl<'a> BodyChecker<'a> {
             ) && self
                 .declarations
                 .imported_types()
-                .resolved(member.owner)
+                .resolved(&member.owner)
                 .is_none()
         })
     }
@@ -157,10 +160,10 @@ impl<'a> BodyChecker<'a> {
         if self.names.expr_resolution(callee).is_some() || self.associated_owner_shadowed(callee) {
             return None;
         }
-        let ExprKind::Name { name, .. } = &self.lowered.module.expr(callee).kind else {
+        let ExprKind::Name { path } = &self.lowered.module.expr(callee).kind else {
             return None;
         };
-        let (owner, member) = name.rsplit_once("::")?;
+        let (owner, member) = path.names(&self.lowered.module.nodes).owner_and_member()?;
         if self
             .names
             .qualified_member(callee)
@@ -169,7 +172,7 @@ impl<'a> BodyChecker<'a> {
         {
             return None;
         }
-        let ty = resolve_named_type(
+        let ty = resolve_path_reference(
             &self.lowered.module,
             owner,
             TypeContext {
@@ -178,6 +181,7 @@ impl<'a> BodyChecker<'a> {
                 self_type: None,
                 implementation: None,
             },
+            true,
         )
         .ty;
         if ty.is_unresolved() {
@@ -203,7 +207,7 @@ impl<'a> BodyChecker<'a> {
         function: &impl CallableSignature,
         call_expr: ExprId,
         callee: ExprId,
-        args: &[ExprId],
+        args: ExprList<'_>,
         env: &mut BodyTypeEnv,
         expected: Option<&TypeId>,
     ) -> TypeId {
@@ -237,7 +241,7 @@ impl<'a> BodyChecker<'a> {
             return TypeId::Unknown;
         }
         let arg_tys = self.infer_bounded_args(
-            args,
+            args.iter(),
             function.parameters().map(|(_, ty)| ty.clone()),
             function.generic_params(),
             &mut substitution,
@@ -436,7 +440,7 @@ impl<'a> BodyChecker<'a> {
                                 resource: "trait implementation search",
                                 limit: 4096,
                             })
-                            .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                            .with_span(self.lowered.module.expr_span(callee)),
                         );
                         return;
                     }
@@ -457,7 +461,7 @@ impl<'a> BodyChecker<'a> {
                             type_name: actual.display_name(),
                             trait_name,
                         })
-                        .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(callee)),
                     );
                 }
             }
@@ -479,7 +483,7 @@ impl<'a> BodyChecker<'a> {
                     expected: function.parameters().len().saturating_sub(implicit),
                     found: arg_tys.len().saturating_sub(implicit),
                 })
-                .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(callee)),
             );
         }
         for (index, (name, ty)) in function.parameters().enumerate() {
@@ -529,7 +533,7 @@ impl<'a> BodyChecker<'a> {
                     expected: display_type_id(&expected),
                     found: display_type_id(found),
                 })
-                .with_span(self.lowered.module.expr(*arg_expr).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(*arg_expr)),
             );
         }
     }
@@ -538,7 +542,7 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         substitution: &mut TypeSubstitution,
         parameters: &[GenericParameterType],
-        name: &str,
+        name: impl Display,
         site: ExprId,
         suppress_missing: bool,
     ) -> Vec<TypeId> {
@@ -557,10 +561,10 @@ impl<'a> BodyChecker<'a> {
             if !self.solving && (unknown || (inferred.is_none() && !suppress_missing)) {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::CannotInferGenericArgument {
-                        function_name: name.to_owned(),
+                        function_name: name.to_string(),
                         parameter: parameter.name.clone(),
                     })
-                    .with_span(self.lowered.module.expr(site).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(site)),
                 );
             }
             let argument = inferred
@@ -582,7 +586,7 @@ impl<'a> BodyChecker<'a> {
 
     pub(super) fn infer_generic_args(
         &mut self,
-        args: &[ExprId],
+        args: impl Iterator<Item = ExprId>,
         parameters: impl Iterator<Item = TypeId>,
         generics: &[GenericParameterType],
         substitution: &mut TypeSubstitution,
@@ -625,7 +629,7 @@ impl<'a> BodyChecker<'a> {
 
     pub(super) fn infer_bounded_args(
         &mut self,
-        args: &[ExprId],
+        args: impl Iterator<Item = ExprId>,
         parameters: impl Iterator<Item = TypeId>,
         generics: &[GenericParameterType],
         substitution: &mut TypeSubstitution,
@@ -634,7 +638,7 @@ impl<'a> BodyChecker<'a> {
     ) -> Vec<(ExprId, TypeId)> {
         let parameters = parameters.collect::<Vec<_>>();
         let mut actual = Vec::new();
-        for (index, argument) in args.iter().enumerate() {
+        for (index, argument) in args.enumerate() {
             if self.cancelled() {
                 break;
             }
@@ -648,15 +652,15 @@ impl<'a> BodyChecker<'a> {
                     .normalize_type(&ty.argument_context(substitution, generics))
             });
             let ty = if callable.is_some() {
-                self.infer_expr_type_expected(*argument, env, expected.as_ref())
+                self.infer_expr_type_expected(argument, env, expected.as_ref())
             } else {
-                self.infer_expr_with_coercion(*argument, env, expected.as_ref())
+                self.infer_expr_with_coercion(argument, env, expected.as_ref())
             };
             let Ok(completes) = completion::expr_can_complete(
                 &self.lowered.module,
                 self.names,
                 self.type_table,
-                *argument,
+                argument,
                 self.cancel,
             ) else {
                 break;
@@ -707,7 +711,7 @@ impl<'a> BodyChecker<'a> {
                     );
                 }
             }
-            actual.push((*argument, ty));
+            actual.push((argument, ty));
         }
         // An earlier argument can supply the type that makes its own interface
         // target concrete, or a later argument can supply it. Finish these
@@ -732,7 +736,7 @@ impl<'a> BodyChecker<'a> {
 
     pub(super) fn infer_typed_args(
         &mut self,
-        args: &[ExprId],
+        args: impl Iterator<Item = ExprId>,
         expected: impl Iterator<Item = TypeId>,
         env: &mut BodyTypeEnv,
     ) -> Vec<(ExprId, TypeId)> {
@@ -741,7 +745,7 @@ impl<'a> BodyChecker<'a> {
 
     pub(super) fn infer_call_args(
         &mut self,
-        args: &[ExprId],
+        args: impl Iterator<Item = ExprId>,
         env: &mut BodyTypeEnv,
     ) -> Vec<(ExprId, TypeId)> {
         self.infer_typed_args(args, iter::empty(), env)
@@ -755,7 +759,7 @@ impl<'a> BodyChecker<'a> {
                     expected,
                     found,
                 })
-                .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(callee)),
             );
         }
     }

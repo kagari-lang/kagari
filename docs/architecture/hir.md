@@ -167,7 +167,7 @@ tracks the naming and ownership questions separately from the current pipeline.
 
 | Owner | Input and output |
 | --- | --- |
-| `hir`, `lower` | Parsed source becomes owner-qualified structural nodes with source origins; lowering does not infer types. |
+| `hir`, `lower` | Lowering builds span-free headers and compact executable bodies, paired with source maps; it does not infer types. |
 | `declarations`, `resolver`, `imports` | Declaration identities, lexical bindings and cross-module namespaces. |
 | `aggregates`, `semantic` | Shared nominal/signature contracts and immutable published body facts. |
 | `typeck` | Temporary inference and constraint state produces types, selected operations and positive completion evidence. |
@@ -195,89 +195,118 @@ ordinary Rust modules. Public semantic cases remain in the crate's `tests/`
 tree. Production directories no longer mix in flat sibling `*_tests.rs` files;
 this organization preserves access to private contracts without widening APIs.
 
-The body node tables are physically shared at module granularity. Logical body
-views enforce owner boundaries without requiring per-function allocation.
-
 ## Storage and IDs
 
 Start with [LoweredModule](../../crates/kagari-hir/src/lower.rs),
-[Module](../../crates/kagari-hir/src/hir/item.rs),
+[Module and ModuleItems](../../crates/kagari-hir/src/hir/item.rs),
 [HirNodes](../../crates/kagari-hir/src/hir/nodes.rs) and
 [the ID families](../../crates/kagari-hir/src/hir/ids.rs).
 
 ```text
 LoweredModule
-+-- source: Arc<SourceFile> -> source text/identity/revision
++-- source: Arc<SourceFile> -> source text, identity and revision
 `-- module: Module
-    +-- functions, consts, statics, structs, enums, traits, impls, ... -> origin-bearing records
-    +-- generic_params -> authored binder records
-    +-- attributes: Vec<AttributeFact> -> typed declaration/member targets
-    +-- uses: Vec<UseDecl> -> authored identities and contiguous import-leaf ranges
-    `-- nodes: HirNodes
-        +-- exprs:    Vec<(HirOwner, ExprData)>
-        +-- stmts:    Vec<(HirOwner, StmtData)>
-        `-- blocks, places, patterns, types, locals: analogous owner-tagged vectors
-
+    +-- headers: ModuleItems -> ordered items, per-kind headers, binders, attributes, uses/imports
+    +-- item_sources: ModuleSourceMap -> item/member/binder sites, use trees/leaves, etc.
+    `-- nodes: HirNodes -> one LoweringId and the node directory
+        +-- declaration type syntax -> compact type rows, name/path pool and separate spans
+        +-- function / const / static owner slots
+        |   `-- present entry: Arc<Body> + Arc<BodySourceMap>
+        `-- named-local links -> enclosing BodyOwner + body-local ordinal to FunctionId
 ```
 
-These arrows describe owned fields except the explicitly shared `Arc`. A body
-node's child ID is a reference into a vector, not an owned subtree. `HirNodes` is
-shared by the module's declaration syntax and multiple function, constant and
-static-initializer owners. `Module.nodes` is module-wide storage, not one callable's
-implementation body; `BodyOwner`, `BodyRoot` and `CheckedBodyInput` still name semantic
-bodies. Declaration/member collections use Vec<T> explicitly, without plain Vec Buffer aliases. SmallVec-based aliases still centralize
-reviewed inline capacities; ID checks and allocation behavior are unchanged.
+A frozen [`Body`](../../crates/kagari-hir/src/hir/nodes/storage.rs) holds a
+span-free root and node payloads in boxed slices and compact pools. Stored child
+links are typed 4-byte slots; lists such as call arguments and block statements
+use 8-byte `IdRange`s into flat pools. Each body and the declaration type arena have their
+own [name and path storage](../../crates/kagari-hir/src/hir/path.rs): symbols and
+ordered segment lists are interpreted only within their owner. Body paths do not
+refer to another body's names or store a joined `::` string. Header names and
+flattened `use` leaves are separate records, not part of a body pool.
+
+`HirNodes::body_root(owner)` is the sole lookup for an executable root: a block
+for a function or an expression for a const/static initializer. The header's
+implementation kind is not a root. `Module::function_body`, `const_initializer`
+and `static_initializer` delegate to that lookup. Named local functions have
+separate body entries; their enclosing statement resolves a local ordinal
+through the directory's link table. Closures remain nodes inside their enclosing
+body.
+
+`Module::expr(id)` returns an allocation-free `ExprView` with borrowed payloads
+and qualified child IDs; `Module::expr_span(id)` gets the matching byte range
+from the [BodySourceMap](../../crates/kagari-hir/src/hir/nodes/sources.rs).
+Lookup checks the lowering, selects the owner and bounds-checks the category
+slot. A checked body view restricts access further to the admitted owner.
+[ModuleSourceMap](../../crates/kagari-hir/src/hir/item/source_map.rs) likewise
+keeps declaration and finer source sites off the headers. These maps include
+recovery ranges where applicable and belong to the exact retained lowering;
+payload equality does not make source maps or qualified IDs interchangeable.
 
 | Handle | Lookup and validity |
 | --- | --- |
 | `FunctionId`, `ConstId`, `StaticId`, other plain declaration IDs | Index the matching collection in the same module; no arena is carried. |
-| `ExprId`, `StmtId`, `BlockId`, `PlaceId`, `PatternId`, `TypeRefId` | Carry `LoweringId`, owner and an allocation-wide index; `HirNodes` checks lowering/owner and indexes its vector. |
-| `ParamId` | Carries lowering/owner and a position in `Function.params`; `Module::parameter` checks the function and stored identity. The record stores its origin and written name range. |
-| `LocalId` | Carries lowering/owner and a module-wide slot in `HirNodes.locals`; pattern leaves and closure parameters link to that name record. |
-| `GenericParamId` | Indexes an authored binder in `Module.generic_params`. Inherited method lists reuse the enclosing declaration's IDs. |
+| `ExprId`, `StmtId`, `BlockId`, `PlaceId`, `PatternId`, `TypeRefId` | Qualified handles carry `LoweringId`, `HirOwner` and a category-relative slot within that owner. Type references can be declaration- or body-owned. |
+| `ParamId` | Carries lowering/owner and a position in `Function.params`; `Module::parameter` checks the function and stored identity. `Module::parameter_site` returns the source ranges. |
+| `LocalId` | Carries lowering/owner and a body-relative name slot; pattern leaves and closure parameters can link to it. |
+| `GenericParamId` | Indexes an authored binder in `Module.headers` via `ModuleItems::generic_parameter`. Inherited method lists reuse the enclosing declaration's IDs. |
 | `FieldId`, `VariantId`, `TraitMethodId` | Carry lowering, enclosing declaration owner and member slot. Look up the owner's nested field, variant or method vector. |
-| `UseId` | Selects one authored declaration in Module.uses, including recovery with no import leaves. Its range selects Module.imports leaves without changing resolution. |
-| `AttributeTarget` | Item/member/use identity in the matching module. Methods name FunctionId; inline associated members name trait/impl plus category-list position. It is not a cross-lowering identity. |
-| `SourceDeclRef` | Carries a full `SourceUnit` plus a declaration handle for cross-module access. Do not index the importing module with it. |
+| `UseId` | Selects one authored declaration in `Module.headers.uses`, including recovery with no import leaves. Its range selects leaves in `Module.headers.imports`. |
+| `AttributeTarget` | Item/member/use identity in the matching module. Methods name a `FunctionId`; inline associated members name a trait/impl plus category-list position. It is not a cross-lowering identity. |
+| `SourceDeclRef` | Exact catalog and lowering address for graph membership, navigation and admission. Do not index the importing module with it. |
 | `ModuleIdentity` | Exact logical module name; the retained graph or namespace catalog determines whether that module is present and visible. |
 | `DefinitionId` | Canonical declaration name. The matching declarations and namespace determine existence and access; the name does not index a lowering. |
 | `BindingId` | An analysis identity, the body's `DefinitionId` and a resolved local slot. An equal body name in another analysis does not make a binding interchangeable. |
 
-Parameter identity comes from its owning function's retained list. Two functions can each
-have parameter index zero, with distinct complete IDs. Closure binders remain LocalId.
-Other body-node indices remain module-wide category slots.
-For `pub const LIMIT: i32 = 10;`, `Module::constant(id)` returns the record carrying
-the full declaration in `origin` and the `LIMIT` token in `name_span`.
-
-Each Param stores its ID, name, type syntax and origin. Resolver bindings and checked source
-signatures impose Val rather than reading configurable parameter writeability; object-field
-mutation remains distinct from rebinding the parameter.
+For `fn a() { 1 } fn b() { 2 }`, each expression can occupy slot zero in a
+separate body; the qualified `ExprId`s are distinct. Function parameters likewise
+have positions relative to their function; a `Param` stores its ID, name and type
+reference. Resolver bindings and checked signatures impose `val`, which prevents
+rebinding the parameter, not mutation through the object it refers to.
+For `pub const LIMIT: i32 = 10;`, `Module::constant(c)` returns the header;
+`Module::item_site(Item::Const(c))` returns the full extent and the optional exact
+`LIMIT` token range.
 
 Retaining one lowering preserves its `LoweringId`; a new analysis request creates
-fresh lowerings even for identical source.
-Existing `arena` fields/accessors name this identity, not a bump allocator. The graph uses
-ordinary owned `Vec`/`String` storage; no external-arena or borrowed-HIR redesign is involved.
-`SourceUnit` records the exact file key, revision, lowering and owning catalog.
-`NamespaceCatalog` associates a retained source key with its logical module.
-Even when the file, revision and arena match, a source key from an independently
-built catalog is foreign. An admitted `BodyKey`
-also identifies the analysis that produced the body's facts.
-[NodeOrigin](../../crates/kagari-hir/src/hir/origin.rs) carries a byte range in the
-matching lowering's source, including recovery anchors. Analyzer derives
-reference-token/path sites from the exact retained syntax.
+fresh lowerings even for identical source. Existing `arena` fields/accessors name
+this identity, not a bump allocator. `SourceUnit` records the exact file key,
+revision, lowering and owning catalog. `NamespaceCatalog` associates a retained
+source key with its logical module. Even when the file, revision and lowering
+match, a source key from an independently built catalog is foreign. An admitted
+`BodyKey` also identifies the analysis that produced the body's facts. Analyzer
+derives reference-token/path sites from the exact retained syntax and HIR spans.
 
 HIR types, declarations, signatures and checked-call facts use the same
 [declaration names](../architecture.md#definition-identity-ownership) as executable
 contracts. They do not carry a separate identity table or need ID conversion.
-Resolution uses the request's declarations and namespace catalog. A semantic name
-is not a source address: method and import facts retain their original source unit
-and local declaration item, and cross-module lookup checks the complete source unit.
+Resolution uses the request's declarations and namespace catalog. Foreign source
+references use canonical `DefinitionId`s, not the exporting module's positional
+slots. Exact source provenance is distinct: graph and checked views validate the
+complete `SourceUnit` before navigating to or indexing the supplying declaration.
 
 For `fn read(p: Player) { val saved = p; }`, a fresh analysis can produce an equal
 name for `read` while giving `saved` a different analysis-owned binding. A
 selected-body query takes `&DefinitionId` and looks for an available Script body
 in the new request's declarations. An equal name can select that new body, but
 cannot transfer the old binding, source address or checked facts.
+
+### Structural fingerprints
+
+[`Module::items_fingerprint` and `Module::body_content_hash`](../../crates/kagari-hir/src/hir/item/fingerprint.rs)
+compute BLAKE3 digests on demand. The item fingerprint covers ordered module headers,
+declaration type syntax, imports and header attributes, not child module contents,
+local functions or executable bodies. A default's presence is a header fact; its
+contents are not. The body fingerprint covers the selected root and stored body
+structure, including recovery nodes and named local functions' headers, attributes
+and bodies. It returns `None` when that owner has no body. The selected owner's
+own header, spans, lowering identity, module-wide slot numbers and resolved bindings
+are not body inputs. Paths and names contribute their spellings, not symbol numbers
+or pool offsets; body-local edges and order still matter.
+
+For example, inserting trivia before `fn a() { 1 }` moves its source sites but
+leaves both digests unchanged. Changing `1` to `2` changes the body digest, not the
+header digest. Neither match transfers IDs, source maps or checked facts to a new
+snapshot. These fingerprints describe lowered syntax, not a semantic cache key,
+persisted format, or evidence of reuse across edits.
 
 ## Hash collection policy
 
@@ -305,34 +334,34 @@ is claimed without a workload measurement.
 ## Static declaration and initializer ownership
 
 [StaticItem](../../crates/kagari-hir/src/hir/item/storage.rs) belongs to
-`Module.statics`; `Item::Static(StaticId)` records its position among module items.
+`Module.headers.statics`; `Item::Static(StaticId)` links it from the ordered item list.
 It is not a ConstItem or a source Function record. For example:
 
 ```text
 pub static var count: i32 = seed();
 
-Module.statics[s] = StaticItem {
-    id: s, visibility: Public, name: "count", writeability: Var,
-    ty: Some(t), initializer: e
+module.headers.statics[s.index()] = StaticItem {
+    id: s, visibility: Public, name: "count", writeability: Var, ty: Some(t)
 }
-Module.items contains Item::Static(s)
-t -> HirNodes.type_ref -> Named("i32")
-e -> HirNodes.expr -> Call to the resolved seed function
-owner(t) = owner(e) = HirOwner::Body(BodyOwner::Static(s))
-Module.static_item(s).origin -> declaration extent
-Module.static_item(s).initializer_span -> full authored initializer
+module.headers.items contains Item::Static(s)
+module.type_ref(t).kind = Named(["i32"]); owner(t) = HirOwner::Declaration
+e = module.static_initializer(s); owner(e) = HirOwner::Body(BodyOwner::Static(s))
+module.expr(e).kind = Call { callee: seed_expr, args: [], type_args: None }
+module.item_site(Item::Static(s)).full -> declaration extent
+module.static_initializer_span(s) -> full authored initializer
 ```
 
 The IDs above are symbolic, lowering-local handles. Lowering allocates the static
-record slot, switches the body owner while lowering annotation/initializer
-nodes, then restores the previous owner. Missing annotations remain `None` and
+header and lowers the initializer in its own body. The annotation remains in
+shared declaration type syntax. Missing annotations remain `None` and
 missing initializers become `ExprKind::Missing` for recovery; neither is a valid
 checked static. The accepted declaration requires a closed, durably storable type.
 Unlike ConstItem, StaticItem has no associated trait/impl owner: statics are
 module-only.
 
-Resolution uses `ResolvedName::Static(s)` and a `DefinitionKind::Static` declaration
-identity; imported aliases retain the supplier's source declaration. Signature
+Resolution uses `ResolvedName::Static(s)` for the local slot and
+`ResolvedName::Definition(id)` for a foreign static. Imported aliases share the
+supplier's `DefinitionId` and retain exact source provenance separately. Signature
 facts carry the declared type in `ModuleSignatures.statics`, and checked body facts
 retain it in `typed.statics`. The
 [static checker](../../crates/kagari-hir/src/typeck/check/statics.rs) checks the
@@ -353,12 +382,12 @@ Neither analysis nor import resolution executes an initializer.
 
 ## Named local function ownership
 
-For `fn outer() { fn inner() {} }`, `Module.functions` stores both records,
-while `Module.items` contains only outer. `StmtKind::Function(inner)` links the
-local declaration from its block. `FunctionKind::Local { block }` identifies the
-declaring block; the block owner identifies the enclosing body, which may be a
-function or static initializer. Inner's body
-has its own `BodyOwner::Function(inner)`. Methods use the same function table;
+For `fn outer() { fn inner() {} }`, `Module.headers.functions` stores both
+records, while `Module.headers.items` contains only outer. The enclosing
+statement view decodes to `StmtKind::Function(inner)`. `FunctionKind::Local { block }`
+identifies the declaring block; its owner identifies the enclosing body, which may
+be a function or static initializer. Inner's body has its own
+`BodyOwner::Function(inner)`. Methods use the same function table;
 closures remain expressions. Traversing an outer statement does not traverse the
 local function body as part of outer's return, capture or control-flow analysis.
 
@@ -368,8 +397,8 @@ statements too. Only complete function records enter the published module. For
 outer/inner, allocation order is outer then inner even though inner completes first.
 Semantic definitions are nested under the enclosing named callable, with per-name
 source-order occurrences distinguishing identical spellings in separate blocks.
-These are compilation identities, not public or edit-stable paths. Function self
-IDs address the reserved rows, which carry their own origins.
+These are compilation identities, not public or edit-stable paths. The function
+IDs address the reserved headers; their sites are available via `Module::item_site`.
 
 Resolution predeclares block functions, then freezes declaration-time `ActiveScope`
 frames temporarily within the resolver. A selected local body resolves its ancestor chain
@@ -379,9 +408,10 @@ and navigation use the same lexical ownership. Each request lowers and checks
 named locals at the requested analysis depth, like other declarations.
 
 A local function value records ordinary checked specialization/application facts.
-`identity::<i32>` retains a PathExpr generic application in Name.explicit_type;
-its positional argument types use the same preparation as call type arguments.
-The function name is resolved as a callable, not looked up as a type.
+`identity::<i32>` decodes to `Name { path: Applied { application, member: None } }`.
+The application type node retains the positional arguments; checking prepares
+these types the same way as explicit call type arguments. The function name is
+resolved as a callable, not looked up as a type.
 The compiler consumes those facts through instance planning and an empty-capture
 MakeClosure; no new environment or calling convention is introduced. Imported
 trait default bodies retain authored source/binder ownership while executable
@@ -406,20 +436,26 @@ and label recovery, synthetic nodes and unpopulated models explicitly. Contextua
 fragments still need suitable declarations and typing; HIR allocation is not proof
 of accepted language semantics.
 
+For example, `m::run` decodes to `Name { path: Plain(["m", "run"]) }`, while
+`Pair<i32>::make` decodes to `Name { path: Applied { application: t, member: Some("make") } }`.
+`t` is the body-local type reference for `Pair<i32>`. In contrast, a call such as
+`run::<i32>(x)` exposes the explicit arguments on `Call.type_args`; a written empty
+argument list `::<>` is distinct from an absent list in the lowered shape.
+
 The complete mappings are beside their owners:
 
 | Source question | Model and field examples |
 | --- | --- |
-| Which declarations does a file contribute, and where are their payloads? | [Module / Item](../../crates/kagari-hir/src/hir/item.rs): source order, per-kind collections, imports and shared body storage. |
+| Which declarations does a file contribute, and where are their payloads? | [Module / ModuleItems / Item](../../crates/kagari-hir/src/hir/item.rs): source order, per-kind headers and imports, separate from executable bodies. |
 | Which function fields come from `pub`, `async`, generics, parameters, `where`, result and body? | [Function / Param / FunctionKind](../../crates/kagari-hir/src/hir/item/function.rs): full signature expansion, omitted annotations/bodies and method links. |
 | How do field/variant declarations differ from constructor values and patterns? | [Struct / Field / Enum / Variant / NativeTypeDeclaration](../../crates/kagari-hir/src/hir/item/adt.rs): complete declaration payloads, owner/member slots and native-provider surfaces. |
 | What do trait/impl headers, associated items and generic bounds store? | [TraitDef / Impl / associated members / bounds](../../crates/kagari-hir/src/hir/item/behavior.rs): required versus defined members, member input versus output constraints and function/constant links. |
 | Where do constant/static initializers, child module bodies and flattened use leaves go? | [Constants and statics](../../crates/kagari-hir/src/hir/item/storage.rs) and [modules/imports](../../crates/kagari-hir/src/hir/item/module.rs): distinct body owners, compile-time versus runtime declarations, header-only children, alias/glob and leaf/root source ranges. |
-| Is the final expression also a statement, and how is `+=` represented? | [BlockData / StmtKind](../../crates/kagari-hir/src/hir/stmt.rs): all statement payloads, tail absence, place/loop/pattern links. |
-| How does `object.run(41)` differ from calling a named function or closure? | [ExprKind](../../crates/kagari-hir/src/hir/expr.rs): Call-to-Field links, name qualification versus call type arguments, all expression shapes and inline helper records. |
-| Which parts of `items[next_index()].count` are places and which are expressions? | [PlaceKind](../../crates/kagari-hir/src/hir/place.rs): root and projection expansion, once-only target structure and later validation. |
-| Which names bind in a pattern, and what does shorthand synthesize? | [PatternKind / PatternField / PatternBound](../../crates/kagari-hir/src/hir/pattern.rs): all pattern forms, nested IDs and provisional bindings. |
-| How do generic arguments, associated equalities and projections occupy type fields? | [TypeKind](../../crates/kagari-hir/src/hir/ty.rs): every type form, callable normalization, grouping and invalid argument-order retention. |
+| Is the final expression also a statement, and how is `+=` represented? | [BlockView / StmtView](../../crates/kagari-hir/src/hir/stmt.rs): statement iteration, tail absence and place/loop/pattern links. |
+| How does `object.run(41)` differ from calling a named function or closure? | [ExprView / ExprKind](../../crates/kagari-hir/src/hir/expr.rs): Call-to-Field links, structured paths versus call type arguments, and borrowed child lists. |
+| Which parts of `items[next_index()].count` are places and which are expressions? | [PlaceView / PlaceKind](../../crates/kagari-hir/src/hir/place.rs): root and projection expansion, once-only target structure and later validation. |
+| Which names bind in a pattern, and what does shorthand synthesize? | [PatternView / PatternKind](../../crates/kagari-hir/src/hir/pattern.rs): all pattern forms, nested IDs and provisional bindings. |
+| How do generic arguments, associated equalities and projections occupy type fields? | [TypeView / TypeKind](../../crates/kagari-hir/src/hir/ty.rs): every type form, callable normalization, grouping and invalid argument-order retention. |
 | Are literals, operators or `val`/`var` already runtime facts? | [Literals](../../crates/kagari-hir/src/hir/expr/literal.rs), [operators](../../crates/kagari-hir/src/hir/expr/ops.rs) and [writeability](../../crates/kagari-hir/src/hir/writeability.rs): spelling/category/policy versus later checked behavior. |
 | Who allocates IDs, and can their numerical values change? | [IDs](../../crates/kagari-hir/src/hir/ids.rs) and [HirNodes](../../crates/kagari-hir/src/hir/nodes.rs): full ID fields, row lookup, validity and fresh-lowering boundaries. |
 
@@ -440,20 +476,20 @@ impl Reader for Number {
 
 | Fragment | Inline record | Referenced storage |
 | --- | --- | --- |
-| Trait's `const LIMIT: i32 = 10;` | `AssociatedConst { name: "LIMIT", name_ref: n, ty: t, initializer: Some(c) }` | n is a synthetic name-site type node; t is i32 syntax; c selects a ConstItem whose initializer expression spells 10. |
+| Trait's `const LIMIT: i32 = 10;` | `AssociatedConst { name: "LIMIT", name_ref: n, ty: t, initializer: Some(c) }` | n is a synthetic name-site type node; t is i32 syntax; c selects a ConstItem header; `module.const_initializer(c)` finds the expression for `10`. |
 | Trait's `type Item;` | `AssociatedType { name: "Item", name_ref: n_item, ty: None, generic_params: [], parameter_bounds: [], bounds: [] }` | n_item is a synthetic name-site node; absence of ty requires an implementation definition. |
 | Impl's `type Item = i32;` | Same member fields, with a distinct name_ref and `ty: Some(t_impl)` | t_impl selects i32 type syntax, not the trait member's name node. |
 | Trait's `fn read(self) -> Self::Item;` | `TraitMethod { has_default: false, id: m, name: "read", function: f_trait }` | f_trait selects Function with kind TraitMethod, a self parameter, result syntax and no body. |
-| Impl's method body | `ImplMethod { name: "read", function: f_impl }` | f_impl selects Function with kind ImplMethod; its body links to a block whose tail is a Field expression for self.value. |
+| Impl's method body | `ImplMethod { name: "read", function: f_impl }` | f_impl selects a header with kind ImplMethod; `module.function_body(f_impl)` finds the block whose tail is a Field expression for `self.value`. |
 
 The omitted impl constant uses the checked trait default; it does not create an
 extra impl AssociatedConst record. The expanded impl/trait header, generic family
 and where-clause examples in behavior.rs explain the remaining fields. An
 associated type's optional assigned syntax does not enable trait type defaults:
 current checking rejects them. Methods belong to trait/impl collections and link
-to `Module.functions` through `FunctionId`. Receiver presence comes from the
+to `Module.headers.functions` through `FunctionId`. Receiver presence comes from
 function parameters; `self` uses ordinary value semantics without a separate
-receiver-category tag. ADT `impls` vectors remain unpopulated; use `Module.impls`
+receiver-category tag. ADT `impls` vectors remain unpopulated; use `Module.headers.impls`
 and checked lookup facts to find associated implementations.
 
 ## One function through the tables
@@ -471,30 +507,33 @@ Read [item lowering](../../crates/kagari-hir/src/lower/item.rs), then
 The diagrams below abbreviate complete IDs; positions are illustrative.
 
 ```text
-Function(f).params = [Param { id: p, name: "x", ty: t, ... }]
-Function(f).implementation = Script(b)
-Block(b).statements = [s]
-Block(b).tail_expr = Some(result)
-Stmt(s) = Binding { pattern: binding, initializer: sum, ... }
-Pattern(binding) = Name { local: l, name: "y" }
-Expr(sum) = Binary { lhs: x, op: Add, rhs: one }
-Expr(x) = Name { name: "x", ... }
-Expr(one) = Literal(Number, "1")       // literal record abbreviated
-Expr(result) = Name { name: "y", ... }
+module.headers.functions[f.index()].params = [Param { id: p, name: "x", ty: t }]
+module.headers.functions[f.index()].implementation = Script
+b = module.function_body(f).unwrap()
+module.block(b).statements() yields s
+module.block(b).tail_expr() = Some(result)
+module.stmt(s).kind = Binding { pattern: binding, initializer: sum, ... }
+module.pattern(binding).kind = Name { local: l }
+module.nodes.local(l).name = "y"
+module.expr(sum).kind = Binary { lhs: x, op: Add, rhs: one }
+module.expr(x).kind = Name { path: Plain(["x"]) }
+module.expr(one).kind = Literal(Number, "1")  // literal record abbreviated
+module.expr(result).kind = Name { path: Plain(["y"]) }
 ```
 
-`Function.implementation` distinguishes `Required`, `Script(BlockId)` and
-`Native` implementations. A written `native fn` needs no executable evidence to
+`Function.implementation` distinguishes `Required`, `Script` and `Native`.
+The script block comes from the body directory, not the header tag. A written `native fn` needs no executable evidence to
 declare its signature. HIR does not carry a Rust callback or select a method by
 its adapter’s receiver loan. `TypedFunction` remains
 a separate checked signature with the same Required/Script/Native distinction;
 Native means externally implemented, not already bound. Script defaults retain real
 blocks and ordinary checked calls, including calls to declared Native helpers.
 
-The lowerer allocates node IDs from their category rows under
-`HirOwner::Body(BodyOwner::Function(f))`. Each row carries its own source origin.
-`p` addresses a function parameter and `l` addresses a local in `HirNodes.locals`.
-The tail expression is separate from the statement list. Parentheses disappear
+The node views qualify body-local category slots under
+`HirOwner::Body(BodyOwner::Function(f))`. Source ranges come from the paired map.
+`p` addresses a function parameter, `t` is a declaration-owned type reference,
+and `l` addresses a local name in `f`'s body. The tail expression is separate from
+the statement list. Parentheses disappear
 as wrappers; constructor shorthand and interpolation can create HIR nodes that
 are not in one-to-one correspondence with AST nodes.
 
@@ -505,7 +544,7 @@ result           -> ResolvedNames.exprs -> Local(l)
 sum              -> TypeTable.exprs     -> semantic i32 type
 l                -> TypeTable.locals    -> semantic i32 type
 t                -> type syntax         -> resolved type facts
-sum              -> ExprData.origin    -> first-to-last written token bytes for the addition
+sum              -> module.expr_span    -> first-to-last written token bytes for the addition
 ```
 
 [ResolvedNames](../../crates/kagari-hir/src/resolver/resolved.rs) records bindings;
@@ -687,8 +726,8 @@ names always bind; other pattern contexts retain their constructor policy. The
 shared checker records nominal field identities and leaf types, checks access and
 completeness recursively, and requires conservative declaration irrefutability.
 The whole annotation contextualizes the initializer rather than converting leaves.
-Usage/navigation consume those same leaf identities; `HirNodes::pattern_bindings`
-selects canonical declaration leaves, with the first alternative representing an
+Usage/navigation consume those same leaf identities; `HirNodes::try_for_each_pattern_binding`
+visits canonical declaration leaves, with the first alternative representing an
 Or pattern's consistent binding set.
 
 Compiler lowering consumes checked facts through the shared pattern extractor.
@@ -727,8 +766,8 @@ written paths as `segments: Vec<String>`. For example, inside module `pkg::app`:
 ```text
 use super::api::{sum as add, ops::*};
 
-Module.imports[0]: segments = ["super", "api", "sum"], Named { alias: Some("add") }
-Module.imports[1]: segments = ["super", "api", "ops"], Glob
+module.headers.imports[0]: segments = ["super", "api", "sum"], Named { alias: Some("add") }
+module.headers.imports[1]: segments = ["super", "api", "ops"], Glob
 ```
 
 [Item lowering](../../crates/kagari-hir/src/lower/item.rs) copies accumulated
@@ -750,9 +789,10 @@ Keep three representations distinct:
   module, and repeated leading `super` ascends parents; root underflow fails lookup.
   Dependency and installed/native aliases follow the catalog's package-selection
   rules; ambiguity and physical module collisions are not resolved arbitrarily.
-- **Resolved:** `ResolvedTarget`, `NamespaceId` and `SourceDeclRef` identify semantic
-  destinations; binding origins independently retain how they were reached. An
-  `api` re-export can target a declaration in `math`, not the written facade. See
+- **Resolved:** `ResolvedTarget`, `NamespaceId` and `SourceDeclRef` identify exact
+  catalog destinations; binding origins independently retain how they were reached.
+  The catalog projects declarations to semantic `DefinitionId`s for foreign use.
+  An `api` re-export can target a declaration in `math`, not the written facade. See
   [the alias/glob example](#an-alias-through-a-public-glob).
 
 Analyzer's [SourceSites](../../crates/kagari-analyzer/src/sites.rs) derives
@@ -769,8 +809,9 @@ flattened import slots. HIR does not retain this reference-token index:
 Every derived end is nonzero and bounded by the leaf's **written** segment count,
 never the normalized component count. Each span covers only that physical segment,
 not the whole prefix. Shared group ancestors repeat per leaf; aliases and stars
-add no site. The leaf `span` includes alias syntax (`sum as add`); `root_span`
-covers the outer `super::api::{sum as add, ops::*}` tree, excluding `use` and `;`.
+add no site. `Module::imports_with_sites` pairs each raw leaf with `ImportSite`.
+Its `leaf` includes alias syntax (`sum as add`); `root` covers the outer
+`super::api::{sum as add, ops::*}` tree, excluding `use` and `;`.
 Ranges remain source byte offsets, including UTF-8/CRLF and inline-module routing.
 
 [Import resolution](../../crates/kagari-hir/src/imports/resolve.rs) still visits written
@@ -802,8 +843,8 @@ The segment separation follows Rust HIR's
 [Path](https://doc.rust-lang.org/nightly/nightly-rustc/rustc_hir/hir/struct.Path.html)
 and [PathSegment](https://doc.rust-lang.org/nightly/nightly-rustc/rustc_hir/hir/struct.PathSegment.html)
 model (rolling nightly API documentation consulted on 2026-10-19). Kagari instead
-owns its strings and snapshot resolution facts; this does not adopt Rust arena
-lifetimes or symbol interning, or establish a measured performance improvement.
+owns its snapshot resolution facts and uses owner-local name pools for node syntax,
+not a global interner or Rust arena lifetimes. This comparison establishes no speedup.
 
 ## An alias through a public glob
 
@@ -898,19 +939,21 @@ bounded physical import sites without returning a successful graph.
 At the call site, lexical resolution checks local bindings before module names:
 
 ```text
-Expr(callee) = Name { name: "add", ... }
-ResolvedNames.expr_resolution(callee) -> ResolvedName::Source(S)
-ImportedFunctions.get(binding)        -> canonical signature + definition identity
-Expr(call) = Call { callee, args: [argument], ... }
+module.expr(callee).kind = Name { path: Plain(["add"]) }
+names.expr_resolution(callee)         -> Some(binding)
+binding                               = ResolvedName::Definition(math::sum's DefinitionId)
+ImportedFunctions.get(&binding)       -> canonical signature + exact source provenance
+module.expr(call).kind = Call { callee, args: [arg_41], type_args: None }
 TypeTable.call_resolution(call)       -> ResolvedCall
   target = CallTarget::SourceFunction(definition identity for math::sum)
   signature = applied parameter/result types; type_arguments = []
 TypeTable.expr_type(call)             -> semantic i32
 ```
 
-The call target uses a semantic definition identity, not `SourceDeclRef` itself.
-`FunctionId` in `S` is meaningful only in math's matching lowering. The checked
-program's `source_function(&S)` verifies the complete source unit, finds math's
+The resolver projects `S` through the exact catalog to the definition identity.
+Inserting a different function before `sum` can move the address, but not the
+semantic reference. The `FunctionId` in `S` is meaningful only in math's matching
+lowering. The checked program's `source_function(&S)` verifies the complete source unit, finds math's
 checked module, then selects its typed function. The example asserts this lookup.
 
 For `use pkg::math as m; m::nested::value()`, the resolver selects `m`, obtains its
@@ -970,7 +1013,7 @@ named function excludes enclosing value bindings. The
 coordinates, separately from a declaration's copied/native physical location.
 
 [SourceSites](../../crates/kagari-analyzer/src/sites.rs) recovers reference-token boundaries
-from the exact retained syntax and whole-node HIR origins, preserving UTF-8/CRLF and inline
+from the exact retained syntax and whole-node HIR spans, preserving UTF-8/CRLF and inline
 coordinates. [NavigationIndex](../../crates/kagari-analyzer/src/navigation.rs) derives type,
 expression and import prefixes from the settled semantic facts. Shared catalog lookups
 must agree with selected targets; a lexical shadow cannot acquire module provenance merely
@@ -1112,10 +1155,10 @@ Runtime registration records are not HIR inputs.
 ### Callable and type ownership
 
 [FunctionImplementation](../../crates/kagari-hir/src/hir/item/function.rs) has three
-forms: `Required`, `Script(BlockId)` and `Native(NativeContract)`. A written
-`native fn` lowers with an empty contract; a required trait member is not a
-Native stub. Native free functions, receiver methods and associated functions use
-ordinary function records: parameters, binders, bounds and result syntax stay on
+tags: `Required`, `Script` and `Native`. A written `native fn` lowers without
+executable evidence; a required trait member is not a Native stub. Native free
+functions, receiver methods and associated functions use ordinary function
+records: parameters, binders, bounds and result syntax stay on
 the declaration. Checking a client call needs no binding. Additional Rust callable
 facts such as ordered operation requirements, receiver access and a concrete result
 are independently checked against the authored signature at executable admission.
@@ -1236,11 +1279,11 @@ For example, consider the same `api::answer()` call against a hypothetical
 | Editor document | Parse the exported copy with project source under editor-projected package scopes. Navigation points to the real exported file at the parsed declaration's range; no executable binding is acquired. |
 
 The same source semantics apply when module identities and effective package edges
-match. [DeclarationOrigin](../../crates/kagari-hir/src/declarations.rs) carries a
-physical `FileSpan` with file identity, revision and range. Each HIR
-[NodeOrigin](../../crates/kagari-hir/src/hir/origin.rs) carries a range in its
-lowering's source, including recovery anchors. `LoweredModule` retains its source;
-file-level syntax queries retain the logical AST view. This does not make every
+match. A collected [Declaration](../../crates/kagari-hir/src/declarations.rs)
+carries a `FileSpan` with physical file identity, revision and range. HIR source
+maps instead hold byte `Span`s in the matching lowering, including recovery
+anchors. `LoweredModule` retains its source; file-level syntax queries retain
+the logical AST view. This does not make every
 recovered node navigable, nor give builtins without authored declarations a target.
 
 This separation follows matching Rust mechanisms, not Rust's lifetime model:
@@ -1272,8 +1315,8 @@ the selected source closure. Loading still requires matching executable bindings
 Ordinary Script defaults follow the same body/call path as other functions:
 
 ```text
-Authored Script body -> Script(BlockId)
-FunctionId -> BlockId -> ordinary expressions and checked ResolvedCall facts
+Authored Script body -> Script header + frozen Body
+BodyOwner::Function(f) -> body_root -> BlockId -> expressions and checked ResolvedCall facts
 CheckedBodyInput -> ordinary generic instance planning -> executable body/calls
 ```
 

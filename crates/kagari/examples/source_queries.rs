@@ -59,7 +59,10 @@ fn main() -> kagari::CompileResult<()> {
     );
     println!(
         "module name lookup: {:?}",
-        header.names().items.lookup("Point", NameNamespace::Type)
+        header
+            .names()
+            .items
+            .lookup(&header.names().catalog, "Point", NameNamespace::Type)
     );
     let signatures = engine.signatures(source.clone(), &cancel)?;
     let signature = signatures.file(file).expect("source signatures");
@@ -108,17 +111,10 @@ fn main() -> kagari::CompileResult<()> {
     let body = engine
         .body(source.clone(), good, &cancel)?
         .expect("function body");
-    let selected = body
-        .lowered()
-        .module
-        .functions
-        .iter()
-        .find(|function| function.id == body.function())
-        .expect("selected function");
     assert_eq!(
-        selected
-            .implementation
-            .script_body()
+        body.lowered()
+            .module
+            .function_body(body.function())
             .expect("selected script function body")
             .owner(),
         HirOwner::Body(BodyOwner::Function(body.function()))

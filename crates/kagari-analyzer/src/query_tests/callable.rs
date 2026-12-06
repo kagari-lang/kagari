@@ -41,7 +41,7 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
     );
     let facts = analysis.result().facts();
     let mut seen = 0;
-    for function in &facts.lowered.module.functions {
+    for function in &facts.lowered.module.headers.functions {
         let expected = TypeId::Builtin(if function.name == "narrow" {
             BuiltinType::I8
         } else {
@@ -50,9 +50,9 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
         let block = facts
             .lowered
             .module
-            .block(function.implementation.script_body().unwrap());
-        for statement in &block.statements {
-            let StmtKind::Expr(expression) = facts.lowered.module.stmt(*statement).kind else {
+            .block(facts.lowered.module.function_body(function.id).unwrap());
+        for statement in block.statements() {
+            let StmtKind::Expr(expression) = facts.lowered.module.stmt(statement).kind else {
                 panic!("call statement");
             };
             let call = facts
@@ -84,15 +84,7 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
             assert_eq!(
                 analysis
                     .queries()
-                    .call_signature_at(
-                        facts
-                            .lowered
-                            .module
-                            .expr(expression)
-                            .origin
-                            .diagnostic_span()
-                            .start
-                    )
+                    .call_signature_at(facts.lowered.module.expr_span(expression).start)
                     .unwrap()
                     .declaration,
                 imported.site.id
@@ -133,7 +125,11 @@ fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
             continue;
         };
         let name = match &facts.lowered.module.expr(*callee).kind {
-            ExprKind::Name { name, .. } | ExprKind::Field { name, .. } => name.as_str(),
+            ExprKind::Name { path } => path
+                .names(&facts.lowered.module.nodes)
+                .terminal()
+                .unwrap_or_default(),
+            ExprKind::Field { name, .. } => name,
             _ => continue,
         };
         let expected = match name {
@@ -174,15 +170,7 @@ fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
         assert_eq!(applied.params, expected_params, "{name}");
         let queried = analysis
             .queries()
-            .call_signature_at(
-                facts
-                    .lowered
-                    .module
-                    .expr(*callee)
-                    .origin
-                    .diagnostic_span()
-                    .start,
-            )
+            .call_signature_at(facts.lowered.module.expr_span(*callee).start)
             .unwrap();
         assert_eq!(queried.result, TypeId::Builtin(BuiltinType::I32));
         assert_eq!(
@@ -281,15 +269,7 @@ fn call_signature_queries_keep_declared_types_for_invalid_source_trait_and_host_
         };
         let queried = file
             .queries()
-            .call_signature_at(
-                facts
-                    .lowered
-                    .module
-                    .expr(*callee)
-                    .origin
-                    .diagnostic_span()
-                    .start,
-            )
+            .call_signature_at(facts.lowered.module.expr_span(*callee).start)
             .unwrap();
         let parameters = applied.params[usize::from(call.receiver.is_some())..].to_vec();
         assert_eq!(

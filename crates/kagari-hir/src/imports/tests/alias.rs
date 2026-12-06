@@ -168,7 +168,8 @@ fn type_alias_composite_retention_is_bounded_across_siblings() {
         let table = facts.signatures.facts().type_table();
         let mut retained = 0;
         for (id, reference) in facts.lowered.module.nodes.types() {
-            if matches!(&reference.kind, TypeKind::Named(name) if name == "Big") {
+            if matches!(&reference.kind, TypeKind::Named(path) if path.single_name() == Some("Big"))
+            {
                 let resolved = table.type_ref(id).expect("visited sibling");
                 retained += usize::from(!resolved.ty.is_unresolved());
                 assert!(
@@ -176,7 +177,8 @@ fn type_alias_composite_retention_is_bounded_across_siblings() {
                     "oversized siblings retain navigation"
                 );
             }
-            if matches!(&reference.kind, TypeKind::Named(name) if name == "Missing") {
+            if matches!(&reference.kind, TypeKind::Named(path) if path.single_name() == Some("Missing"))
+            {
                 let resolved = table
                     .type_ref(id)
                     .expect("later unresolved sibling visited");
@@ -306,7 +308,7 @@ fn type_alias_transparency_substitution_and_nominal_construction() {
         result.diagnostics()
     );
     let facts = result.facts();
-    let alias = &facts.lowered.module.type_aliases[0];
+    let alias = &facts.lowered.module.headers.type_aliases[0];
     let declaration = facts
         .declarations
         .target(ResolvedName::TypeAlias(alias.id))
@@ -317,7 +319,7 @@ fn type_alias_transparency_substitution_and_nominal_construction() {
     assert_eq!(id.kind(), Some(DefinitionKind::TypeAlias));
     let canonical = facts.declarations.imported_types().alias(id).unwrap();
     assert_eq!(canonical.target, TypeId::Builtin(BuiltinType::I32));
-    assert!(facts.lowered.module.native_types.is_empty());
+    assert!(facts.lowered.module.headers.native_types.is_empty());
     assert!(result.into_codegen().is_ok());
 }
 
@@ -520,6 +522,7 @@ fn type_alias_input_bounds_survive_erasure_and_declaration_contexts() {
         "trait Marker {} type Erased<T: Marker> = i32; fn bad() { val x: Erased<f32> = 1; }",
         "trait Marker {} type Erased<T: Marker> = i32; struct Bad { val value: Erased<f32> }",
         "trait Marker {} type Erased<T: Marker> = i32; enum Bad { Value(Erased<f32>) }",
+        "trait Marker {} type Erased<T: Marker> = i32; type Outer<T> = i32; const BAD: Outer<Erased<f32>> = 1;",
     ] {
         let result = analyze_with_standard(&SourceFile::new("alias-bounds.kgr", text)).unwrap();
         assert!(

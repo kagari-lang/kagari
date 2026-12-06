@@ -1,5 +1,7 @@
 //! Structural control flow and mutation targets, with spelling-free member selections.
 
+use std::iter;
+
 use crate::source::elaborate::{
     ElaborationError,
     build::Builder,
@@ -25,13 +27,11 @@ impl Builder<'_, '_> {
         if self.body.blocks.contains_key(&id) {
             return Ok(());
         }
-        let block = self
-            .require(self.input.block(id), None, "foreign block")?
-            .clone();
+        let block = self.require(self.input.block(id), None, "foreign block")?;
         let span = self.require(self.input.block_span(id), None, "missing block origin")?;
         let mut statements = Vec::new();
         let mut terminated = false;
-        for statement in block.statements {
+        for statement in block.statements() {
             self.statement(statement)?;
             statements.push(statement);
             let normal = self
@@ -43,7 +43,7 @@ impl Builder<'_, '_> {
                 break;
             }
         }
-        let tail = block.tail_expr.filter(|_| !terminated);
+        let tail = block.tail_expr().filter(|_| !terminated);
         if let Some(tail) = tail {
             self.expression(tail)?;
         }
@@ -56,9 +56,7 @@ impl Builder<'_, '_> {
     fn statement(&mut self, id: StmtId) -> Result<(), ElaborationError> {
         self.check()?;
         let span = self.require(self.input.statement_span(id), None, "foreign statement")?;
-        let node = self
-            .require(self.input.statement(id), Some(span), "missing statement")?
-            .clone();
+        let node = self.require(self.input.statement(id), Some(span), "missing statement")?;
         let kind = match node.kind {
             StmtKind::Function(_) => CheckedStmtKind::Function,
             StmtKind::Binding {
@@ -178,7 +176,7 @@ impl Builder<'_, '_> {
                 Some(span),
                 "missing local origin",
             )?,
-            name: local.name.clone(),
+            name: local.name.to_owned(),
             ty: self.valid_type(ty, Some(span))?,
         })
     }
@@ -189,9 +187,7 @@ impl Builder<'_, '_> {
             return Ok(());
         }
         let span = self.require(self.input.pattern_span(id), None, "foreign pattern")?;
-        let node = self
-            .require(self.input.pattern(id), Some(span), "missing pattern")?
-            .clone();
+        let node = self.require(self.input.pattern(id), Some(span), "missing pattern")?;
         let facts = self.require(
             self.input.pattern_facts(id),
             Some(span),
@@ -201,16 +197,20 @@ impl Builder<'_, '_> {
             CheckedPatternKind::Constant(scalar.clone())
         } else if let Some(variant) = facts.variant {
             let fields = match node.kind {
-                PatternKind::Name { .. } => Vec::new(),
-                PatternKind::EnumVariant { fields, .. } => fields.elements,
+                PatternKind::Name { .. } => {
+                    self.positional_patterns(iter::empty(), facts.slots, span)?
+                }
+                PatternKind::EnumVariant { fields, .. } => {
+                    self.positional_patterns(fields.elements.iter(), facts.slots, span)?
+                }
                 PatternKind::Struct { fields, .. } => {
-                    fields.into_iter().map(|f| f.pattern).collect()
+                    self.positional_patterns(fields.iter().map(|f| f.pattern), facts.slots, span)?
                 }
                 _ => return Err(self.error(Some(span), "variant on non-constructor pattern")),
             };
             CheckedPatternKind::Variant {
                 declaration: variant.clone(),
-                fields: self.positional_patterns(fields, facts.slots, span)?,
+                fields,
             }
         } else {
             match node.kind {
@@ -228,13 +228,15 @@ impl Builder<'_, '_> {
                     }
                 }
                 PatternKind::Or(alternatives) => {
-                    for alternative in &alternatives {
-                        self.pattern(*alternative)?;
+                    let mut checked = Vec::with_capacity(alternatives.len());
+                    for alternative in alternatives.iter() {
+                        self.pattern(alternative)?;
+                        checked.push(alternative);
                     }
-                    CheckedPatternKind::Or(alternatives)
+                    CheckedPatternKind::Or(checked)
                 }
                 PatternKind::Tuple(elements) => CheckedPatternKind::Tuple(
-                    self.positional_patterns(elements.elements, facts.slots, span)?,
+                    self.positional_patterns(elements.elements.iter(), facts.slots, span)?,
                 ),
                 PatternKind::Struct { fields, .. } => {
                     let selected =
@@ -243,7 +245,7 @@ impl Builder<'_, '_> {
                         return Err(self.error(Some(span), "pattern field count mismatch"));
                     }
                     let mut checked = Vec::with_capacity(fields.len());
-                    for (field, selected) in fields.into_iter().zip(selected) {
+                    for (field, selected) in fields.iter().zip(selected) {
                         self.pattern(field.pattern)?;
                         checked.push((selected.clone(), field.pattern));
                     }
@@ -266,7 +268,7 @@ impl Builder<'_, '_> {
 
     fn positional_patterns(
         &mut self,
-        elements: Vec<PatternId>,
+        elements: impl ExactSizeIterator<Item = PatternId>,
         slots: Option<&[usize]>,
         span: Span,
     ) -> Result<Vec<(usize, PatternId)>, ElaborationError> {
@@ -309,13 +311,13 @@ impl Builder<'_, '_> {
             "missing mutation facts",
         )?;
         if !self.place_completes(id)? {
-            let (base, mut value) = match &self
+            let (base, mut value) = match self
                 .require(self.input.place(id), Some(span), "foreign mutation target")?
                 .kind
             {
-                PlaceKind::Expr(value) => (None, Some(*value)),
-                PlaceKind::Field { base, .. } => (Some(*base), None),
-                PlaceKind::Index { base, index } => (Some(*base), Some(*index)),
+                PlaceKind::Expr(value) => (None, Some(value)),
+                PlaceKind::Field { base, .. } => (Some(base), None),
+                PlaceKind::Index { base, index } => (Some(base), Some(index)),
                 PlaceKind::Name(_) => {
                     return Err(self.error(Some(span), "named place cannot terminate preparation"));
                 }
@@ -350,9 +352,7 @@ impl Builder<'_, '_> {
             self.place(host.root)?;
             CheckedPlaceKind::Host(host)
         } else {
-            let node = self
-                .require(self.input.place(id), Some(span), "missing mutation target")?
-                .clone();
+            let node = self.require(self.input.place(id), Some(span), "missing mutation target")?;
             match node.kind {
                 PlaceKind::Name(_) => {
                     let binding =

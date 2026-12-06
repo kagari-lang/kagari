@@ -4,76 +4,12 @@ use crate::{
     aggregates::implementations::ImplementationSignature,
     compile_input::program::SourceInputError,
     declarations::Declarations,
-    hir::item::{
-        Item, Module,
-        adt::{Enum, NativeTypeDeclaration, Struct},
-        alias::TypeAlias,
-        behavior::{Impl, TraitDef},
-        function::Function,
-        module::ModuleDecl,
-        storage::{ConstItem, StaticItem},
-    },
+    hir::item::{Module, behavior::Impl},
     typeck::{GenericBounds, constraints, scalar::ScalarValue, table::TypeTable},
     types::{GenericParameterType, NominalType, TypeId},
 };
 use kagari_base::identity::definition::DefinitionId;
 use std::borrow::Cow;
-
-/// Borrowed source declaration metadata in one checked module.
-///
-/// For `pub struct Point { val x: i32 }`, `items` contains its struct handle and
-/// `structs` retains the name, visibility and field order. The matching
-/// [`super::environment::CheckedEnvironment::aggregates`] owns the selected field
-/// type and identity. Consumers use that contract instead of resolving the written
-/// type reference again.
-///
-/// Function/initializer headers retain their root IDs, but this view provides no
-/// node storage in which to dereference them. Use the enclosing checked module's body
-/// directory. Plain declaration IDs require this same module; these slices are
-/// metadata projections and cannot authorize a new compilation on their own.
-#[derive(Clone, Copy)]
-pub struct DeclarationHeaders<'a> {
-    /// Top-level declarations in source order, excluding import leaves.
-    pub items: &'a [Item],
-    /// All named functions, including local functions and trait/impl methods.
-    pub functions: &'a [Function],
-    /// Scalar declarations, including associated initializers.
-    pub constants: &'a [ConstItem],
-    /// Runtime static declarations; checking has not executed their initializers.
-    pub statics: &'a [StaticItem],
-    /// Child-module headers; each child's body belongs to its own checked module.
-    pub modules: &'a [ModuleDecl],
-    /// Struct metadata; semantic member types belong to the aggregate catalog.
-    pub structs: &'a [Struct],
-    /// Authored Native and Host type headers, without executable representation facts.
-    pub native_types: &'a [NativeTypeDeclaration],
-    /// Transparent aliases; normalized templates belong to the declaration environment.
-    pub aliases: &'a [TypeAlias],
-    /// Enum headers, retaining authored variant order.
-    pub enums: &'a [Enum],
-    /// Trait headers, retaining method and associated-member order.
-    pub traits: &'a [TraitDef],
-    /// Trait and inherent implementation headers, including empty implementations.
-    pub implementations: &'a [Impl],
-}
-
-impl<'a> DeclarationHeaders<'a> {
-    pub(super) fn new(module: &'a Module) -> Self {
-        Self {
-            items: &module.items,
-            functions: &module.functions,
-            constants: &module.consts,
-            statics: &module.statics,
-            modules: &module.modules,
-            structs: &module.structs,
-            native_types: &module.native_types,
-            aliases: &module.type_aliases,
-            enums: &module.enums,
-            traits: &module.traits,
-            implementations: &module.impls,
-        }
-    }
-}
 
 /// The type and evaluated value of one local scalar constant.
 ///
@@ -142,7 +78,7 @@ impl<'a> ImplementationInput<'a> {
         let mut parameters = Vec::with_capacity(header.generic_params.len());
         for parameter in &header.generic_params {
             parameters.push(declarations.generic_type(*parameter).ok_or_else(invalid)?);
-            for bound in &module.generic_parameter(*parameter).bounds {
+            for bound in &module.headers.generic_parameter(*parameter).bounds {
                 types.constraint(bound.ty).ok_or_else(invalid)?;
             }
         }

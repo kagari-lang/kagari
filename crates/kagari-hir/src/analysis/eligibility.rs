@@ -78,6 +78,7 @@ mod tests {
                     .facts()
                     .lowered
                     .module
+                    .headers
                     .functions
                     .iter()
                     .find(|function| function.name == "healthy")

@@ -1,7 +1,11 @@
 //! Resolve static and receiver syntax to the same checked trait call path.
 use crate::{
     aggregates::implementations::ImplementationSearchError,
-    hir::{expr::ExprKind, ids::ExprId, ty::TypeKind},
+    hir::{
+        expr::{ExprKind, ExprList},
+        ids::ExprId,
+        ty::TypeKind,
+    },
     typeck::{
         BodyTypeEnv,
         body::BodyChecker,
@@ -30,7 +34,7 @@ impl BodyChecker<'_> {
     pub(super) fn implicit_method_interfaces(
         &mut self,
         site: &TraitCallSite,
-        args: &[ExprId],
+        args: ExprList<'_>,
         expected: Option<&TypeId>,
         env: &BodyTypeEnv,
         callee: ExprId,
@@ -62,8 +66,8 @@ impl BodyChecker<'_> {
                 .params
                 .iter()
                 .skip(usize::from(site.receiver.is_some()))
-                .zip(args)
-                .map(|(param, &arg)| (&param.ty, self.inference_variable(arg, 0)));
+                .zip(args.iter())
+                .map(|(param, arg)| (&param.ty, self.inference_variable(arg, 0)));
             let mut substitution = TypeSubstitution::default();
             for (pattern, actual) in expected
                 .cloned()
@@ -136,7 +140,7 @@ impl BodyChecker<'_> {
                         resource: "trait implementation search",
                         limit: 4096,
                     })
-                    .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(callee)),
                 );
                 None
             }
@@ -210,7 +214,7 @@ impl BodyChecker<'_> {
                         function_name: name.to_owned(),
                         parameter: "Self".into(),
                     })
-                    .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(callee)),
                 );
             }
             return None;
@@ -240,7 +244,7 @@ impl BodyChecker<'_> {
                 type_name: receiver.display_name(),
                 trait_name: TypeId::Trait(interface.clone()).display_name(),
             })
-            .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+            .with_span(self.lowered.module.expr_span(callee)),
         );
         None
     }
@@ -254,20 +258,18 @@ impl BodyChecker<'_> {
             ExprKind::Field { receiver, name } => Some(TraitCallSite {
                 receiver: Some(*receiver),
                 receiver_type: self.infer_expr_type(*receiver, env),
-                name: name.clone(),
+                name: (*name).to_owned(),
                 interface: None,
             }),
-            ExprKind::Name {
-                name,
-                explicit_type,
-            } => {
+            ExprKind::Name { path } => {
                 if self.names.expr_resolution(callee).is_some()
                     || self.associated_owner_shadowed(callee)
                     || self.associated_function(callee).is_some()
                 {
                     return None;
                 }
-                let explicit = explicit_type.map(|id| &self.lowered.module.type_ref(id).kind);
+                let explicit_type = path.explicit_type();
+                let explicit = explicit_type.map(|id| self.lowered.module.type_ref(id).kind);
                 let context = TypeContext {
                     declarations: self.declarations,
                     generics: &env.generics,
@@ -275,7 +277,7 @@ impl BodyChecker<'_> {
                     implementation: None,
                 };
                 let resolve = |id, table: &mut _| {
-                    if matches!(&self.lowered.module.type_ref(id).kind, TypeKind::Named(name) if name == "Self")
+                    if matches!(&self.lowered.module.type_ref(id).kind, TypeKind::Named(path) if path.single_name() == Some("Self"))
                     {
                         env.self_type.clone().unwrap_or(TypeId::Error)
                     } else {
@@ -289,20 +291,22 @@ impl BodyChecker<'_> {
                         member,
                         arguments,
                     }) if arguments.is_empty() => {
-                        let receiver = resolve(*receiver, self.type_table);
-                        let TypeId::Trait(interface) = resolve(*trait_ref, self.type_table) else {
+                        let receiver = resolve(receiver, self.type_table);
+                        let TypeId::Trait(interface) = resolve(trait_ref, self.type_table) else {
                             return None;
                         };
-                        (receiver, member.name().to_owned(), Some(interface))
+                        (receiver, member.to_owned(), Some(interface))
                     }
                     _ => {
-                        let (owner, member) = name.rsplit_once("::")?;
+                        let (owner, member) =
+                            path.names(&self.lowered.module.nodes).owner_and_member()?;
                         let receiver = if let Some(id) = explicit_type {
-                            resolve(*id, self.type_table)
-                        } else if owner == "Self" {
+                            resolve(id, self.type_table)
+                        } else if owner.single_name() == Some("Self") {
                             env.self_type.clone().unwrap_or(TypeId::Error)
                         } else {
-                            ty::resolve_named_type(&self.lowered.module, owner, context).ty
+                            ty::resolve_path_reference(&self.lowered.module, owner, context, true)
+                                .ty
                         };
                         (receiver, member.to_owned(), None)
                     }

@@ -413,7 +413,7 @@ impl ModuleIndexes {
         signatures: &ModuleSignatures,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
-        for item in &lowered.module.native_types {
+        for item in &lowered.module.headers.native_types {
             cancel.check()?;
             let Some(declaration) = declarations.target(ResolvedName::NativeType(item.id)) else {
                 continue;
@@ -438,7 +438,7 @@ impl ModuleIndexes {
                 }),
             );
         }
-        for structure in &lowered.module.structs {
+        for structure in &lowered.module.headers.structs {
             cancel.check()?;
             let Some(declaration) = declarations.target(ResolvedName::Struct(structure.id)) else {
                 continue;
@@ -467,7 +467,7 @@ impl ModuleIndexes {
                 }),
             );
         }
-        for enumeration in &lowered.module.enums {
+        for enumeration in &lowered.module.headers.enums {
             cancel.check()?;
             let declaration = declarations
                 .target(ResolvedName::Enum(enumeration.id))
@@ -526,7 +526,7 @@ impl ModuleIndexes {
         }
         self.add_traits(lowered, declarations, signatures, cancel)?;
         self.add_implementations(declarations, signatures, cancel)?;
-        for implementation in &lowered.module.impls {
+        for implementation in &lowered.module.headers.impls {
             let Some(owner) = declarations.impl_identity(implementation.id) else {
                 continue;
             };
@@ -556,7 +556,7 @@ impl ModuleIndexes {
             self.implementation_constants
                 .insert(owner.clone(), constants);
         }
-        for implementation in &lowered.module.impls {
+        for implementation in &lowered.module.headers.impls {
             cancel.check()?;
             if implementation.trait_ref.is_some() {
                 continue;
@@ -623,6 +623,7 @@ impl ModuleIndexes {
                 };
                 let Some(lowered_function) = lowered
                     .module
+                    .headers
                     .functions
                     .iter()
                     .find(|item| item.id == method.function)

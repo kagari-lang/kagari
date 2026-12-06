@@ -7,9 +7,10 @@ use crate::{
     hir::{
         ids::GenericParamId,
         item::{
-            Module,
+            Item, Module,
             behavior::{AssociatedType, TraitRef},
         },
+        path::PathNames,
     },
     lower::LoweredModule,
     resolver::resolved::ResolvedName,
@@ -17,7 +18,7 @@ use crate::{
         constraints,
         state::TypeCheckState,
         table::{ResolvedTypeRef, ResolvedTypeTarget, TypeTable, match_implementation},
-        ty::{self, TypeContext, resolve_named_type, resolve_type_in},
+        ty::{self, TypeContext, resolve_path_reference, resolve_type_in},
     },
     types::{AssociatedTypeFamily, AssociatedTypeParameters, NominalType, TypeId},
 };
@@ -41,15 +42,9 @@ pub(super) fn prepare(
             name: item.name.clone(),
             reason: reason.into(),
         })
-        .with_span(
-            lowered
-                .module
-                .type_ref(item.name_ref)
-                .origin
-                .diagnostic_span(),
-        )
+        .with_span(lowered.module.type_ref_span(item.name_ref))
     };
-    for item in &lowered.module.traits {
+    for item in &lowered.module.headers.traits {
         let mut names = HashSet::default();
         for member in &item.associated_types {
             let DeclarationId::Definition(member_id) = &declarations
@@ -67,7 +62,9 @@ pub(super) fn prepare(
             }
             let mut parameter_names = HashSet::default();
             for parameter in &member.generic_params {
-                if !parameter_names.insert(&lowered.module.generic_parameter(*parameter).name) {
+                if !parameter_names
+                    .insert(&lowered.module.headers.generic_parameter(*parameter).name)
+                {
                     diagnostics.push(error(member, "duplicate generic parameter"));
                 }
             }
@@ -125,7 +122,7 @@ pub(super) fn prepare(
             table.associated_bounds.insert(member_id.clone(), bounds);
         }
     }
-    for item in &lowered.module.impls {
+    for item in &lowered.module.headers.impls {
         if cancel.check().is_err() {
             break;
         }
@@ -148,13 +145,7 @@ pub(super) fn prepare(
                     name: ty::display_type(&lowered.module, reference.ty),
                     reason: "define associated types in the impl body, not the impl header".into(),
                 })
-                .with_span(
-                    lowered
-                        .module
-                        .type_ref(reference.ty)
-                        .origin
-                        .diagnostic_span(),
-                ),
+                .with_span(lowered.module.type_ref_span(reference.ty)),
             );
         }
         let mut names = HashSet::default();
@@ -173,13 +164,7 @@ pub(super) fn prepare(
                         name: member.name.clone(),
                         reason: "duplicate definition".into(),
                     })
-                    .with_span(
-                        lowered
-                            .module
-                            .type_ref(member.name_ref)
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(lowered.module.type_ref_span(member.name_ref)),
                 );
             }
             if !is_declared || !member.bounds.is_empty() || member.ty.is_none() {
@@ -188,13 +173,7 @@ pub(super) fn prepare(
                         name: member.name.clone(),
                         reason: "expected a definition of a type declared by this trait".into(),
                     })
-                    .with_span(
-                        lowered
-                            .module
-                            .type_ref(member.name_ref)
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(lowered.module.type_ref_span(member.name_ref)),
                 );
             }
             if member_arity(
@@ -211,7 +190,9 @@ pub(super) fn prepare(
             }
             let mut parameter_names = HashSet::default();
             for parameter in &member.generic_params {
-                if !parameter_names.insert(&lowered.module.generic_parameter(*parameter).name) {
+                if !parameter_names
+                    .insert(&lowered.module.headers.generic_parameter(*parameter).name)
+                {
                     diagnostics.push(error(member, "duplicate generic parameter"));
                 }
             }
@@ -248,7 +229,7 @@ pub(super) fn prepare(
                             name: member.name.clone(),
                             reason: "definition is unknown or recursively depends on itself".into(),
                         })
-                        .with_span(lowered.module.type_ref(ty).origin.diagnostic_span()),
+                        .with_span(lowered.module.type_ref_span(ty)),
                     );
                 }
                 if member.generic_params.is_empty() {
@@ -275,11 +256,7 @@ pub(super) fn prepare(
                         name,
                         reason: "missing definition in trait implementation".into(),
                     })
-                    .with_span(
-                        lowered.module.impls[item.id.index()]
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(lowered.module.item_site(Item::Impl(item.id)).full),
                 );
             }
         }
@@ -322,6 +299,7 @@ pub(super) fn member_arity(
     name: &str,
 ) -> Option<usize> {
     if let Some(item) = module
+        .headers
         .traits
         .iter()
         .find(|item| declarations.definition(ResolvedName::Trait(item.id)) == Some(owner))
@@ -346,6 +324,7 @@ pub(super) fn members(
     owner: &DefinitionId,
 ) -> Vec<String> {
     if let Some(item) = module
+        .headers
         .traits
         .iter()
         .find(|item| declarations.definition(ResolvedName::Trait(item.id)) == Some(owner))
@@ -363,24 +342,25 @@ pub(super) fn members(
         .unwrap_or_default()
 }
 
-pub(super) fn resolve_projection_name(
+pub(super) fn resolve_projection_path(
     module: &Module,
-    name: &str,
+    path: PathNames<'_>,
     arguments: Vec<TypeId>,
     context: TypeContext<'_>,
     table: &mut TypeCheckState,
     cancel: &CancellationToken,
 ) -> ResolvedTypeRef {
-    let Some((base, member)) = name.rsplit_once("::") else {
+    let Some((base, member)) = path.owner_and_member() else {
         return ResolvedTypeRef {
             ty: TypeId::Error,
             target: None,
         };
     };
-    if base == "Self"
+    if base.single_name() == Some("Self")
         && let Some(id) = context.implementation
     {
         let item = module
+            .headers
             .impls
             .iter()
             .find(|item| item.id == id)
@@ -447,7 +427,7 @@ pub(super) fn resolve_projection_name(
         );
         return projection_reference(ty, id.clone());
     }
-    let receiver = resolve_named_type(module, base, context).ty;
+    let receiver = resolve_path_reference(module, base, context, true).ty;
     let mut candidates = Vec::new();
     if let TypeId::SelfType(owner) = &receiver {
         candidates.push(NominalType {
@@ -473,6 +453,7 @@ pub(super) fn resolve_projection_name(
             };
         };
         let references = module
+            .headers
             .generic_parameter(param)
             .bounds
             .iter()
@@ -552,15 +533,17 @@ fn owner_predicates<'a>(
     context: TypeContext<'_>,
     parameter: GenericParamId,
 ) -> Vec<&'a TraitRef> {
-    let target = &module.generic_parameter(parameter).name;
+    let target = &module.headers.generic_parameter(parameter).name;
     // Impl predicates are inherited by both associated definitions and methods,
     // but a method binder shadowing the impl parameter does not inherit its bounds.
     let inherited = module
+        .headers
         .impls
         .iter()
         .map(|item| (&item.generic_params, &item.bounds))
         .chain(
             module
+                .headers
                 .traits
                 .iter()
                 .map(|item| (&item.generic_params, &item.bounds)),
@@ -568,23 +551,27 @@ fn owner_predicates<'a>(
         .filter(|(params, _)| params.contains(&parameter))
         .flat_map(|(_, bounds)| bounds);
     module
+        .headers
         .functions
         .iter()
         .map(|item| (&item.generic_params, &item.bounds))
         .chain(
             module
+                .headers
                 .type_aliases
                 .iter()
                 .map(|item| (&item.generic_params, &item.bounds)),
         )
         .chain(
             module
+                .headers
                 .structs
                 .iter()
                 .map(|item| (&item.generic_params, &item.bounds)),
         )
         .chain(
             module
+                .headers
                 .enums
                 .iter()
                 .map(|item| (&item.generic_params, &item.bounds)),
@@ -651,6 +638,7 @@ pub(super) fn qualified_projection(
             return TypeId::Error;
         };
         let references = module
+            .headers
             .generic_parameter(param)
             .bounds
             .iter()
@@ -717,7 +705,7 @@ pub(super) fn qualified_projection(
     }
     let mut values = Vec::new();
     if !matches!(receiver, TypeId::SelfType(_) | TypeId::Generic(_)) {
-        for item in &module.impls {
+        for item in &module.headers.impls {
             let Some(reference) = &item.trait_ref else {
                 continue;
             };
@@ -836,6 +824,7 @@ fn inherited_traits(
             ));
         }
         if let Some(item) = module
+            .headers
             .traits
             .iter()
             .find(|item| declarations.definition(ResolvedName::Trait(item.id)) == Some(owner))
@@ -966,7 +955,9 @@ mod tests {
         let declaration = declared
             .record
             .declarations
-            .definition(ResolvedName::Trait(declared.lowered.module.traits[0].id))
+            .definition(ResolvedName::Trait(
+                declared.lowered.module.headers.traits[0].id,
+            ))
             .unwrap();
         assert_eq!(
             declared

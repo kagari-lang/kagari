@@ -18,7 +18,7 @@ use crate::{
         site::Required,
         tokens::Token,
         ty::TypeSyntax,
-        views::TypeView,
+        views::{GenericArgumentView, TypeView},
     },
     token::TokenKind,
 };
@@ -90,32 +90,29 @@ impl<'a> Ast<'a, GenericParam> {
 }
 
 impl<'a> Ast<'a, GenericArgList> {
-    pub fn args(self) -> impl Iterator<Item = Ast<'a, TypeSyntax>> {
+    /// Present arguments in authored order, skipping missing list entries.
+    pub fn arguments(self) -> impl Iterator<Item = GenericArgumentView<'a>> {
         self.list(&self.node.arguments)
-            .filter_map(|argument| match argument.node {
-                GenericArgument::Type(ty) => Some(argument.with(ty)),
-                GenericArgument::Binding(_) => None,
+            .map(|argument| match argument.node {
+                GenericArgument::Type(ty) => GenericArgumentView::Type(argument.with(ty)),
+                GenericArgument::Binding(binding) => {
+                    GenericArgumentView::Binding(argument.with(binding))
+                }
             })
+    }
+
+    pub fn args(self) -> impl Iterator<Item = Ast<'a, TypeSyntax>> {
+        self.arguments().filter_map(|argument| match argument {
+            GenericArgumentView::Type(ty) => Some(ty),
+            GenericArgumentView::Binding(_) => None,
+        })
     }
 
     pub fn bindings(self) -> impl Iterator<Item = Ast<'a, AssociatedTypeBinding>> {
-        self.list(&self.node.arguments)
-            .filter_map(|argument| match argument.node {
-                GenericArgument::Binding(binding) => Some(argument.with(binding)),
-                GenericArgument::Type(_) => None,
-            })
-    }
-
-    pub fn positional_after_binding(self) -> bool {
-        let mut binding = false;
-        for argument in self.list(&self.node.arguments) {
-            match argument.node {
-                GenericArgument::Binding(_) => binding = true,
-                GenericArgument::Type(_) if binding => return true,
-                GenericArgument::Type(_) => {}
-            }
-        }
-        false
+        self.arguments().filter_map(|argument| match argument {
+            GenericArgumentView::Binding(binding) => Some(binding),
+            GenericArgumentView::Type(_) => None,
+        })
     }
 }
 

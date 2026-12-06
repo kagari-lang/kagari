@@ -4,6 +4,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_hir::{
     aggregates::implementations::ImplementationSearchLimits,
     declarations::DeclarationId,
+    hir::item::Item,
     typeck::{GenericBounds, members},
     types::{TypeId, TypeSubstitution},
 };
@@ -39,9 +40,11 @@ impl FileQueries<'_> {
             .functions()
             .iter()
             .filter_map(|function| {
-                let span = facts.lowered.module.functions[function.id.index()]
-                    .origin
-                    .diagnostic_span();
+                let span = facts
+                    .lowered
+                    .module
+                    .item_site(Item::Function(function.id))
+                    .full;
                 (span.start <= offset && offset <= span.end)
                     .then_some((span.end - span.start, &function.bounds))
             })

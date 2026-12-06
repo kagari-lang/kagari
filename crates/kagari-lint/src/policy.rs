@@ -49,7 +49,7 @@ pub(crate) fn scopes(
 ) -> Result<Vec<Scope>, LintError> {
     // Policy scopes are projected from HIR's typed attribute attachments.
     let mut scopes = Vec::new();
-    for attribute in &file.result().facts().lowered.module.attributes {
+    for (attribute, span) in file.result().facts().lowered.module.attributes() {
         cancel.check()?;
         let level = match attribute.name.as_str() {
             "tool::allow" => Level::Allow,
@@ -71,7 +71,7 @@ pub(crate) fn scopes(
         let rules = match rules {
             Ok(rules) => rules,
             Err(message) => {
-                errors.push(DiagnosticRecord { severity: Severity::Error, code: "KG_LINT_POLICY".into(), span: file.source().span(attribute.span), message, notes: vec!["invalid policy was not applied; required language diagnostics are never suppressed".into()], labels: Vec::new() });
+                errors.push(DiagnosticRecord { severity: Severity::Error, code: "KG_LINT_POLICY".into(), span: file.source().span(span), message, notes: vec!["invalid policy was not applied; required language diagnostics are never suppressed".into()], labels: Vec::new() });
                 continue;
             }
         };
@@ -80,7 +80,7 @@ pub(crate) fn scopes(
                 module: file.source().module_identity().clone(),
                 inherited: site.module,
                 location,
-                order: attribute.span.start,
+                order: span.start,
                 level,
                 rules,
             });

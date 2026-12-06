@@ -4,7 +4,11 @@
 
 use crate::{
     aggregates::implementations::{ImplementationSearchError, ImplementationSearchLimits},
-    hir::{expr::ExprKind, ids::ExprId, ty::TypeKind},
+    hir::{
+        expr::{ExprKind, ExprList},
+        ids::ExprId,
+        ty::TypeKind,
+    },
     imports::types::aliases::resolved_alias,
     typeck::{
         BodyTypeEnv, applications, associated_consts,
@@ -124,7 +128,7 @@ impl<'a> BodyChecker<'a> {
                             resource: "interface bound construction",
                             limit: 4096,
                         })
-                        .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(expr_id)),
                     );
                     return source;
                 }
@@ -198,7 +202,7 @@ impl<'a> BodyChecker<'a> {
                         resource: "interface implementation search",
                         limit: 4096,
                     })
-                    .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(expr_id)),
                 );
                 source
             }
@@ -209,15 +213,13 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         call_expr: ExprId,
         callee: ExprId,
-        args: &[ExprId],
+        args: ExprList<'_>,
         env: &mut BodyTypeEnv,
         expected: Option<&TypeId>,
     ) -> Option<TypeId> {
-        let ExprKind::Field { receiver, name } = &self.lowered.module.expr(callee).kind else {
+        let ExprKind::Field { receiver, name } = self.lowered.module.expr(callee).kind else {
             return None;
         };
-        let receiver = *receiver;
-        let name = name.clone();
         let receiver_ty = self.infer_expr_type(receiver, env);
         if matches!(
             receiver_ty,
@@ -250,10 +252,12 @@ impl<'a> BodyChecker<'a> {
             return None;
         }
         if candidates.len() != 1 {
-            self.infer_call_args(args, env);
+            self.infer_call_args(args.iter(), env);
             self.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::AmbiguousMethod { name })
-                    .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                Diagnostic::error(DiagnosticKind::AmbiguousMethod {
+                    name: name.to_owned(),
+                })
+                .with_span(self.lowered.module.expr_span(callee)),
             );
             return Some(TypeId::Error);
         }
@@ -291,7 +295,7 @@ impl<'a> BodyChecker<'a> {
         self.type_table
             .insert_call(call_expr, target, Some(receiver));
         let arg_tys = self.infer_bounded_args(
-            args,
+            args.iter(),
             function
                 .params
                 .iter()
@@ -331,11 +335,7 @@ impl<'a> BodyChecker<'a> {
         expr: ExprId,
         env: &BodyTypeEnv,
     ) -> Option<TypeId> {
-        let ExprKind::Name {
-            name,
-            explicit_type,
-        } = &self.lowered.module.expr(expr).kind
-        else {
+        let ExprKind::Name { path } = &self.lowered.module.expr(expr).kind else {
             return None;
         };
         let context = TypeContext {
@@ -344,18 +344,19 @@ impl<'a> BodyChecker<'a> {
             self_type: None,
             implementation: None,
         };
-        let qualified = match explicit_type.map(|id| &self.lowered.module.type_ref(id).kind) {
+        let explicit_type = path.explicit_type();
+        let qualified = match explicit_type.map(|id| self.lowered.module.type_ref(id).kind) {
             Some(TypeKind::Projection {
                 receiver,
                 trait_ref,
                 member,
                 arguments,
-            }) if arguments.is_empty() => Some((*receiver, *trait_ref, member)),
+            }) if arguments.is_empty() => Some((receiver, trait_ref, member)),
 
             _ => None,
         };
         let (receiver, member, requested) = if let Some((receiver, trait_ref, member)) = qualified {
-            let receiver = if matches!(&self.lowered.module.type_ref(receiver).kind, TypeKind::Named(name) if name == "Self")
+            let receiver = if matches!(&self.lowered.module.type_ref(receiver).kind, TypeKind::Named(path) if path.single_name() == Some("Self"))
             {
                 env.self_type.clone().unwrap_or(TypeId::Error)
             } else {
@@ -374,21 +375,21 @@ impl<'a> BodyChecker<'a> {
                 self.type_table,
                 self.cancel,
             );
-            (receiver, member.name().to_owned(), Some(interface))
+            (receiver, member.to_owned(), Some(interface))
         } else {
-            let (owner, member) = name.rsplit_once("::")?;
+            let (owner, member) = path.names(&self.lowered.module.nodes).owner_and_member()?;
             let receiver = if let Some(ty) = explicit_type {
                 resolve_type_in(
                     &self.lowered.module,
-                    *ty,
+                    ty,
                     context,
                     self.type_table,
                     self.cancel,
                 )
-            } else if owner == "Self" {
+            } else if owner.single_name() == Some("Self") {
                 env.self_type.clone().unwrap_or(TypeId::Error)
             } else {
-                ty::resolve_named_type(&self.lowered.module, owner, context).ty
+                ty::resolve_path_reference(&self.lowered.module, owner, context, true).ty
             };
             (receiver, member.to_owned(), None)
         };
@@ -408,10 +409,9 @@ impl<'a> BodyChecker<'a> {
                 self.lowered.source.module_identity(),
             ) {
                 Ok(Some((id, item))) => {
-                    let span = self.lowered.module.expr(expr).origin.diagnostic_span();
+                    let span = self.lowered.module.expr_span(expr);
                     if !item.source.unit.matches(self.lowered, &self.names.catalog) {
-                        let Some(constant) =
-                            self.top_level_index.imported_constants.get(&item.source)
+                        let Some(constant) = self.top_level_index.imported_constants.get(&id)
                         else {
                             let reason = if self.const_values.is_none() {
                                 "cross-module references in constant initializers are not supported"
@@ -475,7 +475,7 @@ impl<'a> BodyChecker<'a> {
                             name: member,
                             reason: reason.into(),
                         })
-                        .with_span(self.lowered.module.expr(expr).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(expr)),
                     );
                     return Some(TypeId::Error);
                 }
@@ -518,7 +518,7 @@ impl<'a> BodyChecker<'a> {
         if candidates.len() > 1 || requested.is_some() {
             self.diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidAssociatedConst { name: member,
                 reason: "requires a unique constant from a satisfied trait; use a qualified path to disambiguate".into(),
-            }).with_span(self.lowered.module.expr(expr).origin.diagnostic_span()));
+            }).with_span(self.lowered.module.expr_span(expr)));
             return Some(TypeId::Error);
         }
         None
@@ -532,7 +532,7 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         call_expr: ExprId,
         callee: ExprId,
-        args: &[ExprId],
+        args: ExprList<'_>,
         env: &mut BodyTypeEnv,
         expected: Option<&TypeId>,
     ) -> Option<TypeId> {
@@ -579,7 +579,7 @@ impl<'a> BodyChecker<'a> {
                 .map(|contract| contract.id.clone())
                 .collect::<Vec<_>>();
             for declaration in candidates {
-                let input = self.infer_expr_type(args[0], env);
+                let input = self.infer_expr_type(args.get(0).expect("one argument"), env);
                 let requested = NominalType {
                     declaration,
                     arguments: vec![input],
@@ -594,7 +594,7 @@ impl<'a> BodyChecker<'a> {
         // Arrays support every builtin integer index type. Method selection must
         // apply Index to the actual argument, just like bracket expressions.
         if matches!(receiver_ty, TypeId::Array(_)) && name == "index" && args.len() == 1 {
-            let index_ty = self.infer_expr_type(args[0], env);
+            let index_ty = self.infer_expr_type(args.get(0).expect("one argument"), env);
             let protocol = Protocol::Index;
             let mut requested = self.aggregates.language_trait(protocol)?;
             requested.arguments.push(index_ty);
@@ -633,7 +633,7 @@ impl<'a> BodyChecker<'a> {
                 Protocol::from_definition(&interface.declaration) == Some(protocol)
             })
         {
-            let argument = self.infer_expr_type(args[0], env);
+            let argument = self.infer_expr_type(args.get(0).expect("one argument"), env);
             let applicable: Vec<_> = candidates
                 .iter()
                 .filter(|(_, interface)| {
@@ -649,10 +649,10 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if candidates.len() != 1 {
-            self.infer_call_args(args, env);
+            self.infer_call_args(args.iter(), env);
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::AmbiguousMethod { name: name.clone() })
-                    .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(callee)),
             );
             return Some(TypeId::Error);
         }
@@ -745,7 +745,7 @@ impl<'a> BodyChecker<'a> {
             })
             .collect::<Vec<_>>();
         let arg_tys = self.infer_bounded_args(
-            args,
+            args.iter(),
             param_types.iter().cloned(),
             method_generics,
             &mut substitution,
@@ -816,7 +816,7 @@ impl<'a> BodyChecker<'a> {
                     expected: params.len(),
                     found: arg_tys.len(),
                 })
-                .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(callee)),
             );
         }
         for (index, param) in params.iter().enumerate() {

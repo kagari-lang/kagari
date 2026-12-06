@@ -112,6 +112,7 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
     let answer = old
         .lowered()
         .module
+        .headers
         .functions
         .iter()
         .find(|function| function.name == "answer")
@@ -209,7 +210,7 @@ fn imported_native_function_with_a_former_helper_name_keeps_its_declaration() {
             ExprKind::Name { .. } => assert_eq!(
                 facts
                     .imported_functions
-                    .get(facts.names.expr_resolution(id).unwrap())
+                    .get(&facts.names.expr_resolution(id).unwrap())
                     .unwrap()
                     .declaration,
                 expected.clone()

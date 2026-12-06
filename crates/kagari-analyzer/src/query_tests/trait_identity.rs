@@ -22,13 +22,15 @@ fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnaps
 fn targets(facts: &AnalyzedModule) -> (DefinitionId, DefinitionId, TypeId) {
     let definition = facts
         .declarations
-        .definition(ResolvedName::Trait(facts.lowered.module.traits[0].id))
+        .definition(ResolvedName::Trait(
+            facts.lowered.module.headers.traits[0].id,
+        ))
         .unwrap()
         .clone();
     let method = facts
         .declarations
         .definition(ResolvedName::Function(
-            facts.lowered.module.traits[0].methods[0].function,
+            facts.lowered.module.headers.traits[0].methods[0].function,
         ))
         .unwrap()
         .clone();
@@ -76,12 +78,12 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
     let fa = a.result().facts();
     let fb = b.result().facts();
     assert_eq!(
-        fa.lowered.module.traits[0].id,
-        fb.lowered.module.traits[0].id
+        fa.lowered.module.headers.traits[0].id,
+        fb.lowered.module.headers.traits[0].id
     );
     assert_eq!(
-        fa.lowered.module.traits[0].methods[0].function,
-        fb.lowered.module.traits[0].methods[0].function
+        fa.lowered.module.headers.traits[0].methods[0].function,
+        fb.lowered.module.headers.traits[0].methods[0].function
     );
     let (ta, ma, pa) = targets(fa);
     let (tb, mb, pb) = targets(fb);
@@ -171,6 +173,7 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
         let read = facts
             .lowered
             .module
+            .headers
             .functions
             .iter()
             .find(|f| f.name == "read")
@@ -180,6 +183,7 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
                 facts
                     .lowered
                     .module
+                    .headers
                     .generic_parameter(read.generic_params[0])
                     .bounds[0]
                     .ty
@@ -275,6 +279,7 @@ fn declaration_reordering_preserves_trait_and_method_identities() {
     let read = facts
         .lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|f| f.name == "read")
@@ -284,6 +289,7 @@ fn declaration_reordering_preserves_trait_and_method_identities() {
             facts
                 .lowered
                 .module
+                .headers
                 .generic_parameter(read.generic_params[0])
                 .bounds[0]
                 .ty

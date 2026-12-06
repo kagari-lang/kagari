@@ -568,7 +568,7 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     let facts = file.result().facts();
     let impl_id = facts
         .declarations
-        .impl_identity(facts.lowered.module.impls[0].id)
+        .impl_identity(facts.lowered.module.headers.impls[0].id)
         .unwrap();
     let signature = facts.aggregates.implementation_signature(impl_id).unwrap();
     let trait_declaration = &signature.trait_type.declaration;

@@ -201,15 +201,15 @@ impl<'a> BodyChecker<'a> {
         expected: Option<&TypeId>,
     ) -> TypeId {
         let block = self.lowered.module.block(block_id);
-        for stmt in &block.statements {
-            self.check_stmt(*stmt, env);
+        for stmt in block.statements() {
+            self.check_stmt(stmt, env);
             if self.stopped {
                 return TypeId::Unknown;
             }
         }
 
         let result = block
-            .tail_expr
+            .tail_expr()
             .map_or(TypeId::Builtin(BuiltinType::Unit), |expr| {
                 self.infer_expr_with_coercion(expr, env, expected)
             });
@@ -251,7 +251,7 @@ impl<'a> BodyChecker<'a> {
                     resource: "expression inference depth",
                     limit: MAX_INFERENCE_DEPTH,
                 })
-                .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(expr_id)),
             );
             return TypeId::Unknown;
         }
@@ -310,17 +310,17 @@ impl<'a> BodyChecker<'a> {
             ExprKind::Missing => {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::ExpectedExpression)
-                        .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(expr_id)),
                 );
                 TypeId::Unknown
             }
-            ExprKind::Name { explicit_type, .. }
-                if explicit_type.is_some() || self.enum_member(expr_id).is_some() =>
+            ExprKind::Name { path }
+                if path.explicit_type().is_some() || self.enum_member(expr_id).is_some() =>
             {
-                self.infer_enum_constructor(expr_id, expr_id, &[], env, expected)
+                self.infer_enum_constructor(expr_id, expr_id, [].into_iter(), env, expected)
                     .expect("resolved enum member owner")
             }
-            ExprKind::Name { name, .. } => self
+            ExprKind::Name { path } => self
                 .names
                 .expr_resolution(expr_id)
                 .and_then(|resolved| match resolved {
@@ -328,14 +328,14 @@ impl<'a> BodyChecker<'a> {
                     ResolvedName::Local(id) => env.locals.get(&id).cloned(),
                     ResolvedName::Const(id) => self.top_level_index.consts.get(&id).cloned(),
                     ResolvedName::Static(id) => self.signatures.static_type(id).cloned(),
-                    ResolvedName::Source(source) => {
-                        if let Some(item) = self.top_level_index.imported_constants.get(&source) {
+                    ResolvedName::Definition(id) => {
+                        if let Some(item) = self.top_level_index.imported_constants.get(&id) {
                             self.type_table.insert_scalar(expr_id, item.value.clone());
                             Some(item.value.ty())
                         } else {
                             self.top_level_index
                                 .imported_statics
-                                .get(&source)
+                                .get(&id)
                                 .map(|item| self.aggregates.normalize_type(&item.ty))
                         }
                     }
@@ -349,13 +349,14 @@ impl<'a> BodyChecker<'a> {
                     | ResolvedName::Trait(_) => None,
                 })
                 .unwrap_or_else(|| {
+                    let name = path.names(&self.lowered.module.nodes).to_string();
                     self.diagnostics.push(
                         Diagnostic::error(if self.names.expr_resolution(expr_id).is_some() {
-                            DiagnosticKind::InvalidValueTarget { name: name.clone() }
+                            DiagnosticKind::InvalidValueTarget { name }
                         } else {
-                            DiagnosticKind::UnknownName { name: name.clone() }
+                            DiagnosticKind::UnknownName { name }
                         })
-                        .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(expr_id)),
                     );
                     TypeId::Error
                 }),
@@ -375,14 +376,14 @@ impl<'a> BodyChecker<'a> {
                         Diagnostic::error(DiagnosticKind::InvalidLiteral {
                             reason: reason.to_string(),
                         })
-                        .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(expr_id)),
                     );
                     TypeId::Error
                 }
             },
             ExprKind::InterpolatedString(parts) => {
-                for part in parts {
-                    self.infer_expr_type(*part, env);
+                for part in parts.iter() {
+                    self.infer_expr_type(part, env);
                 }
                 TypeId::Builtin(BuiltinType::String)
             }
@@ -422,7 +423,7 @@ impl<'a> BodyChecker<'a> {
                                 display_type_id(&ty)
                             ),
                         })
-                        .with_span(self.lowered.module.expr(*expr).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(*expr)),
                     );
                 }
                 TypeId::Builtin(BuiltinType::String)
@@ -467,7 +468,7 @@ impl<'a> BodyChecker<'a> {
                             from: display_type_id(&input),
                             to: display_type_id(&output),
                         })
-                        .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(expr_id)),
                     );
                 }
                 output
@@ -496,9 +497,7 @@ impl<'a> BodyChecker<'a> {
                                     expected: display_type_id(expected),
                                     found: display_type_id(&actual),
                                 })
-                                .with_span(
-                                    self.lowered.module.expr(*operand).origin.diagnostic_span(),
-                                ),
+                                .with_span(self.lowered.module.expr_span(*operand)),
                             );
                         }
                         expected.recover_from(&actual);
@@ -519,23 +518,23 @@ impl<'a> BodyChecker<'a> {
                     self.lowered.module.expr(*callee).kind,
                     ExprKind::Name { .. }
                 ) && let Some(ty) =
-                    self.infer_trait_method_call_type(expr_id, *callee, args, env, expected)
+                    self.infer_trait_method_call_type(expr_id, *callee, *args, env, expected)
                 {
                     ty
                 } else if let Some(ty) =
-                    self.infer_enum_constructor(expr_id, *callee, args, env, expected)
+                    self.infer_enum_constructor(expr_id, *callee, args.iter(), env, expected)
                 {
                     ty
                 } else if let Some(method_ty) =
-                    self.infer_inherent_method_call_type(expr_id, *callee, args, env, expected)
+                    self.infer_inherent_method_call_type(expr_id, *callee, *args, env, expected)
                 {
                     method_ty
                 } else if let Some(method_ty) =
-                    self.infer_trait_method_call_type(expr_id, *callee, args, env, expected)
+                    self.infer_trait_method_call_type(expr_id, *callee, *args, env, expected)
                 {
                     method_ty
                 } else {
-                    self.infer_function_call_type(expr_id, *callee, args, env, expected)
+                    self.infer_function_call_type(expr_id, *callee, *args, env, expected)
                 }
             }
             ExprKind::Closure { .. } | ExprKind::AsyncBlock { .. } => {
@@ -555,7 +554,7 @@ impl<'a> BodyChecker<'a> {
                 if name.is_empty() {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::ExpectedFieldName)
-                            .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                            .with_span(self.lowered.module.expr_span(expr_id)),
                     );
                     TypeId::Error
                 } else if !completes {
@@ -573,29 +572,29 @@ impl<'a> BodyChecker<'a> {
                 else_branch,
             } => self.infer_if_type(condition, *then_branch, *else_branch, env, expected),
             ExprKind::Match { scrutinee, arms } => {
-                self.infer_match_type(*scrutinee, arms, env, expected)
+                self.infer_match_type(*scrutinee, *arms, env, expected)
             }
             ExprKind::StructInit {
                 path, fields, base, ..
             } => {
                 if self.enum_member(expr_id).is_some() {
-                    let args: Vec<_> = fields.iter().map(|field| field.value).collect();
+                    let args = fields.iter().map(|field| field.value);
                     let result = self
-                        .infer_enum_constructor(expr_id, expr_id, &args, env, expected)
+                        .infer_enum_constructor(expr_id, expr_id, args, env, expected)
                         .unwrap_or(TypeId::Error);
                     if let Some(base) = base {
                         self.infer_expr_type(*base, env);
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
-                                struct_name: path.clone(),
+                                struct_name: path.names(&self.lowered.module.nodes).to_string(),
                                 reason: "enum variants do not support struct update".into(),
                             })
-                            .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                            .with_span(self.lowered.module.expr_span(expr_id)),
                         );
                     }
                     result
                 } else {
-                    self.infer_struct_init_type(path, fields, *base, expr_id, env, expected)
+                    self.infer_struct_init_type(*path, *fields, *base, expr_id, env, expected)
                 }
             }
             ExprKind::Tuple(elements) => {
@@ -613,7 +612,7 @@ impl<'a> BodyChecker<'a> {
                             }
                             _ => None,
                         };
-                        types.push(self.infer_expr_with_coercion(*expr, env, member));
+                        types.push(self.infer_expr_with_coercion(expr, env, member));
                     }
                     TypeId::Tuple(types)
                 }
@@ -650,7 +649,7 @@ impl<'a> BodyChecker<'a> {
                             reason: "initialize each element separately to create distinct objects"
                                 .into(),
                         })
-                        .with_span(self.lowered.module.expr(*value).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(*value)),
                     );
                 }
                 let length_type = TypeId::Builtin(BuiltinType::U64);
@@ -662,7 +661,7 @@ impl<'a> BodyChecker<'a> {
                             expected: display_type_id(&length_type),
                             found: display_type_id(&actual),
                         })
-                        .with_span(self.lowered.module.expr(*count).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(*count)),
                     );
                 }
                 TypeId::Array(Box::new(element))
@@ -677,12 +676,12 @@ impl<'a> BodyChecker<'a> {
                     .or_else(|| expected.and_then(TypeId::array_element));
                 let mut element_ty = intrinsic.clone();
                 let mut reachable = true;
-                for expr in elements {
+                for expr in elements.iter() {
                     if self.cancelled() {
                         return TypeId::Unknown;
                     }
                     let ty =
-                        self.infer_expr_with_coercion(*expr, env, member.or(element_ty.as_ref()));
+                        self.infer_expr_with_coercion(expr, env, member.or(element_ty.as_ref()));
                     if !reachable {
                         continue;
                     }
@@ -690,7 +689,7 @@ impl<'a> BodyChecker<'a> {
                         &self.lowered.module,
                         self.names,
                         self.type_table,
-                        *expr,
+                        expr,
                         self.cancel,
                     ) else {
                         return TypeId::Unknown;
@@ -706,9 +705,7 @@ impl<'a> BodyChecker<'a> {
                                     expected: display_type_id(element_ty),
                                     found: display_type_id(&ty),
                                 })
-                                .with_span(
-                                    self.lowered.module.expr(*expr).origin.diagnostic_span(),
-                                ),
+                                .with_span(self.lowered.module.expr_span(expr)),
                             );
                         }
                         element_ty.recover_from(&ty);
@@ -749,7 +746,7 @@ impl<'a> BodyChecker<'a> {
             },
             &ty,
             &env.generic_bounds,
-            self.lowered.module.expr(expr_id).origin.diagnostic_span(),
+            self.lowered.module.expr_span(expr_id),
             self.diagnostics,
             self.cancel,
         );

@@ -5,6 +5,7 @@ use crate::{
     DiagnosticBuffer,
     aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
     declarations::Declarations,
+    hir::item::Item,
     lower::LoweredModule,
     types::{NominalType, TypeId, TypeSubstitution},
 };
@@ -21,7 +22,7 @@ pub(super) fn validate(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) {
-    for item in &lowered.module.impls {
+    for item in &lowered.module.headers.impls {
         if cancel.check().is_err() {
             return;
         }
@@ -78,7 +79,7 @@ pub(super) fn validate(
                             "generic associated type implementation strengthens the trait input bounds"
                                 .into(),
                     })
-                    .with_span(lowered.module.impls[item.id.index()].origin.diagnostic_span()),
+                    .with_span(lowered.module.item_site(Item::Impl(item.id)).full),
                 );
             }
             let mut available = implementation.bounds.clone();
@@ -100,9 +101,7 @@ pub(super) fn validate(
                 },
                 &family.value,
                 &available,
-                lowered.module.impls[item.id.index()]
-                    .origin
-                    .diagnostic_span(),
+                lowered.module.item_site(Item::Impl(item.id)).full,
                 diagnostics,
                 cancel,
             );
@@ -113,11 +112,7 @@ pub(super) fn validate(
                         name: member.name().expect("named declaration").to_owned(),
                         reason: "generic associated type recursively depends on itself".into(),
                     })
-                    .with_span(
-                        lowered.module.impls[item.id.index()]
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(lowered.module.item_site(Item::Impl(item.id)).full),
                 );
             }
             for required in contract.associated_types.get(member).into_iter().flatten() {
@@ -149,11 +144,7 @@ pub(super) fn validate(
                                 "generic associated type output does not satisfy its declared bound"
                                     .into(),
                         })
-                        .with_span(
-                            lowered.module.impls[item.id.index()]
-                                .origin
-                                .diagnostic_span(),
-                        ),
+                        .with_span(lowered.module.item_site(Item::Impl(item.id)).full),
                     );
                 }
             }

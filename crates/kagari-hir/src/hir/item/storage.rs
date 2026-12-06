@@ -1,22 +1,20 @@
 //! Constant declarations and their semantic owners.
 
 use crate::hir::{
-    ids::{ConstId, ExprId, ImplId, StaticId, TraitId, TypeRefId},
-    origin::NodeOrigin,
+    ids::{ConstId, ImplId, StaticId, TraitId, TypeRefId},
     writeability::Writeability,
 };
-use kagari_base::span::Span;
 use kagari_types::visibility::Visibility;
 
-/// A constant definition stored in Module.consts, with an expression initializer.
+/// A constant definition stored in ModuleItems.consts, with an expression initializer.
 ///
 /// ```text
 /// pub const LIMIT: i32 = 10;
 /// ConstItem { owner: None, id: c, visibility: Public, name: "LIMIT",
-///             ty: Some(t), initializer: e }
-/// c -> Module.constant(c) -> origin and name_span
-/// t -> HirNodes.type_ref -> Named("i32")
-/// e -> HirNodes.expr -> Literal { kind: Number, text: "10" }
+///             ty: Some(t) }
+/// c -> Module.constant(c) -> source sites via Module::item_site
+/// t -> HirNodes.type_ref -> Named("i32"), owned by HirOwner::Declaration
+/// e = Module.const_initializer(c) -> HirNodes.expr -> Literal { kind: Number, text: "10" }
 /// initializer nodes carry HirOwner::Body(BodyOwner::Const(c))
 /// ```
 ///
@@ -30,13 +28,9 @@ use kagari_types::visibility::Visibility;
 /// neither stores an evaluated value nor proves const-safe semantics.
 #[derive(Debug, Clone)]
 pub struct ConstItem {
-    /// Source range in the matching lowering.
-    pub origin: NodeOrigin,
-    /// Exact written name when available.
-    pub name_span: Option<Span>,
     /// Associated trait/impl container, or `None` for a free constant.
     pub owner: Option<ConstOwner>,
-    /// Slot in `Module.consts`.
+    /// Slot in `ModuleItems.consts`.
     pub id: ConstId,
     /// Declared visibility.
     pub visibility: Visibility,
@@ -44,15 +38,13 @@ pub struct ConstItem {
     pub name: String,
     /// Explicit annotation, when present.
     pub ty: Option<TypeRefId>,
-    /// Initializer expression, possibly a recovery placeholder.
-    pub initializer: ExprId,
 }
 
 /// Associated declaration container of a ConstItem; unrelated to its node allocation owner.
 ///
 /// `trait R { const N: i32 = 1; }` assigns `ConstItem.owner = Some(Trait(r))`;
 /// `impl R for S { const N: i32 = 2; }` assigns `Some(Impl(i))`.
-/// `r`/`i` index Module.traits/impls. A free `const N: i32 = 1;` has `owner: None`.
+/// `r`/`i` index ModuleItems.traits/impls. A free `const N: i32 = 1;` has `owner: None`.
 /// In all three cases initializer nodes are owned by BodyOwner::Const(c), not
 /// directly by the trait/impl. Associated checking consumes the container link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,19 +59,14 @@ pub enum ConstOwner {
 ///
 /// `pub static var count: i64 = seed();` produces a public `StaticItem` named
 /// `count`, with `Writeability::Var`, an annotation type reference and a call
-/// expression initializer. Both nodes carry `BodyOwner::Static(id)`; `id` indexes
-/// `Module.statics`. Missing annotations remain `None`, and missing initializers
+/// expression initializer. The annotation is declaration-owned; the initializer
+/// carries `BodyOwner::Static(id)` and is selected via `Module::static_initializer`.
+/// Missing annotations remain `None`, and missing initializers
 /// become `ExprKind::Missing` for recoverable checking. Type checking never
 /// executes this initializer or publishes a constant value for the declaration.
 #[derive(Debug, Clone)]
 pub struct StaticItem {
-    /// Source range in the matching lowering.
-    pub origin: NodeOrigin,
-    /// Exact written name when available.
-    pub name_span: Option<Span>,
-    /// Complete authored initializer, including outer parentheses.
-    pub initializer_span: Option<Span>,
-    /// Slot in `Module.statics` within this lowering.
+    /// Slot in `ModuleItems.statics` within this lowering.
     pub id: StaticId,
     /// Declared visibility, including through imports.
     pub visibility: Visibility,
@@ -89,6 +76,4 @@ pub struct StaticItem {
     pub writeability: Writeability,
     /// Required explicit closed annotation, absent only during recovery.
     pub ty: Option<TypeRefId>,
-    /// Runtime initializer expression, possibly a recovery placeholder.
-    pub initializer: ExprId,
 }

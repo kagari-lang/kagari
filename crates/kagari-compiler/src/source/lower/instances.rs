@@ -177,9 +177,8 @@ impl InstanceBody {
             Self::Protocol(span) => return span,
         };
         module
-            .declaration_origin(item)
+            .declaration_span(item)
             .expect("admitted instance declaration")
-            .diagnostic_span()
     }
 }
 

@@ -35,12 +35,14 @@ pub(super) fn resolve_constraints(
 ) {
     for (params, bounds) in lowered
         .module
+        .headers
         .structs
         .iter()
         .map(|item| (&item.generic_params, &item.bounds))
         .chain(
             lowered
                 .module
+                .headers
                 .enums
                 .iter()
                 .map(|item| (&item.generic_params, &item.bounds)),
@@ -48,6 +50,7 @@ pub(super) fn resolve_constraints(
         .chain(
             lowered
                 .module
+                .headers
                 .native_types
                 .iter()
                 .map(|item| (&item.generic_params, &item.bounds)),
@@ -63,7 +66,7 @@ pub(super) fn resolve_constraints(
             cancel,
         );
     }
-    for item in &lowered.module.traits {
+    for item in &lowered.module.headers.traits {
         let context = TypeContext {
             declarations,
             generics: &item.generic_params,
@@ -85,7 +88,7 @@ pub(super) fn resolve_constraints(
             cancel,
         );
     }
-    for item in &lowered.module.impls {
+    for item in &lowered.module.headers.impls {
         if let Some(reference) = &item.trait_ref {
             resolve_constraint(
                 lowered,
@@ -111,7 +114,7 @@ pub(super) fn resolve_constraints(
             cancel,
         );
     }
-    for item in &lowered.module.functions {
+    for item in &lowered.module.headers.functions {
         resolve_owner_in(
             lowered,
             &item.bounds,
@@ -151,7 +154,7 @@ pub(super) fn resolve_owner_in(
 ) {
     let generics = context.generics;
     for &id in generics {
-        for reference in &lowered.module.generic_parameter(id).bounds {
+        for reference in &lowered.module.headers.generic_parameter(id).bounds {
             resolve_constraint(lowered, reference, context, table, diagnostics, cancel);
         }
     }
@@ -176,13 +179,7 @@ pub(super) fn resolve_owner_in(
                 Diagnostic::error(DiagnosticKind::InvalidBoundTarget {
                     name: bound.target.clone(),
                 })
-                .with_span(
-                    lowered
-                        .module
-                        .type_ref(bound.target_ref)
-                        .origin
-                        .diagnostic_span(),
-                ),
+                .with_span(lowered.module.type_ref_span(bound.target_ref)),
             );
         }
         for reference in &bound.traits {
@@ -203,9 +200,10 @@ pub(super) fn resolve_constraint(
         return;
     }
     // Every trait constraint retains its applied type arguments in its identity.
-    let (name, applied) = match &lowered.module.type_ref(reference.ty).kind {
-        TypeKind::Generic { name, .. } => (name, true),
-        TypeKind::Named(name) => (name, false),
+    let kind = lowered.module.type_ref(reference.ty).kind;
+    let (path, applied) = match kind {
+        TypeKind::Generic { path, .. } => (path, true),
+        TypeKind::Named(path) => (path, false),
         _ => unreachable!("trait references have a named base"),
     };
     let resolved = if applied {
@@ -215,24 +213,27 @@ pub(super) fn resolve_constraint(
             .cloned()
             .expect("resolved trait application")
     } else {
-        ty::resolve_named_type(&lowered.module, name, context)
+        ty::resolve_path_reference(&lowered.module, path, context, true)
     };
     let mut reported_argument = false;
-    if let TypeKind::Generic { args, bindings, .. } = &lowered.module.type_ref(reference.ty).kind {
-        for argument in args.iter().chain(bindings.iter().map(|(_, value)| value)) {
+    if let TypeKind::Generic { arguments, .. } = kind {
+        for argument in arguments
+            .positional()
+            .chain(arguments.bindings().map(|(_, value)| value))
+        {
             if cancel.check().is_err() {
                 return;
             }
             if table
-                .type_ref(*argument)
+                .type_ref(argument)
                 .is_some_and(|resolved| resolved.ty.is_unresolved())
             {
                 reported_argument = true;
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
-                        type_name: ty::display_type(&lowered.module, *argument),
+                        type_name: ty::display_type(&lowered.module, argument),
                     })
-                    .with_span(lowered.module.type_ref(*argument).origin.diagnostic_span()),
+                    .with_span(lowered.module.type_ref_span(argument)),
                 );
             }
         }
@@ -269,9 +270,7 @@ pub(super) fn resolve_constraint(
     };
     let inaccessible = resolved.ty.is_unresolved()
         && resolved.target.is_none()
-        && context
-            .declarations
-            .trait_path_inaccessible(&lowered.module.type_ref(reference.ty).kind, cancel);
+        && context.declarations.trait_path_inaccessible(kind, cancel);
     let unresolved = resolved.ty.is_unresolved();
     table.insert_type_ref(reference.ty, resolved);
     let target = target.filter(|_| reason.is_none() && !unresolved && !reported_argument);
@@ -280,7 +279,9 @@ pub(super) fn resolve_constraint(
     if !admitted && (!reported_argument || reason.is_some() || inaccessible) {
         diagnostics.push(
             Diagnostic::error(if inaccessible {
-                DiagnosticKind::ImportNotPublic { path: name.clone() }
+                DiagnosticKind::ImportNotPublic {
+                    path: path.to_string(),
+                }
             } else if let Some(reason) = reason {
                 DiagnosticKind::InvalidTraitReference {
                     trait_name: ty::display_type(&lowered.module, reference.ty),
@@ -291,13 +292,7 @@ pub(super) fn resolve_constraint(
                     trait_name: ty::display_type(&lowered.module, reference.ty),
                 }
             })
-            .with_span(
-                lowered
-                    .module
-                    .type_ref(reference.ty)
-                    .origin
-                    .diagnostic_span(),
-            ),
+            .with_span(lowered.module.type_ref_span(reference.ty)),
         );
     }
 }
@@ -312,11 +307,11 @@ pub(super) fn function_bounds(
 ) -> super::GenericBounds {
     let inherited = context
         .implementation
-        .map(|id| &module.impls[id.index()].bounds)
+        .map(|id| &module.headers.impls[id.index()].bounds)
         .or_else(|| {
             context
                 .self_type
-                .map(|id| &module.traits[id.index()].bounds)
+                .map(|id| &module.headers.traits[id.index()].bounds)
         });
     owner_bounds(
         module,
@@ -379,6 +374,7 @@ pub(super) fn parameter_bounds(
             Some((
                 TypeId::Generic(declarations.generic_type(*param)?),
                 module
+                    .headers
                     .generic_parameter(*param)
                     .bounds
                     .iter()

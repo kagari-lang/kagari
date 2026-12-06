@@ -358,6 +358,23 @@ fresh lowerings and checks the requested stages; a retained snapshot stays reada
 through its own immutable records. See the
 [HIR query contract](architecture/hir.md#query-work-reuse-and-publication).
 
+## Lowered source ownership
+
+Each `LoweredModule` retains the exact authored source and its `Module`.
+`Module.headers` holds span-free `ModuleItems`; `ModuleSourceMap` holds header
+sites. `HirNodes` holds declaration type syntax and a directory of frozen,
+span-free bodies paired with their `BodySourceMap`s. Function, constant and
+static-initializer roots come only from `HirNodes::body_root`, not from the
+headers. Named local functions have their own bodies; closures stay within the
+body that contains them.
+
+Stored node links are compact owner-relative slots. Borrowed node views qualify
+those slots with the lowering and owner, and source lookups use the paired map
+from that same lowering. On-demand item and body fingerprints describe lowered
+structure independently of source ranges. They neither establish checked
+identity nor enable cross-request reuse on their own. See
+[HIR storage and IDs](architecture/hir.md#storage-and-ids) for layout and lookup.
+
 ## Source namespaces and import ownership
 
 HIR source analysis publishes one immutable `NamespaceCatalog` owned by
@@ -367,13 +384,16 @@ owns unfiltered namespace candidates and never points back to the graph, import
 facts, declarations or lowerings. Lookup supplies the importer, host declarations
 and cancellation token, then checks visibility at each path component.
 
-`SourceUnit` identifies the logical module, file, revision and HIR arena.
-`SourceDeclRef` pairs that unit with a declaration item; imports and module headers
-are not declaration items. `NamespaceId` distinguishes source modules, associated
-member containers, host modules and installed package prefixes. Aliases and public
-re-exports share canonical targets. Lowering to a local HIR ID requires the complete
-current source unit to match; retained targets cannot index a newer arena. Duplicate
-logical modules remain ambiguous while each source unit retains its own facts.
+`SourceUnit` records the file, revision, lowering and owning catalog. The catalog
+maps it to the logical module. `SourceDeclRef` pairs it with a declaration item;
+imports and module headers are not declaration items. `NamespaceId` distinguishes source modules,
+associated member containers, host modules and installed package prefixes. Aliases
+and public re-exports share canonical targets. The catalog projects foreign
+declaration targets to `DefinitionId`, so moving a declaration to a different
+slot does not change its semantic reference. Navigation and admission still use
+the exact source address: indexing a local declaration requires the complete
+matching source unit. Duplicate logical modules remain ambiguous while each source
+unit retains its own facts.
 
 A real import leaf produces one `ImportDirective` with its written path segments,
 named/glob kind, optional explicit alias, leaf/root source ranges, resolution state
@@ -412,10 +432,9 @@ or separate cross-module constant-initializer dependency model.
 reachable declarations whose complete SourceUnit matches the prepared owner.
 The owner's constant prerequisites must have no error diagnostics, and the checked
 value type must match its declared/inferred type; recovery facts cannot become
-valid imported values. Each SourceDeclRef maps to the checked scalar and original
-Declaration, so aliases share canonical identity and navigation. The retained
-source addresses are checked against their owners; scalar payloads are not
-reinterpreted from spelling.
+valid imported values. The projection is keyed by `DefinitionId` and carries the
+checked scalar and original `Declaration`, so aliases share canonical identity
+and navigation. Scalar payloads are not reinterpreted from spelling.
 
 Both full and selected-body analysis evaluate constants from the request's inputs.
 For example, changing `pub const CODE: i32 = 7` to `9` makes the new analysis see 9

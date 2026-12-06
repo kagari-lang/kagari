@@ -204,10 +204,11 @@ fn single_function_query_does_not_check_or_bind_its_neighbors() {
     assert!(complete.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::UnknownName { name } if name == "missing")));
     let check_constant_binding = |lowered: &LoweredModule, names: &ResolvedNames| {
         let module = &lowered.module;
-        let [base, derived] = module.consts.as_slice() else {
+        let [base, derived] = module.headers.consts.as_slice() else {
             panic!("expected base and derived constants");
         };
-        let ExprKind::Binary { lhs, .. } = module.expr(derived.initializer).kind else {
+        let ExprKind::Binary { lhs, .. } = module.expr(module.const_initializer(derived.id)).kind
+        else {
             panic!("expected a constant reference in the sum");
         };
         assert_eq!(
@@ -225,12 +226,12 @@ fn single_function_query_does_not_check_or_bind_its_neighbors() {
         full_nodes.expressions().count()
     );
     let mut saw_selected_type = false;
-    for ((selected_id, selected_expr), (full_id, full_expr)) in
+    for ((selected_id, _), (full_id, _)) in
         selected_nodes.expressions().zip(full_nodes.expressions())
     {
         assert_eq!(
-            selected_expr.origin.diagnostic_span(),
-            full_expr.origin.diagnostic_span()
+            selected_nodes.expr_span(selected_id),
+            full_nodes.expr_span(full_id)
         );
         if let Some(ty) = result.type_table().expr_type(selected_id) {
             assert_eq!(
@@ -278,9 +279,9 @@ fn selected_body_facts_and_bindings_follow_edited_source() {
         fresh.lowered().module.nodes.arena(),
     );
     assert_eq!(second.diagnostics(), fresh.diagnostics());
-    let old_parameter = first.lowered().module.functions[1].params[0].id;
+    let old_parameter = first.lowered().module.headers.functions[1].params[0].id;
     let lowered = second.lowered();
-    let parameter = lowered.module.functions[1].params[0].id;
+    let parameter = lowered.module.headers.functions[1].params[0].id;
     assert_eq!((old_parameter.index(), parameter.index()), (0, 0));
     assert_ne!(old_parameter, parameter);
     let old_binding = ResolvedName::Param(old_parameter);
@@ -291,7 +292,7 @@ fn selected_body_facts_and_bindings_follow_edited_source() {
     assert_eq!(second.names().binding(&new_binding).unwrap().name, "value");
     assert_eq!(lowered.module.parameter(parameter).name, "value");
     assert!(std::panic::catch_unwind(|| lowered.module.parameter(old_parameter)).is_err());
-    let span = lowered.module.parameter(parameter).binding_span();
+    let span = lowered.module.parameter_site(parameter).name_or_full();
     assert_eq!(span.start, edit.find("value: i32").unwrap());
     assert_eq!(&edit[span.start..span.end], "value");
     let binding = second
@@ -359,10 +360,10 @@ fn selected_call_uses_current_imported_signature() {
     let first = query(&mut db, &sources, &root_owner);
     let check_call = |body: &FunctionAnalysis, return_type| {
         let module = &body.lowered().module;
-        let function = &module.functions[body.function().index()];
+        let function = &module.headers.functions[body.function().index()];
         let call = module
-            .block(function.implementation.script_body().unwrap())
-            .tail_expr
+            .block(module.function_body(function.id).unwrap())
+            .tail_expr()
             .unwrap();
         let resolution = body.type_table().call_resolution(call).unwrap();
         let CallTarget::SourceFunction(target) = resolution.target else {

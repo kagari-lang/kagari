@@ -71,7 +71,7 @@ pub(super) fn evaluate_constants(
         cache: HashMap::default(),
         budget,
     };
-    for item in &lowered.module.consts {
+    for item in &lowered.module.headers.consts {
         if evaluator.budget.exhausted || cancel.check().is_err() {
             break;
         }
@@ -103,8 +103,8 @@ impl Evaluator<'_> {
         }
         self.cancel.check().ok()?;
         self.cache.insert(id, None);
-        let item = self.lowered.module.constant(id);
-        let value = self.expression(id, item.initializer);
+        let initializer = self.lowered.module.const_initializer(id);
+        let value = self.expression(id, initializer);
         self.cache.insert(id, value.clone());
         value
     }
@@ -113,10 +113,10 @@ impl Evaluator<'_> {
         #[cfg(test)]
         checkpoint(Checkpoint::Constants);
         self.cancel.check().ok()?;
-        if !self.budget.enter(
-            self.lowered.module.expr(id).origin.diagnostic_span(),
-            self.diagnostics,
-        ) {
+        if !self
+            .budget
+            .enter(self.lowered.module.expr_span(id), self.diagnostics)
+        {
             return None;
         }
         let result = self.expression_inner(owner, id);
@@ -177,7 +177,7 @@ impl Evaluator<'_> {
                         const_name: item.name.clone(),
                         reason: reason.to_string(),
                     })
-                    .with_span(self.lowered.module.expr(id).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(id)),
                 );
             })
             .ok()

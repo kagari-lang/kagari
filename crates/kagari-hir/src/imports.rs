@@ -106,7 +106,7 @@ impl SourceItem {
         }
     }
 
-    /// Converts eligible declaration kinds to local names; variants retain qualified source references.
+    /// Converts eligible declaration kinds to local names; variants use definition identities.
     pub fn local(self) -> Option<ResolvedName> {
         Some(match self {
             Self::Function(id) => ResolvedName::Function(id),
@@ -122,7 +122,8 @@ impl SourceItem {
     }
 }
 
-/// A cross-module declaration address, independent of the spelling used to import it.
+/// An exact declaration address for graph membership, navigation and admission.
+/// Semantic consumers use the definition identity projected by the catalog.
 ///
 /// ```text
 /// use pkg::math::sum as add;
@@ -132,7 +133,7 @@ impl SourceItem {
 /// `-- item: Function(f)
 ///
 /// lookup source unit -> check it matches retained LoweredModule
-///                    -> math.module.functions[f.index()]
+///                    -> math.module.headers.functions[f.index()]
 /// ```
 ///
 /// Aliases and re-exports retain this same target. The local function ID must never
@@ -190,21 +191,6 @@ impl ResolvedTarget {
         match self {
             Self::Namespace(_) => NameNamespace::Type,
             Self::Source(source) => source.item.namespace(),
-        }
-    }
-
-    /// Converts to a resolver name; localizes source IDs only when the full supplied unit matches.
-    pub fn resolved(&self, unit: Option<&SourceUnit>) -> ResolvedName {
-        match self {
-            Self::Source(source) => {
-                if Some(&source.unit) == unit
-                    && let Some(local) = source.item.local()
-                {
-                    return local;
-                }
-                ResolvedName::Source(*source)
-            }
-            Self::Namespace(ns) => ResolvedName::Namespace(*ns),
         }
     }
 }

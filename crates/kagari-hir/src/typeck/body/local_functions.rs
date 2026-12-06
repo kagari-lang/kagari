@@ -18,7 +18,7 @@ impl BodyChecker<'_> {
             return None;
         };
         matches!(
-            self.lowered.module.functions[id.index()].kind,
+            self.lowered.module.headers.functions[id.index()].kind,
             FunctionKind::Local { .. }
         )
         .then_some(id)

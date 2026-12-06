@@ -26,7 +26,7 @@ fn body_edits_rebase_payload_references_and_match_fresh_facts() {
     let old = analyze(&mut db, &sources);
     let authoring_old_facts = old.file(file).unwrap().to_unverified();
     let old_facts = authoring_old_facts.facts();
-    let old_ty = old_facts.lowered.module.enums[0].variants[0].payload[0];
+    let old_ty = old_facts.lowered.module.headers.enums[0].variants[0].payload[0];
     sources
         .set(
             "edit.kgr",

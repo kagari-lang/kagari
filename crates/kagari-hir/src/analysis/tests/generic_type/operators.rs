@@ -177,7 +177,7 @@ fn boolean_operator_recovery_keeps_result_types_and_known_operand_conflicts() {
             .nodes
             .expressions()
             .find_map(|(id, expr)| {
-                matches!(&expr.kind, ExprKind::Name { name, .. } if name == "result")
+                matches!(&expr.kind, ExprKind::Name { path } if path.names(&facts.lowered.module.nodes).single_name() == Some("result"))
                     .then(|| facts.typed.type_table.expr_type(id))
                     .flatten()
             });

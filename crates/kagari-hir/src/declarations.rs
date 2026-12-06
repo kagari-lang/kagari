@@ -1,14 +1,17 @@
 //! Declaration and binding identities owned by one semantic analysis.
+
 use kagari_types::{language::role::LangRole, names::NameNamespace};
 
 use crate::{
     collections::HashMap,
     hir::{
+        attribute::AssociatedOwner,
         ids::{
             BodyOwner, FieldId, GenericParamId, HirOwner, ImplId, NativeTypeId, TypeRefId,
             VariantId,
         },
-        item::{Module, function::FunctionKind},
+        item::{Item, Module, function::FunctionKind},
+        path::PathNames,
         ty::TypeKind,
     },
     imports::{
@@ -79,13 +82,6 @@ pub enum DeclarationId {
     Binding(BindingId),
 }
 
-/// Authoritative attribution of a declaration, not executable installation evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeclarationOrigin {
-    /// Exact physical source coordinates, including exported declaration sources.
-    Source(FileSpan),
-}
-
 /// Semantic identity and authoritative attribution for one declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {
@@ -93,21 +89,19 @@ pub struct Declaration {
     pub id: DeclarationId,
     /// Display spelling; identity is carried separately.
     pub name: String,
-    /// Exact source coordinates in the owning revision.
-    pub origin: DeclarationOrigin,
+    /// Exact source coordinates in the owning revision, including exported declaration sources.
+    pub origin: FileSpan,
 }
 
 impl Declaration {
     /// Returns the exact authored navigation destination.
     pub fn source_location(&self) -> Option<FileSpan> {
-        let DeclarationOrigin::Source(location) = self.origin;
-        Some(location)
+        Some(self.origin)
     }
 
     /// Returns the declaration range used by diagnostics.
     pub(crate) fn diagnostic_span(&self) -> Span {
-        let DeclarationOrigin::Source(location) = self.origin;
-        location.range
+        self.origin.range
     }
 }
 
@@ -283,7 +277,7 @@ impl SourceDeclarations {
             occurrences: HashMap::default(),
         };
         let module = &lowered.module;
-        for item in &module.functions {
+        for item in &module.headers.functions {
             cancel
                 .check()
                 .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -298,11 +292,11 @@ impl SourceDeclarations {
                 &root,
                 kind,
                 &item.name,
-                item.origin.diagnostic_name(item.name_span),
+                module.item_site(Item::Function(item.id)).name_or_full(),
             )?;
             builder.generic_params(&owner, &item.generic_params);
         }
-        for item in &module.consts {
+        for item in &module.headers.consts {
             if item.owner.is_some() {
                 continue;
             }
@@ -314,10 +308,10 @@ impl SourceDeclarations {
                 &root,
                 DefinitionKind::Const,
                 &item.name,
-                item.origin.diagnostic_name(item.name_span),
+                module.item_site(Item::Const(item.id)).name_or_full(),
             )?;
         }
-        for item in &module.statics {
+        for item in &module.headers.statics {
             cancel
                 .check()
                 .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -326,10 +320,10 @@ impl SourceDeclarations {
                 &root,
                 DefinitionKind::Static,
                 &item.name,
-                item.origin.diagnostic_name(item.name_span),
+                module.item_site(Item::Static(item.id)).name_or_full(),
             )?;
         }
-        for item in &module.modules {
+        for item in &module.headers.modules {
             cancel
                 .check()
                 .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -338,10 +332,10 @@ impl SourceDeclarations {
                 &root,
                 DefinitionKind::Module,
                 &item.name,
-                item.origin.diagnostic_name(item.name_span),
+                module.item_site(Item::Module(item.id)).name_or_full(),
             )?;
         }
-        for item in &module.type_aliases {
+        for item in &module.headers.type_aliases {
             cancel
                 .check()
                 .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -350,11 +344,11 @@ impl SourceDeclarations {
                 &root,
                 DefinitionKind::TypeAlias,
                 &item.name,
-                item.origin.diagnostic_name(item.name_span),
+                module.item_site(Item::TypeAlias(item.id)).name_or_full(),
             )?;
             builder.generic_params(&owner, &item.generic_params);
         }
-        for item in &module.native_types {
+        for item in &module.headers.native_types {
             cancel
                 .check()
                 .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -363,7 +357,7 @@ impl SourceDeclarations {
                 &root,
                 item.definition_kind(),
                 &item.name,
-                item.origin.diagnostic_name(item.name_span),
+                module.item_site(Item::NativeType(item.id)).name_or_full(),
             )?;
             builder.generic_params(&owner, &item.generic_params);
             for field in &item.fields {
@@ -375,11 +369,11 @@ impl SourceDeclarations {
                     DeclarationKey::Field(field.id),
                     DeclarationId::Definition(id),
                     &field.name,
-                    field.diagnostic_name_span(),
+                    module.field_site(field.id).name_or_full(),
                 );
             }
         }
-        for item in &module.structs {
+        for item in &module.headers.structs {
             cancel
                 .check()
                 .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -388,7 +382,7 @@ impl SourceDeclarations {
                 &root,
                 DefinitionKind::Struct,
                 &item.name,
-                item.origin.diagnostic_name(item.name_span),
+                module.item_site(Item::Struct(item.id)).name_or_full(),
             )?;
             builder.generic_params(&owner, &item.generic_params);
             for field in &item.fields {
@@ -400,11 +394,11 @@ impl SourceDeclarations {
                     DeclarationKey::Field(field.id),
                     DeclarationId::Definition(id),
                     &field.name,
-                    field.diagnostic_name_span(),
+                    module.field_site(field.id).name_or_full(),
                 );
             }
         }
-        for item in &module.enums {
+        for item in &module.headers.enums {
             cancel
                 .check()
                 .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -413,7 +407,7 @@ impl SourceDeclarations {
                 &root,
                 DefinitionKind::Enum,
                 &item.name,
-                item.origin.diagnostic_name(item.name_span),
+                module.item_site(Item::Enum(item.id)).name_or_full(),
             )?;
             builder.generic_params(&owner, &item.generic_params);
             for variant in &item.variants {
@@ -425,11 +419,11 @@ impl SourceDeclarations {
                     DeclarationKey::Variant(variant.id),
                     DeclarationId::Definition(id),
                     &variant.name,
-                    variant.diagnostic_name_span(),
+                    module.variant_site(variant.id).name_or_full(),
                 );
             }
         }
-        for item in &module.traits {
+        for item in &module.headers.traits {
             cancel
                 .check()
                 .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -438,25 +432,25 @@ impl SourceDeclarations {
                 &root,
                 DefinitionKind::Trait,
                 &item.name,
-                item.origin.diagnostic_name(item.name_span),
+                module.item_site(Item::Trait(item.id)).name_or_full(),
             )?;
             builder.generic_params(&owner, &item.generic_params);
             for method in &item.methods {
                 cancel
                     .check()
                     .map_err(|_| DefinitionReferenceError::Cancelled)?;
-                let function = &module.functions[method.function.index()];
+                let function = &module.headers.functions[method.function.index()];
                 let method_owner = builder.definition(
                     ResolvedName::Function(method.function),
                     &owner,
                     DefinitionKind::Method,
                     &method.name,
-                    function.origin.diagnostic_name(function.name_span),
+                    module.item_site(Item::Function(function.id)).name_or_full(),
                 )?;
                 builder.generic_params(&method_owner, &function.generic_params);
             }
         }
-        for item in &module.impls {
+        for item in &module.headers.impls {
             cancel
                 .check()
                 .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -470,18 +464,19 @@ impl SourceDeclarations {
                 cancel
                     .check()
                     .map_err(|_| DefinitionReferenceError::Cancelled)?;
-                let function = &module.functions[method.function.index()];
+                let function = &module.headers.functions[method.function.index()];
                 let method_owner = builder.definition(
                     ResolvedName::Function(method.function),
                     &owner,
                     DefinitionKind::Method,
                     &method.name,
-                    function.origin.diagnostic_name(function.name_span),
+                    module.item_site(Item::Function(function.id)).name_or_full(),
                 )?;
                 builder.generic_params(&method_owner, &function.generic_params);
             }
         }
-        for (members, owner) in module
+        for (members, owner, source_owner) in module
+            .headers
             .traits
             .iter()
             .filter_map(|item| {
@@ -489,25 +484,39 @@ impl SourceDeclarations {
                     .result
                     .definition(ResolvedName::Trait(item.id))
                     .cloned()
-                    .map(|owner| (&item.associated_consts, owner))
+                    .map(|owner| {
+                        (
+                            &item.associated_consts,
+                            owner,
+                            AssociatedOwner::Trait(item.id),
+                        )
+                    })
             })
-            .chain(module.impls.iter().filter_map(|item| {
+            .chain(module.headers.impls.iter().filter_map(|item| {
                 builder
                     .result
                     .implementations
                     .get(&item.id)
                     .cloned()
-                    .map(|owner| (&item.associated_consts, owner))
+                    .map(|owner| {
+                        (
+                            &item.associated_consts,
+                            owner,
+                            AssociatedOwner::Impl(item.id),
+                        )
+                    })
             }))
             .collect::<Vec<_>>()
         {
-            for member in members {
+            for (index, member) in members.iter().enumerate() {
                 let id = builder.identity(&owner, DefinitionKind::Const, &member.name)?;
                 builder.insert(
                     DeclarationKey::AssociatedConst(member.name_ref),
                     DeclarationId::Definition(id.clone()),
                     &member.name,
-                    member.origin.diagnostic_name(member.name_span),
+                    module
+                        .associated_const_site(source_owner, index)
+                        .name_or_full(),
                 );
                 if let Some(initializer) = member.initializer {
                     let item = module.constant(initializer);
@@ -517,12 +526,12 @@ impl SourceDeclarations {
                         ResolvedName::Const(initializer),
                         DeclarationId::Definition(id),
                         &member.name,
-                        item.origin.diagnostic_name(item.name_span),
+                        module.item_site(Item::Const(item.id)).name_or_full(),
                     );
                 }
             }
         }
-        for function in &module.functions {
+        for function in &module.headers.functions {
             let FunctionKind::Local { block } = function.kind else {
                 continue;
             };
@@ -545,11 +554,12 @@ impl SourceDeclarations {
                 &parent,
                 DefinitionKind::Function,
                 &function.name,
-                function.origin.diagnostic_name(function.name_span),
+                module.item_site(Item::Function(function.id)).name_or_full(),
             )?;
             builder.generic_params(&owner, &function.generic_params);
         }
-        for (members, owner) in module
+        for (members, owner, source_owner) in module
+            .headers
             .traits
             .iter()
             .filter_map(|item| {
@@ -557,19 +567,31 @@ impl SourceDeclarations {
                     .result
                     .definition(ResolvedName::Trait(item.id))
                     .cloned()
-                    .map(|owner| (&item.associated_types, owner))
+                    .map(|owner| {
+                        (
+                            &item.associated_types,
+                            owner,
+                            AssociatedOwner::Trait(item.id),
+                        )
+                    })
             })
-            .chain(module.impls.iter().filter_map(|item| {
+            .chain(module.headers.impls.iter().filter_map(|item| {
                 builder
                     .result
                     .implementations
                     .get(&item.id)
                     .cloned()
-                    .map(|owner| (&item.associated_types, owner))
+                    .map(|owner| {
+                        (
+                            &item.associated_types,
+                            owner,
+                            AssociatedOwner::Impl(item.id),
+                        )
+                    })
             }))
             .collect::<Vec<_>>()
         {
-            for member in members {
+            for (index, member) in members.iter().enumerate() {
                 cancel
                     .check()
                     .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -578,7 +600,9 @@ impl SourceDeclarations {
                     DeclarationKey::AssociatedType(member.name_ref),
                     DeclarationId::Definition(id.clone()),
                     &member.name,
-                    member.origin.diagnostic_name(member.name_span),
+                    module
+                        .associated_type_site(source_owner, index)
+                        .name_or_full(),
                 );
                 builder.generic_params(&id, &member.generic_params);
             }
@@ -603,8 +627,19 @@ impl SourceDeclarations {
         self.members.member(parent, kind, name, occurrence)
     }
 
-    pub(crate) fn definition(&self, name: ResolvedName) -> Option<&DefinitionId> {
-        let DeclarationId::Definition(id) = &self.records.targets.get(&name.into())?.id else {
+    pub(crate) fn source_definition(&self, item: SourceItem) -> Option<&DefinitionId> {
+        match item {
+            SourceItem::Variant(id) => self.definition_for_key(DeclarationKey::Variant(id)),
+            item => self.definition(item.local()?),
+        }
+    }
+
+    fn definition(&self, name: ResolvedName) -> Option<&DefinitionId> {
+        self.definition_for_key(name.into())
+    }
+
+    fn definition_for_key(&self, key: DeclarationKey) -> Option<&DefinitionId> {
+        let DeclarationId::Definition(id) = &self.records.targets.get(&key)?.id else {
             return None;
         };
         Some(id)
@@ -642,18 +677,18 @@ impl Declarations {
                 .expect("body owner is a definition")
                 .clone();
             let range = match binding.resolved {
-                ResolvedName::Param(id) => lowered.module.parameter(id).binding_span(),
-                ResolvedName::Local(id) => lowered.module.nodes.local(id).origin.diagnostic_span(),
+                ResolvedName::Param(id) => lowered.module.parameter_site(id).name_or_full(),
+                ResolvedName::Local(id) => lowered.module.nodes.local_span(id),
                 ResolvedName::Function(_) => continue,
                 _ => unreachable!("directory binds parameters, locals and local functions"),
             };
             self.bindings.insert(
                 &lowered.source,
-                binding.resolved.into(),
+                binding.resolved.clone().into(),
                 DeclarationId::Binding(BindingId {
                     analysis,
                     body,
-                    slot: binding.resolved,
+                    slot: binding.resolved.clone(),
                 }),
                 &binding.name,
                 range,
@@ -684,7 +719,8 @@ impl Builder<'_> {
             if self.result.records.targets.contains_key(&key) {
                 continue;
             }
-            let param = self.module.generic_parameter(*param);
+            let param_id = param;
+            let param = self.module.headers.generic_parameter(*param_id);
             self.insert(
                 key,
                 DeclarationId::GenericParameter {
@@ -692,7 +728,7 @@ impl Builder<'_> {
                     position,
                 },
                 &param.name,
-                param.diagnostic_name_span(),
+                self.module.generic_parameter_site(*param_id).name_or_full(),
             );
             position += 1;
         }
@@ -757,11 +793,9 @@ impl DeclarationRecords {
         name: &str,
         range: Span,
     ) {
-        let origin = DeclarationOrigin::Source(
-            source
-                .span(range)
-                .expect("declaration range must belong to its retained source"),
-        );
+        let origin = source
+            .span(range)
+            .expect("declaration range must belong to its retained source");
         self.identities.insert(id.clone(), key.clone());
         self.targets.insert(
             key,
@@ -877,14 +911,15 @@ impl Declarations {
         self.source.as_ref()?.implementations.get(&id)
     }
 
-    pub(crate) fn resolve_name(
-        &self,
-        name: &str,
-        namespace: NameNamespace,
-    ) -> Option<ResolvedName> {
+    pub(crate) fn resolve_type_path(&self, path: PathNames<'_>) -> Option<ResolvedName> {
+        let hit = self.catalog.resolve_path(
+            &self.names,
+            path,
+            NameNamespace::Type,
+            &Default::default(),
+        )?;
         self.catalog
-            .resolve_name(&self.names, name, namespace, &Default::default())
-            .map(|hit| hit.target.resolved(self.names.unit.as_ref()))
+            .resolved_name(&hit.target, self.names.unit.as_ref())
     }
 
     pub(crate) fn source_unit(&self, lowered: &LoweredModule) -> Option<SourceUnit> {
@@ -897,15 +932,15 @@ impl Declarations {
     /// Distinguish denied access from a missing or malformed written trait path.
     pub(crate) fn trait_path_inaccessible(
         &self,
-        kind: &TypeKind,
+        kind: TypeKind<'_>,
         cancel: &CancellationToken,
     ) -> bool {
-        let (TypeKind::Named(name) | TypeKind::Generic { name, .. }) = kind else {
+        let Some(path) = kind.path() else {
             return false;
         };
         matches!(
             self.catalog
-                .lookup_name(&self.names, name, NameNamespace::Type, cancel),
+                .lookup_path(&self.names, path, NameNamespace::Type, cancel),
             Ok(LookupResult::Inaccessible(_))
         )
     }
@@ -964,8 +999,8 @@ impl Declarations {
                 cancel,
             )?;
             return Ok(hit.hit().and_then(|hit| {
-                let resolved = hit.target.resolved(Some(unit));
-                (self.definition(resolved) == Some(declaration)).then_some(resolved)
+                let resolved = self.catalog.resolved_name(&hit.target, Some(unit))?;
+                (self.definition(resolved.clone()) == Some(declaration)).then_some(resolved)
             }));
         }
         if namespace != NameNamespace::Type {
@@ -975,21 +1010,21 @@ impl Declarations {
         // a supertrait). Only the normal, access-checked import projection counts.
         let resolved = self
             .imported_types
-            .by_declaration(declaration)
-            .map(|imported| ResolvedName::Source(imported.id))
-            .filter(|resolved| self.imported_types.resolved(*resolved).is_some());
+            .target(declaration)
+            .map(|_| ResolvedName::Definition(declaration.clone()));
         cancel.check()?;
         Ok(resolved)
     }
 
-    pub(crate) fn resolved_variant(&self, name: ResolvedName) -> Option<&Declaration> {
-        if let ResolvedName::Source(source) = &name
-            && Some(&source.unit) == self.names.unit.as_ref()
-            && let SourceItem::Variant(id) = source.item
-        {
-            return self.variant(id);
+    pub(crate) fn resolved_variant(&self, name: &ResolvedName) -> Option<&Declaration> {
+        let ResolvedName::Definition(id) = name else {
+            return None;
+        };
+        if id.kind() != Some(DefinitionKind::Variant) {
+            return None;
         }
-        self.imported_types.variant(name)
+        self.get(&DeclarationId::Definition(id.clone()))
+            .or_else(|| self.imported_types.variant(id))
     }
 
     /// Borrow an associated type header by its retained source type-name handle.
@@ -1062,7 +1097,7 @@ impl Declarations {
             .identities
             .get(&DeclarationId::Definition(id.clone()))?
         {
-            DeclarationKey::Name(name) => Some(*name),
+            DeclarationKey::Name(name) => Some(name.clone()),
             _ => None,
         }
     }
@@ -1110,12 +1145,14 @@ impl Declarations {
 
     /// Finds declaration metadata for a resolved name, including eligible local/imported variants.
     pub fn target(&self, name: ResolvedName) -> Option<&Declaration> {
+        if matches!(name, ResolvedName::Definition(_)) {
+            return self.resolved_variant(&name);
+        }
         let key = DeclarationKey::Name(name);
         self.bindings
             .targets
             .get(&key)
             .or_else(|| self.source.as_ref()?.records.targets.get(&key))
-            .or_else(|| self.resolved_variant(name))
     }
 
     /// Finds a local struct field declaration, or `None` if not recorded.

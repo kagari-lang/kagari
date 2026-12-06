@@ -23,8 +23,9 @@ use kagari_bytecode::{
 };
 use kagari_exec::exec_types::{ConcreteFunctionIdentity, GeneratedEntry, PublicItem};
 use kagari_hir::{
-    analysis::AnalysisDatabase,
+    analysis::{AnalysisDatabase, AnalysisSnapshot},
     program::{CheckedProgram, ProgramCheckError},
+    resolver::resolved::ResolvedName,
 };
 use kagari_mir::{
     codec::{decode_program, encode_program},
@@ -750,34 +751,47 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
     let old = analysis
         .snapshot(capture(db.snapshot()), &Default::default())
         .unwrap();
-    let file = old.file(root).unwrap();
-    let facts = file.result().facts();
-    let target = &facts
-        .lowered
-        .module
-        .nodes
-        .expressions()
-        .find_map(|(id, _)| {
-            facts
-                .imported_functions
-                .get(facts.names.expr_resolution(id)?)
-        })
-        .unwrap()
-        .id;
+    let resolved = |snapshot: &AnalysisSnapshot| {
+        let facts = snapshot.file(root).unwrap().result().facts();
+        facts
+            .lowered
+            .module
+            .nodes
+            .expressions()
+            .find_map(|(id, _)| {
+                let name = facts.names.expr_resolution(id)?;
+                let imported = facts.imported_functions.get(&name)?;
+                Some((name, imported.id, imported.site.source_location().unwrap()))
+            })
+            .unwrap()
+    };
+    let (name, target, origin) = resolved(&old);
+    assert!(matches!(&name, ResolvedName::Definition(id) if id.name() == Some("value")));
     let old_program = old.check_program(root, &Default::default()).unwrap();
-    assert!(old_program.source_function(target).is_some());
+    assert!(old_program.source_function(&target).is_some());
     db.set(
         "mem://dependency",
-        "pub fn value() -> i32 { 2 }".into(),
+        "fn inserted() {} pub fn value() -> i32 { 2 }".into(),
         SourceLayer::Overlay,
     )
     .unwrap();
     let newer = analysis
         .snapshot(capture(db.snapshot()), &Default::default())
         .unwrap();
+    let (new_name, new_target, new_origin) = resolved(&newer);
+    assert_eq!(name, new_name);
+    assert_ne!(target.function(), new_target.function());
+    let retained = old.file(dependency).unwrap().source();
+    let updated = newer.file(dependency).unwrap().source();
+    for (source, site) in [(retained, origin), (updated, new_origin)] {
+        assert_eq!(site.file, dependency);
+        assert_eq!(site.revision, source.revision());
+        assert_eq!(&source.text()[site.range.start..site.range.end], "value");
+    }
     let newer_program = newer.check_program(root, &Default::default()).unwrap();
-    assert!(newer_program.source_function(target).is_none());
-    assert!(old_program.source_function(target).is_some());
+    assert!(newer_program.source_function(&target).is_none());
+    assert!(newer_program.source_function(&new_target).is_some());
+    assert!(old_program.source_function(&target).is_some());
     let old_input = compilation(&old_program);
     let newer_input = compilation(&newer_program);
     let supplier = old_input.source_module(target.unit).unwrap();

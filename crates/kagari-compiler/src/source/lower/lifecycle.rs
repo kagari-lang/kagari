@@ -295,14 +295,14 @@ fn seed(
     planner.enqueue_statics()?;
     let callable_methods = module
         .headers()
-        .implementations
+        .impls
         .iter()
         .filter(|implementation| {
             implementation.trait_ref.is_none() || implementation.generic_params.is_empty()
         })
         .flat_map(|implementation| implementation.methods.iter().map(|method| method.function))
         .collect::<HashSet<_>>();
-    for function in module.headers().functions {
+    for function in &module.headers().functions {
         if (matches!(function.kind, FunctionKind::User) || callable_methods.contains(&function.id))
             && function.generic_params.is_empty()
         {

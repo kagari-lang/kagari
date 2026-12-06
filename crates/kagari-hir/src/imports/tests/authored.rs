@@ -63,13 +63,10 @@ fn authored_facades_preserve_independent_type_and_value_namespace_slots() {
                 panic!("expected a named export")
             };
             for (namespace, outcome) in outcomes.iter() {
-                let Some(target @ ResolvedTarget::Source(source)) = outcome.target() else {
+                let Some(ResolvedTarget::Source(source)) = outcome.target() else {
                     continue;
                 };
-                let declarations = snapshot.file(source.unit.file).unwrap().declarations();
-                let id = declarations
-                    .definition(target.resolved(Some(&source.unit)))
-                    .unwrap();
+                let id = file.names().catalog.source_definition(source).unwrap();
                 let definition = id.clone();
                 assert!(selected.insert(namespace, definition).is_none());
             }

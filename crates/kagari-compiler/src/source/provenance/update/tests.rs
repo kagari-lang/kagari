@@ -22,23 +22,25 @@ fn initializer_retains_parentheses_and_literal_trivia() {
     let item = module
         .lowered
         .module
+        .headers
         .statics
         .iter()
         .find(|item| item.name == "N")
         .unwrap();
-    let span = item.initializer_span.unwrap();
+    let span = module
+        .lowered
+        .module
+        .static_initializer_span(item.id)
+        .unwrap();
     assert_eq!(
         &module.lowered.source.text()[span.start..span.end],
         "((1 + 2))"
     );
-    assert_ne!(
-        span,
-        module
-            .lowered
-            .module
-            .expr(item.initializer)
-            .origin
-            .diagnostic_span()
+    let hir = &module.lowered.module;
+    let root_span = hir.expr_span(hir.static_initializer(item.id));
+    assert_eq!(
+        &module.lowered.source.text()[root_span.start..root_span.end],
+        "1 + 2"
     );
     let records = evidence(module);
     let statics = records
@@ -103,7 +105,21 @@ fn static_evidence_ignores_trivia_and_callee_contents_but_not_its_expression() {
     assert_eq!(left, changed_callees);
     assert_ne!(left, changed_expression);
     for body in left.bodies {
-        if body.kind != SourceBodyKind::StaticInitializer {
+        if body.kind == SourceBodyKind::StaticInitializer {
+            let aliases = body
+                .facts
+                .iter()
+                .filter(|fact| {
+                    fact.kind == FactKind::Type
+                        && fact.targets.iter().any(|id| id.name() == Some("Number"))
+                })
+                .collect::<Vec<_>>();
+            let [annotation] = aliases.as_slice() else {
+                panic!("expected only the initializer's type annotation");
+            };
+            assert_eq!(annotation.site.end, annotation.site.start + 1);
+            assert_eq!(body.tokens[annotation.site.start].text, "Number");
+        } else {
             assert!(body.tokens.is_empty());
             assert!(body.facts.is_empty());
             assert!(body.initializer.is_none());

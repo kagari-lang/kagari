@@ -85,7 +85,7 @@ fn indexing_partial_composites_preserves_the_selected_member() {
             .expressions()
             .filter(|(_, expr)| matches!(expr.kind, ExprKind::Index { .. }))
             .max_by_key(|(id, _)| {
-                let span = facts.lowered.module.expr(*id).origin.diagnostic_span();
+                let span = facts.lowered.module.expr_span(*id);
                 span.end - span.start
             })
             .and_then(|(id, _)| facts.typed.type_table.expr_type(id));
@@ -512,7 +512,7 @@ fn failed_generic_inference_retains_known_members_inside_each_type_argument() {
             .nodes
             .expressions()
             .find_map(|(id, expression)| {
-                matches!(&expression.kind, ExprKind::Name { name, .. } if name == "item")
+                matches!(&expression.kind, ExprKind::Name { path } if path.names(&facts.lowered.module.nodes).single_name() == Some("item"))
                     .then(|| facts.typed.type_table.expr_type(id))
                     .flatten()
             })

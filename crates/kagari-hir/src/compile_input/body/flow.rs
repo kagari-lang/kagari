@@ -53,14 +53,14 @@ impl BodyCompletion<'_> {
         let Some(ExprKind::Match { arms, .. }) = self
             .input
             .expression(expr)
-            .map(|expression| &expression.kind)
+            .map(|expression| expression.kind)
         else {
             return Ok(None);
         };
         let Some(arm) = arms.get(index) else {
             return Ok(None);
         };
-        self.cache.match_arm_can_continue(arm, cancel).map(Some)
+        self.cache.match_arm_can_continue(&arm, cancel).map(Some)
     }
 
     /// Returns whether an expression has a normal exit, or `None` for a foreign ID.
@@ -82,7 +82,7 @@ impl BodyCompletion<'_> {
         id: StmtId,
         cancel: &CancellationToken,
     ) -> Result<Option<bool>, Cancelled> {
-        if self.input.statement(id).is_none() {
+        if self.input.statement_span(id).is_none() {
             cancel.check()?;
             return Ok(None);
         }

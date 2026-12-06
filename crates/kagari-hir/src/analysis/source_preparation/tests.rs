@@ -74,11 +74,12 @@ fn inline_views_share_each_requests_parse_and_retain_original_offsets() {
         );
     }
     let isolated = crate::analyze_source(child.source()).unwrap();
-    assert_eq!(isolated.facts().lowered.module.functions.len(), 2);
+    assert_eq!(isolated.facts().lowered.module.headers.functions.len(), 2);
     assert!(isolated.into_codegen().is_ok());
     assert_eq!(
         crate::lower::lower_module(child.source())
             .module
+            .headers
             .functions
             .len(),
         2
@@ -103,12 +104,15 @@ fn inline_views_share_each_requests_parse_and_retain_original_offsets() {
     let next = second.file(child_id).unwrap();
     let old_lowered = &child.result().facts().lowered;
     let new_lowered = &next.result().facts().lowered;
-    let old_parameter = old_lowered.module.functions[0].params[0].id;
-    let parameter = new_lowered.module.functions[0].params[0].id;
+    let old_parameter = old_lowered.module.headers.functions[0].params[0].id;
+    let parameter = new_lowered.module.headers.functions[0].params[0].id;
     assert_eq!(parameter.index(), 0);
     assert_eq!(new_lowered.module.parameter(parameter).name, "x");
-    let old_span = old_lowered.module.parameter(old_parameter).binding_span();
-    let span = new_lowered.module.parameter(parameter).binding_span();
+    let old_span = old_lowered
+        .module
+        .parameter_site(old_parameter)
+        .name_or_full();
+    let span = new_lowered.module.parameter_site(parameter).name_or_full();
     assert_eq!(old_span.start, text.find("x: i32").unwrap());
     assert_eq!(span.start, changed.find("x: i32").unwrap());
     assert_eq!(span.start - old_span.start, "// inserted\r\n".len());
@@ -170,6 +174,7 @@ fn inline_recovery_diagnostics_have_one_owner_and_block_child_codegen() {
                 .facts()
                 .lowered
                 .module
+                .headers
                 .functions
                 .iter()
                 .any(|f| f.name == "f")),
@@ -228,6 +233,7 @@ fn inline_recovery_does_not_restart_a_physical_parser_budget() {
         snapshot.files().any(|file| {
             file.lowered()
                 .module
+                .headers
                 .functions
                 .iter()
                 .any(|function| function.name == "hidden")
@@ -268,6 +274,7 @@ fn inline_recovery_does_not_restart_a_physical_parser_budget() {
                 .facts()
                 .lowered
                 .module
+                .headers
                 .functions
                 .iter()
                 .any(|f| f.name == "hidden")

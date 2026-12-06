@@ -5,9 +5,9 @@
 use crate::{
     collections::HashSet,
     hir::{
-        expr::ExprKind,
+        expr::{CallTypeArgs, ExprKind, ExprPath},
         ids::{BlockId, ExprId, TypeRefId},
-        ty::TypeKind,
+        ty::{TypeArguments, TypeKind},
     },
     typeck::{
         BodyTypeEnv,
@@ -38,46 +38,49 @@ impl BodyChecker<'_> {
         if env.exprs.contains_key(&site) {
             return;
         }
-        let (callee, types) = match &self.lowered.module.expr(site).kind {
+        let (callee, types, path_args) = match self.lowered.module.expr(site).kind {
             ExprKind::Call {
                 callee,
                 type_args: Some(types),
                 ..
-            } => (*callee, types.as_slice()),
+            } => (callee, Some(types), None),
             expression => {
                 let callee = match expression {
-                    ExprKind::Call { callee, .. } => *callee,
+                    ExprKind::Call { callee, .. } => callee,
                     _ => site,
                 };
                 if self.local_function_id(callee).is_none() {
                     return;
                 }
                 let ExprKind::Name {
-                    explicit_type: Some(application),
-                    ..
+                    path: ExprPath::Applied { application, .. },
                 } = &self.lowered.module.expr(callee).kind
                 else {
                     return;
                 };
-                let TypeKind::Generic { args, bindings, .. } =
-                    &self.lowered.module.type_ref(*application).kind
+                let TypeKind::Generic { arguments, .. } =
+                    self.lowered.module.type_ref(*application).kind
                 else {
                     return;
                 };
-                if !bindings.is_empty() {
+                if arguments.bindings().next().is_some() {
                     self.diagnostics.push(Diagnostic::error(DiagnosticKind::InvalidCallTarget {
                         type_name: "local function values accept positional type arguments only".into(),
-                    }).with_span(self.lowered.module.expr(callee).origin.diagnostic_span()));
+                    }).with_span(self.lowered.module.expr_span(callee)));
                 }
-                (callee, args.as_slice())
+                (callee, None, Some(arguments))
             }
         };
         let mut arguments = Vec::new();
-        for ty in types {
-            self.prepare_annotation_holes(*ty);
+        for ty in types
+            .into_iter()
+            .flat_map(CallTypeArgs::iter)
+            .chain(path_args.into_iter().flat_map(TypeArguments::positional))
+        {
+            self.prepare_annotation_holes(ty);
             let resolved = resolve_type_in(
                 &self.lowered.module,
-                *ty,
+                ty,
                 TypeContext {
                     declarations: self.declarations,
                     generics: &env.generics,
@@ -90,9 +93,9 @@ impl BodyChecker<'_> {
             if !self.solving && resolved.is_unresolved() {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
-                        type_name: display_type(&self.lowered.module, *ty),
+                        type_name: display_type(&self.lowered.module, ty),
                     })
-                    .with_span(self.lowered.module.type_ref(*ty).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.type_ref_span(ty)),
                 );
             }
             arguments.push(self.aggregates.normalize_type(&resolved));
@@ -120,7 +123,7 @@ impl BodyChecker<'_> {
                         arguments.len()
                     ),
                 })
-                .with_span(self.lowered.module.expr(site).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(site)),
             );
         }
         substitution.extend(parameters.iter().cloned().zip(arguments.iter().cloned()));
@@ -140,7 +143,7 @@ impl BodyChecker<'_> {
                 Diagnostic::error(DiagnosticKind::InvalidCallTarget {
                     type_name: "this call does not accept explicit type arguments".into(),
                 })
-                .with_span(self.lowered.module.expr(site).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(site)),
             );
         }
     }
@@ -151,8 +154,8 @@ impl BodyChecker<'_> {
             if self.cancelled() {
                 return;
             }
-            match &self.lowered.module.type_ref(ty).kind {
-                TypeKind::Named(name) if name == "_" => {
+            match self.lowered.module.type_ref(ty).kind {
+                TypeKind::Named(path) if path.single_name() == Some("_") => {
                     let inferred = self.solver.annotation_hole(ty);
                     self.type_table.inference_holes.insert(
                         ty,
@@ -163,26 +166,7 @@ impl BodyChecker<'_> {
                         },
                     );
                 }
-                TypeKind::Generic { args, bindings, .. } => {
-                    pending.extend(args);
-                    pending.extend(bindings.iter().map(|(_, ty)| ty));
-                }
-                TypeKind::Tuple(items) => pending.extend(items),
-                TypeKind::Array(item) => pending.push(*item),
-                TypeKind::Function { params, result } => {
-                    pending.extend(params);
-                    pending.push(*result);
-                }
-                TypeKind::Projection {
-                    arguments,
-                    receiver,
-                    trait_ref,
-                    ..
-                } => {
-                    pending.extend(arguments);
-                    pending.extend([*receiver, *trait_ref]);
-                }
-                TypeKind::Named(_) => {}
+                kind => kind.push_children(&mut pending),
             }
         }
     }
@@ -466,7 +450,7 @@ impl BodyChecker<'_> {
                         function_name: "expression".into(),
                         parameter: "type (add an annotation)".into(),
                     })
-                    .with_span(self.lowered.module.expr(site).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(site)),
                 );
                 return resolved.diagnose_unknowns();
             }

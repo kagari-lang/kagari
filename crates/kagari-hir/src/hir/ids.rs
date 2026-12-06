@@ -21,12 +21,13 @@
 //! It is distinct from an enclosing struct/enum owner in a member ID.
 //!
 //! The internal `Lowerer` allocates body node IDs from record slots.
-//! Parameters own origins in the function-local parameter list.
+//! Parameters are indexed in the function-local list; `Module::parameter_site` retrieves their ranges.
 //! Body/parameter access checks lowering identity and owner before returning the record.
 //! Plain declaration IDs lack those checks and require the matching module.
-//! Cross-module references use [`crate::imports::SourceDeclRef`] with its complete
-//! source unit; they must not index the importing module's vectors. These are not
-//! persistent IDs across reparsing or serialization.
+//! Cross-module semantic references use definition identities. Exact source
+//! lookup uses [`crate::imports::SourceDeclRef`] with its complete source unit;
+//! its local handle must not index the importing module's vectors or be reused
+//! across reparsing.
 
 //! # Reading generated ID fields
 //!
@@ -142,10 +143,11 @@ macro_rules! local_id_newtype {
     };
 }
 
-/// Function or constant whose construction owns a group of lowered nodes.
+/// Declaration that owns a lowered executable body.
 ///
-/// `fn run() { 1 }` uses Function(f) for parameter/signature/body node allocation;
-/// `const N: i32 = 1;` uses Const(c) for its initializer. f/c select the matching
+/// `fn run(x: i32) { x }` uses Function(f) for its parameter ID and body nodes,
+/// but not for the type annotation. `const N: i32 = 1;` uses Const(c) for its
+/// initializer. f/c select the matching
 /// Module.functions/consts row. These are plain local declaration IDs, not runtime
 /// frames. An associated constant still uses Const(c), with a separate ConstOwner
 /// linking its declaration to the trait/impl.
@@ -164,7 +166,9 @@ pub enum BodyOwner {
 /// | Source being lowered | Owner |
 /// | --- | --- |
 /// | Field type in `struct S { val x: i32 }` | `Declaration` |
-/// | Parameter type/body in `fn f(x: i32) { ... }` | `Body(Function(f_id))` |
+/// | Parameter type in `fn f(x: i32) { ... }` | `Declaration` |
+/// | Parameter ID and executable body in `fn f(x: i32) { ... }` | `Body(Function(f_id))` |
+/// | Annotation in `const N: i32 = 1;` or `static val N: i32 = 1;` | `Declaration` |
 /// | Initializer in `const N: i32 = 1;` | `Body(Const(c_id))` |
 ///
 /// Lowering switches context, constructs children, then restores the previous
@@ -175,10 +179,10 @@ pub enum BodyOwner {
 /// enclosing declaration and ConstItem's trait/impl container.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum HirOwner {
-    /// Declaration syntax outside a function/constant body context.
+    /// Declaration syntax, including headers for functions declared inside bodies.
     #[default]
     Declaration,
-    /// Nodes allocated while lowering the indicated function or constant.
+    /// Executable syntax or a function's inline parameter identity.
     Body(BodyOwner),
 }
 

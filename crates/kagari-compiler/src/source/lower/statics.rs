@@ -11,7 +11,11 @@ use crate::source::{
 };
 use kagari_exec::statics::StaticContract;
 use kagari_hir::{
-    hir::{ids::StaticId, writeability::Writeability},
+    compile_input::body::BodyRoot,
+    hir::{
+        ids::{BodyOwner, StaticId},
+        writeability::Writeability,
+    },
     resolver::resolved::ResolvedName,
     types::semantic::lower_type,
 };
@@ -50,16 +54,19 @@ pub(super) fn lower_initializer<'a>(
         return_type: module.environment().signatures().statics()[&id].clone(),
         bounds: Default::default(),
     };
-    let input = instance
-        .body
-        .owner()
-        .and_then(|owner| module.body_for(owner))
+    let input = module
+        .body_for(BodyOwner::Static(id))
         .ok_or(MirLoweringError::MissingBinding(
             "admitted initializer body",
         ))?;
+    let BodyRoot::Expression(root) = input.root() else {
+        return Err(MirLoweringError::MissingBinding(
+            "static initializer expression root",
+        ));
+    };
     let body = elaborate(input, &planner.options.cancel)?;
     let mut lowerer = FunctionLowerer::new(module, &signature, Some(body), instance, planner)?;
-    let value = lowerer.lower_expr(item.initializer)?;
+    let value = lowerer.lower_expr(root)?;
     if !lowerer.current_block_terminated() {
         lowerer.set_terminator(Terminator::Return(Some(value)));
     }

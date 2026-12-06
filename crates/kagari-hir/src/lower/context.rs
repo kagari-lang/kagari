@@ -5,31 +5,35 @@ use kagari_syntax::ast::{borrow::AstNode, expr::BinaryOp as AstBinaryOp};
 use std::mem;
 
 use crate::hir::{
-    expr::{ExprData, ExprKind, ops::BinaryOp},
+    attribute::AttributeFact,
+    expr::{LoweredExpr, ops::BinaryOp},
     ids::{
-        BlockId, ExprId, FunctionId, GenericParamId, HirOwner, LocalId, PatternId, PlaceId, StmtId,
-        TypeRefId,
+        BlockId, BodyOwner, ExprId, FunctionId, GenericParamId, HirOwner, LocalId, PatternId,
+        PlaceId, StmtId, TypeRefId,
     },
-    item::{Module, behavior::GenericParam, function::Function},
-    nodes::Local,
-    origin::NodeOrigin,
-    pattern::{PatternData, PatternKind},
-    place::{PlaceData, PlaceKind},
-    stmt::{BlockData, StmtData, StmtKind},
-    ty::{TypeData, TypeKind},
+    item::{Module, behavior::GenericParam, function::Function, source_map::DeclarationSite},
+    nodes::{BodyRoot, DeclarationTypesBuilder, storage::BodyBuilder},
+    path::Path,
+    pattern::LoweredPattern,
+    place::LoweredPlace,
+    stmt::StmtKind,
+    ty::LoweredType,
 };
 
 /// Construction state for the active HIR owner.
 ///
-/// Allocated records belong to the matching module and carry their own origins.
+/// Header sites and node spans belong to the same lowering as their payloads.
 pub(crate) struct Lowerer {
     /// Reserved declaration slots, finalized only when all nested lowering completes.
     pub(crate) functions: Vec<Option<Function>>,
+    pub(crate) attributes: Vec<(AttributeFact, Span)>,
     /// Block currently receiving statements; saved/restored across nested blocks.
     pub(crate) current_block: Option<BlockId>,
     /// Cancellation observed by traversal loops; publication callers reject cancelled work.
     pub(crate) cancel: CancellationToken,
     owner: HirOwner,
+    body: Option<BodyBuilder>,
+    declaration_types: DeclarationTypesBuilder,
 
     /// Declarations and node rows being built; unresolved until later analysis.
     pub(crate) module: Module,
@@ -40,9 +44,12 @@ impl Lowerer {
     pub(crate) fn new(cancel: CancellationToken) -> Self {
         Self {
             functions: Vec::new(),
+            attributes: Vec::new(),
             current_block: None,
             cancel,
             owner: HirOwner::Declaration,
+            body: None,
+            declaration_types: DeclarationTypesBuilder::default(),
 
             module: Module::default(),
         }
@@ -50,20 +57,60 @@ impl Lowerer {
 
     /// Publishes the complete module after traversal.
     pub(crate) fn finish(mut self) -> Module {
-        self.module.functions = self
+        self.module.headers.functions = self
             .functions
             .into_iter()
             .map(|slot| slot.expect("completed function lowering"))
             .collect();
         // Trait/impl lowering visits member categories rather than authored order.
+        self.attributes.sort_by_key(|(_, span)| span.start);
+        (
+            self.module.headers.attributes,
+            self.module.item_sources.attributes,
+        ) = self.attributes.into_iter().unzip();
         self.module
-            .attributes
-            .sort_by_key(|attribute| attribute.span.start);
+            .nodes
+            .finish_declaration_types(self.declaration_types);
         self.module
     }
 
     pub(crate) fn set_owner(&mut self, owner: HirOwner) -> HirOwner {
         mem::replace(&mut self.owner, owner)
+    }
+
+    pub(crate) fn lower_body(
+        &mut self,
+        owner: BodyOwner,
+        lower: impl FnOnce(&mut Self) -> BodyRoot,
+    ) {
+        let previous_owner = self.set_owner(HirOwner::Body(owner));
+        let previous_body = self
+            .body
+            .replace(BodyBuilder::new(self.module.nodes.arena(), owner));
+        let root = lower(self);
+        let builder = mem::replace(&mut self.body, previous_body).expect("active body builder");
+        self.module.nodes.finish_body(builder, root);
+        self.set_owner(previous_owner);
+    }
+
+    pub(crate) fn body_mut(&mut self) -> &mut BodyBuilder {
+        assert!(
+            matches!(self.owner, HirOwner::Body(_)),
+            "expected an executable owner"
+        );
+        self.body.as_mut().expect("active body builder")
+    }
+
+    pub(crate) fn alloc_local_function_stmt(
+        &mut self,
+        block: BlockId,
+        span: Span,
+        function: FunctionId,
+    ) -> StmtId {
+        let body = self.body.as_mut().expect("active body builder");
+        self.module
+            .nodes
+            .alloc_local_function_stmt(body, block, span, function)
     }
 
     /// Reserves a function slot before lowering its children.
@@ -80,99 +127,68 @@ impl Lowerer {
         *slot = Some(function);
     }
 
-    pub(crate) fn alloc_block(&mut self, span: Span, tail_expr: Option<ExprId>) -> BlockId {
-        let origin = NodeOrigin::Source(span);
-        let owner = self.owner;
-        let nodes = &mut self.module.nodes;
-        let id = BlockId::new(nodes.arena(), owner, nodes.blocks.len());
-        nodes.blocks.push((
-            owner,
-            BlockData {
-                origin,
-                statements: Default::default(),
-                tail_expr,
-            },
-        ));
-        id
+    pub(crate) fn reserve_block(&mut self, span: Span) -> BlockId {
+        self.body_mut().reserve_block(span)
     }
 
     pub(crate) fn alloc_stmt(&mut self, span: Span, kind: StmtKind) -> StmtId {
-        let origin = NodeOrigin::Source(span);
-        let owner = self.owner;
-        let nodes = &mut self.module.nodes;
-        let id = StmtId::new(nodes.arena(), owner, nodes.stmts.len());
-        nodes.stmts.push((owner, StmtData { origin, kind }));
-        id
+        self.body_mut().alloc_stmt(span, kind)
     }
 
-    pub(crate) fn alloc_expr(&mut self, span: Span, kind: ExprKind) -> ExprId {
-        let origin = NodeOrigin::Source(span);
-        let owner = self.owner;
-        let nodes = &mut self.module.nodes;
-        let id = ExprId::new(nodes.arena(), owner, nodes.exprs.len());
-        nodes.exprs.push((owner, ExprData { origin, kind }));
-        id
+    pub(crate) fn alloc_expr(&mut self, span: Span, kind: LoweredExpr<'_>) -> ExprId {
+        self.body_mut().alloc_expr(span, kind)
     }
 
-    pub(crate) fn alloc_pattern(&mut self, span: Span, kind: PatternKind) -> PatternId {
-        let origin = NodeOrigin::Source(span);
-        let owner = self.owner;
-        let nodes = &mut self.module.nodes;
-        let id = PatternId::new(nodes.arena(), owner, nodes.patterns.len());
-        nodes.patterns.push((owner, PatternData { origin, kind }));
-        id
+    pub(crate) fn alloc_pattern(&mut self, span: Span, kind: LoweredPattern<'_>) -> PatternId {
+        self.body_mut().alloc_pattern(span, kind)
     }
 
-    pub(crate) fn alloc_generic_param(&mut self, record: GenericParam) -> GenericParamId {
-        let id = GenericParamId::new(self.module.generic_params.len());
-        self.module.generic_params.push(record);
+    pub(crate) fn alloc_generic_param(
+        &mut self,
+        record: GenericParam,
+        site: DeclarationSite,
+    ) -> GenericParamId {
+        let id = GenericParamId::new(self.module.headers.generic_params.len());
+        self.module.headers.generic_params.push(record);
+        self.module.item_sources.generic_params.push(site);
         id
     }
 
     /// Allocates an authoritative name record for a provisional local.
     pub(crate) fn alloc_local(&mut self, span: Span, name: String) -> LocalId {
-        let origin = NodeOrigin::Source(span);
-        let nodes = &mut self.module.nodes;
-        let owner = self.owner;
-        let id = LocalId::new(nodes.arena(), owner, nodes.locals.len());
-        nodes.locals.push((owner, Local { name, origin }));
-        id
+        self.body_mut().alloc_local(span, name)
     }
 
-    pub(crate) fn alloc_place(&mut self, span: Span, kind: PlaceKind) -> PlaceId {
-        let origin = NodeOrigin::Source(span);
-        let owner = self.owner;
-        let nodes = &mut self.module.nodes;
-        let id = PlaceId::new(nodes.arena(), owner, nodes.places.len());
-        nodes.places.push((owner, PlaceData { origin, kind }));
-        id
+    pub(crate) fn alloc_place(&mut self, span: Span, kind: LoweredPlace<'_>) -> PlaceId {
+        self.body_mut().alloc_place(span, kind)
     }
 
-    pub(crate) fn alloc_type(&mut self, span: Span, kind: TypeKind) -> TypeRefId {
-        let origin = NodeOrigin::Source(span);
-        let owner = self.owner;
-        let nodes = &mut self.module.nodes;
-        let id = TypeRefId::new(nodes.arena(), owner, nodes.types.len());
-        nodes.types.push((owner, TypeData { origin, kind }));
-        id
+    pub(crate) fn alloc_type(&mut self, span: Span, kind: LoweredType<'_>) -> TypeRefId {
+        match self.owner {
+            HirOwner::Declaration => {
+                self.declaration_types
+                    .alloc(self.module.nodes.arena(), span, kind)
+            }
+            HirOwner::Body(_) => self.body_mut().alloc_type_ref(span, kind),
+        }
     }
 
     /// Allocates a recovery expression with an empty synthetic source range.
     pub(crate) fn missing_expr(&mut self) -> ExprId {
-        self.alloc_expr(Span::default(), ExprKind::Missing)
+        self.alloc_expr(Span::default(), LoweredExpr::Missing)
     }
 
     pub(crate) fn synthetic_name_pattern(&mut self, name: &str) -> PatternId {
         let local = self.alloc_local(Span::default(), name.to_string());
-        self.alloc_pattern(Span::default(), PatternKind::Name { local })
+        self.alloc_pattern(Span::default(), LoweredPattern::Name { local })
     }
 
     pub(crate) fn synthetic_name_place(&mut self, name: &str) -> PlaceId {
-        self.alloc_place(Span::default(), PlaceKind::Name(name.to_string()))
+        self.alloc_place(Span::default(), LoweredPlace::Name(Path::single(name)))
     }
 
     pub(crate) fn synthetic_named_type(&mut self, name: &str) -> TypeRefId {
-        self.alloc_type(Span::default(), TypeKind::Named(name.to_string()))
+        self.alloc_type(Span::default(), LoweredType::named(name))
     }
 }
 

@@ -54,9 +54,9 @@ pub struct ImportedTraitMethod {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImportedTypes {
     // Canonical declarations share one surface across local import spellings.
-    resolutions: HashMap<SourceDeclRef, ImportedType>,
+    resolutions: HashMap<DefinitionId, ImportedType>,
     nominal_types: HashMap<DefinitionId, ImportedType>,
-    variants: HashMap<SourceDeclRef, Declaration>,
+    variants: HashMap<DefinitionId, Declaration>,
     /// Canonical templates, including this unit's aliases and dependency aliases.
     pub(crate) aliases: HashMap<DefinitionId, aliases::CanonicalAlias>,
 }
@@ -93,8 +93,10 @@ impl<'a> TypeCatalog<'a> {
         };
         for source in names.catalog.reachable_sources(&names.items, cancel)? {
             cancel.check()?;
-            if let Some(ty) = self.resolve(&source, cancel)? {
-                result.resolutions.insert(source, ty);
+            if let Some(ty) = self.resolve(&source, cancel)?
+                && let DeclarationId::Definition(id) = &ty.declaration.id
+            {
+                result.resolutions.insert(id.clone(), ty);
             }
             if let SourceItem::Variant(variant) = source.item
                 && let Some(module) = self.modules.get(&source.unit.file)
@@ -102,8 +104,9 @@ impl<'a> TypeCatalog<'a> {
                     .unit
                     .matches(&module.lowered, &module.record.names.facts.catalog)
                 && let Some(declaration) = module.record.declarations.variant(variant)
+                && let DeclarationId::Definition(id) = &declaration.id
             {
-                result.variants.insert(source, declaration.clone());
+                result.variants.insert(id.clone(), declaration.clone());
             }
         }
         let cache = self.surfaces.borrow();
@@ -219,7 +222,9 @@ impl<'a> TypeCatalog<'a> {
             _ => return None,
         };
         let declaration = module.record.declarations.target(resolved)?;
-        let identity = module.record.declarations.definition(resolved)?;
+        let DeclarationId::Definition(identity) = &declaration.id else {
+            return None;
+        };
         let native_type = match item {
             SourceItem::NativeType(id) => module.record.declarations.native_type(id),
             _ => None,
@@ -249,6 +254,7 @@ impl<'a> TypeCatalog<'a> {
                 SourceItem::Trait(id) => module
                     .lowered
                     .module
+                    .headers
                     .traits
                     .iter()
                     .find(|item| item.id == id)
@@ -263,6 +269,7 @@ impl<'a> TypeCatalog<'a> {
                 SourceItem::Trait(id) => module
                     .lowered
                     .module
+                    .headers
                     .traits
                     .iter()
                     .find(|item| item.id == id)
@@ -279,6 +286,7 @@ impl<'a> TypeCatalog<'a> {
                 SourceItem::Trait(id) => module
                     .lowered
                     .module
+                    .headers
                     .traits
                     .iter()
                     .find(|item| item.id == id)
@@ -310,7 +318,7 @@ impl<'a> TypeCatalog<'a> {
             let Some(unit) = module.record.declarations.source_unit(&module.lowered) else {
                 continue;
             };
-            for item in &module.lowered.module.traits {
+            for item in &module.lowered.module.headers.traits {
                 cancel.check()?;
                 let source = SourceDeclRef {
                     unit,
@@ -337,7 +345,7 @@ impl<'a> TypeCatalog<'a> {
                 cancel.check()?;
                 let mut declarations = module.record.declarations.clone();
                 declarations.imported_types = self.bindings(module.record.names.facts(), cancel)?;
-                for item in &module.lowered.module.traits {
+                for item in &module.lowered.module.headers.traits {
                     let Some(id) = declarations.definition(ResolvedName::Trait(item.id)) else {
                         continue;
                     };
@@ -379,32 +387,26 @@ impl ImportedTypes {
         self.aliases.get(id)
     }
 
-    pub(crate) fn variant(&self, name: ResolvedName) -> Option<&Declaration> {
-        match name {
-            ResolvedName::Source(source) => self.variants.get(&source),
-            _ => None,
-        }
+    pub(crate) fn variant(&self, id: &DefinitionId) -> Option<&Declaration> {
+        self.variants.get(id)
     }
 
     /// Looks up a qualified source type name; other resolver target kinds return `None`.
-    pub fn resolved(&self, name: ResolvedName) -> Option<&ImportedType> {
+    pub fn resolved(&self, name: &ResolvedName) -> Option<&ImportedType> {
         match name {
-            ResolvedName::Source(source) => self.resolutions.get(&source),
+            ResolvedName::Definition(id) => self.target(id),
             _ => None,
         }
     }
 
-    /// Finds an imported type by its exact source declaration address.
-    pub fn target(&self, id: SourceDeclRef) -> Option<&ImportedType> {
-        self.resolutions.values().find(|ty| ty.id == id)
+    /// Finds an access-checked imported type by definition identity.
+    pub fn target(&self, id: &DefinitionId) -> Option<&ImportedType> {
+        self.resolutions.get(id)
     }
 
     /// Finds a projected nominal surface by semantic definition identity.
     pub fn by_declaration(&self, id: &DefinitionId) -> Option<&ImportedType> {
-        self.resolutions
-            .values()
-            .chain(self.nominal_types.values())
-            .find(|ty| matches!(&ty.declaration.id, DeclarationId::Definition(declaration) if declaration == id))
+        self.target(id).or_else(|| self.nominal_types.get(id))
     }
 }
 

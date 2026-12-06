@@ -2,8 +2,9 @@ use super::{CheckedSourceModule, SourceInputError};
 use crate::{
     CheckedAnalysis,
     analysis::AnalysisDatabase,
-    compile_input::body::{BodyKey, BodyRoot, bindings::BindingId},
+    compile_input::body::{BodyKey, BodyRoot, CheckedBodyInput, bindings::BindingId},
     hir::{
+        expr::ExprKind,
         ids::{BodyOwner, FunctionId, HirOwner, ParamId},
         item::{Item, function::FunctionImplementation as HirImplementation},
         stmt::StmtKind,
@@ -38,7 +39,7 @@ fn provider_structs_have_checked_headers_but_no_script_constructor() {
         .iter()
         .find(|module| module.source().id() == file)
         .unwrap();
-    let [player, cell] = module.headers().native_types else {
+    let [player, cell] = module.headers().native_types.as_slice() else {
         panic!("expected one Host and one Native header");
     };
     assert!(player.is_host);
@@ -124,10 +125,10 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
 
     let constant = module
         .environment()
-        .local_constant(headers.constants[0].id)
+        .local_constant(headers.consts[0].id)
         .unwrap();
     assert_eq!(constant.ty, &TypeId::Builtin(BuiltinType::I32));
-    let header = &headers.implementations[0];
+    let header = &headers.impls[0];
     assert!(header.methods.is_empty());
     let implementation = module.implementation(header.id).unwrap();
     assert!(implementation.interface.is_none());
@@ -138,7 +139,7 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
         panic!("inherent receiver");
     };
     assert_eq!(receiver.arguments, [parameter]);
-    let alias = &headers.aliases[0];
+    let alias = &headers.type_aliases[0];
     let declaration = module
         .environment()
         .definition(ResolvedName::TypeAlias(alias.id))
@@ -162,6 +163,18 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
     );
     let bodies = module.bodies().collect::<Vec<_>>();
     assert_eq!(bodies.len(), 4, "two functions and two initializer owners");
+    for (owner, expected) in [
+        (BodyOwner::Const(headers.consts[0].id), "2"),
+        (BodyOwner::Static(headers.statics[0].id), "N"),
+    ] {
+        let body = module.body_for(owner).unwrap();
+        let BodyRoot::Expression(root) = body.root() else {
+            panic!("initializer expression");
+        };
+        assert_eq!(root.owner(), HirOwner::Body(owner));
+        let span = body.expression_span(root).unwrap();
+        assert_eq!(&text[span.start..span.end], expected);
+    }
     let first_function = module
         .environment()
         .signatures()
@@ -184,13 +197,44 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
     let BodyRoot::Block(root) = first.root() else {
         panic!("function block")
     };
+    let root_span = first.block_span(root).unwrap();
+    assert_eq!(
+        &text[root_span.start..root_span.end],
+        "{\n    second(false);\n    val wrap = || ();\n    wrap();\n    3\n}"
+    );
     let first_block = first.block(root).unwrap();
-    let StmtKind::Expr(call_site) = &first.statement(first_block.statements[0]).unwrap().kind
-    else {
+    let statement = first_block.statements().next().unwrap();
+    let StmtKind::Expr(call_site) = first.statement(statement).unwrap().kind else {
         panic!("the first statement calls a sibling function");
     };
-    let call_site = *call_site;
-    let value = first_block.tail_expr.unwrap();
+    assert_eq!(call_site.owner(), statement.owner());
+    assert_eq!(call_site.arena(), statement.arena());
+    let binding = first_block.statements().nth(1).unwrap();
+    let StmtKind::Binding {
+        initializer: closure,
+        ..
+    } = first.statement(binding).unwrap().kind
+    else {
+        panic!("closure binding");
+    };
+    let ExprKind::Closure { body: nested, .. } = first.expression(closure).unwrap().kind else {
+        panic!("closure expression");
+    };
+    let selected = first.closure(closure).unwrap();
+    assert_eq!(selected.root(), BodyRoot::Expression(nested));
+    let span = selected.expression_span(nested).unwrap();
+    assert_eq!(&text[span.start..span.end], "()");
+    assert_eq!(
+        selected.key(),
+        BodyKey {
+            closure: Some(closure),
+            ..first.key()
+        }
+    );
+    assert_eq!(module.body(selected.key()).unwrap().root(), selected.root());
+    assert!(first.closure(nested).is_none());
+    assert_eq!(first.root(), BodyRoot::Block(root));
+    let value = first_block.tail_expr().unwrap();
     assert_eq!(
         first.expression_facts(value).unwrap().ty,
         Some(TypeId::Builtin(BuiltinType::I32))
@@ -238,7 +282,15 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
     let BodyRoot::Block(second_root) = second.root() else {
         panic!("function block")
     };
-    let matching = second.block(second_root).unwrap().tail_expr.unwrap();
+    assert_eq!(root.index(), second_root.index());
+    assert_ne!(root, second_root);
+    assert!(first.block(second_root).is_none());
+    assert!(first.block_span(second_root).is_none());
+    assert!(second.block(root).is_none());
+    assert!(second.block_span(root).is_none());
+    assert!(second.statement(statement).is_none());
+    assert!(second.statement_span(statement).is_none());
+    let matching = second.block(second_root).unwrap().tail_expr().unwrap();
     let mut completion = second.completion();
     assert_eq!(
         completion.match_arm_can_continue(matching, 0, &Default::default()),
@@ -259,6 +311,7 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
     for other in &bodies {
         if other.key() != first.key() {
             assert!(other.expression(value).is_none());
+            assert!(other.expression_span(value).is_none());
             assert!(other.expression_facts(value).is_none());
         }
     }
@@ -277,6 +330,15 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
         bodies
             .iter()
             .all(|body| body.key().owner != BodyOwner::Function(requirement.id))
+    );
+
+    let rootless = BodyOwner::Function(requirement.id);
+    assert_eq!(
+        CheckedBodyInput::new(module.checked_analysis(), rootless).err(),
+        Some(SourceInputError::InvalidBody {
+            key: BodyKey::for_owner(module.checked_analysis(), rootless),
+            reason: "missing or mismatched declaration body root",
+        }),
     );
 
     sources
@@ -361,7 +423,7 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
             .declarations
             .with_bindings(&rechecked.lowered, &rechecked.names, &cancel);
     let parameter_name = ResolvedName::Param(parameter);
-    let old_binding = root.declarations.target(parameter_name).unwrap();
+    let old_binding = root.declarations.target(parameter_name.clone()).unwrap();
     let new_binding = rechecked.declarations.target(parameter_name).unwrap();
     assert_ne!(new_binding.id, old_binding.id);
     assert_eq!(new_binding.origin, old_binding.origin);
@@ -454,8 +516,11 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
         }),
     );
     let mut inconsistent = root.to_unverified();
-    Arc::make_mut(&mut inconsistent.lowered).module.functions[first_function.id.index()]
-        .implementation = HirImplementation::Required;
+    Arc::make_mut(&mut inconsistent.lowered)
+        .module
+        .headers
+        .functions[first_function.id.index()]
+    .implementation = HirImplementation::Required;
     let inconsistent = CheckedAnalysis::from_analyzed(&inconsistent);
     assert_eq!(
         CheckedSourceModule::check(&inconsistent, &contains, &cancel).err(),

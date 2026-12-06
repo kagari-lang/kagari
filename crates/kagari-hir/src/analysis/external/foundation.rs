@@ -3,6 +3,7 @@
 use super::tests::assert_clean;
 use crate::{
     analysis::{AnalysisDatabase, FileAnalysis},
+    hir::item::Item,
     resolver::resolved::ResolvedName,
     tests::{edit_source, with_standard_sources},
     types::TypeId,
@@ -154,11 +155,16 @@ fn authored_foundation_roles_and_forwarders_control_application() {
     let implementation = facts
         .lowered
         .module
+        .headers
         .impls
         .iter()
         .find(|item| item.methods.iter().any(|method| method.name == "try_into"))
         .unwrap();
-    let span = implementation.origin.diagnostic_span();
+    let span = facts
+        .lowered
+        .module
+        .item_site(Item::Impl(implementation.id))
+        .full;
     let (missing, _) = edit_source(&sources, convert, |text| {
         let mut text = text.to_owned();
         text.replace_range(span.start..span.end, "");

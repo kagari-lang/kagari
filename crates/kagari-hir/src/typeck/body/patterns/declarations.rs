@@ -28,38 +28,30 @@ impl BodyChecker<'_> {
                     expected: "irrefutable declaration pattern".into(),
                     found: "refutable pattern".into(),
                 })
-                .with_span(
-                    self.lowered
-                        .module
-                        .pattern(pattern)
-                        .origin
-                        .diagnostic_span(),
-                ),
+                .with_span(self.lowered.module.pattern_span(pattern)),
             );
         }
         let mut names = HashSet::default();
-        for (local, name) in self.lowered.module.nodes.pattern_bindings(pattern) {
-            // Bare constructor patterns have a syntax local but introduce no binding.
-            if !env.locals.contains_key(&local) {
-                continue;
-            }
-            if !names.insert(name) {
-                self.diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
-                        expected: "each name bound once in a declaration".into(),
-                        found: format!("duplicate binding `{name}`"),
-                    })
-                    .with_span(
-                        self.lowered
-                            .module
-                            .nodes
-                            .local(local)
-                            .origin
-                            .diagnostic_span(),
-                    ),
-                );
-            }
-            env.local_writeability.insert(local, writeability);
-        }
+        let _: Result<(), ()> =
+            self.lowered
+                .module
+                .nodes
+                .try_for_each_pattern_binding(pattern, |local, name| {
+                    // Bare constructor patterns have a syntax local but introduce no binding.
+                    if !env.locals.contains_key(&local) {
+                        return Ok(());
+                    }
+                    if !names.insert(name) {
+                        self.diagnostics.push(
+                            Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
+                                expected: "each name bound once in a declaration".into(),
+                                found: format!("duplicate binding `{name}`"),
+                            })
+                            .with_span(self.lowered.module.local_span(local)),
+                        );
+                    }
+                    env.local_writeability.insert(local, writeability);
+                    Ok(())
+                });
     }
 }

@@ -81,7 +81,7 @@ pub(crate) fn collect_module_abi(
     let mut public_items = Vec::new();
     let mut private_types = Vec::new();
     let mut trait_contracts = Vec::new();
-    for item in headers.items {
+    for item in &headers.items {
         match *item {
             Item::Function(id) => {
                 let function = &headers.functions[id.index()];
@@ -93,7 +93,7 @@ pub(crate) fn collect_module_abi(
                 }
             }
             Item::Const(id) => {
-                let item = &headers.constants[id.index()];
+                let item = &headers.consts[id.index()];
                 if item.visibility == Visibility::Public {
                     let constant = environment.local_constant(id).expect("admitted constant");
                     public_items.push(PublicItem::Const(ConstDef {
@@ -128,7 +128,7 @@ pub(crate) fn collect_module_abi(
             Item::Module(_) | Item::Impl(_) | Item::TypeAlias(_) => {}
         }
     }
-    for header in headers.implementations {
+    for header in &headers.impls {
         let input = module
             .implementation(header.id)
             .expect("admitted implementation");
@@ -442,7 +442,7 @@ pub(crate) fn native_declarations<'a>(
 ) -> impl Iterator<Item = NativeDeclaration> + 'a {
     let mut result = declared_native_functions(module).collect::<Vec<_>>();
     let environment = module.environment();
-    for header in module.headers().implementations {
+    for header in &module.headers().impls {
         let implementation = module.implementation(header.id).expect("checked impl");
         let Some(_) = implementation.interface else {
             continue;

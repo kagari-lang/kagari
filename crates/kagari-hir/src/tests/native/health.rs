@@ -52,7 +52,7 @@ fn authored_host_impl_uses_the_importing_packages_selected_name() {
         );
         let implementation = facts
             .declarations
-            .impl_identity(facts.lowered.module.impls[0].id)
+            .impl_identity(facts.lowered.module.headers.impls[0].id)
             .unwrap();
         let checked = facts
             .aggregates

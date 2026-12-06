@@ -43,17 +43,18 @@ fn runtime_static_initializers_have_distinct_owners_and_ordinary_inference() {
     );
     let facts = result.facts();
     let module = &facts.lowered.module;
-    assert_eq!(module.statics.len(), 4);
+    assert_eq!(module.headers.statics.len(), 4);
     assert_eq!(facts.typed.const_values.len(), 1);
-    for item in &module.statics {
-        let owner = HirOwner::Body(BodyOwner::Static(item.id));
-        assert_eq!(item.initializer.owner(), owner);
-        assert_eq!(item.ty.unwrap().owner(), owner);
+    for item in &module.headers.statics {
+        let owner = BodyOwner::Static(item.id);
+        let initializer = module.static_initializer(item.id);
+        assert_eq!(initializer.owner(), HirOwner::Body(owner));
+        assert_eq!(item.ty.unwrap().owner(), HirOwner::Declaration);
         assert!(
             facts
                 .typed
                 .type_table
-                .expr_type(item.initializer)
+                .expr_type(initializer)
                 .unwrap()
                 .is_concrete()
         );
@@ -61,7 +62,7 @@ fn runtime_static_initializers_have_distinct_owners_and_ordinary_inference() {
             facts.typed.signatures.statics()[&item.id],
             facts.signatures.facts().statics()[&item.id]
         );
-        assert!(module.items.contains(&Item::Static(item.id)));
+        assert!(module.headers.items.contains(&Item::Static(item.id)));
         let declaration = facts
             .declarations
             .target(ResolvedName::Static(item.id))
@@ -74,8 +75,16 @@ fn runtime_static_initializers_have_distinct_owners_and_ordinary_inference() {
     let captures: Vec<_> = module
         .nodes
         .expressions()
-        .filter(|(_, expression)| matches!(expression.kind, ExprKind::Closure { .. }))
-        .map(|(id, _)| facts.names.closure_captures(id))
+        .filter_map(|(id, expression)| {
+            let ExprKind::Closure { body, params, .. } = expression.kind else {
+                return None;
+            };
+            assert_eq!(body.owner(), id.owner());
+            for param in params.iter() {
+                assert_eq!(param.local.owner(), id.owner());
+            }
+            Some(facts.names.closure_captures(id))
+        })
         .collect();
     assert_eq!(captures.len(), 2);
     assert!(captures[0].is_empty());
@@ -162,10 +171,11 @@ fn static_storage_contract_applies_contextual_interface_coercion() {
             result.diagnostics()
         );
         let facts = result.facts();
-        let item = &facts.lowered.module.statics[0];
-        let site = match facts.lowered.module.expr(item.initializer).kind {
-            ExprKind::Block(block) => facts.lowered.module.block(block).tail_expr.unwrap(),
-            _ => item.initializer,
+        let item = &facts.lowered.module.headers.statics[0];
+        let initializer = facts.lowered.module.static_initializer(item.id);
+        let site = match facts.lowered.module.expr(initializer).kind {
+            ExprKind::Block(block) => facts.lowered.module.block(block).tail_expr().unwrap(),
+            _ => initializer,
         };
         let coercion = facts
             .typed
@@ -239,7 +249,8 @@ fn imported_static_mutability_visibility_and_duplicates_use_value_namespace() {
 #[test]
 fn selected_body_queries_check_all_static_initializers_without_checking_neighbors() {
     let mut sources = SourceDatabase::default();
-    let text = "static val state: i32 = { fn helper() -> i32 { true } helper() }; static val wrong: i32 = true; fn neighbor() -> i32 { missing } fn good() -> i32 { 1 }";
+    let text =
+        include_str!("../../../tests/fixtures/analysis/statics/selected_body_initializers.kgr");
     let file = insert(&mut sources, "selected", text);
     let mut db = AnalysisDatabase::default();
     let declarations = db
@@ -265,14 +276,24 @@ fn selected_body_queries_check_all_static_initializers_without_checking_neighbor
             .any(|d| matches!(d.kind, DiagnosticKind::AssignmentTypeMismatch { .. }))
     );
     assert!(body.diagnostics().iter().any(|d| matches!(&d.kind, DiagnosticKind::ReturnTypeMismatch { function_name, .. } if function_name == "helper")));
+    assert!(body.diagnostics().iter().any(|d| {
+        matches!(d.kind, DiagnosticKind::GenericBoundNotSatisfied { .. })
+            && d.span
+                .is_some_and(|span| &text[span.start..span.end] == "Erased<f32>")
+    }));
     assert!(
         !body
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::UnknownName { .. }))
     );
-    for item in &body.lowered().module.statics {
-        assert!(body.type_table().expr_type(item.initializer).is_some());
+    let module = &body.lowered().module;
+    for item in &module.headers.statics {
+        assert!(
+            body.type_table()
+                .expr_type(module.static_initializer(item.id))
+                .is_some()
+        );
     }
 }
 
@@ -348,7 +369,7 @@ fn static_initializer_binding_usage_retains_positive_evidence() {
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let file = snapshot.file(file).unwrap();
-    let statics = &file.result().facts().lowered.module.statics;
+    let statics = &file.result().facts().lowered.module.headers.statics;
     assert_eq!(
         file.static_initializer_eligibility(statics[0].id),
         BodyEligibility::Complete

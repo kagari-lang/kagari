@@ -4,7 +4,6 @@ use crate::hir::{
     ids::{FieldId, ImplId, TraitId, UseId, VariantId},
     item::Item,
 };
-use kagari_base::span::Span;
 
 /// A trait/impl containing inline associated declarations.
 ///
@@ -45,8 +44,6 @@ pub struct AttributeFact {
     pub name: String,
     /// Exclusive authored form, including missing values and retained recovery.
     pub form: AttributeForm,
-    /// Byte range of the entire attribute.
-    pub span: Span,
     /// Declaration/member in the matching module, never a portable cross-lowering ID.
     pub target: AttributeTarget,
 }

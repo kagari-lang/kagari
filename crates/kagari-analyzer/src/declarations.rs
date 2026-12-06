@@ -4,7 +4,10 @@ use kagari_base::span::Span;
 use kagari_hir::{
     analysis::declarations::{DeclarationSnapshot, FileDeclarations},
     declarations::{Declaration, Declarations},
-    hir::{expr::ExprKind, ids::GenericParamId, pattern::PatternKind},
+    hir::{
+        attribute::AssociatedOwner, expr::ExprKind, ids::GenericParamId, item::Item,
+        pattern::PatternKind,
+    },
     lower::LoweredModule,
     resolver::resolved::ResolvedName,
 };
@@ -31,88 +34,118 @@ impl<'a> DeclarationSiteIndex<'a> {
                 index.insert(span, declarations.target(name), false);
             }
         };
-        for item in &module.functions {
-            named(item.name_span, ResolvedName::Function(item.id));
+        for item in &module.headers.functions {
+            named(
+                module.item_site(Item::Function(item.id)).name,
+                ResolvedName::Function(item.id),
+            );
         }
-        for item in &module.consts {
-            named(item.name_span, ResolvedName::Const(item.id));
+        for item in &module.headers.consts {
+            named(
+                module.item_site(Item::Const(item.id)).name,
+                ResolvedName::Const(item.id),
+            );
         }
-        for item in &module.statics {
-            named(item.name_span, ResolvedName::Static(item.id));
+        for item in &module.headers.statics {
+            named(
+                module.item_site(Item::Static(item.id)).name,
+                ResolvedName::Static(item.id),
+            );
         }
-        for item in &module.modules {
-            named(item.name_span, ResolvedName::Module(item.id));
+        for item in &module.headers.modules {
+            named(
+                module.item_site(Item::Module(item.id)).name,
+                ResolvedName::Module(item.id),
+            );
         }
-        for item in &module.type_aliases {
-            named(item.name_span, ResolvedName::TypeAlias(item.id));
+        for item in &module.headers.type_aliases {
+            named(
+                module.item_site(Item::TypeAlias(item.id)).name,
+                ResolvedName::TypeAlias(item.id),
+            );
         }
-        for item in &module.native_types {
-            named(item.name_span, ResolvedName::NativeType(item.id));
+        for item in &module.headers.native_types {
+            named(
+                module.item_site(Item::NativeType(item.id)).name,
+                ResolvedName::NativeType(item.id),
+            );
         }
-        for item in &module.structs {
-            named(item.name_span, ResolvedName::Struct(item.id));
+        for item in &module.headers.structs {
+            named(
+                module.item_site(Item::Struct(item.id)).name,
+                ResolvedName::Struct(item.id),
+            );
         }
-        for item in &module.enums {
-            named(item.name_span, ResolvedName::Enum(item.id));
+        for item in &module.headers.enums {
+            named(
+                module.item_site(Item::Enum(item.id)).name,
+                ResolvedName::Enum(item.id),
+            );
         }
-        for item in &module.traits {
-            named(item.name_span, ResolvedName::Trait(item.id));
+        for item in &module.headers.traits {
+            named(
+                module.item_site(Item::Trait(item.id)).name,
+                ResolvedName::Trait(item.id),
+            );
         }
-        for item in &module.functions {
+        for item in &module.headers.functions {
             index.generics(lowered, declarations, &item.generic_params);
             for param in &item.params {
                 index.insert(
-                    param.binding_span(),
+                    module.parameter_site(param.id).name_or_full(),
                     declarations.target(ResolvedName::Param(param.id)),
                     false,
                 );
             }
         }
-        for item in &module.type_aliases {
+        for item in &module.headers.type_aliases {
             index.generics(lowered, declarations, &item.generic_params);
         }
-        for item in &module.native_types {
+        for item in &module.headers.native_types {
             index.generics(lowered, declarations, &item.generic_params);
             for field in &item.fields {
                 index.insert(
-                    field.diagnostic_name_span(),
+                    module.field_site(field.id).name_or_full(),
                     declarations.field(field.id),
                     true,
                 );
             }
         }
-        for item in &module.structs {
+        for item in &module.headers.structs {
             index.generics(lowered, declarations, &item.generic_params);
             for field in &item.fields {
                 index.insert(
-                    field.diagnostic_name_span(),
+                    module.field_site(field.id).name_or_full(),
                     declarations.field(field.id),
                     true,
                 );
             }
         }
-        for item in &module.enums {
+        for item in &module.headers.enums {
             index.generics(lowered, declarations, &item.generic_params);
             for variant in &item.variants {
                 index.insert(
-                    variant.diagnostic_name_span(),
+                    module.variant_site(variant.id).name_or_full(),
                     declarations.variant(variant.id),
                     true,
                 );
             }
         }
-        for (generics, constants, types) in module
+        for (owner, generics, constants, types) in module
+            .headers
             .traits
             .iter()
             .map(|item| {
                 (
+                    AssociatedOwner::Trait(item.id),
                     &item.generic_params,
                     &item.associated_consts,
                     &item.associated_types,
                 )
             })
-            .chain(module.impls.iter().map(|item| {
+            .chain(module.headers.impls.iter().map(|item| {
                 (
+                    AssociatedOwner::Impl(item.id),
                     &item.generic_params,
                     &item.associated_consts,
                     &item.associated_types,
@@ -120,16 +153,16 @@ impl<'a> DeclarationSiteIndex<'a> {
             }))
         {
             index.generics(lowered, declarations, generics);
-            for member in constants {
+            for (slot, member) in constants.iter().enumerate() {
                 index.insert(
-                    member.origin.diagnostic_name(member.name_span),
+                    module.associated_const_site(owner, slot).name_or_full(),
                     declarations.associated_const(member.name_ref),
                     true,
                 );
             }
-            for member in types {
+            for (slot, member) in types.iter().enumerate() {
                 index.insert(
-                    member.origin.diagnostic_name(member.name_span),
+                    module.associated_type_site(owner, slot).name_or_full(),
                     declarations.associated_type(member.name_ref),
                     true,
                 );
@@ -141,7 +174,7 @@ impl<'a> DeclarationSiteIndex<'a> {
         for (_, pattern) in module.nodes.patterns() {
             if let PatternKind::Name { local, .. } = pattern.kind {
                 index.insert(
-                    lowered.module.nodes.local(local).origin.diagnostic_span(),
+                    module.local_span(local),
                     declarations.target(ResolvedName::Local(local)),
                     false,
                 );
@@ -149,14 +182,9 @@ impl<'a> DeclarationSiteIndex<'a> {
         }
         for (_, expr) in module.nodes.expressions() {
             if let ExprKind::Closure { params, .. } = &expr.kind {
-                for param in params {
+                for param in params.iter() {
                     index.insert(
-                        lowered
-                            .module
-                            .nodes
-                            .local(param.local)
-                            .origin
-                            .diagnostic_span(),
+                        module.local_span(param.local),
                         declarations.target(ResolvedName::Local(param.local)),
                         false,
                     );
@@ -193,12 +221,9 @@ impl<'a> DeclarationSiteIndex<'a> {
         declarations: &'a Declarations,
         params: &[GenericParamId],
     ) {
-        for param in params {
+        for param in params.iter() {
             self.insert(
-                lowered
-                    .module
-                    .generic_parameter(*param)
-                    .diagnostic_name_span(),
+                lowered.module.generic_parameter_site(*param).name_or_full(),
                 declarations.generic_parameter(*param),
                 false,
             );

@@ -26,7 +26,7 @@ pub(crate) fn validate_constructors(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) -> Result<(), AnalysisError> {
-    for item in &module.native_types {
+    for item in &module.headers.native_types {
         cancel.check()?;
         if item.is_host
             && let Some(first) = item.generic_params.first()
@@ -35,7 +35,7 @@ pub(crate) fn validate_constructors(
                 Diagnostic::error(DiagnosticKind::GenericHostType {
                     name: item.name.clone(),
                 })
-                .with_span(module.generic_parameter(*first).origin.diagnostic_span()),
+                .with_span(module.generic_parameter_site(*first).full),
             );
         }
         let owner = declarations
@@ -58,7 +58,7 @@ pub(crate) fn validate_constructors(
             || item
                 .generic_params
                 .iter()
-                .any(|id| !module.generic_parameter(*id).bounds.is_empty())
+                .any(|id| !module.headers.generic_parameter(*id).bounds.is_empty())
         {
             return Err(DeclarationError(format!(
                 "invalid language constructor declaration shape for {}",

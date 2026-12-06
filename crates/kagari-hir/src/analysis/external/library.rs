@@ -62,7 +62,7 @@ fn core_only_client_imports_the_authored_traits_selected_by_language_roles() {
         );
         assert!(target.unit.matches(&owner.lowered, &owner.names.catalog));
         assert_eq!(owner.lowered.source.module_identity(), &identity(module));
-        assert_eq!(&owner.lowered.module.traits[id.index()].name, name);
+        assert_eq!(&owner.lowered.module.headers.traits[id.index()].name, name);
         let definition = owner
             .declarations
             .definition(ResolvedName::Trait(id))
@@ -127,7 +127,7 @@ fn core_only_async_and_explicit_future_share_the_authored_declaration() {
         )
     );
 
-    let reference = facts.lowered.module.functions[pending.id.index()]
+    let reference = facts.lowered.module.headers.functions[pending.id.index()]
         .return_type
         .unwrap();
     let resolved = signatures.type_table().type_ref(reference).unwrap();
@@ -255,8 +255,16 @@ fn packaged_core_checks_point_and_navigates_to_authored_trait() {
     let file = snapshot.file(point.id()).unwrap();
     let facts = file.result().facts();
     let module = &facts.lowered.module;
-    let same = module.functions.iter().find(|f| f.name == "same").unwrap();
-    let bound = &module.generic_parameter(same.generic_params[0]).bounds[0];
+    let same = module
+        .headers
+        .functions
+        .iter()
+        .find(|f| f.name == "same")
+        .unwrap();
+    let bound = &module
+        .headers
+        .generic_parameter(same.generic_params[0])
+        .bounds[0];
     let target = facts.typed.type_table().constraint(bound.ty).unwrap();
     let declaration = snapshot
         .declaration(&DeclarationId::Definition(target.declaration))

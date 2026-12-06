@@ -4,8 +4,9 @@ use crate::query_tests::{fixture_module, native::insert_bindings, project_packag
 use kagari_base::identity::ModuleIdentity;
 use kagari_hir::{analysis::*, types::*};
 use kagari_hir::{
+    declarations::DeclarationId,
     hir::expr::ExprKind,
-    imports::{DirectiveResolution, SourceItem, bindings::LookupOutcome},
+    imports::{DirectiveResolution, bindings::LookupOutcome},
     lower::LoweredModule,
     resolver::{resolved::ResolvedName, table::NameResolution},
     typeck::{scalar::ScalarValue, table::CallTarget},
@@ -81,15 +82,20 @@ fn imported_constant_aliases_publish_checked_values_and_original_identity() {
             .module
             .nodes
             .expressions()
-            .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { name, .. } if name == "code"))
+            .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { path } if path.names(&facts.lowered.module.nodes).single_name() == Some("code")))
             .unwrap();
-        let Some(ResolvedName::Source(source)) = facts.names.expr_resolution(id) else {
+        let Some(ResolvedName::Definition(definition)) = facts.names.expr_resolution(id) else {
             panic!("qualified imported identity");
         };
-        let SourceItem::Const(constant) = source.item else {
+        let declaration = analysis.queries().definition_at(text.rfind("code").unwrap()).unwrap();
+        let origin = declaration.source_location().unwrap();
+        assert_eq!(origin.file, file);
+        assert_eq!(&text[origin.range.start..origin.range.end], "CODE");
+        let owner_unit = facts.names.catalog.source_unit(definition.module()).unwrap();
+        let owner = snapshot.file(owner_unit.file).unwrap().result().facts();
+        let Some(ResolvedName::Const(constant)) = owner.declarations.definition_target(&definition) else {
             panic!("constant owner");
         };
-        let owner = snapshot.file(source.unit.file).unwrap().result().facts();
         assert_eq!(owner.lowered.module.constant(constant).name, "CODE");
         assert_eq!(
             facts.typed.type_table().scalar_value(id),
@@ -99,8 +105,8 @@ fn imported_constant_aliases_publish_checked_values_and_original_identity() {
             facts.typed.type_table().scalar_value(id),
             Some(&ScalarValue::integer(7, IntegerType::I32).unwrap())
         );
-        let declaration = analysis.queries().definition_at(text.rfind("code").unwrap()).unwrap();
         assert_eq!(declaration.name, "CODE");
+        assert_eq!(declaration.id, DeclarationId::Definition(definition));
         assert_eq!(
             declaration.id,
             owner
@@ -136,7 +142,7 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
             .module
             .nodes
             .expressions()
-            .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { name, .. } if name == "code"))
+            .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { path } if path.names(&lowered.module.nodes).single_name() == Some("code")))
             .unwrap()
             .0
     };
@@ -149,7 +155,7 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
     let owner = old_facts
         .declarations
         .definition(ResolvedName::Function(
-            old_facts.lowered.module.functions[0].id,
+            old_facts.lowered.module.headers.functions[0].id,
         ))
         .unwrap();
     let selected_old = db
@@ -249,7 +255,7 @@ fn qualified_standard_source_and_host_calls_use_type_prefixes() {
             .module
             .nodes
             .expressions()
-            .filter(|(_, expr)| matches!(&expr.kind, ExprKind::Name { name, .. } if name.contains("::")))
+            .filter(|(_, expr)| matches!(&expr.kind, ExprKind::Name { path } if !path.names(&facts.lowered.module.nodes).qualifier().is_empty()))
             .collect::<Vec<_>>();
         assert_eq!(names.len(), 3, "{text}");
         assert!(facts.names.expr_resolution(names[0].0).is_some(), "{text}");
@@ -395,6 +401,7 @@ fn absent_imports_leave_names_available_and_ambiguous_names_block_lookup() {
         if let Some(expected) = &expected {
             assert_eq!(
                 facts.names.items.lookup(
+                    &facts.names.catalog,
                     alias,
                     if matches!(alias, "collide" | "number") {
                         NameNamespace::Value
@@ -414,6 +421,7 @@ fn absent_imports_leave_names_available_and_ambiguous_names_block_lookup() {
             let target = facts
                 .lowered
                 .module
+                .headers
                 .functions
                 .iter()
                 .find(|function| function.name == alias)
@@ -477,7 +485,7 @@ fn duplicate_type_imports_invalidate_all_alias_targets() {
                 .imports
                 .directives
                 .iter()
-                .take(facts.lowered.module.imports.len())
+                .take(facts.lowered.module.headers.imports.len())
                 .all(|import| import.resolution.target().is_none())
         );
 
@@ -507,7 +515,7 @@ fn local_bindings_can_shadow_ambiguous_module_names() {
         .module
         .nodes
         .expressions()
-        .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { name, .. } if name == "clash"))
+        .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { path } if path.names(&facts.lowered.module.nodes).single_name() == Some("clash")))
         .unwrap();
     assert!(matches!(
         facts.names.expr_resolution(id),

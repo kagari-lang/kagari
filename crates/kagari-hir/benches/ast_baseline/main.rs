@@ -99,7 +99,7 @@ fn verify(workload: &Workload) -> Value {
         diagnostics += parsed.diagnostics().len();
         fields += read_fields(&selected_expressions(&parsed.module()));
         if !workload.erroneous && !workload.declarations {
-            functions += lower_module(source).module.functions.len();
+            functions += lower_module(source).module.headers.functions.len();
         }
     }
     assert_eq!(

@@ -5,15 +5,15 @@ use crate::{
     compile_input::{environment::CheckedEnvironment, program::SourceInputError},
     declarations::AnalysisId,
     hir::{
-        expr::{ClosureParam, ExprData, ExprKind},
+        expr::{ClosureParams, ExprKind, ExprView},
         ids::{
             BlockId, BodyOwner, ExprId, HirOwner, LocalId, LoweringId, PatternId, PlaceId, StmtId,
         },
-        item::function::Param,
-        nodes::{HirNodes, Local},
-        pattern::PatternData,
-        place::PlaceData,
-        stmt::{BlockData, StmtData},
+        item::{function::Param, source_map::ModuleSourceMap},
+        nodes::{BodyRoot as HirBodyRoot, HirNodes, Local},
+        pattern::PatternView,
+        place::PlaceView,
+        stmt::{BlockView, StmtView},
     },
     resolver::resolved::ResolvedNames,
     semantic::signatures::TypedFunction,
@@ -78,8 +78,9 @@ pub enum BodyRoot {
 /// validates the facts required by each operation, not every optional table row.
 ///
 /// IDs from another owner or lowering return `None`, even inside the same module.
-/// Construction is private to closure admission; recovery results cannot create
-/// this view. No method exposes the full analysis record or mutable type table.
+/// Source admission selects the declaration root; [`Self::closure`] selects a
+/// nested callable without admitting another declaration body. Recovery results
+/// cannot create this view.
 #[derive(Clone, Copy)]
 pub struct CheckedBodyInput<'a> {
     key: BodyKey,
@@ -88,6 +89,7 @@ pub struct CheckedBodyInput<'a> {
     types: &'a TypeTable,
     names: &'a ResolvedNames,
     parameters: &'a [Param],
+    item_sources: &'a ModuleSourceMap,
     signature: Option<&'a TypedFunction>,
     environment: CheckedEnvironment<'a>,
 }
@@ -96,18 +98,33 @@ impl<'a> CheckedBodyInput<'a> {
     pub(super) fn new(
         module: &'a CheckedAnalysis,
         owner: BodyOwner,
-        root: BodyRoot,
     ) -> Result<Self, SourceInputError> {
+        let key = BodyKey::for_owner(module, owner);
+        let nodes = &module.lowered.module.nodes;
+        let root = match (owner, nodes.body_root(owner)) {
+            (BodyOwner::Function(_), Some(HirBodyRoot::Block(id))) => BodyRoot::Block(id),
+            (BodyOwner::Const(_) | BodyOwner::Static(_), Some(HirBodyRoot::Expr(id))) => {
+                BodyRoot::Expression(id)
+            }
+            _ => {
+                return Err(SourceInputError::InvalidBody {
+                    key,
+                    reason: "missing or mismatched declaration body root",
+                });
+            }
+        };
         let body = Self {
-            key: BodyKey::for_owner(module, owner),
+            key,
             root,
-            nodes: &module.lowered.module.nodes,
+            nodes,
+            item_sources: &module.lowered.module.item_sources,
             types: module.typed.type_table(),
             names: &module.names,
             parameters: match owner {
                 BodyOwner::Function(id) => module
                     .lowered
                     .module
+                    .headers
                     .functions
                     .get(id.index())
                     .map(|function| function.params.as_slice())
@@ -155,45 +172,46 @@ impl<'a> CheckedBodyInput<'a> {
         arena == self.key.arena && owner == HirOwner::Body(self.key.owner)
     }
 
-    /// Borrows a block from this body; foreign IDs and absent slots return `None`.
-    pub fn block(self, id: BlockId) -> Option<&'a BlockData> {
-        let (owner, node) = self.nodes.blocks.get(id.index())?;
-        (self.owns(id.arena(), id.owner()) && *owner == id.owner()).then_some(node)
+    /// Views a block in this body; foreign IDs and absent slots return `None`.
+    pub fn block(self, id: BlockId) -> Option<BlockView<'a>> {
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        Some(self.nodes.try_block(id)?.0)
     }
 
-    /// Borrows a statement from this body, retaining its source-order child links.
-    pub fn statement(self, id: StmtId) -> Option<&'a StmtData> {
-        let (owner, node) = self.nodes.stmts.get(id.index())?;
-        (self.owns(id.arena(), id.owner()) && *owner == id.owner()).then_some(node)
+    /// Decodes a statement from this body; foreign IDs and absent slots return `None`.
+    pub fn statement(self, id: StmtId) -> Option<StmtView> {
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        self.nodes.try_stmt(id)
     }
 
-    /// Borrows an expression from this body without performing semantic selection.
-    pub fn expression(self, id: ExprId) -> Option<&'a ExprData> {
-        let (owner, node) = self.nodes.exprs.get(id.index())?;
-        (self.owns(id.arena(), id.owner()) && *owner == id.owner()).then_some(node)
+    /// Decodes an expression from this body without performing semantic selection.
+    pub fn expression(self, id: ExprId) -> Option<ExprView<'a>> {
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        self.nodes.try_expr(id)
     }
 
-    /// Borrows an assignment target from this body; evaluation order remains structural.
-    pub fn place(self, id: PlaceId) -> Option<&'a PlaceData> {
-        let (owner, node) = self.nodes.places.get(id.index())?;
-        (self.owns(id.arena(), id.owner()) && *owner == id.owner()).then_some(node)
+    /// Decodes an assignment target from this body; evaluation order remains structural.
+    pub fn place(self, id: PlaceId) -> Option<PlaceView<'a>> {
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        self.nodes.try_place(id)
     }
 
-    /// Borrows a pattern from this body with its binding and alternative structure.
-    pub fn pattern(self, id: PatternId) -> Option<&'a PatternData> {
-        let (owner, node) = self.nodes.patterns.get(id.index())?;
-        (self.owns(id.arena(), id.owner()) && *owner == id.owner()).then_some(node)
+    /// Decodes a pattern from this body with its binding and alternative structure.
+    pub fn pattern(self, id: PatternId) -> Option<PatternView<'a>> {
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        self.nodes.try_pattern(id)
     }
 
     /// Borrows a local record belonging to this body.
-    pub fn local(self, id: LocalId) -> Option<&'a Local> {
-        let (owner, node) = self.nodes.locals.get(id.index())?;
-        (self.owns(id.arena(), id.owner()) && *owner == id.owner()).then_some(node)
+    pub fn local(self, id: LocalId) -> Option<Local<'a>> {
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        Some(self.nodes.try_local(id)?.0)
     }
 
     /// Returns the original source extent of an expression in this body.
     pub fn expression_span(self, id: ExprId) -> Option<Span> {
-        Some(self.expression(id)?.origin.diagnostic_span())
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        self.nodes.try_expr_span(id)
     }
 
     /// Selects a nested callable root within the existing lowered node storage.
@@ -218,10 +236,11 @@ impl<'a> CheckedBodyInput<'a> {
     }
 
     /// Borrows explicitly bound closure parameters; async blocks have no parameters.
-    pub fn closure_parameters(self) -> Option<&'a [ClosureParam]> {
-        match &self.expression(self.key.closure?)?.kind {
+    pub fn closure_parameters(self) -> Option<ClosureParams<'a>> {
+        let id = self.key.closure?;
+        match self.expression(id)?.kind {
             ExprKind::Closure { params, .. } => Some(params),
-            ExprKind::AsyncBlock { .. } => Some(&[]),
+            ExprKind::AsyncBlock { .. } => Some(ClosureParams::empty(id)),
             _ => None,
         }
     }
@@ -233,21 +252,25 @@ impl<'a> CheckedBodyInput<'a> {
 
     /// Returns the source extent of a block belonging to this input.
     pub fn block_span(self, id: BlockId) -> Option<Span> {
-        Some(self.block(id)?.origin.diagnostic_span())
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        Some(self.nodes.try_block(id)?.1)
     }
 
     /// Returns the source extent of a statement belonging to this input.
     pub fn statement_span(self, id: StmtId) -> Option<Span> {
-        Some(self.statement(id)?.origin.diagnostic_span())
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        self.nodes.try_stmt_span(id)
     }
 
     /// Returns the source extent of a mutation target belonging to this input.
     pub fn place_span(self, id: PlaceId) -> Option<Span> {
-        Some(self.place(id)?.origin.diagnostic_span())
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        self.nodes.try_place_span(id)
     }
 
     /// Returns the source extent of a pattern belonging to this input.
     pub fn pattern_span(self, id: PatternId) -> Option<Span> {
-        Some(self.pattern(id)?.origin.diagnostic_span())
+        self.owns(id.arena(), id.owner()).then_some(())?;
+        self.nodes.try_pattern_span(id)
     }
 }

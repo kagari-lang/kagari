@@ -2,7 +2,8 @@ use crate::AnalyzerQueries;
 use kagari_base::identity::ModuleIdentity;
 use kagari_hir::analysis::AnalysisDatabase;
 use kagari_hir::{
-    analysis::eligibility::BodyEligibility, resolver::resolved::ResolvedName, types::TypeId,
+    analysis::eligibility::BodyEligibility, hir::expr::ExprKind, resolver::resolved::ResolvedName,
+    types::TypeId,
 };
 use kagari_source::{
     identity::FileId,
@@ -86,14 +87,15 @@ fn static_imports_reexports_inline_modules_and_navigation_keep_original_identity
         .module
         .nodes
         .expressions()
+        .filter(|(_, expr)| matches!(&expr.kind, ExprKind::Name { path } if path.names(&facts.lowered.module.nodes).single_name() == Some("count")))
         .filter_map(|(id, _)| match facts.names.expr_resolution(id) {
-            Some(ResolvedName::Source(source)) if facts.imported_statics.get(&source).is_some() => {
-                Some(source)
+            Some(ResolvedName::Definition(id)) if facts.imported_statics.get(&id).is_some() => {
+                Some(id)
             }
             _ => None,
         })
         .collect();
-    assert!(references.len() >= 2);
+    assert_eq!(references.len(), 2);
     assert_eq!(references[0], references[1]);
 }
 
@@ -163,7 +165,7 @@ static val EDITING: i32 = { val packet = Packet { value: SEED }; packet. };
     // Recoverable navigation facts do not authorize semantic lints when shared
     // parser inputs are invalid, even for the otherwise healthy initializer.
     assert!(!file.declarations_eligible());
-    let statics = &file.result().facts().lowered.module.statics;
+    let statics = &file.result().facts().lowered.module.headers.statics;
     assert_eq!(
         file.static_initializer_eligibility(statics[1].id),
         BodyEligibility::Unavailable

@@ -2,16 +2,16 @@
 use crate::{
     hir::{
         expr::ExprKind,
+        path::PathNames,
         pattern::{PatternBound, PatternKind},
         place::PlaceKind,
-        ty::TypeKind,
     },
     imports::{
         BindingOrigin, ImportKind, ModuleImportFacts, NamespaceId, ResolvedTarget, SourceItem,
-        catalog::NamespaceCatalog,
+        catalog::{LookupHit, NamespaceCatalog},
     },
     lower::LoweredModule,
-    resolver::resolved::{ResolvedName, lookup_named_fields},
+    resolver::{resolved::lookup_named_fields, table::NameTable},
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -52,27 +52,9 @@ pub(super) fn add_references(
             .dependencies
             .extend(catalog.module_for_unit(&unit).cloned());
     }
-    for (path, lookup) in paths {
+    for path in paths {
         cancel.check()?;
-        let mut hit = match lookup {
-            PathLookup::Name(namespace) => catalog
-                .lookup_name(&facts.scope, path, namespace, cancel)?
-                .hit(),
-            PathLookup::NamedFields => lookup_named_fields(
-                |namespace| catalog.resolve_name(&facts.scope, path, namespace, cancel),
-                |hit| hit.target.resolved(None),
-            ),
-        };
-        // Associated members are selected by type checking, not the namespace catalog.
-        if hit.is_none()
-            && let Some((owner, _)) = path.rsplit_once("::")
-        {
-            hit = catalog
-                .lookup_name(&facts.scope, owner, NameNamespace::Type, cancel)?
-                .hit()
-                .filter(|hit| matches!(hit.target, ResolvedTarget::Source(_)));
-        }
-        if let Some(hit) = hit {
+        if let Some(hit) = path.lookup(catalog, &facts.scope, cancel)? {
             for origin in hit.via {
                 if let BindingOrigin::Package(package) = origin
                     && &package != module.source.module_identity().package()
@@ -95,9 +77,8 @@ pub(super) fn method_traits(
     let mut traits = BTreeSet::new();
     let mut add = |target| {
         if let ResolvedTarget::Source(source) = target
-            && let SourceItem::Trait(id) = source.item
-            && let Some(declarations) = catalog.source_declarations(&source.unit)
-            && let Some(definition) = declarations.definition(ResolvedName::Trait(id))
+            && matches!(source.item, SourceItem::Trait(_))
+            && let Some(definition) = catalog.source_definition(&source)
         {
             traits.insert(definition.clone());
         }
@@ -129,8 +110,39 @@ enum PathLookup {
     NamedFields,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ReferencePath<'a>(PathNames<'a>, PathLookup);
+
+impl ReferencePath<'_> {
+    fn lookup(
+        self,
+        catalog: &NamespaceCatalog,
+        scope: &NameTable,
+        cancel: &CancellationToken,
+    ) -> Result<Option<LookupHit>, Cancelled> {
+        let Self(path, lookup) = self;
+        let hit = match lookup {
+            PathLookup::Name(namespace) => {
+                catalog.lookup_path(scope, path, namespace, cancel)?.hit()
+            }
+            PathLookup::NamedFields => lookup_named_fields(
+                |namespace| catalog.resolve_path(scope, path, namespace, cancel),
+                |hit| matches!(hit.target, ResolvedTarget::Source(source) if matches!(source.item, SourceItem::Variant(_))),
+            ),
+        };
+        if hit.is_some() {
+            return Ok(hit);
+        }
+        // Associated members are selected by type checking, not the namespace catalog.
+        let owner = catalog.lookup_path(scope, path.qualifier(), NameNamespace::Type, cancel)?;
+        Ok(owner
+            .hit()
+            .filter(|hit| matches!(hit.target, ResolvedTarget::Source(_))))
+    }
+}
+
 struct References<'a> {
-    paths: BTreeSet<(&'a str, PathLookup)>,
+    paths: BTreeSet<ReferencePath<'a>>,
     constructs_future: bool,
 }
 
@@ -139,7 +151,7 @@ fn collect_references<'a>(
     cancel: &CancellationToken,
 ) -> Result<References<'a>, Cancelled> {
     let mut constructs_future = false;
-    for function in &module.module.functions {
+    for function in &module.module.headers.functions {
         cancel.check()?;
         if function.is_async {
             constructs_future = true;
@@ -147,23 +159,26 @@ fn collect_references<'a>(
         }
     }
     let mut paths = BTreeSet::new();
-    let mut record = |name: &'a str, category| {
-        if name.contains("::") {
-            paths.insert((name, category));
+    let nodes = &module.module.nodes;
+    let mut record = |reference: ReferencePath<'a>| {
+        if !reference.0.qualifier().is_empty() {
+            paths.insert(reference);
         }
     };
-    let nodes = &module.module.nodes;
+    let value = PathLookup::Name(NameNamespace::Value);
     for (_, ty) in nodes.types() {
         cancel.check()?;
-        if let TypeKind::Named(name) | TypeKind::Generic { name, .. } = &ty.kind {
-            record(name, PathLookup::Name(NameNamespace::Type));
+        if let Some(path) = ty.kind.path() {
+            record(ReferencePath(path, PathLookup::Name(NameNamespace::Type)));
         }
     }
     for (_, expr) in nodes.expressions() {
         cancel.check()?;
         match &expr.kind {
-            ExprKind::Name { name, .. } => record(name, PathLookup::Name(NameNamespace::Value)),
-            ExprKind::StructInit { path, .. } => record(path, PathLookup::NamedFields),
+            ExprKind::Name { path } => record(ReferencePath(path.names(nodes), value)),
+            ExprKind::StructInit { path, .. } => {
+                record(ReferencePath(path.names(nodes), PathLookup::NamedFields))
+            }
             ExprKind::AsyncBlock { .. } | ExprKind::Closure { is_async: true, .. } => {
                 constructs_future = true;
             }
@@ -172,21 +187,21 @@ fn collect_references<'a>(
     }
     for (_, place) in nodes.places() {
         cancel.check()?;
-        if let PlaceKind::Name(path) = &place.kind {
-            record(path, PathLookup::Name(NameNamespace::Value));
+        if let PlaceKind::Name(path) = place.kind {
+            record(ReferencePath(path, value));
         }
     }
     for (_, pattern) in nodes.patterns() {
         cancel.check()?;
-        match &pattern.kind {
-            PatternKind::Struct { path, .. } => record(path, PathLookup::NamedFields),
-            PatternKind::EnumVariant { path, .. } => {
-                record(path, PathLookup::Name(NameNamespace::Value))
+        match pattern.kind {
+            PatternKind::Struct { path, .. } => {
+                record(ReferencePath(path, PathLookup::NamedFields))
             }
+            PatternKind::EnumVariant { path, .. } => record(ReferencePath(path, value)),
             PatternKind::Range { start, end, .. } => {
                 for bound in [start, end] {
                     if let PatternBound::Path(path) = bound {
-                        record(path, PathLookup::Name(NameNamespace::Value));
+                        record(ReferencePath(path, value));
                     }
                 }
             }

@@ -329,8 +329,10 @@ fn declaration_pattern_diverging_variant_retains_payload_type_and_checks_shape()
         );
         let facts = analysis.facts();
         let module = &facts.lowered.module;
-        let body = module.functions[0].implementation.script_body().unwrap();
-        let tail = module.block(body).tail_expr.unwrap();
+        let body = module
+            .function_body(module.headers.functions[0].id)
+            .unwrap();
+        let tail = module.block(body).tail_expr().unwrap();
         assert_eq!(
             facts.typed.type_table.expr_type(tail),
             Some(TypeId::Builtin(expected))
@@ -415,7 +417,14 @@ fn declaration_pattern_host_values_bind_without_decomposing() {
         matches!(diagnostics, [d] if matches!(&d.kind, DiagnosticKind::PatternTypeMismatch { expected, found } if expected == "Item" && found == "struct pattern `Item`")),
         "{diagnostics:?}"
     );
-    for (function, expected) in facts.lowered.module.functions.iter().zip([true, false]) {
+    for (function, expected) in facts
+        .lowered
+        .module
+        .headers
+        .functions
+        .iter()
+        .zip([true, false])
+    {
         assert_eq!(
             facts.typed.valid_bodies.contains(&function.id),
             expected,

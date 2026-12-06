@@ -16,6 +16,8 @@ impl<T> Box<T> where T: Read {}
 
 fn first(value: i32) -> i32 {
     second(false);
+    val wrap = || ();
+    wrap();
     3
 }
 

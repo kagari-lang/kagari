@@ -1,0 +1,24 @@
+trait Marker {}
+
+type Erased<T: Marker> = i32;
+
+type Outer<T> = i32;
+
+static val state: i32 = {
+    fn helper() -> i32 {
+        true
+    }
+    helper()
+};
+
+static val wrong: i32 = true;
+
+static val invalid_annotation: Outer<Erased<f32>> = 1;
+
+fn neighbor() -> i32 {
+    missing
+}
+
+fn good() -> i32 {
+    1
+}

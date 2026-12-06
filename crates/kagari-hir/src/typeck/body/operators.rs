@@ -70,7 +70,7 @@ impl BodyChecker<'_> {
                             expected: "numeric".to_owned(),
                             found: display_type_id(&inner),
                         })
-                        .with_span(self.lowered.module.expr(*expr).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(*expr)),
                     );
                 }
                 if completes { inner } else { TypeId::Unknown }
@@ -83,7 +83,7 @@ impl BodyChecker<'_> {
                             expected: "bool".to_owned(),
                             found: display_type_id(&inner),
                         })
-                        .with_span(self.lowered.module.expr(*expr).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(*expr)),
                     );
                 }
                 TypeId::Builtin(BuiltinType::Bool)
@@ -511,7 +511,7 @@ impl<'a> BodyChecker<'a> {
                 lhs: display_type_id(lhs),
                 rhs: display_type_id(rhs),
             })
-            .with_span(self.lowered.module.expr(span_expr).origin.diagnostic_span()),
+            .with_span(self.lowered.module.expr_span(span_expr)),
         );
     }
 
@@ -561,7 +561,7 @@ impl<'a> BodyChecker<'a> {
                     context,
                     found: display_type_id(&ty),
                 })
-                .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(expr_id)),
             );
         }
         Ok(completes)

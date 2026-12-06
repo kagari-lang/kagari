@@ -18,13 +18,13 @@ fn full_body_checks_follow_current_signatures_without_changing_old_facts() {
     let old = db.snapshot(sources.snapshot(), &token).unwrap();
     let check_call = |snapshot: &AnalysisSnapshot, return_type| {
         let facts = snapshot.file(file).unwrap().result().facts();
-        let a = &facts.lowered.module.functions[0];
-        let b = &facts.lowered.module.functions[1];
+        let a = &facts.lowered.module.headers.functions[0];
+        let b = &facts.lowered.module.headers.functions[1];
         let call = facts
             .lowered
             .module
-            .block(b.implementation.script_body().unwrap())
-            .tail_expr
+            .block(facts.lowered.module.function_body(b.id).unwrap())
+            .tail_expr()
             .unwrap();
         let resolution = facts.typed.type_table.call_resolution(call).unwrap();
         assert_eq!(resolution.target, CallTarget::Function(a.id));

@@ -4,7 +4,7 @@ use crate::{
     DiagnosticBuffer,
     collections::{HashMap, HashSet},
     declarations::Declarations,
-    hir::ids::StaticId,
+    hir::{ids::StaticId, item::Item},
     lower::LoweredModule,
     resolver::resolved::ResolvedNames,
     typeck::{
@@ -28,7 +28,7 @@ pub(super) fn signatures(
     cancel: &CancellationToken,
 ) -> HashMap<StaticId, TypeId> {
     let mut result = HashMap::default();
-    for item in &lowered.module.statics {
+    for item in &lowered.module.headers.statics {
         if cancel.check().is_err() {
             break;
         }
@@ -39,14 +39,14 @@ pub(super) fn signatures(
                     Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
                         type_name: display_type(&lowered.module, annotation),
                     })
-                    .with_span(lowered.module.type_ref(annotation).origin.diagnostic_span()),
+                    .with_span(lowered.module.type_ref_span(annotation)),
                 );
             }
             ty
         } else {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::ExpectedType)
-                    .with_span(lowered.module.static_item(item.id).origin.diagnostic_span()),
+                    .with_span(lowered.module.item_site(Item::Static(item.id)).full),
             );
             TypeId::Error
         };
@@ -67,8 +67,9 @@ pub(super) fn initializers(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error);
     let mut valid = HashSet::default();
-    for item in &lowered.module.statics {
+    for item in &lowered.module.headers.statics {
         indexes.cancel.check()?;
+        let initializer = lowered.module.static_initializer(item.id);
         let diagnostic_start = diagnostics.len();
         let expected = indexes
             .signatures
@@ -84,17 +85,14 @@ pub(super) fn initializers(
             &item.name,
             expected.clone(),
         );
-        let actual = checker.solve_initializer(
-            item.initializer,
-            &mut BodyTypeEnv::default(),
-            Some(&expected),
-        );
+        let actual =
+            checker.solve_initializer(initializer, &mut BodyTypeEnv::default(), Some(&expected));
         checker.finish()?;
         if completion::expr_can_complete(
             &lowered.module,
             names,
             table,
-            item.initializer,
+            initializer,
             indexes.cancel,
         )? && actual.conflicts_with(&expected)
         {
@@ -103,13 +101,7 @@ pub(super) fn initializers(
                     expected: display_type_id(&expected),
                     found: display_type_id(&actual),
                 })
-                .with_span(
-                    lowered
-                        .module
-                        .expr(item.initializer)
-                        .origin
-                        .diagnostic_span(),
-                ),
+                .with_span(lowered.module.expr_span(initializer)),
             );
         }
         if shared_valid

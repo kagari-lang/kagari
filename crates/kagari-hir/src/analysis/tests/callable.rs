@@ -406,10 +406,10 @@ fn run(callback: fn(i32) -> bool) {
         let ExprKind::Call { callee, args, .. } = &expression.kind else {
             continue;
         };
-        let ExprKind::Name { name, .. } = &facts.lowered.module.expr(*callee).kind else {
+        let ExprKind::Name { path } = &facts.lowered.module.expr(*callee).kind else {
             continue;
         };
-        if !matches!(name.as_str(), "read" | "consume" | "callback") {
+        let Some(name @ ("read" | "consume" | "callback")) = path.names(&facts.lowered.module.nodes).single_name() else {
             continue;
         }
         let call = facts.typed.type_table.call_resolution(site).unwrap();
@@ -418,7 +418,7 @@ fn run(callback: fn(i32) -> bool) {
         if name == "read" {
             assert!(matches!(&signature.params[0], TypeId::Trait(interface)
                 if interface.arguments == [TypeId::Builtin(BuiltinType::I32)]));
-            let coercion = facts.typed.type_table.interface_coercion(args[0]).unwrap();
+            let coercion = facts.typed.type_table.interface_coercion(args.get(0).unwrap()).unwrap();
             assert_eq!(
                 signature.params[0],
                 TypeId::Trait(coercion.interface_type.clone())
@@ -431,7 +431,7 @@ fn run(callback: fn(i32) -> bool) {
                 facts
                     .typed
                     .type_table
-                    .expr_type(args[0])
+                    .expr_type(args.get(0).unwrap())
                     .unwrap()
                     .is_never()
             );

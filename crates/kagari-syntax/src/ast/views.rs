@@ -15,7 +15,7 @@ use crate::ast::{
         ConstDef, EnumDef, FnDef, ImplBlock, Item, ModuleDef, NativeTypeDef, StaticDef, StructDef,
         TraitDef, TypeAlias, UseDecl,
     },
-    misc::Path,
+    misc::{AssociatedTypeBinding, Path},
     site::SyntaxSite,
     stmt::{
         AssignStmt, BindingStmt, BreakStmt, ContinueStmt, ExprStmt, ForStmt, LoopStmt, ReturnStmt,
@@ -31,6 +31,13 @@ use crate::ast::{
 pub enum StringPartView<'a> {
     Text(Ast<'a, Token<FormatText>>),
     Hole(Ast<'a, Interpolation>),
+}
+
+/// A present entry in a generic argument list.
+#[derive(Debug, Clone, Copy)]
+pub enum GenericArgumentView<'a> {
+    Type(Ast<'a, TypeSyntax>),
+    Binding(Ast<'a, AssociatedTypeBinding>),
 }
 
 #[derive(Debug, Clone, Copy)]

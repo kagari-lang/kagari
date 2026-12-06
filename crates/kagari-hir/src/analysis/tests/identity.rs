@@ -1,5 +1,8 @@
 use crate::analysis::*;
-use crate::{collections::HashSet, declarations::DeclarationId, tests::analyze_with_foundation};
+use crate::{
+    collections::HashSet, declarations::DeclarationId, hir::path::PathNames,
+    tests::analyze_with_foundation,
+};
 use kagari_base::{
     identity::{
         DefinitionKind, MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,
@@ -12,7 +15,7 @@ use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
-use kagari_types::{language::binding, names::NameNamespace};
+use kagari_types::language::binding;
 
 fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
     db.snapshot(sources.snapshot(), &Default::default())
@@ -99,9 +102,9 @@ fn supplied_foundation_resolves_without_replacing_client_source_identity() {
         .declarations
         .imported_types()
         .resolved(
-            facts
+            &facts
                 .declarations
-                .resolve_name("Maybe", NameNamespace::Type)
+                .resolve_type_path(PathNames::single("Maybe"))
                 .unwrap(),
         )
         .unwrap();

@@ -53,13 +53,14 @@ fn source_conversion_keeps_the_sibling_impl_and_selected_result() {
         .clone();
     let hir = &facts.lowered.module;
     let caller = hir
+        .headers
         .functions
         .iter()
         .find(|f| f.name == "convert_flag")
         .unwrap();
     let call = hir
-        .block(caller.implementation.script_body().unwrap())
-        .tail_expr
+        .block(hir.function_body(caller.id).unwrap())
+        .tail_expr()
         .unwrap();
     let types = facts.typed.type_table();
     let target = &types.call_resolution(call).unwrap().target;

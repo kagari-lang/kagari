@@ -60,12 +60,9 @@ fn qualified_forwarding_call_retains_its_binders() {
         d
     );
     let hir = &facts.lowered.module;
-    let method = hir.impls[0].methods[0].function;
-    let body = hir.functions[method.index()]
-        .implementation
-        .script_body()
-        .unwrap();
-    let tail = hir.block(body).tail_expr.unwrap();
+    let method = hir.headers.impls[0].methods[0].function;
+    let body = hir.function_body(method).unwrap();
+    let tail = hir.block(body).tail_expr().unwrap();
     let call = table.call_resolution(tail).unwrap();
     assert_eq!(table.protocol_receiver(tail), Some(&d));
     let CallTarget::TraitMethod { method, interface } = &call.target else {

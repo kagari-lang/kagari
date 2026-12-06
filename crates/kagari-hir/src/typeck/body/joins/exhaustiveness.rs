@@ -2,11 +2,13 @@
 //! Specializing whole arm rows (rather than unioning coverage per field) preserves
 //! correlations between payloads. Only the current column expands or-patterns.
 
+use std::iter;
+
 use crate::{
     aggregates::EnumSignature,
     collections::HashSet,
     hir::{
-        expr::{ExprKind, MatchArm},
+        expr::{ExprKind, MatchArms},
         ids::{ExprId, PatternId},
         pattern::PatternKind,
     },
@@ -63,7 +65,7 @@ struct Coverage<'a, 'db> {
 }
 
 impl BodyChecker<'_> {
-    pub(super) fn check_enum_coverage(&mut self, site: ExprId, ty: &TypeId, arms: &[MatchArm]) {
+    pub(super) fn check_enum_coverage(&mut self, site: ExprId, ty: &TypeId, arms: MatchArms<'_>) {
         let TypeId::Enum(owner) = ty else { return };
         let Some(signature) = self.aggregates.enumeration(&owner.declaration) else {
             return;
@@ -87,10 +89,8 @@ impl BodyChecker<'_> {
                 limit: WORK_LIMIT,
             },
         };
-        self.diagnostics.push(
-            Diagnostic::error(kind)
-                .with_span(self.lowered.module.expr(site).origin.diagnostic_span()),
-        );
+        self.diagnostics
+            .push(Diagnostic::error(kind).with_span(self.lowered.module.expr_span(site)));
     }
 }
 
@@ -105,10 +105,10 @@ impl Coverage<'_, '_> {
         &mut self,
         owner: &NominalType,
         signature: &EnumSignature,
-        arms: &[MatchArm],
+        arms: MatchArms<'_>,
     ) -> Result<Vec<String>, Stop> {
         let mut variants = vec![Vec::new(); signature.variants.len()];
-        for arm in arms {
+        for arm in arms.iter() {
             let action = if let Some(guard) = arm.guard
                 && completion::expr_can_complete(
                     &self.checker.lowered.module,
@@ -212,8 +212,8 @@ impl Coverage<'_, '_> {
         }
     }
 
-    fn kind(&self, id: PatternId) -> &PatternKind {
-        &self.checker.lowered.module.pattern(id).kind
+    fn kind(&self, id: PatternId) -> PatternKind<'_> {
+        self.checker.lowered.module.pattern(id).kind
     }
 
     fn wildcard(&self, cell: Cell) -> bool {
@@ -234,7 +234,7 @@ impl Coverage<'_, '_> {
             }
             let id = cell.expect("non-wildcard pattern");
             if let PatternKind::Or(children) = self.kind(id) {
-                pending.extend(children.iter().copied().map(Some));
+                pending.extend(children.iter().map(Some));
             } else {
                 heads.push(cell);
             }
@@ -436,8 +436,10 @@ impl Coverage<'_, '_> {
             (Constructor::Variant(v), kind)
                 if self.checker.type_table.pattern_variant(id) == Some(v) =>
             {
-                let fields = match kind {
-                    PatternKind::EnumVariant { fields, .. } => fields.elements.as_slice(),
+                match kind {
+                    PatternKind::EnumVariant { fields, .. } => {
+                        self.positional_row(id, fields.elements.iter(), arity)
+                    }
                     PatternKind::Struct { fields, .. } => {
                         let mut row = vec![None; arity];
                         for (field, &slot) in fields
@@ -446,15 +448,14 @@ impl Coverage<'_, '_> {
                         {
                             *row.get_mut(slot)? = Some(field.pattern);
                         }
-                        return Some(row);
+                        Some(row)
                     }
-                    PatternKind::Name { .. } => &[],
-                    _ => return None,
-                };
-                self.positional_row(id, fields, arity)
+                    PatternKind::Name { .. } => self.positional_row(id, iter::empty(), arity),
+                    _ => None,
+                }
             }
             (Constructor::Product, PatternKind::Tuple(fields)) => {
-                self.positional_row(id, &fields.elements, arity)
+                self.positional_row(id, fields.elements.iter(), arity)
             }
             (Constructor::Product, PatternKind::Struct { fields, .. }) => {
                 let mut row = vec![None; arity];
@@ -477,10 +478,15 @@ impl Coverage<'_, '_> {
         }
     }
 
-    fn positional_row(&self, id: PatternId, fields: &[PatternId], arity: usize) -> Option<Row> {
+    fn positional_row(
+        &self,
+        id: PatternId,
+        fields: impl Iterator<Item = PatternId>,
+        arity: usize,
+    ) -> Option<Row> {
         let slots = self.checker.type_table.pattern_slots(id)?;
         let mut row = vec![None; arity];
-        for (&field, &slot) in fields.iter().zip(slots) {
+        for (field, &slot) in fields.zip(slots) {
             *row.get_mut(slot)? = Some(field);
         }
         Some(row)

@@ -1,0 +1,8 @@
+fn inspect<T: api::contracts::Read<Item = model::Value, i32, Other = bool>>(
+    value: model::Value,
+    item: <model::Cell<T> as api::contracts::Family<i32>>::Item<bool, Bogus = i64>,
+) {}
+
+fn take<F: Fn (i32, bool) -> i64>(callback: F) {
+    val invoke: fn([i32], (i64, bool)) ->() = callback;
+}

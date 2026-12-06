@@ -4,7 +4,7 @@
 use crate::{
     collections::HashMap,
     hir::{
-        expr::{ExprKind, MatchArm, ops::BinaryOp},
+        expr::{ExprKind, MatchArm, MatchArms, ops::BinaryOp},
         ids::{BlockId, ExprId, PlaceId, StmtId},
         item::Module,
         nodes::HirNodes,
@@ -241,13 +241,14 @@ type Nodes<'a> = Box<dyn Iterator<Item = Node> + 'a>;
 /// Explicit traversal continuation; the work stack replaces recursive completion walking.
 enum Task<'a> {
     Record(Node),
-    MatchArms(&'a [MatchArm]),
+    MatchArms(MatchArms<'a>),
     MatchArm {
-        arms: &'a [MatchArm],
+        arms: MatchArms<'a>,
         exits: Exits,
     },
     MatchArmResume {
-        arms: &'a [MatchArm],
+        arm: MatchArm,
+        arms: MatchArms<'a>,
         exits: Exits,
     },
     Then(Exits),
@@ -403,11 +404,9 @@ impl<'a> Completion<'a> {
                             let block = self.nodes.block(id);
                             Box::new(
                                 block
-                                    .statements
-                                    .iter()
-                                    .copied()
+                                    .statements()
                                     .map(Node::Stmt)
-                                    .chain(block.tail_expr.iter().copied().map(Node::Expr)),
+                                    .chain(block.tail_expr().map(Node::Expr)),
                             )
                         }
                         Node::Stmt(id) => match &self.nodes.stmt(id).kind {
@@ -515,15 +514,14 @@ impl<'a> Completion<'a> {
                                 .into_iter(),
                             ),
                             ExprKind::Range { start, end, .. } => {
-                                Box::new(start.iter().chain(end).copied().map(Node::Expr))
+                                Box::new([*start, *end].into_iter().flatten().map(Node::Expr))
                             }
                             ExprKind::ArrayRepeat {
                                 value: start,
                                 count: end,
                             } => Box::new([Node::Expr(*start), Node::Expr(*end)].into_iter()),
                             ExprKind::Call { callee, args, .. } => Box::new(
-                                iter::once(Node::Expr(*callee))
-                                    .chain(args.iter().copied().map(Node::Expr)),
+                                iter::once(Node::Expr(*callee)).chain(args.iter().map(Node::Expr)),
                             ),
                             ExprKind::Index { receiver, index } => {
                                 Box::new([Node::Expr(*receiver), Node::Expr(*index)].into_iter())
@@ -541,7 +539,7 @@ impl<'a> Completion<'a> {
                             ),
                             ExprKind::Match { scrutinee, arms } => {
                                 // A sequential scrutinee precedes an alternative arm walk.
-                                work.push(Task::MatchArms(arms));
+                                work.push(Task::MatchArms(*arms));
                                 work.push(Task::Visit(Node::Expr(*scrutinee)));
                                 continue;
                             }
@@ -549,12 +547,12 @@ impl<'a> Completion<'a> {
                                 fields
                                     .iter()
                                     .map(|field| Node::Expr(field.value))
-                                    .chain(base.iter().copied().map(Node::Expr)),
+                                    .chain(base.map(Node::Expr)),
                             ),
                             ExprKind::InterpolatedString(elements)
                             | ExprKind::Tuple(elements)
                             | ExprKind::Array { elements, .. } => {
-                                Box::new(elements.iter().copied().map(Node::Expr))
+                                Box::new(elements.iter().map(Node::Expr))
                             }
                             ExprKind::Block(block) => {
                                 work.push(Task::Visit(Node::Block(*block)));
@@ -583,24 +581,20 @@ impl<'a> Completion<'a> {
                     }
                 }
                 Task::MatchArm { arms, exits } => {
-                    if let Some(arm) = arms.first() {
-                        work.push(Task::MatchArmResume { arms, exits });
-                        work.push(Task::Visit(Node::arm(arm)));
+                    if let Some((arm, arms)) = arms.split_first() {
+                        work.push(Task::MatchArmResume { arm, arms, exits });
+                        work.push(Task::Visit(Node::arm(&arm)));
                     } else {
                         value = exits;
                     }
                 }
-                Task::MatchArmResume { arms, exits } => {
-                    let arm = &arms[0];
+                Task::MatchArmResume { arm, arms, exits } => {
                     let exits = exits.either(value);
                     let guard_completes = arm
                         .guard
                         .is_none_or(|guard| facts[&Node::Expr(guard)].normal);
-                    if arm_can_continue(self.nodes, self.names, arm, guard_completes) {
-                        work.push(Task::MatchArm {
-                            arms: &arms[1..],
-                            exits,
-                        });
+                    if arm_can_continue(self.nodes, self.names, &arm, guard_completes) {
+                        work.push(Task::MatchArm { arms, exits });
                     } else {
                         value = exits;
                     }
@@ -614,93 +608,86 @@ impl<'a> Completion<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::hir::origin::NodeOrigin;
     use kagari_base::span::Span;
-    use {
-        crate::{hir::ids::StmtId, resolver::collect::resolve_names},
-        kagari_source::source::SourceFile,
+    use kagari_source::source::SourceFile;
+
+    use crate::{
+        hir::{
+            expr::{
+                LoweredExpr,
+                literal::{Literal, LiteralKind},
+                ops::PrefixOp,
+            },
+            ids::{BodyOwner, FunctionId},
+            nodes::{BodyRoot, storage::BodyBuilder},
+            place::LoweredPlace,
+        },
+        resolver::collect::resolve_names,
     };
 
     use super::*;
 
     #[test]
     fn deeply_nested_expressions_blocks_and_places_use_the_work_stack() {
-        use crate::hir::{
-            expr::{ExprData, ops::PrefixOp},
-            place::PlaceData,
-            stmt::BlockData,
-        };
-        for (source, expected) in [
-            ("fn main() { 7 }", true),
-            ("fn main() { if true { return; } else { return; } }", false),
-        ] {
+        for expected in [true, false] {
             let mut lowered =
-                crate::lower::lower_module(&SourceFile::new("deep-completion.kgr", source));
-            let names = resolve_names(&lowered).unwrap().facts;
+                crate::lower::lower_module(&SourceFile::new("deep-completion.kgr", ""));
             let module = &mut lowered.module;
-            let mut expr = module
-                .block(module.functions[0].implementation.script_body().unwrap())
-                .tail_expr
-                .unwrap();
-            let arena = expr.arena();
-            let owner = expr.owner();
+            let mut body = BodyBuilder::new(
+                module.nodes.arena(),
+                BodyOwner::Function(FunctionId::new(0)),
+            );
+            let span = Span::default();
+            let root = body.reserve_block(span);
+            let mut expr = if expected {
+                body.alloc_expr(
+                    span,
+                    LoweredExpr::Literal(Literal {
+                        kind: LiteralKind::Bool,
+                        text: "true".into(),
+                    }),
+                )
+            } else {
+                let returning = body.reserve_block(span);
+                let stmt = body.alloc_stmt(span, StmtKind::Return { expr: None });
+                body.finish_block(returning, &[stmt], None);
+                body.alloc_expr(span, LoweredExpr::Block(returning))
+            };
             for depth in 0..20_000 {
                 let kind = match depth % 3 {
-                    0 => ExprKind::Prefix {
+                    0 => LoweredExpr::Prefix {
                         op: PrefixOp::Neg,
                         expr,
                     },
-                    1 => ExprKind::Tuple(smallvec::smallvec![expr]),
+                    1 => LoweredExpr::Tuple(smallvec::smallvec![expr]),
                     _ => {
-                        let block = BlockId::new(arena, owner, module.nodes.blocks.len());
-                        module.nodes.blocks.push((
-                            owner,
-                            BlockData {
-                                origin: NodeOrigin::Source(Span::default()),
-                                statements: Default::default(),
-                                tail_expr: Some(expr),
-                            },
-                        ));
-                        ExprKind::Block(block)
+                        let block = body.reserve_block(span);
+                        body.finish_block(block, &[], Some(expr));
+                        LoweredExpr::Block(block)
                     }
                 };
-                expr = ExprId::new(arena, owner, module.nodes.exprs.len());
-                module.nodes.exprs.push((
-                    owner,
-                    ExprData {
-                        origin: NodeOrigin::Source(Span::default()),
-                        kind,
-                    },
-                ));
+                expr = body.alloc_expr(span, kind);
             }
+            let mut place = body.alloc_place(span, LoweredPlace::Expr(expr));
+            for _ in 0..20_000 {
+                place = body.alloc_place(
+                    span,
+                    LoweredPlace::Field {
+                        base: place,
+                        name: "field".into(),
+                    },
+                );
+            }
+            body.finish_block(root, &[], Some(expr));
+            module.nodes.finish_body(body, BodyRoot::Block(root));
+            let names = resolve_names(&lowered).unwrap().facts;
+            let module = &lowered.module;
             let token = CancellationToken::default();
             assert_eq!(
                 expr_can_complete(module, &names, &TypeTable::default(), expr, &token),
                 Ok(expected)
             );
 
-            let mut place = PlaceId::new(arena, owner, module.nodes.places.len());
-            module.nodes.places.push((
-                owner,
-                PlaceData {
-                    origin: NodeOrigin::Source(Span::default()),
-                    kind: PlaceKind::Expr(expr),
-                },
-            ));
-            for _ in 0..20_000 {
-                let base = place;
-                place = PlaceId::new(arena, owner, module.nodes.places.len());
-                module.nodes.places.push((
-                    owner,
-                    PlaceData {
-                        origin: NodeOrigin::Source(Span::default()),
-                        kind: PlaceKind::Field {
-                            base,
-                            name: "field".into(),
-                        },
-                    },
-                ));
-            }
             assert_eq!(
                 Completion {
                     names: &names,
@@ -726,12 +713,12 @@ mod tests {
         let expr = lowered
             .module
             .block(
-                lowered.module.functions[0]
-                    .implementation
-                    .script_body()
+                lowered
+                    .module
+                    .function_body(lowered.module.headers.functions[0].id)
                     .unwrap(),
             )
-            .tail_expr
+            .tail_expr()
             .unwrap();
         let mut visits = 0;
         let expressions = std::iter::from_fn(|| {
@@ -754,66 +741,39 @@ mod tests {
 
     #[test]
     fn shared_subtrees_are_reused_without_losing_loop_exit_context() {
-        use crate::hir::{
-            expr::ExprData,
-            stmt::{BlockData, StmtData},
-        };
-        let mut lowered = crate::lower::lower_module(&SourceFile::new(
-            "shared-completion.kgr",
-            "fn main() { 7 }",
-        ));
+        let lowered = crate::lower::lower_module(&SourceFile::new("shared-completion.kgr", ""));
         let names = resolve_names(&lowered).unwrap().facts;
-        let module = &mut lowered.module;
-        let mut expr = module
-            .block(module.functions[0].implementation.script_body().unwrap())
-            .tail_expr
-            .unwrap();
-        let arena = expr.arena();
-        let owner = expr.owner();
+        let mut module = lowered.module;
+        let mut builder = BodyBuilder::new(
+            module.nodes.arena(),
+            BodyOwner::Function(FunctionId::new(0)),
+        );
+        let span = Span::default();
+        let root = builder.reserve_block(span);
+        let mut expr = builder.alloc_expr(
+            span,
+            LoweredExpr::Literal(Literal {
+                kind: LiteralKind::Bool,
+                text: "true".into(),
+            }),
+        );
         // Expanding these shared edges instead of caching node facts would
         // require 2^48 leaf visits, despite only 49 expression nodes.
         for _ in 0..48 {
-            let previous = expr;
-            expr = ExprId::new(arena, owner, module.nodes.exprs.len());
-            module.nodes.exprs.push((
-                owner,
-                ExprData {
-                    origin: NodeOrigin::Source(Span::default()),
-                    kind: ExprKind::Tuple(smallvec::smallvec![previous, previous]),
-                },
-            ));
+            expr = builder.alloc_expr(span, LoweredExpr::Tuple(smallvec::smallvec![expr, expr]));
         }
+        let breaking = builder.alloc_stmt(span, StmtKind::Break);
+        let body = builder.reserve_block(span);
+        builder.finish_block(body, &[breaking], None);
+        let looping = builder.alloc_stmt(span, StmtKind::Loop { body });
+        builder.finish_block(root, &[looping], Some(expr));
+        module.nodes.finish_body(builder, BodyRoot::Block(root));
         let token = CancellationToken::default();
         assert_eq!(
-            expr_can_complete(module, &names, &TypeTable::default(), expr, &token),
+            expr_can_complete(&module, &names, &TypeTable::default(), expr, &token),
             Ok(true)
         );
 
-        let breaking = StmtId::new(arena, owner, module.nodes.stmts.len());
-        module.nodes.stmts.push((
-            owner,
-            StmtData {
-                origin: NodeOrigin::Source(Span::default()),
-                kind: StmtKind::Break,
-            },
-        ));
-        let body = BlockId::new(arena, owner, module.nodes.blocks.len());
-        module.nodes.blocks.push((
-            owner,
-            BlockData {
-                origin: NodeOrigin::Source(Span::default()),
-                statements: smallvec::smallvec![breaking],
-                tail_expr: None,
-            },
-        ));
-        let looping = StmtId::new(arena, owner, module.nodes.stmts.len());
-        module.nodes.stmts.push((
-            owner,
-            StmtData {
-                origin: NodeOrigin::Source(Span::default()),
-                kind: StmtKind::Loop { body },
-            },
-        ));
         // The same block's break exits are consumed by a loop, but propagate
         // when that block is visited directly, including after a cache hit.
         let nodes = [Node::Stmt(looping), Node::Block(body)].into_iter();
@@ -842,13 +802,13 @@ mod tests {
         let names = resolve_names(&lowered).unwrap().facts;
         let token = CancellationToken::default();
         token.cancel();
-        for function in &lowered.module.functions {
+        for function in &lowered.module.headers.functions {
             assert_eq!(
                 block_can_complete(
                     &lowered.module,
                     &names,
                     &TypeTable::default(),
-                    function.implementation.script_body().unwrap(),
+                    lowered.module.function_body(function.id).unwrap(),
                     &token
                 ),
                 Err(Cancelled)
@@ -857,12 +817,12 @@ mod tests {
         let expr = lowered
             .module
             .block(
-                lowered.module.functions[1]
-                    .implementation
-                    .script_body()
+                lowered
+                    .module
+                    .function_body(lowered.module.headers.functions[1].id)
                     .unwrap(),
             )
-            .tail_expr
+            .tail_expr()
             .unwrap();
         assert_eq!(
             expr_can_complete(&lowered.module, &names, &TypeTable::default(), expr, &token),
@@ -884,12 +844,12 @@ mod tests {
         let expr = lowered
             .module
             .block(
-                lowered.module.functions[0]
-                    .implementation
-                    .script_body()
+                lowered
+                    .module
+                    .function_body(lowered.module.headers.functions[0].id)
                     .unwrap(),
             )
-            .tail_expr
+            .tail_expr()
             .unwrap();
         let token = CancellationToken::default();
         let mut visited = 0;

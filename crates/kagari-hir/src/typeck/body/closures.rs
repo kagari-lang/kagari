@@ -2,7 +2,7 @@
 
 use crate::{
     hir::{
-        expr::{ClosureParam, ExprKind},
+        expr::{ClosureParams, ExprKind},
         ids::ExprId,
     },
     typeck::{
@@ -28,16 +28,15 @@ impl BodyChecker<'_> {
         env: &mut BodyTypeEnv,
         expected: Option<&TypeId>,
     ) -> TypeId {
-        let (params, body, is_async, is_block): (&[ClosureParam], _, _, _) =
-            match &self.lowered.module.expr(expr_id).kind {
-                ExprKind::Closure {
-                    params,
-                    body,
-                    is_async,
-                } => (params, *body, *is_async, false),
-                ExprKind::AsyncBlock { body } => (&[], *body, true, true),
-                _ => unreachable!("capturing body"),
-            };
+        let (params, body, is_async, is_block) = match self.lowered.module.expr(expr_id).kind {
+            ExprKind::Closure {
+                params,
+                body,
+                is_async,
+            } => (params, body, is_async, false),
+            ExprKind::AsyncBlock { body } => (ClosureParams::empty(expr_id), body, true, true),
+            _ => unreachable!("capturing body"),
+        };
         let name = if is_block { "async block" } else { "closure" };
 
         let expected_params = match expected.filter(|_| !is_block) {
@@ -77,14 +76,8 @@ impl BodyChecker<'_> {
                 self.inference_variable(expr_id, 128 + index)
             } else {
                 self.diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::ExpectedType).with_span(
-                        self.lowered
-                            .module
-                            .nodes
-                            .local(param.local)
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    Diagnostic::error(DiagnosticKind::ExpectedType)
+                        .with_span(self.lowered.module.local_span(param.local)),
                 );
                 TypeId::Unknown
             };
@@ -142,7 +135,7 @@ impl BodyChecker<'_> {
                         expected: display_type_id(&result),
                         found: display_type_id(&returned),
                     })
-                    .with_span(self.lowered.module.expr(body).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(body)),
                 );
             } else {
                 result.recover_from(&returned);
@@ -160,7 +153,7 @@ impl BodyChecker<'_> {
                         Diagnostic::error(DiagnosticKind::UnsupportedSyntax {
                             feature: "async requires core::future::Future",
                         })
-                        .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(expr_id)),
                     );
                     TypeId::Error
                 });

@@ -121,17 +121,17 @@ impl<'a> Ast<'a, Pattern> {
         }
     }
 
-    pub fn range_bounds(self) -> impl Iterator<Item = PatternBoundView<'a>> {
-        let bounds = match self.node {
-            Pattern::Range(range) => Some([&range.start, &range.end]),
-            _ => None,
+    /// The lower and upper endpoints, preserving missing positions in recovered ranges.
+    pub fn range_bounds(self) -> Option<[Option<PatternBoundView<'a>>; 2]> {
+        let Pattern::Range(range) = self.node else {
+            return None;
         };
-        bounds.into_iter().flatten().filter_map(move |bound| {
+        Some([&range.start, &range.end].map(|bound| {
             bound.as_ref().map(|bound| match bound {
                 PatternBound::Literal(literal) => PatternBoundView::Literal(self.with(literal)),
                 PatternBound::Path(path) => PatternBoundView::Path(self.with(path)),
             })
-        })
+        }))
     }
 }
 

@@ -6,10 +6,11 @@ use crate::{
     collections::HashSet,
     declarations::DeclarationId,
     hir::{
-        expr::{ExprKind, FieldInit},
+        expr::{ExprKind, ExprPath, FieldInits},
         ids::{ExprId, TypeRefId},
+        path::PathNames,
     },
-    imports::{SourceItem, types::aliases::resolved_alias},
+    imports::types::aliases::resolved_alias,
     resolver::resolved::ResolvedName,
     typeck::{
         BodyTypeEnv, applications,
@@ -20,7 +21,7 @@ use crate::{
     },
     types::{NominalType, TypeId, TypeSubstitution},
 };
-use kagari_types::{names::NameNamespace, scalar::BuiltinType};
+use kagari_types::scalar::BuiltinType;
 use std::borrow::Cow;
 use {
     kagari_base::identity::{DefinitionKind, definition::DefinitionId},
@@ -42,7 +43,7 @@ impl<'a> BodyChecker<'a> {
         if let Some(variant) = self
             .names
             .expr_resolution(expr)
-            .and_then(|name| self.declarations.resolved_variant(name))
+            .and_then(|name| self.declarations.resolved_variant(&name))
         {
             let DeclarationId::Definition(id) = &variant.id else {
                 return None;
@@ -63,14 +64,11 @@ impl<'a> BodyChecker<'a> {
                 .definition(ResolvedName::Enum(id))
                 .map(|owner| (owner.clone(), member.name.clone()));
         }
-        let imported = self.declarations.imported_types().resolved(member.owner)?;
-        if !matches!(imported.id.item, SourceItem::Enum(_)) {
-            return None;
-        }
+        let imported = self.declarations.imported_types().resolved(&member.owner)?;
         let DeclarationId::Definition(id) = &imported.declaration.id else {
             return None;
         };
-        Some((id.clone(), member.name.clone()))
+        (id.kind() == Some(DefinitionKind::Enum)).then(|| (id.clone(), member.name.clone()))
     }
 
     pub(super) fn resolve_constructor_type(&mut self, ty: TypeRefId, env: &BodyTypeEnv) -> TypeId {
@@ -97,7 +95,7 @@ impl<'a> BodyChecker<'a> {
                 },
                 &resolved,
                 &env.generic_bounds,
-                self.lowered.module.type_ref(ty).origin.diagnostic_span(),
+                self.lowered.module.type_ref_span(ty),
                 self.diagnostics,
                 self.cancel,
             );
@@ -105,7 +103,7 @@ impl<'a> BodyChecker<'a> {
                 Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
                     type_name: display_type(&self.lowered.module, ty),
                 })
-                .with_span(self.lowered.module.type_ref(ty).origin.diagnostic_span()),
+                .with_span(self.lowered.module.type_ref_span(ty)),
             );
         }
         resolved
@@ -115,7 +113,7 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         expression: ExprId,
         callee: ExprId,
-        args: &[ExprId],
+        args: impl Iterator<Item = ExprId>,
         env: &mut BodyTypeEnv,
         expected: Option<&TypeId>,
     ) -> Option<TypeId> {
@@ -123,9 +121,12 @@ impl<'a> BodyChecker<'a> {
             return None;
         }
         let explicit = match &self.lowered.module.expr(callee).kind {
-            ExprKind::Name { explicit_type, .. } | ExprKind::StructInit { explicit_type, .. } => {
-                explicit_type.map(|ty| self.resolve_constructor_type(ty, env))
-            }
+            ExprKind::Name { path } => path
+                .explicit_type()
+                .map(|ty| self.resolve_constructor_type(ty, env)),
+            ExprKind::StructInit { path, .. } => path
+                .constructor_application()
+                .map(|ty| self.resolve_constructor_type(ty, env)),
             _ => None,
         };
         let (enumeration, member) = match self.enum_member(callee) {
@@ -135,7 +136,7 @@ impl<'a> BodyChecker<'a> {
                     Diagnostic::error(DiagnosticKind::InvalidValueTarget {
                         name: "explicit enum constructor".into(),
                     })
-                    .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(callee)),
                 );
                 self.infer_call_args(args, env);
                 return Some(TypeId::Error);
@@ -152,7 +153,7 @@ impl<'a> BodyChecker<'a> {
                 Diagnostic::error(DiagnosticKind::InvalidValueTarget {
                     name: "generic alias constructors require explicit type arguments".into(),
                 })
-                .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(callee)),
             );
             self.infer_call_args(args, env);
             return Some(TypeId::Error);
@@ -172,12 +173,12 @@ impl<'a> BodyChecker<'a> {
             .cloned();
         let name = format!("{}::{}", signature.declaration.name, member);
         let generic_params = signature.generic_params.clone();
-        let braced = match &self.lowered.module.expr(expression).kind {
+        let braced = match self.lowered.module.expr(expression).kind {
             ExprKind::StructInit { fields, .. } => Some(fields),
             _ => None,
         };
         let field_slots = if let (Some(fields), Some(variant)) = (braced, &variant) {
-            match variant.named_slots(fields.iter().map(|f| f.name.as_str()), false) {
+            match variant.named_slots(fields.iter().map(|f| f.name), false) {
                 Ok(slots) => Some(slots),
                 Err(reason) => {
                     self.diagnostics.push(
@@ -185,13 +186,7 @@ impl<'a> BodyChecker<'a> {
                             struct_name: name,
                             reason,
                         })
-                        .with_span(
-                            self.lowered
-                                .module
-                                .expr(expression)
-                                .origin
-                                .diagnostic_span(),
-                        ),
+                        .with_span(self.lowered.module.expr_span(expression)),
                     );
                     self.infer_call_args(args, env);
                     return Some(TypeId::Error);
@@ -279,26 +274,14 @@ impl<'a> BodyChecker<'a> {
                     Diagnostic::error(DiagnosticKind::InvalidCallTarget {
                         type_name: format!("{name} (named variant; use braces)"),
                     })
-                    .with_span(
-                        self.lowered
-                            .module
-                            .expr(expression)
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(self.lowered.module.expr_span(expression)),
                 );
             } else if variant.payload.is_empty() && expression != callee {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidCallTarget {
                         type_name: format!("{name} (unit variant; omit parentheses)"),
                     })
-                    .with_span(
-                        self.lowered
-                            .module
-                            .expr(expression)
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(self.lowered.module.expr_span(expression)),
                 );
             }
             if actual.len() != variant.payload.len() {
@@ -308,7 +291,7 @@ impl<'a> BodyChecker<'a> {
                         expected: variant.payload.len(),
                         found: actual.len(),
                     })
-                    .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(callee)),
                 );
             }
             for (index, expected) in parameters.iter().enumerate() {
@@ -326,7 +309,7 @@ impl<'a> BodyChecker<'a> {
         } else {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::UnknownName { name })
-                    .with_span(self.lowered.module.expr(callee).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(callee)),
             );
         }
         Some(result)
@@ -334,18 +317,18 @@ impl<'a> BodyChecker<'a> {
 
     fn invalid_struct_initializer_reason(
         &self,
-        path: &str,
+        path: PathNames<'_>,
         explicit: Option<&TypeId>,
     ) -> &'static str {
         let kind = explicit.and_then(provider_struct_kind).or_else(|| {
-            let resolved = self.declarations.resolve_name(path, NameNamespace::Type)?;
+            let resolved = self.declarations.resolve_type_path(path)?;
             if let Some((_, alias)) = resolved_alias(self.declarations, &resolved) {
                 return provider_struct_kind(&alias.target);
             }
             self.declarations
-                .definition(resolved)
+                .definition(resolved.clone())
                 .or_else(|| {
-                    let imported = self.declarations.imported_types().resolved(resolved)?;
+                    let imported = self.declarations.imported_types().resolved(&resolved)?;
                     match &imported.declaration.id {
                         DeclarationId::Definition(id) => Some(id),
                         _ => None,
@@ -366,25 +349,23 @@ impl<'a> BodyChecker<'a> {
 
     pub(super) fn infer_struct_init_type(
         &mut self,
-        path: &str,
-        fields: &[FieldInit],
+        path: ExprPath<'_>,
+        fields: FieldInits<'_>,
         base: Option<ExprId>,
         expr_id: ExprId,
         env: &mut BodyTypeEnv,
         expected: Option<&TypeId>,
     ) -> TypeId {
-        let explicit = match &self.lowered.module.expr(expr_id).kind {
-            ExprKind::StructInit { explicit_type, .. } => {
-                explicit_type.map(|ty| self.resolve_constructor_type(ty, env))
-            }
-            _ => None,
-        };
+        let explicit = path
+            .constructor_application()
+            .map(|ty| self.resolve_constructor_type(ty, env));
+        let path = path.names(&self.lowered.module.nodes);
         let Some(struct_def) = self
             .resolve_struct_id(path)
             .and_then(|id| self.aggregates.structure(&id))
             .cloned()
         else {
-            for field in fields {
+            for field in fields.iter() {
                 self.infer_expr_type(field.value, env);
             }
             if let Some(base) = base {
@@ -393,28 +374,28 @@ impl<'a> BodyChecker<'a> {
             let reason = self.invalid_struct_initializer_reason(path, explicit.as_ref());
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
-                    struct_name: path.to_owned(),
+                    struct_name: path.to_string(),
                     reason: reason.to_owned(),
                 })
-                .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(expr_id)),
             );
             return TypeId::Error;
         };
 
         let alias = self
             .declarations
-            .resolve_name(path, NameNamespace::Type)
+            .resolve_type_path(path)
             .and_then(|name| resolved_alias(self.declarations, &name))
             .map(|(_, alias)| alias);
         if alias.is_some_and(|alias| !alias.parameters.is_empty()) && explicit.is_none() {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
-                    struct_name: path.to_owned(),
+                    struct_name: path.to_string(),
                     reason: "generic alias constructors require explicit type arguments".into(),
                 })
-                .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(expr_id)),
             );
-            for field in fields {
+            for field in fields.iter() {
                 self.infer_expr_type(field.value, env);
             }
             if let Some(base) = base {
@@ -451,7 +432,7 @@ impl<'a> BodyChecker<'a> {
         }
         let mut field_tys = Vec::with_capacity(fields.len());
         let mut completes = true;
-        for field in fields {
+        for field in fields.iter() {
             if self.cancelled() {
                 return TypeId::Unknown;
             }
@@ -502,7 +483,7 @@ impl<'a> BodyChecker<'a> {
             {
                 return TypeId::Unknown;
             }
-            field_tys.push((field.name.as_str(), field.value, actual, field_completes));
+            field_tys.push((field.name, field.value, actual, field_completes));
         }
         let template = TypeId::Struct(NominalType {
             associated_types: Default::default(),
@@ -604,16 +585,10 @@ impl<'a> BodyChecker<'a> {
             if !seen.insert((*name).to_owned()) {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
-                        struct_name: path.to_owned(),
+                        struct_name: path.to_string(),
                         reason: format!("duplicate field `{name}`"),
                     })
-                    .with_span(
-                        self.lowered
-                            .module
-                            .expr(*value_expr)
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(self.lowered.module.expr_span(*value_expr)),
                 );
                 continue;
             }
@@ -621,16 +596,10 @@ impl<'a> BodyChecker<'a> {
             let Some(field) = target else {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
-                        struct_name: path.to_owned(),
+                        struct_name: path.to_string(),
                         reason: format!("unknown field `{name}`"),
                     })
-                    .with_span(
-                        self.lowered
-                            .module
-                            .expr(*value_expr)
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(self.lowered.module.expr_span(*value_expr)),
                 );
                 continue;
             };
@@ -650,13 +619,7 @@ impl<'a> BodyChecker<'a> {
                         expected: display_type_id(&expected),
                         found: display_type_id(value_ty),
                     })
-                    .with_span(
-                        self.lowered
-                            .module
-                            .expr(*value_expr)
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(self.lowered.module.expr_span(*value_expr)),
                 );
             }
         }
@@ -670,13 +633,13 @@ impl<'a> BodyChecker<'a> {
                 {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
-                            struct_name: path.to_owned(),
+                            struct_name: path.to_string(),
                             reason: format!(
                                 "field `{}` is not accessible for struct update",
                                 field.name
                             ),
                         })
-                        .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.expr_span(expr_id)),
                     );
                 } else if !explicit.contains(&field.id) {
                     resolved.base_fields.push(field.id.clone());
@@ -684,10 +647,10 @@ impl<'a> BodyChecker<'a> {
             } else if !seen.contains(&field.name) {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
-                        struct_name: path.to_owned(),
+                        struct_name: path.to_string(),
                         reason: format!("missing field `{}`", field.name),
                     })
-                    .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(expr_id)),
                 );
             }
         }
@@ -698,7 +661,7 @@ impl<'a> BodyChecker<'a> {
 
     fn check_struct_update_base(
         &mut self,
-        path: &str,
+        path: PathNames<'_>,
         base: ExprId,
         expected: &TypeId,
         actual: &TypeId,
@@ -725,14 +688,14 @@ impl<'a> BodyChecker<'a> {
         {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidStructInitializer {
-                    struct_name: path.to_owned(),
+                    struct_name: path.to_string(),
                     reason: format!(
                         "update base must have type `{}`, found `{}`",
                         display_type_id(&expected),
                         display_type_id(&actual)
                     ),
                 })
-                .with_span(self.lowered.module.expr(base).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(base)),
             );
         }
     }

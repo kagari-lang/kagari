@@ -47,7 +47,7 @@ impl SolverLimits {
             .saturating_add(
                 sources
                     .iter()
-                    .map(|m| m.module.imports.len())
+                    .map(|m| m.module.headers.imports.len())
                     .sum::<usize>(),
             )
             .saturating_add(
@@ -339,7 +339,7 @@ fn reserve(
 ) -> Result<Vec<BindingCandidate>, Cancelled> {
     let mut pending = Vec::new();
     let unit = names.unit.expect("source scope");
-    for (slot, import) in module.module.imports.iter().enumerate() {
+    for (slot, (import, site)) in module.module.imports_with_sites().enumerate() {
         cancel.check()?;
         let id = DirectiveId {
             unit,
@@ -354,7 +354,7 @@ fn reserve(
             None,
             origin,
             import.visibility,
-            source_location(module, Some(import.span)),
+            source_location(module, Some(site.leaf)),
         );
         binding.resolution = LookupOutcome::Pending;
         if let Some(name) = import.local_name().and_then(LocalName::new) {
@@ -394,9 +394,8 @@ fn failure_sites(
             let module = sources[index];
             module
                 .module
-                .imports
-                .iter()
-                .filter_map(move |import| source_location(module, Some(import.span)))
+                .imports_with_sites()
+                .filter_map(move |(_, site)| source_location(module, Some(site.leaf)))
         })
         .take(16)
         .collect()

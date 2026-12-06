@@ -10,7 +10,7 @@ use crate::{
     hir::{
         ids::{BodyOwner, BodySelection, HirOwner},
         item::{
-            Module,
+            Item, Module,
             function::{Function, FunctionImplementation as HirImplementation, FunctionKind},
             storage::ConstOwner,
         },
@@ -111,24 +111,26 @@ pub(crate) fn check_signatures(
     let mut type_bounds = HashMap::default();
     for (target, params, predicates) in lowered
         .module
+        .headers
         .structs
         .iter()
         .map(|s| (ResolvedName::Struct(s.id), &s.generic_params, &s.bounds))
         .chain(
             lowered
                 .module
+                .headers
                 .enums
                 .iter()
                 .map(|e| (ResolvedName::Enum(e.id), &e.generic_params, &e.bounds)),
         )
-        .chain(lowered.module.native_types.iter().map(|item| {
+        .chain(lowered.module.headers.native_types.iter().map(|item| {
             (
                 ResolvedName::NativeType(item.id),
                 &item.generic_params,
                 &item.bounds,
             )
         }))
-        .chain(lowered.module.traits.iter().map(|item| {
+        .chain(lowered.module.headers.traits.iter().map(|item| {
             (
                 ResolvedName::Trait(item.id),
                 &item.generic_params,
@@ -155,12 +157,14 @@ pub(crate) fn check_signatures(
 
     for (name, generic_params, fields) in lowered
         .module
+        .headers
         .structs
         .iter()
         .map(|item| (&item.name, &item.generic_params, &item.fields))
         .chain(
             lowered
                 .module
+                .headers
                 .native_types
                 .iter()
                 .map(|item| (&item.name, &item.generic_params, &item.fields)),
@@ -175,7 +179,7 @@ pub(crate) fn check_signatures(
                         struct_name: name.clone(),
                         name: field.name.clone(),
                     })
-                    .with_span(lowered.module.field(field.id).diagnostic_name_span()),
+                    .with_span(lowered.module.field_site(field.id).name_or_full()),
                 );
             }
             let ty = resolve_type_in(
@@ -195,14 +199,14 @@ pub(crate) fn check_signatures(
                     Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
                         type_name: display_type(&lowered.module, field.ty),
                     })
-                    .with_span(lowered.module.type_ref(field.ty).origin.diagnostic_span()),
+                    .with_span(lowered.module.type_ref_span(field.ty)),
                 );
             }
             type_table.insert_field_type(field.id, ty);
         }
     }
 
-    for enumeration in &lowered.module.enums {
+    for enumeration in &lowered.module.headers.enums {
         for variant in &enumeration.variants {
             if let Some(labels) = variant.shape.labels() {
                 let mut seen = HashSet::default();
@@ -213,7 +217,7 @@ pub(crate) fn check_signatures(
                                 struct_name: format!("{}::{}", enumeration.name, variant.name),
                                 name: label.clone(),
                             })
-                            .with_span(variant.origin.diagnostic_span()),
+                            .with_span(lowered.module.variant_site(variant.id).full),
                         );
                     }
                 }
@@ -237,14 +241,14 @@ pub(crate) fn check_signatures(
                         Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
                             type_name: display_type(&lowered.module, *payload),
                         })
-                        .with_span(lowered.module.type_ref(*payload).origin.diagnostic_span()),
+                        .with_span(lowered.module.type_ref_span(*payload)),
                     );
                 }
             }
         }
     }
 
-    for implementation in &lowered.module.impls {
+    for implementation in &lowered.module.headers.impls {
         if let Some(ty) = implementation.for_type {
             let resolved = resolve_type_in(
                 &lowered.module,
@@ -266,17 +270,17 @@ pub(crate) fn check_signatures(
                     Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
                         type_name: display_type(&lowered.module, ty),
                     })
-                    .with_span(lowered.module.type_ref(ty).origin.diagnostic_span()),
+                    .with_span(lowered.module.type_ref_span(ty)),
                 );
             }
         }
     }
 
-    for function in &lowered.module.functions {
+    for function in &lowered.module.headers.functions {
         cancel.check()?;
         let implementation = match function.implementation {
             HirImplementation::Native => FunctionImplementation::Native,
-            HirImplementation::Script(_) => FunctionImplementation::Script,
+            HirImplementation::Script => FunctionImplementation::Script,
             HirImplementation::Required => FunctionImplementation::Required,
         };
         let mut params: TypedParameterBuffer = SmallVec::new();
@@ -313,7 +317,7 @@ pub(crate) fn check_signatures(
                         function_name: function_name.clone(),
                         position: TypePosition::Parameter,
                     })
-                    .with_span(lowered.module.type_ref(param.ty).origin.diagnostic_span()),
+                    .with_span(lowered.module.type_ref_span(param.ty)),
                 );
             }
 
@@ -336,7 +340,7 @@ pub(crate) fn check_signatures(
                             function_name: function_name.clone(),
                             position: TypePosition::Return,
                         })
-                        .with_span(lowered.module.type_ref(*ty_ref).origin.diagnostic_span()),
+                        .with_span(lowered.module.type_ref_span(*ty_ref)),
                     );
                 }
                 ty
@@ -350,11 +354,7 @@ pub(crate) fn check_signatures(
                     Diagnostic::error(DiagnosticKind::UnsupportedSyntax {
                         feature: "async trait methods",
                     })
-                    .with_span(
-                        lowered.module.functions[function.id.index()]
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(lowered.module.item_site(Item::Function(function.id)).full),
                 );
             }
             asynchronous::future_type(declarations, return_type, cancel).unwrap_or_else(|| {
@@ -362,11 +362,7 @@ pub(crate) fn check_signatures(
                     Diagnostic::error(DiagnosticKind::UnsupportedSyntax {
                         feature: "async requires core::future::Future",
                     })
-                    .with_span(
-                        lowered.module.functions[function.id.index()]
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(lowered.module.item_site(Item::Function(function.id)).full),
                 );
                 TypeId::Error
             })
@@ -500,7 +496,7 @@ pub(crate) fn check_bodies_controlled(
         } else {
             // Explicit constant declarations are visible throughout the module,
             // independently of initializer evaluation order.
-            for const_item in &lowered.module.consts {
+            for const_item in &lowered.module.headers.consts {
                 cancel.check()?;
                 let Some(ty_ref) = const_item.ty else {
                     continue;
@@ -518,13 +514,7 @@ pub(crate) fn check_bodies_controlled(
                             const_name: const_item.name.clone(),
                             type_name: display_type(&lowered.module, ty_ref),
                         })
-                        .with_span(
-                            lowered
-                                .module
-                                .constant(const_item.id)
-                                .origin
-                                .diagnostic_span(),
-                        ),
+                        .with_span(lowered.module.item_site(Item::Const(const_item.id)).full),
                     );
                 }
                 applications::validate(
@@ -534,14 +524,15 @@ pub(crate) fn check_bodies_controlled(
                     },
                     &ty,
                     &HashMap::default(),
-                    lowered.module.type_ref(ty_ref).origin.diagnostic_span(),
+                    lowered.module.type_ref_span(ty_ref),
                     &mut diagnostics,
                     cancel,
                 );
                 top_level_index.consts.insert(const_item.id, ty);
             }
-            for const_item in &lowered.module.consts {
+            for const_item in &lowered.module.headers.consts {
                 cancel.check()?;
+                let initializer = lowered.module.const_initializer(const_item.id);
                 let ty = if let Some(ty) = top_level_index.consts.get(&const_item.id) {
                     ty.clone()
                 } else {
@@ -563,14 +554,14 @@ pub(crate) fn check_bodies_controlled(
                         "<const>",
                         TypeId::Builtin(BuiltinType::Unit),
                     );
-                    let ty = checker.infer_expr_type(const_item.initializer, &mut env);
+                    let ty = checker.infer_expr_type(initializer, &mut env);
                     checker.finish()?;
                     ty
                 };
                 if const_item.ty.is_some() {
                     let mut env = BodyTypeEnv::default();
                     if let Some(ConstOwner::Impl(id)) = const_item.owner {
-                        let header = &lowered.module.impls[id.index()];
+                        let header = &lowered.module.headers.impls[id.index()];
                         if header.trait_ref.is_none() {
                             env.self_type = header
                                 .for_type
@@ -602,11 +593,7 @@ pub(crate) fn check_bodies_controlled(
                         "<const>",
                         TypeId::Builtin(BuiltinType::Unit),
                     );
-                    let _ = checker.infer_expr_type_expected(
-                        const_item.initializer,
-                        &mut env,
-                        Some(&ty),
-                    );
+                    let _ = checker.infer_expr_type_expected(initializer, &mut env, Some(&ty));
                     checker.finish()?;
                 }
                 top_level_index.consts.insert(const_item.id, ty.clone());
@@ -643,9 +630,14 @@ pub(crate) fn check_bodies_controlled(
             catalog: aggregates,
             cancel,
         }
-        .uses(
+        .storage_uses(
+            lowered
+                .module
+                .headers
+                .consts
+                .iter()
+                .filter_map(|item| item.ty),
             |reference| matches!(reference.owner(), HirOwner::Body(BodyOwner::Const(_))),
-            &Default::default(),
             &mut diagnostics,
         );
         if matches!(selection, BodySelection::Constants) {
@@ -687,22 +679,28 @@ pub(crate) fn check_bodies_controlled(
             catalog: aggregates,
             cancel,
         }
-        .uses(
+        .storage_uses(
+            lowered
+                .module
+                .headers
+                .statics
+                .iter()
+                .filter_map(|item| item.ty),
             |reference| matches!(reference.owner(), HirOwner::Body(BodyOwner::Static(_))),
-            &Default::default(),
             &mut diagnostics,
         );
         let shared_valid = !diagnostics
             .iter()
             .any(|diagnostic| diagnostic.severity == Severity::Error);
-        for function in &lowered.module.functions {
+        for function in &lowered.module.headers.functions {
             cancel.check()?;
-            let Some(body) = function.implementation.script_body() else {
+            let Some(body) = lowered.module.function_body(function.id) else {
                 continue;
             };
             if matches!(function.kind, FunctionKind::TraitMethod)
                 && !lowered
                     .module
+                    .headers
                     .traits
                     .iter()
                     .flat_map(|item| &item.methods)
@@ -731,7 +729,14 @@ pub(crate) fn check_bodies_controlled(
                 } else {
                     context
                         .implementation
-                        .and_then(|owner| lowered.module.impls.iter().find(|item| item.id == owner))
+                        .and_then(|owner| {
+                            lowered
+                                .module
+                                .headers
+                                .impls
+                                .iter()
+                                .find(|item| item.id == owner)
+                        })
                         .and_then(|item| item.for_type)
                         .and_then(|ty| type_table.type_ref(ty))
                         .map(|ty| ty.ty.clone())
@@ -741,6 +746,7 @@ pub(crate) fn check_bodies_controlled(
                     .unwrap_or_else(|_| typed_function.bounds.clone());
                 if let Some(contract) = lowered
                     .module
+                    .headers
                     .traits
                     .iter()
                     .find(|item| {
@@ -799,7 +805,7 @@ pub(crate) fn check_bodies_controlled(
                 checker.set_async(function.is_async);
                 let body_ty = checker.solve_body(body, &mut env, Some(&body_output));
                 checker.finish()?;
-                let body_span = lowered.module.block(body).origin.diagnostic_span();
+                let body_span = lowered.module.block_span(body);
                 aliases::AliasValidation {
                     lowered,
                     declarations,
@@ -809,7 +815,7 @@ pub(crate) fn check_bodies_controlled(
                 }
                 .uses(
                     |reference| {
-                        let span = lowered.module.type_ref(reference).origin.diagnostic_span();
+                        let span = lowered.module.type_ref_span(reference);
                         body_span.start <= span.start
                             && span.end <= body_span.end
                             && reference.owner() == body.owner()
@@ -833,11 +839,7 @@ pub(crate) fn check_bodies_controlled(
                             expected: display_type_id(&body_output),
                             found: display_type_id(&body_ty),
                         })
-                        .with_span(
-                            lowered.module.functions[function.id.index()]
-                                .origin
-                                .diagnostic_span(),
-                        ),
+                        .with_span(lowered.module.item_site(Item::Function(function.id)).full),
                     );
                 }
                 if let Some(owner) = lowered.module.static_initializer_for_function(function.id)
@@ -883,6 +885,7 @@ pub(super) fn function_type_context<'a>(
         declarations,
         generics: &function.generic_params,
         implementation: module
+            .headers
             .impls
             .iter()
             .find(|item| {
@@ -892,6 +895,7 @@ pub(super) fn function_type_context<'a>(
             })
             .map(|item| item.id),
         self_type: module
+            .headers
             .traits
             .iter()
             .find(|item| {

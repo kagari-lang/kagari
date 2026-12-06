@@ -355,10 +355,11 @@ by [hir-model-review.md](hir-model-review.md#crate-wide-ownership-and-sharing-re
      wrapper with cached hash and `TypeFlags` (analogous to `ModuleIdentity`)
      should be evaluated alongside converging `TypeId` and `Ty`.
 6. **24-byte qualified node IDs and module-wide `HirNodes` mismatch per-body queries.**
-   In [hir/ids.rs](../crates/kagari-hir/src/hir/ids.rs), every body/syntax handle
+   In the baseline [hir/ids.rs](https://github.com/kagari-lang/kagari/blob/50e284f22c3377e954a9a0a52ffc6cecbaea4d64/crates/kagari-hir/src/hir/ids.rs), every body/syntax handle
    (`ExprId`, `StmtId`, `BlockId`, `PlaceId`, `PatternId`, `TypeRefId`,
    `LocalId`, `ParamId`) stores `{ arena: LoweringId(8B), owner: HirOwner(8B), index: u32(4B) }`
-   (24 bytes with padding), while [hir/nodes.rs](../crates/kagari-hir/src/hir/nodes.rs)
+   (24 bytes with padding), while the baseline
+   [hir/nodes.rs](https://github.com/kagari-lang/kagari/blob/50e284f22c3377e954a9a0a52ffc6cecbaea4d64/crates/kagari-hir/src/hir/nodes.rs)
    repeats `HirOwner` on every flat vector row and plain declaration IDs
    (`FunctionId`, `StructId`, etc.) remain unchecked 4-byte `u32` indices. This
    expands child references 6x, forces 26 `HashMap`s in `TypeTable` to hash
@@ -385,17 +386,19 @@ by [hir-model-review.md](hir-model-review.md#crate-wide-ownership-and-sharing-re
    clones the whole table to populate body entries; and `implementations` /
    `associated_*` overlap [AggregateCatalog](../crates/kagari-hir/src/aggregates.rs).
 8. **Legacy single-variant origin enums and stage-wrapper duplication.**
-   [NodeOrigin](../crates/kagari-hir/src/hir/origin.rs) (`enum NodeOrigin { Source(Span) }`)
-   and [DeclarationOrigin](../crates/kagari-hir/src/declarations.rs) (`enum DeclarationOrigin { Source(FileSpan) }`)
-   always return `Some(...)` after non-source frontend registration was retired.
+   At the review baseline, `NodeOrigin::Source(Span)` and
+   `DeclarationOrigin::Source(FileSpan)` were single-variant wrappers whose
+   accessors always returned `Some(...)` after non-source frontend registration
+   was retired. See [HIR storage and IDs](architecture/hir.md#storage-and-ids)
+   for the current source-map model.
    Wrapper overlap across `FileAnalysis`, `FileSignatures`, `Declarations` and
    `ResolvedNames` (duplicate `Arc<SourceFile>`, `Arc<LoweredModule>`,
    `Arc<NameTable>` and `Arc<NamespaceCatalog>` retention paths) is already
    scoped under [crate-wide ownership and sharing review](hir-model-review.md#crate-wide-ownership-and-sharing-review)
    and [analysis flow and naming review](hir-model-review.md#analysis-flow-and-naming-review).
 9. **String-concatenated paths and uninterned node identifiers.**
-   [hir/expr.rs](../crates/kagari-hir/src/hir/expr.rs) lowers `m::run` as
-   `ExprKind::Name { name: "m::run", explicit_type: None }` and splits
+   The baseline [hir/expr.rs](https://github.com/kagari-lang/kagari/blob/50e284f22c3377e954a9a0a52ffc6cecbaea4d64/crates/kagari-hir/src/hir/expr.rs) represented `m::run` as
+   `ExprKind::Name { name: "m::run", explicit_type: None }` and split
    `Pair<i32>::make` across `name: "Pair::make"` plus `explicit_type: Some(t_pair)`,
    requiring downstream `"::"` splitting and preventing uniform multi-segment
    generic path representation. Node identifiers (`Name`, `Field`, `Local`) also
@@ -976,17 +979,14 @@ The original review baseline was `76ef0798767920649152dbbe235a0ea70bf8e21c`.
 
 ### Cache retention policy follow-up
 
-The historical whole-`FunctionAnalysis` body-cache retention finding is superseded.
-[Current caches](architecture/hir.md#query-work-reuse-and-publication) own reusable records
-but weakly reference graph/query contexts; they do not pin old HIR revisions without readers.
-Dropping the last matching graph forces fresh lowering/checking, even if semantic records
-remain cached. Explicitly retained results still own their exact source and validity context.
+The historical whole-`FunctionAnalysis` body-cache retention finding was superseded
+by a design that weakly referenced graph/query contexts. That is not the current
+query policy: see [request-local work and retained results](architecture/hir.md#query-work-reuse-and-publication).
 
-The separate [cache-policy review](hir-model-review.md#cache-policy-is-separate) owns any
-bounded strong-retention proposal. First specify a concrete warm-query workload, retained
-unit, eviction/invalidation and database-clone behavior; measure reuse value and retained
-bytes. Preserve fact/context separation and scoped-ID checks. HR04–HR08 changes no policy
-and establishes no memory or latency improvement.
+Any future bounded strong-retention proposal should specify a concrete warm-query
+workload, retained unit, eviction/invalidation and database-clone behavior; measure
+reuse value and retained bytes. Preserve fact/context separation and scoped-ID
+checks. The HR04–HR08 review did not establish a memory or latency improvement.
 
 ### Ambiguous comma-separated comparison lookahead
 
@@ -1881,11 +1881,11 @@ Named local functions preserve that relationship when parent and child records
 finish at different times. Review this implemented reservation/finalization boundary
 without reintroducing a second function store or exposing incomplete records.
 
-Expression storage uses a different interface:
-[HirNodes::expressions](../crates/kagari-hir/src/hir/nodes.rs) yields `(ExprId,
-&ExprData)`, reconstructing each ID from the container's arena, the row's owner
-and its index. `ExprData` contains no self ID. Both declarations and expressions
-have identities; the difference is where that identity is supplied to consumers.
+At the time of this review, `HirNodes::expressions` yielded `(ExprId, &ExprData)`,
+reconstructing each ID from the container's arena, the row's owner and its index.
+`ExprData` held no self ID. Both declarations and expressions had identities; the
+difference was where that identity was supplied to consumers. See the current
+[storage model](architecture/hir.md#storage-and-ids) for compact rows and qualified views.
 
 For structs, the duplicated invariant is
 `module.structs[index].id.index() == index`. Each row owns its origin.

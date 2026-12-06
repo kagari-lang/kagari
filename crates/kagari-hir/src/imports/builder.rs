@@ -3,7 +3,7 @@
 use crate::{
     collections::HashMap,
     declarations::{DeclarationBudget, SourceDeclarations},
-    hir::{item::function::FunctionKind, ty::TypeKind},
+    hir::item::{Item, function::FunctionKind},
     imports::{
         BindingCandidate, BindingOrigin, LocalName, ModuleGraph, ModuleImportFacts, ModuleNode,
         ModuleOrderError, NamespaceId, ResolvedTarget, SourceDeclRef, SourceItem, SourceUnit,
@@ -284,7 +284,7 @@ fn add_declarations(
         .expect("indexed source module");
     let identity = module.source.module_identity();
     let mut names = NameTable::for_unit(unit);
-    for item in &module.module.functions {
+    for item in &module.module.headers.functions {
         cancel.check()?;
         if item.kind == FunctionKind::User {
             add_source(
@@ -293,11 +293,14 @@ fn add_declarations(
                 &item.name,
                 SourceItem::Function(item.id),
                 item.visibility,
-                source_location(module, item.origin.source_span()),
+                source_location(
+                    module,
+                    Some(module.module.item_site(Item::Function(item.id)).full),
+                ),
             );
         }
     }
-    for item in &module.module.consts {
+    for item in &module.module.headers.consts {
         cancel.check()?;
         if item.owner.is_none() {
             add_source(
@@ -306,11 +309,14 @@ fn add_declarations(
                 &item.name,
                 SourceItem::Const(item.id),
                 item.visibility,
-                source_location(module, item.origin.source_span()),
+                source_location(
+                    module,
+                    Some(module.module.item_site(Item::Const(item.id)).full),
+                ),
             );
         }
     }
-    for item in &module.module.statics {
+    for item in &module.module.headers.statics {
         cancel.check()?;
         add_source(
             &mut names,
@@ -318,10 +324,13 @@ fn add_declarations(
             &item.name,
             SourceItem::Static(item.id),
             item.visibility,
-            source_location(module, item.origin.source_span()),
+            source_location(
+                module,
+                Some(module.module.item_site(Item::Static(item.id)).full),
+            ),
         );
     }
-    for item in &module.module.structs {
+    for item in &module.module.headers.structs {
         cancel.check()?;
         add_source(
             &mut names,
@@ -329,10 +338,13 @@ fn add_declarations(
             &item.name,
             SourceItem::Struct(item.id),
             item.visibility,
-            source_location(module, item.origin.source_span()),
+            source_location(
+                module,
+                Some(module.module.item_site(Item::Struct(item.id)).full),
+            ),
         );
     }
-    for item in &module.module.enums {
+    for item in &module.module.headers.enums {
         cancel.check()?;
         add_source(
             &mut names,
@@ -340,10 +352,13 @@ fn add_declarations(
             &item.name,
             SourceItem::Enum(item.id),
             item.visibility,
-            source_location(module, item.origin.source_span()),
+            source_location(
+                module,
+                Some(module.module.item_site(Item::Enum(item.id)).full),
+            ),
         );
     }
-    for item in &module.module.native_types {
+    for item in &module.module.headers.native_types {
         cancel.check()?;
         add_source(
             &mut names,
@@ -351,10 +366,13 @@ fn add_declarations(
             &item.name,
             SourceItem::NativeType(item.id),
             item.visibility,
-            source_location(module, item.origin.source_span()),
+            source_location(
+                module,
+                Some(module.module.item_site(Item::NativeType(item.id)).full),
+            ),
         );
     }
-    for item in &module.module.type_aliases {
+    for item in &module.module.headers.type_aliases {
         cancel.check()?;
         add_source(
             &mut names,
@@ -362,10 +380,13 @@ fn add_declarations(
             &item.name,
             SourceItem::TypeAlias(item.id),
             item.visibility,
-            source_location(module, item.origin.source_span()),
+            source_location(
+                module,
+                Some(module.module.item_site(Item::TypeAlias(item.id)).full),
+            ),
         );
     }
-    for item in &module.module.traits {
+    for item in &module.module.headers.traits {
         cancel.check()?;
         add_source(
             &mut names,
@@ -373,10 +394,13 @@ fn add_declarations(
             &item.name,
             SourceItem::Trait(item.id),
             item.visibility,
-            source_location(module, item.origin.source_span()),
+            source_location(
+                module,
+                Some(module.module.item_site(Item::Trait(item.id)).full),
+            ),
         );
     }
-    for item in &module.module.modules {
+    for item in &module.module.headers.modules {
         cancel.check()?;
         let child = identity.child(&item.name).ok();
         let targets = child
@@ -404,14 +428,17 @@ fn add_declarations(
                             module: item.id,
                         },
                         item.visibility,
-                        source_location(module, item.origin.source_span()),
+                        source_location(
+                            module,
+                            Some(module.module.item_site(Item::Module(item.id)).full),
+                        ),
                     ),
                 );
             }
         }
     }
     let mut associated = BTreeMap::<String, (SourceItem, Visibility, NameTable)>::new();
-    for item in &module.module.structs {
+    for item in &module.module.headers.structs {
         cancel.check()?;
         associated.insert(
             item.name.clone(),
@@ -422,7 +449,7 @@ fn add_declarations(
             ),
         );
     }
-    for item in &module.module.native_types {
+    for item in &module.module.headers.native_types {
         cancel.check()?;
         associated.insert(
             item.name.clone(),
@@ -433,7 +460,7 @@ fn add_declarations(
             ),
         );
     }
-    for item in &module.module.enums {
+    for item in &module.module.headers.enums {
         cancel.check()?;
         let mut table = NameTable::default();
         for variant in &item.variants {
@@ -445,10 +472,7 @@ fn add_declarations(
                 item.visibility,
                 source_location(
                     module,
-                    variant
-                        .origin
-                        .source_span()
-                        .map(|span| variant.name_span.unwrap_or(span)),
+                    Some(module.module.variant_site(variant.id).name_or_full()),
                 ),
             );
         }
@@ -457,7 +481,7 @@ fn add_declarations(
             (SourceItem::Enum(item.id), item.visibility, table),
         );
     }
-    for implementation in &module.module.impls {
+    for implementation in &module.module.headers.impls {
         cancel.check()?;
         if implementation.trait_ref.is_some() {
             continue;
@@ -465,8 +489,12 @@ fn add_declarations(
         let Some(reference) = implementation.for_type else {
             continue;
         };
-        let (TypeKind::Named(name) | TypeKind::Generic { name, .. }) =
-            &module.module.type_ref(reference).kind
+        let Some(name) = module
+            .module
+            .type_ref(reference)
+            .kind
+            .path()
+            .and_then(|path| path.single_name())
         else {
             continue;
         };
@@ -476,6 +504,7 @@ fn add_declarations(
         for method in &implementation.methods {
             let Some(function) = module
                 .module
+                .headers
                 .functions
                 .iter()
                 .find(|f| f.id == method.function)
@@ -488,7 +517,10 @@ fn add_declarations(
                 &method.name,
                 SourceItem::Function(function.id),
                 function.visibility,
-                source_location(module, function.origin.source_span()),
+                source_location(
+                    module,
+                    Some(module.module.item_site(Item::Function(function.id)).full),
+                ),
             );
         }
     }

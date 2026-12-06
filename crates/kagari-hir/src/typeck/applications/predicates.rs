@@ -39,23 +39,27 @@ pub(super) fn check(
         cancel,
     };
     for (owner, params, predicates) in module
+        .headers
         .structs
         .iter()
         .map(|s| (ResolvedName::Struct(s.id), &s.generic_params, &s.bounds))
         .chain(
             module
+                .headers
                 .enums
                 .iter()
                 .map(|e| (ResolvedName::Enum(e.id), &e.generic_params, &e.bounds)),
         )
         .chain(
             module
+                .headers
                 .native_types
                 .iter()
                 .map(|n| (ResolvedName::NativeType(n.id), &n.generic_params, &n.bounds)),
         )
         .chain(
             module
+                .headers
                 .traits
                 .iter()
                 .map(|t| (ResolvedName::Trait(t.id), &t.generic_params, &t.bounds)),
@@ -65,17 +69,20 @@ pub(super) fn check(
             return;
         }
         let Some(available) = declarations
-            .definition(owner)
+            .definition(owner.clone())
             .and_then(|id| signatures.type_bounds(id))
         else {
             continue;
         };
         checker.owner(params, predicates, available);
         if let ResolvedName::Trait(id) = owner {
-            checker.members(&module.traits[id.index()].associated_types, available);
+            checker.members(
+                &module.headers.traits[id.index()].associated_types,
+                available,
+            );
         }
     }
-    for item in &module.impls {
+    for item in &module.headers.impls {
         if cancel.check().is_err() {
             return;
         }
@@ -83,7 +90,7 @@ pub(super) fn check(
         checker.owner(&item.generic_params, &item.bounds, &available);
         checker.members(&item.associated_types, &available);
     }
-    for alias in &module.type_aliases {
+    for alias in &module.headers.type_aliases {
         if cancel.check().is_err() {
             return;
         }
@@ -98,7 +105,7 @@ pub(super) fn check(
         if cancel.check().is_err() {
             return;
         }
-        let function = &module.functions[signature.id.index()];
+        let function = &module.headers.functions[signature.id.index()];
         let owner = declarations.definition(ResolvedName::Function(function.id));
         // Inherited method binders are assumptions here, but their applications
         // have already been checked at their declaration, without method-local facts.
@@ -166,7 +173,7 @@ impl Checker<'_> {
             if self.cancel.check().is_err() {
                 return;
             }
-            let references = &self.module.generic_parameter(param).bounds;
+            let references = &self.module.headers.generic_parameter(param).bounds;
             if !references.is_empty()
                 && let Some(subject) = self.declarations.generic_type(param).map(TypeId::Generic)
             {
@@ -201,7 +208,7 @@ impl Checker<'_> {
         let Some(contract) = self.catalog.trait_(&required.declaration) else {
             return;
         };
-        let span = self.module.type_ref(reference.ty).origin.diagnostic_span();
+        let span = self.module.type_ref_span(reference.ty);
         let context = || ApplicationContext {
             catalog: self.catalog,
             receiver: subject,

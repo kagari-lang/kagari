@@ -1,8 +1,9 @@
 use crate::analysis::*;
 use crate::{
     hir::{
-        expr::ExprKind,
+        expr::{ExprKind, LoweredExpr},
         ids::{BodyOwner, ExprId, FunctionId, HirOwner, ParamId},
+        nodes::storage::BodyBuilder,
         stmt::StmtKind,
     },
     resolver::{collect::resolve_names, resolved::ResolvedName},
@@ -29,35 +30,40 @@ fn lowering_records_owners_for_interleaved_functions_and_constants() {
     );
     let facts = file.result().facts();
     let module = &facts.lowered.module;
-    for function in &module.functions {
+    for function in &module.headers.functions {
         let expected = HirOwner::Body(BodyOwner::Function(function.id));
-        assert_eq!(
-            function.implementation.script_body().unwrap().owner(),
-            expected
-        );
+        assert_eq!(module.function_body(function.id).unwrap().owner(), expected);
         for (index, parameter) in function.params.iter().enumerate() {
             assert_eq!(parameter.id.index(), index);
             assert!(std::ptr::eq(module.parameter(parameter.id), parameter));
-            let span = facts.lowered.module.parameter(parameter.id).binding_span();
+            let span = facts
+                .lowered
+                .module
+                .parameter_site(parameter.id)
+                .name_or_full();
             assert_eq!(&text[span.start..span.end], parameter.name);
             assert_eq!(parameter.id.owner(), expected);
-            assert_eq!(parameter.ty.owner(), expected);
+            assert_eq!(parameter.ty.owner(), HirOwner::Declaration);
         }
-        for statement in &module
-            .block(function.implementation.script_body().unwrap())
-            .statements
+        for statement in module
+            .block(module.function_body(function.id).unwrap())
+            .statements()
         {
             assert_eq!(statement.owner(), expected);
-            match &module.stmt(*statement).kind {
+            match &module.stmt(statement).kind {
                 StmtKind::Binding {
                     pattern,
                     initializer,
                     ..
                 } => {
                     assert_eq!(pattern.owner(), expected);
-                    for (local, _) in module.nodes.pattern_bindings(*pattern) {
-                        assert_eq!(local.owner(), expected);
-                    }
+                    module
+                        .nodes
+                        .try_for_each_pattern_binding(*pattern, |local, _| {
+                            assert_eq!(local.owner(), expected);
+                            Ok::<_, ()>(())
+                        })
+                        .unwrap();
                     assert_eq!(initializer.owner(), expected);
                 }
                 StmtKind::Assign { target, value, .. } => {
@@ -68,8 +74,8 @@ fn lowering_records_owners_for_interleaved_functions_and_constants() {
             }
         }
     }
-    let left = module.functions[0].params[0].id;
-    let right = module.functions[1].params[0].id;
+    let left = module.headers.functions[0].params[0].id;
+    let right = module.headers.functions[1].params[0].id;
     assert_eq!((left.index(), right.index()), (0, 0));
     assert_ne!(left, right);
     assert_eq!(module.parameter(left).name, "x");
@@ -90,12 +96,12 @@ fn lowering_records_owners_for_interleaved_functions_and_constants() {
             .map(|record| &record.ty),
         Some(&TypeId::Builtin(BuiltinType::Bool))
     );
-    let constant = &module.consts[0];
+    let constant = &module.headers.consts[0];
     assert_eq!(
-        constant.initializer.owner(),
+        module.const_initializer(constant.id).owner(),
         HirOwner::Body(BodyOwner::Const(constant.id))
     );
-    assert_eq!(constant.ty.unwrap().owner(), constant.initializer.owner());
+    assert_eq!(constant.ty.unwrap().owner(), HirOwner::Declaration);
     for (expr, _) in module.nodes.expressions() {
         assert_ne!(expr.owner(), HirOwner::Declaration);
     }
@@ -117,21 +123,22 @@ fn lowering_records_owners_for_interleaved_functions_and_constants() {
 fn implicit_receiver_shares_declaration_type_without_losing_method_ownership() {
     let text = include_str!("../../../tests/fixtures/lower/receiver_recovery.kgr");
     let lowered = crate::lower::lower_module(&SourceFile::new("receiver.kgr", text));
-    let implementation = &lowered.module.impls[0];
+    let implementation = &lowered.module.headers.impls[0];
     let method = lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|f| f.id == implementation.methods[0].function)
         .unwrap();
-    for function in &lowered.module.functions {
+    for function in &lowered.module.headers.functions {
         for (index, parameter) in function.params.iter().enumerate() {
             assert_eq!(parameter.id.index(), index);
             assert!(std::ptr::eq(
                 lowered.module.parameter(parameter.id),
                 parameter
             ));
-            let span = lowered.module.parameter(parameter.id).binding_span();
+            let span = lowered.module.parameter_site(parameter.id).name_or_full();
             assert_eq!(&text[span.start..span.end], parameter.name);
         }
     }
@@ -145,14 +152,12 @@ fn implicit_receiver_shares_declaration_type_without_losing_method_ownership() {
     );
     let missing = lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|f| f.name == "missing")
         .unwrap();
-    assert_eq!(
-        missing.params[0].ty.owner(),
-        HirOwner::Body(BodyOwner::Function(missing.id))
-    );
+    assert_eq!(missing.params[0].ty.owner(), HirOwner::Declaration);
     assert!(lowered.module.nodes.expressions().any(|(id, data)| {
         matches!(data.kind, ExprKind::Missing)
             && id.owner() == HirOwner::Body(BodyOwner::Function(missing.id))
@@ -163,52 +168,64 @@ fn implicit_receiver_shares_declaration_type_without_losing_method_ownership() {
 }
 
 #[test]
-fn resolver_rejects_cross_body_edges_even_inside_the_same_arena() {
-    let mut lowered = crate::lower::lower_module(&SourceFile::new(
+#[should_panic(expected = "foreign or invalid HIR expression child: exprs")]
+fn expression_storage_rejects_cross_body_edges_even_inside_the_same_arena() {
+    let lowered = crate::lower::lower_module(&SourceFile::new(
         "edges.kgr",
         "fn first() -> i32 { 1 } fn second() -> i32 { 2 }",
     ));
-    let first = lowered.module.functions[0]
-        .implementation
-        .script_body()
+    let first = lowered
+        .module
+        .function_body(lowered.module.headers.functions[0].id)
         .unwrap();
-    let second = lowered.module.functions[1]
-        .implementation
-        .script_body()
+    let second = lowered
+        .module
+        .function_body(lowered.module.headers.functions[1].id)
         .unwrap();
     assert_eq!(first.arena(), second.arena());
     assert_ne!(first.owner(), second.owner());
-    let other_expr = lowered.module.block(second).tail_expr.unwrap();
-    lowered.module.nodes.blocks[first.index()].1.tail_expr = Some(other_expr);
-    assert!(std::panic::catch_unwind(|| resolve_names(&lowered).unwrap()).is_err());
+    let other_expr = lowered.module.block(second).tail_expr().unwrap();
+    let span = lowered.module.block_span(first);
+    let mut builder = BodyBuilder::new(
+        first.arena(),
+        BodyOwner::Function(lowered.module.headers.functions[0].id),
+    );
+    let own_expr = builder.alloc_expr(span, LoweredExpr::Missing);
+    assert_eq!(own_expr.index(), other_expr.index());
+    builder.alloc_expr(span, LoweredExpr::Tuple(smallvec::smallvec![other_expr]));
 }
 
 #[test]
-fn stored_node_and_source_owners_reject_an_internally_mistagged_id() {
+fn owner_relative_slots_use_the_matching_body_and_parameter_lists() {
     let lowered = crate::lower::lower_module(&SourceFile::new(
         "tags.kgr",
         include_str!("../../../tests/fixtures/analysis/parameter_lookup.kgr"),
     ));
-    let first = lowered.module.functions[0]
-        .implementation
-        .script_body()
+    let first = lowered
+        .module
+        .function_body(lowered.module.headers.functions[0].id)
         .unwrap();
-    let second = lowered.module.functions[1]
-        .implementation
-        .script_body()
+    let second = lowered
+        .module
+        .function_body(lowered.module.headers.functions[1].id)
         .unwrap();
-    let expr = lowered.module.block(first).tail_expr.unwrap();
-    let mistagged = ExprId::new(expr.arena(), second.owner(), expr.index());
-    assert_ne!(expr, mistagged);
-    assert!(std::panic::catch_unwind(|| lowered.module.expr(mistagged)).is_err());
-    assert!(
-        std::panic::catch_unwind(|| lowered.module.expr(mistagged).origin.diagnostic_span())
-            .is_err()
+    assert_eq!(first.index(), second.index());
+    assert_ne!(first, second);
+    assert_ne!(
+        lowered.module.block_span(first),
+        lowered.module.block_span(second)
     );
+    let expr = lowered.module.block(first).tail_expr().unwrap();
+    let no_body = HirOwner::Body(BodyOwner::Function(FunctionId::new(
+        lowered.module.headers.functions.len(),
+    )));
+    let invalid = ExprId::new(expr.arena(), no_body, expr.index());
+    assert!(std::panic::catch_unwind(|| lowered.module.expr(invalid)).is_err());
+    assert!(std::panic::catch_unwind(|| lowered.module.expr_span(invalid)).is_err());
 
     let module = &lowered.module;
-    let parameter = module.functions[0].params[0].id;
-    let other = module.functions[1].params[0].id;
+    let parameter = module.headers.functions[0].params[0].id;
+    let other = module.headers.functions[1].params[0].id;
     assert_eq!((parameter.index(), other.index()), (0, 0));
     assert_eq!(module.parameter(parameter).name, "x");
     assert_eq!(module.parameter(other).name, "flag");
@@ -216,18 +233,20 @@ fn stored_node_and_source_owners_reject_an_internally_mistagged_id() {
         ParamId::new(parameter.arena(), HirOwner::Declaration, 0),
         ParamId::new(
             parameter.arena(),
-            HirOwner::Body(BodyOwner::Const(module.consts[0].id)),
+            HirOwner::Body(BodyOwner::Const(module.headers.consts[0].id)),
             0,
         ),
         ParamId::new(
             parameter.arena(),
-            HirOwner::Body(BodyOwner::Function(FunctionId::new(module.functions.len()))),
+            HirOwner::Body(BodyOwner::Function(FunctionId::new(
+                module.headers.functions.len(),
+            ))),
             0,
         ),
         ParamId::new(parameter.arena(), second.owner(), 1),
         ParamId::new(
             parameter.arena(),
-            HirOwner::Body(BodyOwner::Function(module.functions[2].id)),
+            HirOwner::Body(BodyOwner::Function(module.headers.functions[2].id)),
             0,
         ),
     ] {
@@ -236,14 +255,15 @@ fn stored_node_and_source_owners_reject_an_internally_mistagged_id() {
             "{invalid:?}"
         );
         assert!(
-            std::panic::catch_unwind(|| lowered.module.parameter(invalid).binding_span()).is_err(),
+            std::panic::catch_unwind(|| lowered.module.parameter_site(invalid).name_or_full())
+                .is_err(),
             "{invalid:?}"
         );
     }
     let mut corrupted = module.clone();
-    corrupted.functions[0].params.swap(0, 1);
+    corrupted.headers.functions[0].params.swap(0, 1);
     assert!(std::panic::catch_unwind(|| corrupted.parameter(parameter)).is_err());
     let mut corrupted = module.clone();
-    corrupted.functions.swap(0, 1);
+    corrupted.headers.functions.swap(0, 1);
     assert!(std::panic::catch_unwind(|| corrupted.parameter(parameter)).is_err());
 }

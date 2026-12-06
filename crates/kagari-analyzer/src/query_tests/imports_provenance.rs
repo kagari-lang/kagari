@@ -19,9 +19,9 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
     let leaf = insert(
         &mut sources,
         "m::nested",
-        "pub fn value() -> i32 { 7 } pub struct Data {}",
+        "pub fn value() -> i32 { 7 } pub struct Data {} pub enum Choice<T> { Ready(T) }",
     );
-    let text = "// 中文😀\r\nuse pkg::m::{nested::value as v, nested::Data};\r\nuse pkg::m; fn main(x: m::nested::Data) -> i32 { m::nested::value() + v() }";
+    let text = "// 中文😀\r\nuse pkg::m::{nested::value as v, nested::Data};\r\nuse pkg::m; fn main(x: m::nested::Data) -> i32 { m::nested::value() + v() }\r\nfn ready() -> i32 { match m::nested::Choice<i32>::Ready(7) { m::nested::Choice::Ready(value) => value } }";
     let root = insert(&mut sources, "root", text);
     let snapshot = analyze(&sources);
     let queries = snapshot.queries();
@@ -58,7 +58,11 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
         &text[use_tree.start..use_tree.end],
         "pkg::m::{nested::value as v, nested::Data}"
     );
-    for path in ["m::nested::Data", "m::nested::value()"] {
+    for path in [
+        "m::nested::Data",
+        "m::nested::value()",
+        "m::nested::Choice<i32>::Ready",
+    ] {
         let offset = text.rfind(path).unwrap();
         let root_hit = queries.source_target_at(root, offset).unwrap();
         assert!(
@@ -81,6 +85,16 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
             Some(BindingOrigin::NamedImport(_))
         ));
     }
+    let member = text.find("::Ready(7)").unwrap() + "::".len();
+    let target = queries.source_target_at(root, member).unwrap();
+    assert_eq!(target.namespace, NameNamespace::Value);
+    assert!(
+        matches!(target.target, ResolvedTarget::Source(ref source) if source.unit.file == leaf)
+    );
+    assert!(matches!(
+        target.via.first(),
+        Some(BindingOrigin::NamedImport(_))
+    ));
     let analysis = snapshot.file(root).unwrap();
     let sites = crate::sites::SourceSites::build(
         &analysis.result().facts().lowered,
@@ -231,7 +245,12 @@ fn repeated_super_prefixes_keep_physical_sites_when_root_underflows() {
         matches!(call.via.first(), Some(BindingOrigin::NamedImport(id)) if id == &facts.directives[0].id)
     );
     for namespace in NameNamespace::ALL {
-        assert!(facts.scope.lookup("missing", namespace).is_none());
+        assert!(
+            facts
+                .scope
+                .lookup(&snapshot.module_graph().catalog, "missing", namespace)
+                .is_none()
+        );
     }
 }
 
@@ -323,11 +342,19 @@ fn equal_glob_targets_keep_origins_and_absent_categories_release_fallback() {
         .names
         .imports;
     assert!(matches!(
-        imports.scope.lookup("value", NameNamespace::Value),
+        imports.scope.lookup(
+            &snapshot.module_graph().catalog,
+            "value",
+            NameNamespace::Value
+        ),
         Some(NameResolution::Unique(_))
     ));
     assert!(matches!(
-        imports.scope.lookup("Option", NameNamespace::Type),
+        imports.scope.lookup(
+            &snapshot.module_graph().catalog,
+            "Option",
+            NameNamespace::Type
+        ),
         Some(NameResolution::Unique(_))
     ));
     assert!(matches!(&imports.directives[0].resolution,

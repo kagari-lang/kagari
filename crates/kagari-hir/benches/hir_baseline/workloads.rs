@@ -36,7 +36,11 @@ impl Workload {
         } else {
             vec![Input {
                 name: "profile.kgr",
-                text: arithmetic(size, name == "generic"),
+                text: if name == "many_small_functions" {
+                    small_functions(size)
+                } else {
+                    arithmetic(size, name == "generic")
+                },
             }]
         };
         let dependency = name == "dependency_edit";
@@ -67,6 +71,14 @@ impl Workload {
         };
         workload.input_hash = workload.hash();
         workload
+    }
+
+    pub fn generation(&self) -> &'static str {
+        if self.name == "many_small_functions" {
+            "one addition per function; explicit root main; no inline modules"
+        } else {
+            GENERATION
+        }
     }
 
     pub fn scenario_names(&self, memory: bool) -> Vec<&'static str> {
@@ -146,7 +158,7 @@ impl Workload {
             hash.update(text.as_bytes());
         };
         field("hir-baseline-inputs-v1");
-        field(GENERATION);
+        field(self.generation());
         field(&self.name);
         field(&self.size.to_string());
         for input in &self.inputs {
@@ -172,6 +184,15 @@ impl Workload {
         }
         hash.finalize().to_hex().to_string()
     }
+}
+
+fn small_functions(size: usize) -> String {
+    let mut text = String::new();
+    for i in 0..size {
+        writeln!(text, "pub fn f{i}(x: i32) -> i32 {{ x + 0 }}").unwrap();
+    }
+    text.push_str("fn main() -> i32 { f0(0) }\n");
+    text
 }
 
 fn arithmetic(size: usize, generic: bool) -> String {

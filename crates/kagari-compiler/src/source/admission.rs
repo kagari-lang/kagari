@@ -91,7 +91,7 @@ impl<'a> CheckedModule<'a> {
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
         let analysis = source.checked_analysis();
-        for declaration in source.headers().native_types {
+        for declaration in &source.headers().native_types {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;
             if !declaration.fields.is_empty() && !declaration.is_host {
                 return Err(AdmissionError::InvalidModule(

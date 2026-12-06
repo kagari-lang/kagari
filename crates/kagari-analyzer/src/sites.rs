@@ -23,13 +23,13 @@ struct ExpressionSite {
     reference: Option<Span>,
     owner: Option<Span>,
     fields: Vec<Option<Span>>,
-    path: Vec<(String, Span)>,
+    path: Vec<Span>,
 }
 
 #[derive(Debug, Default)]
 struct TypeSite {
     name: Option<Span>,
-    path: Vec<(String, Span)>,
+    path: Vec<Span>,
 }
 
 /// Coordinates always address the analysis text, never a copied declaration's location.
@@ -47,12 +47,6 @@ fn key(span: Span) -> (usize, usize) {
     (span.start, span.end)
 }
 
-fn segments<'a>(names: impl Iterator<Item = Ast<'a, Name>>) -> Vec<(String, Span)> {
-    names
-        .filter_map(|name| Some((name.text()?, name.body_span())))
-        .collect()
-}
-
 fn type_site(path: Option<Ast<'_, Path>>, terminal: Option<Ast<'_, Name>>) -> TypeSite {
     TypeSite {
         name: path
@@ -60,7 +54,7 @@ fn type_site(path: Option<Ast<'_, Path>>, terminal: Option<Ast<'_, Name>>) -> Ty
             .or(terminal)
             .map(|name| name.body_span()),
         path: path
-            .map(|path| segments(path.segments()))
+            .map(|path| path.segments().map(|name| name.body_span()).collect())
             .unwrap_or_default(),
     }
 }
@@ -115,7 +109,11 @@ impl<'a> SourceSites<'a> {
                                 .or_else(|| path.qualified_type()?.member())
                                 .map(|name| name.body_span()),
                             owner,
-                            path: segments(path_segments.into_iter().chain(path.name())),
+                            path: path_segments
+                                .into_iter()
+                                .chain(path.name())
+                                .map(|name| name.body_span())
+                                .collect(),
                             ..Default::default()
                         },
                     );
@@ -259,20 +257,18 @@ impl<'a> SourceSites<'a> {
 
     pub(crate) fn expr_reference_span(&self, id: ExprId) -> Option<Span> {
         self.expressions
-            .get(&key(self.lowered.module.expr(id).origin.source_span()?))?
+            .get(&key(self.lowered.module.expr_span(id)))?
             .reference
     }
 
     pub(crate) fn expr_owner_span(&self, id: ExprId) -> Option<Span> {
         self.expressions
-            .get(&key(self.lowered.module.expr(id).origin.source_span()?))?
+            .get(&key(self.lowered.module.expr_span(id)))?
             .owner
     }
 
-    pub(crate) fn expr_path(&self, id: ExprId) -> &[(String, Span)] {
-        let Some(span) = self.lowered.module.expr(id).origin.source_span() else {
-            return &[];
-        };
+    pub(crate) fn expr_path_spans(&self, id: ExprId) -> &[Span] {
+        let span = self.lowered.module.expr_span(id);
         self.expressions
             .get(&key(span))
             .map_or(&[], |site| &site.path)
@@ -282,43 +278,31 @@ impl<'a> SourceSites<'a> {
         Some(
             &self
                 .expressions
-                .get(&key(self.lowered.module.expr(id).origin.source_span()?))?
+                .get(&key(self.lowered.module.expr_span(id)))?
                 .fields,
         )
     }
 
     pub(crate) fn place_member_span(&self, id: PlaceId) -> Option<Span> {
         self.expressions
-            .get(&key(self.lowered.module.place(id).origin.source_span()?))?
+            .get(&key(self.lowered.module.place_span(id)))?
             .reference
     }
 
     pub(crate) fn pattern_reference_span(&self, id: PatternId) -> Option<Span> {
         self.patterns
-            .get(&key(self
-                .lowered
-                .module
-                .pattern(id)
-                .origin
-                .source_span()?))
+            .get(&key(self.lowered.module.pattern_span(id)))
             .copied()
     }
 
     pub(crate) fn type_name_span(&self, id: TypeRefId) -> Option<Span> {
         self.types
-            .get(&key(self
-                .lowered
-                .module
-                .type_ref(id)
-                .origin
-                .source_span()?))?
+            .get(&key(self.lowered.module.type_ref_span(id)))?
             .name
     }
 
-    pub(crate) fn type_path(&self, id: TypeRefId) -> &[(String, Span)] {
-        let Some(span) = self.lowered.module.type_ref(id).origin.source_span() else {
-            return &[];
-        };
+    pub(crate) fn type_path_spans(&self, id: TypeRefId) -> &[Span] {
+        let span = self.lowered.module.type_ref_span(id);
         self.types.get(&key(span)).map_or(&[], |site| &site.path)
     }
 }

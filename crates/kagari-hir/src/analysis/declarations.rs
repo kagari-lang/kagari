@@ -33,7 +33,7 @@ pub(crate) fn validate_attribute_names(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) -> Result<(), AnalysisError> {
-    for attribute in &lowered.module.attributes {
+    for (attribute, span) in lowered.module.attributes() {
         cancel.check()?;
         let kind = match attribute.name.as_str() {
             "meta" | "lang" => continue,
@@ -45,7 +45,7 @@ pub(crate) fn validate_attribute_names(
                 name: attribute.name.clone(),
             },
         };
-        diagnostics.push(Diagnostic::error(kind).with_span(attribute.span));
+        diagnostics.push(Diagnostic::error(kind).with_span(span));
     }
     Ok(())
 }

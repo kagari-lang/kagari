@@ -18,7 +18,7 @@ impl InstancePlanner<'_> {
 
         // This prefix is shared by all importing planners. No layout/adapter work
         // may enqueue a callable until every initializer has its reserved index.
-        for item in module.headers().statics {
+        for item in &module.headers().statics {
             self.check()?;
             let span = module
                 .declaration_span(Item::Static(item.id))
@@ -57,7 +57,7 @@ impl InstancePlanner<'_> {
                 initializer: id,
             });
         }
-        for item in module.headers().statics {
+        for item in &module.headers().statics {
             self.record_layout_root(
                 &module.environment().signatures().statics()[&item.id],
                 &Default::default(),

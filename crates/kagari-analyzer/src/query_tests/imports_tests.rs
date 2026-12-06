@@ -468,7 +468,11 @@ fn deep_aliases_and_direct_leaves_share_declarations_without_child_bindings() {
             .facts()
             .names
             .items
-            .lookup("nested", NameNamespace::Type)
+            .lookup(
+                &snapshot.module_graph().catalog,
+                "nested",
+                NameNamespace::Type
+            )
             .is_none()
     );
     let missing = insert(

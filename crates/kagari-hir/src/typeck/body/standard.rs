@@ -39,7 +39,7 @@ impl BodyChecker<'_> {
             }
             actual.recover_from(expected);
             if self.type_table.enum_constructor(site).is_some() && !actual.is_unresolved() {
-                let span = self.lowered.module.expr(site).origin.diagnostic_span();
+                let span = self.lowered.module.expr_span(site);
                 self.diagnostics.retain(|d| {
                     !(d.span == Some(span)
                         && matches!(d.kind, DiagnosticKind::CannotInferGenericArgument { .. }))
@@ -47,14 +47,14 @@ impl BodyChecker<'_> {
             }
             match &self.lowered.module.expr(site).kind {
                 ExprKind::Block(block) => {
-                    pending.extend(self.lowered.module.block(*block).tail_expr)
+                    pending.extend(self.lowered.module.block(*block).tail_expr())
                 }
                 ExprKind::If {
                     then_branch,
                     else_branch,
                     ..
                 } => {
-                    pending.extend(self.lowered.module.block(*then_branch).tail_expr);
+                    pending.extend(self.lowered.module.block(*then_branch).tail_expr());
                     pending.extend(else_branch.iter().copied());
                 }
                 _ => {}
@@ -259,7 +259,7 @@ impl BodyChecker<'_> {
                 type_name: ty.display_name(),
                 trait_name,
             })
-            .with_span(self.lowered.module.expr(site).origin.diagnostic_span()),
+            .with_span(self.lowered.module.expr_span(site)),
         );
     }
 

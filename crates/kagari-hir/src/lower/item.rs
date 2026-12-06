@@ -23,16 +23,20 @@ use crate::{
             },
             function::{Function, FunctionImplementation, FunctionKind, Param},
             module::{Import, ImportLeaf, ModuleDecl, UseDecl as HirUseDecl},
+            source_map::{DeclarationSite, UseSite},
             storage::{ConstItem, ConstOwner, StaticItem},
         },
-        origin::NodeOrigin,
-        ty::{TypeKind, TypeMember},
+        nodes::BodyRoot,
+        ty::{LoweredType, LoweredTypeArgument},
         writeability::Writeability,
     },
-    lower::context::{self, Lowerer, syntax_span, token_span},
+    lower::{
+        context::{self, Lowerer, syntax_span, token_span},
+        ty::lower_path,
+    },
 };
 use kagari_syntax::ast::{
-    borrow::Ast,
+    borrow::{Ast, AstNode, AttributeOwner, NodeData},
     item::{
         AssociatedType as AstAssociatedType, ConstDef, EnumDef, FnDef, ImplBlock, MethodDef,
         ModuleDef, NativeTypeDef, StaticDef, StructDef, TraitDef as AstTraitDef,
@@ -40,13 +44,11 @@ use kagari_syntax::ast::{
     },
     misc::{FieldList, GenericParamList, ParamList, TraitRef as AstTraitRef, WhereClause},
     module::ModuleSyntax,
-    views::ItemView,
+    views::{ExprView, ItemView},
 };
 use kagari_types::{variant::VariantShape, visibility::Visibility};
 
 use kagari_base::span::Span;
-
-use smallvec::SmallVec;
 
 fn lower_visibility(visibility: AstVisibility) -> Visibility {
     match visibility {
@@ -57,7 +59,26 @@ fn lower_visibility(visibility: AstVisibility) -> Visibility {
     }
 }
 
+fn header_site(node: &impl AstNode, name: Option<Span>) -> DeclarationSite {
+    DeclarationSite {
+        full: syntax_span(node),
+        name,
+    }
+}
+
 impl Lowerer {
+    fn record_header<T: AttributeOwner + NodeData>(
+        &mut self,
+        target: AttributeTarget,
+        node: Ast<'_, T>,
+        name: Option<Span>,
+    ) {
+        self.module
+            .item_sources
+            .record_target(target, header_site(&node, name));
+        self.attach_attributes(node, target);
+    }
+
     /// Collects top-level declarations; cancellation leaves partial work for the caller to reject.
     pub(crate) fn lower_module(&mut self, module: &ModuleSyntax) {
         for item in module.items() {
@@ -68,64 +89,66 @@ impl Lowerer {
                 ItemView::Error(_) => {}
                 ItemView::TypeAlias(declaration) => {
                     let item = self.lower_type_alias(&declaration);
-                    self.module.items.push(Item::TypeAlias(item.id));
-                    self.module.type_aliases.push(item);
+                    self.module.headers.items.push(Item::TypeAlias(item.id));
+                    self.module.headers.type_aliases.push(item);
                 }
                 ItemView::NativeTypeDef(declaration) => {
                     let item = self.lower_native_type(&declaration);
-                    self.module.items.push(Item::NativeType(item.id));
-                    self.module.native_types.push(item);
+                    self.module.headers.items.push(Item::NativeType(item.id));
+                    self.module.headers.native_types.push(item);
                 }
                 ItemView::ModuleDef(module_def) => {
                     let hir_module = self.lower_module_decl(&module_def);
-                    self.module.items.push(Item::Module(hir_module.id));
-                    self.module.modules.push(hir_module);
+                    self.module.headers.items.push(Item::Module(hir_module.id));
+                    self.module.headers.modules.push(hir_module);
                 }
                 ItemView::UseDecl(use_decl) => self.lower_use_decl(&use_decl),
                 ItemView::TraitDef(trait_def) => {
                     let hir_trait = self.lower_trait(&trait_def);
-                    self.module.items.push(Item::Trait(hir_trait.id));
-                    self.module.traits.push(hir_trait);
+                    self.module.headers.items.push(Item::Trait(hir_trait.id));
+                    self.module.headers.traits.push(hir_trait);
                 }
                 ItemView::ImplBlock(impl_block) => {
                     let hir_impl = self.lower_impl(&impl_block);
-                    self.module.items.push(Item::Impl(hir_impl.id));
-                    self.module.impls.push(hir_impl);
+                    self.module.headers.items.push(Item::Impl(hir_impl.id));
+                    self.module.headers.impls.push(hir_impl);
                 }
                 ItemView::FnDef(function) => {
                     let id = self.lower_function(&function, FunctionKind::User);
-                    self.module.items.push(Item::Function(id));
+                    self.module.headers.items.push(Item::Function(id));
                 }
                 ItemView::ConstDef(const_def) => {
                     let hir_const = self.lower_const(&const_def, None);
-                    self.module.items.push(Item::Const(hir_const.id));
-                    self.module.consts.push(hir_const);
+                    self.module.headers.items.push(Item::Const(hir_const.id));
+                    self.module.headers.consts.push(hir_const);
                 }
                 ItemView::StaticDef(definition) => {
                     let item = self.lower_static(&definition);
-                    self.module.items.push(Item::Static(item.id));
-                    self.module.statics.push(item);
+                    self.module.headers.items.push(Item::Static(item.id));
+                    self.module.headers.statics.push(item);
                 }
                 ItemView::StructDef(struct_def) => {
                     let hir_struct = self.lower_struct(&struct_def);
-                    self.module.items.push(Item::Struct(hir_struct.id));
-                    self.module.structs.push(hir_struct);
+                    self.module.headers.items.push(Item::Struct(hir_struct.id));
+                    self.module.headers.structs.push(hir_struct);
                 }
                 ItemView::EnumDef(enum_def) => {
                     let hir_enum = self.lower_enum(&enum_def);
-                    self.module.items.push(Item::Enum(hir_enum.id));
-                    self.module.enums.push(hir_enum);
+                    self.module.headers.items.push(Item::Enum(hir_enum.id));
+                    self.module.headers.enums.push(hir_enum);
                 }
             }
         }
     }
 
     fn lower_type_alias(&mut self, declaration: &Ast<'_, AstTypeAlias>) -> TypeAlias {
-        let id = TypeAliasId::new(self.module.type_aliases.len());
-        self.attach_attributes(*declaration, AttributeTarget::Item(Item::TypeAlias(id)));
+        let id = TypeAliasId::new(self.module.headers.type_aliases.len());
+        self.record_header(
+            AttributeTarget::Item(Item::TypeAlias(id)),
+            *declaration,
+            declaration.name().as_ref().map(token_span),
+        );
         TypeAlias {
-            origin: NodeOrigin::Source(syntax_span(declaration)),
-            name_span: declaration.name().as_ref().map(token_span),
             id,
             visibility: lower_visibility(declaration.visibility()),
             name: declaration.name_text().unwrap_or_default(),
@@ -142,11 +165,13 @@ impl Lowerer {
     }
 
     fn lower_native_type(&mut self, declaration: &Ast<'_, NativeTypeDef>) -> NativeTypeDeclaration {
-        let id = NativeTypeId::new(self.module.native_types.len());
-        self.attach_attributes(*declaration, AttributeTarget::Item(Item::NativeType(id)));
+        let id = NativeTypeId::new(self.module.headers.native_types.len());
+        self.record_header(
+            AttributeTarget::Item(Item::NativeType(id)),
+            *declaration,
+            declaration.name().as_ref().map(token_span),
+        );
         NativeTypeDeclaration {
-            origin: NodeOrigin::Source(syntax_span(declaration)),
-            name_span: declaration.name().as_ref().map(token_span),
             is_host: declaration.is_host(),
             id,
             visibility: lower_visibility(declaration.visibility()),
@@ -168,11 +193,13 @@ impl Lowerer {
     }
 
     fn lower_module_decl(&mut self, module_def: &Ast<'_, ModuleDef>) -> ModuleDecl {
-        let id = ModuleId::new(self.module.modules.len());
-        self.attach_attributes(*module_def, AttributeTarget::Item(Item::Module(id)));
+        let id = ModuleId::new(self.module.headers.modules.len());
+        self.record_header(
+            AttributeTarget::Item(Item::Module(id)),
+            *module_def,
+            module_def.name().as_ref().map(token_span),
+        );
         ModuleDecl {
-            origin: NodeOrigin::Source(syntax_span(module_def)),
-            name_span: module_def.name().as_ref().map(token_span),
             id,
             visibility: lower_visibility(module_def.visibility()),
             name: module_def.name_text().unwrap_or_default(),
@@ -181,21 +208,20 @@ impl Lowerer {
     }
 
     fn lower_use_decl(&mut self, use_decl: &Ast<'_, UseDecl>) {
-        let id = UseId::new(self.module.uses.len());
+        let id = UseId::new(self.module.headers.uses.len());
         self.attach_attributes(*use_decl, AttributeTarget::Use(id));
-        let start = self.module.imports.len();
-        if let Some(tree) = use_decl.tree() {
-            self.lower_use_tree(
-                lower_visibility(use_decl.visibility()),
-                None,
-                &tree,
-                token_span(&tree),
-            );
+        let tree = use_decl.tree();
+        self.module.item_sources.uses.push(UseSite {
+            full: syntax_span(use_decl),
+            tree: tree.as_ref().map(token_span),
+        });
+        let start = self.module.headers.imports.len();
+        if let Some(tree) = tree {
+            self.lower_use_tree(lower_visibility(use_decl.visibility()), None, &tree);
         }
-        self.module.uses.push(HirUseDecl {
-            origin: NodeOrigin::Source(syntax_span(use_decl)),
+        self.module.headers.uses.push(HirUseDecl {
             id,
-            imports: start..self.module.imports.len(),
+            imports: start..self.module.headers.imports.len(),
         });
     }
 
@@ -210,7 +236,6 @@ impl Lowerer {
         visibility: Visibility,
         base: Option<Vec<String>>,
         tree: &Ast<'_, UseTree>,
-        root_span: Span,
     ) {
         let mut path = base.unwrap_or_default();
         if let Some(local) = tree.path() {
@@ -222,26 +247,24 @@ impl Lowerer {
         }
         let nested = tree.nested_trees().collect::<Vec<_>>();
         if nested.is_empty() {
-            self.lower_import(visibility, path, tree, root_span);
+            self.lower_import(visibility, path, tree);
         } else {
             for child in nested {
-                self.lower_use_tree(visibility, Some(path.clone()), &child, root_span);
+                self.lower_use_tree(visibility, Some(path.clone()), &child);
             }
         }
     }
 
     /// Stores one leaf; public members derive from resolved bindings.
-    fn lower_import(
-        &mut self,
-        visibility: Visibility,
-        path: Vec<String>,
-        tree: &Ast<'_, UseTree>,
-        root_span: Span,
-    ) {
+    fn lower_import(&mut self, visibility: Visibility, path: Vec<String>, tree: &Ast<'_, UseTree>) {
         let explicit = tree.alias().and_then(|alias| alias.text());
         let glob = tree.is_glob();
 
-        self.module.imports.push(Import {
+        self.module
+            .item_sources
+            .import_leaves
+            .push(token_span(tree));
+        self.module.headers.imports.push(Import {
             namespace: None,
             visibility,
             kind: if glob {
@@ -250,14 +273,16 @@ impl Lowerer {
                 ImportLeaf::Named { alias: explicit }
             },
             segments: path,
-            span: token_span(tree),
-            root_span,
         });
     }
 
     pub(crate) fn lower_trait(&mut self, trait_def: &Ast<'_, AstTraitDef>) -> TraitDef {
-        let id = TraitId::new(self.module.traits.len());
-        self.attach_attributes(*trait_def, AttributeTarget::Item(Item::Trait(id)));
+        let id = TraitId::new(self.module.headers.traits.len());
+        self.record_header(
+            AttributeTarget::Item(Item::Trait(id)),
+            *trait_def,
+            trait_def.name().as_ref().map(token_span),
+        );
         let generic_params = trait_def
             .generic_params()
             .map(|params| self.lower_generic_params(&params))
@@ -268,8 +293,6 @@ impl Lowerer {
             .map(|(slot, method)| self.lower_trait_method(&method, &generic_params, id, slot))
             .collect::<Vec<_>>();
         TraitDef {
-            origin: NodeOrigin::Source(syntax_span(trait_def)),
-            name_span: trait_def.name().as_ref().map(token_span),
             associated_consts: trait_def
                 .associated_consts()
                 .enumerate()
@@ -301,8 +324,8 @@ impl Lowerer {
     }
 
     fn lower_impl(&mut self, impl_block: &Ast<'_, ImplBlock>) -> Impl {
-        let id = ImplId::new(self.module.impls.len());
-        self.attach_attributes(*impl_block, AttributeTarget::Item(Item::Impl(id)));
+        let id = ImplId::new(self.module.headers.impls.len());
+        self.record_header(AttributeTarget::Item(Item::Impl(id)), *impl_block, None);
         let generic_params = impl_block
             .generic_params()
             .map(|params| self.lower_generic_params(&params))
@@ -315,7 +338,6 @@ impl Lowerer {
             .map(|method| self.lower_impl_method(&method, for_type, &generic_params))
             .collect::<Vec<_>>();
         Impl {
-            origin: NodeOrigin::Source(syntax_span(impl_block)),
             id,
             associated_consts: impl_block
                 .associated_consts()
@@ -350,18 +372,20 @@ impl Lowerer {
         owner: AssociatedOwner,
         index: usize,
     ) -> AssociatedType {
-        self.attach_attributes(*item, AttributeTarget::AssociatedType { owner, index });
+        self.record_header(
+            AttributeTarget::AssociatedType { owner, index },
+            *item,
+            item.name().as_ref().map(token_span),
+        );
         let name = item.name_text().unwrap_or_default();
         let name_ref = self.alloc_type(
             item.name()
                 .as_ref()
                 .map(token_span)
                 .unwrap_or_else(|| syntax_span(item)),
-            TypeKind::Named(name.clone()),
+            LoweredType::named(name.clone()),
         );
         AssociatedType {
-            origin: NodeOrigin::Source(syntax_span(item)),
-            name_span: item.name().as_ref().map(token_span),
             generic_params: item
                 .generic_params()
                 .map(|params| self.lower_generic_params(&params))
@@ -393,8 +417,6 @@ impl Lowerer {
         let function_id = function.id;
         self.finish_function(function);
         TraitMethod {
-            origin: NodeOrigin::Source(syntax_span(method)),
-            name_span: method.name().as_ref().map(token_span),
             has_default: method.is_native() || method.body().is_some(),
             id,
             name: method.name_text().unwrap_or_default(),
@@ -422,7 +444,7 @@ impl Lowerer {
         }
     }
 
-    /// Builds a method's function slot under its owner, combining inherited and method generic binders.
+    /// Lowers a method header, combining inherited and method generic binders.
     fn lower_method_function(
         &mut self,
         method: &Ast<'_, MethodDef>,
@@ -431,8 +453,12 @@ impl Lowerer {
         inherited_generics: &[GenericParamId],
     ) -> Function {
         let id = self.reserve_function();
-        self.attach_attributes(*method, AttributeTarget::Item(Item::Function(id)));
-        let previous_owner = self.set_owner(HirOwner::Body(BodyOwner::Function(id)));
+        self.record_header(
+            AttributeTarget::Item(Item::Function(id)),
+            *method,
+            method.name().as_ref().map(token_span),
+        );
+        let previous_owner = self.set_owner(HirOwner::Declaration);
         let params = self.lower_method_params(id, &method.param_list(), receiver_ty);
         let mut generic_params = inherited_generics.to_vec();
         generic_params.extend(
@@ -442,8 +468,6 @@ impl Lowerer {
                 .unwrap_or_default(),
         );
         let result = Function {
-            origin: NodeOrigin::Source(syntax_span(method)),
-            name_span: method.name().as_ref().map(token_span),
             id,
             kind,
             is_async: method.is_async(),
@@ -462,7 +486,10 @@ impl Lowerer {
                 method
                     .body()
                     .map_or(FunctionImplementation::Required, |body| {
-                        FunctionImplementation::Script(self.lower_block(&body))
+                        self.lower_body(BodyOwner::Function(id), |lowerer| {
+                            BodyRoot::Block(lowerer.lower_block(&body))
+                        });
+                        FunctionImplementation::Script
                     })
             },
         };
@@ -494,26 +521,28 @@ impl Lowerer {
                     HirOwner::Body(BodyOwner::Function(function)),
                     index,
                 );
-                Param {
-                    origin: NodeOrigin::Source(syntax_span(&param)),
-                    name_span: param.name().as_ref().map(token_span),
+                self.module.item_sources.record_parameter(
                     id,
-                    name,
-                    ty,
-                }
+                    header_site(&param, param.name().as_ref().map(token_span)),
+                );
+                Param { id, name, ty }
             })
             .collect::<Vec<_>>()
     }
 
-    /// Allocates a function ID, lowers signature/body under its owner, then restores the prior owner.
+    /// Lowers the header as a declaration, even for a function declared inside a body.
     pub(crate) fn lower_function(
         &mut self,
         function: &Ast<'_, FnDef>,
         kind: FunctionKind,
     ) -> FunctionId {
         let id = self.reserve_function();
-        self.attach_attributes(*function, AttributeTarget::Item(Item::Function(id)));
-        let previous_owner = self.set_owner(HirOwner::Body(BodyOwner::Function(id)));
+        self.record_header(
+            AttributeTarget::Item(Item::Function(id)),
+            *function,
+            function.name().as_ref().map(token_span),
+        );
+        let previous_owner = self.set_owner(HirOwner::Declaration);
         let params = function
             .param_list()
             .params()
@@ -524,9 +553,11 @@ impl Lowerer {
                     HirOwner::Body(BodyOwner::Function(id)),
                     index,
                 );
+                self.module.item_sources.record_parameter(
+                    parameter,
+                    header_site(&param, param.name().as_ref().map(token_span)),
+                );
                 Param {
-                    origin: NodeOrigin::Source(syntax_span(&param)),
-                    name_span: param.name().as_ref().map(token_span),
                     id: parameter,
                     name: param.name_text().unwrap_or_default(),
                     ty: param
@@ -538,8 +569,6 @@ impl Lowerer {
             .collect();
 
         let result = Function {
-            origin: NodeOrigin::Source(syntax_span(function)),
-            name_span: function.name().as_ref().map(token_span),
             id,
             kind,
             is_async: function.is_async(),
@@ -561,7 +590,10 @@ impl Lowerer {
                 function
                     .body()
                     .map_or(FunctionImplementation::Required, |body| {
-                        FunctionImplementation::Script(self.lower_block(&body))
+                        self.lower_body(BodyOwner::Function(id), |lowerer| {
+                            BodyRoot::Block(lowerer.lower_block(&body))
+                        });
+                        FunctionImplementation::Script
                     })
             },
         };
@@ -574,19 +606,13 @@ impl Lowerer {
         params
             .params()
             .map(|param| {
-                let origin = NodeOrigin::Source(syntax_span(&param));
-                let name_span = param.name().as_ref().map(token_span);
+                let site = header_site(&param, param.name().as_ref().map(token_span));
                 let name = param.name_text().unwrap_or_default();
                 let bounds = param
                     .bounds()
                     .map(|bounds| self.lower_trait_refs(bounds.bounds()))
                     .unwrap_or_default();
-                self.alloc_generic_param(GenericParam {
-                    origin,
-                    name_span,
-                    name,
-                    bounds,
-                })
+                self.alloc_generic_param(GenericParam { name, bounds }, site)
             })
             .collect()
     }
@@ -621,86 +647,79 @@ impl Lowerer {
 
     /// Encodes trait syntax as type syntax; callable inputs become a tuple argument and an `Output` binding.
     pub(crate) fn lower_trait_ref(&mut self, trait_ref: &Ast<'_, AstTraitRef>) -> TraitRef {
-        let name = trait_ref.path_text().unwrap_or_default();
-        let args: SmallVec<[TypeRefId; 4]> = trait_ref
-            .generic_args()
-            .map(|args| args.args().map(|arg| self.lower_type(&arg)).collect())
-            .unwrap_or_default();
+        let path = trait_ref.path();
         let kind = if let Some(callable) = trait_ref.callable() {
             let input_span = callable.input_span();
             let inputs = callable.inputs().map(|ty| self.lower_type(&ty)).collect();
-            let tuple = self.alloc_type(input_span, TypeKind::Tuple(inputs));
+            let tuple = self.alloc_type(input_span, LoweredType::Tuple(inputs));
             let output = if let Some(output) = callable.output() {
                 self.lower_type(&output)
             } else {
                 let end = token_span(trait_ref).end;
                 self.alloc_type(
                     Span { start: end, end },
-                    TypeKind::Tuple(Default::default()),
+                    LoweredType::Tuple(Default::default()),
                 )
             };
-            TypeKind::Generic {
-                name,
-                args: smallvec::smallvec![tuple],
-                bindings: vec![(TypeMember::Named("Output".into()), output)],
-                positional_after_binding: false,
+            LoweredType::Generic {
+                path: lower_path(path),
+                arguments: [
+                    LoweredTypeArgument::Positional(tuple),
+                    LoweredTypeArgument::Binding("Output".into(), output),
+                ]
+                .into_iter()
+                .collect(),
                 callable_syntax: true,
             }
-        } else if trait_ref.generic_args().is_none() {
-            TypeKind::Named(name)
+        } else if let Some(list) = trait_ref.generic_args() {
+            self.applied_type_kind(path, list)
         } else {
-            let list = trait_ref.generic_args().expect("generic arguments");
-            let bindings = self.lower_associated_bindings(&list);
-            TypeKind::Generic {
-                name,
-                args,
-                bindings,
-                callable_syntax: false,
-                positional_after_binding: list.positional_after_binding(),
-            }
+            LoweredType::Named(lower_path(path))
         };
         let ty = self.alloc_type(context::token_span(trait_ref), kind);
 
         TraitRef { ty }
     }
 
-    /// Lowers annotation and initializer under a fresh constant body owner, restoring the caller's owner.
+    /// Lowers the annotation in the declaration and isolates the initializer in its body.
     fn lower_const(
         &mut self,
         const_def: &Ast<'_, ConstDef>,
         owner: Option<ConstOwner>,
     ) -> ConstItem {
-        let id = ConstId::new(self.module.consts.len());
+        let id = ConstId::new(self.module.headers.consts.len());
+        self.module.item_sources.record_item(
+            Item::Const(id),
+            header_site(const_def, const_def.name().as_ref().map(token_span)),
+        );
         // Associated members attach once to their inline slot, not the initializer row.
         if owner.is_none() {
             self.attach_attributes(*const_def, AttributeTarget::Item(Item::Const(id)));
         }
-        let previous_owner = self.set_owner(HirOwner::Body(BodyOwner::Const(id)));
-        let result = ConstItem {
-            origin: NodeOrigin::Source(syntax_span(const_def)),
-            name_span: const_def.name().as_ref().map(token_span),
+        let item = ConstItem {
             owner,
             id,
             visibility: lower_visibility(const_def.visibility()),
             name: const_def.name_text().unwrap_or_default(),
             ty: const_def.ty().map(|ty| self.lower_type(&ty)),
-            initializer: const_def
-                .initializer()
-                .map(|expr| self.lower_expr(&expr))
-                .unwrap_or_else(|| self.missing_expr()),
         };
-        self.set_owner(previous_owner);
-        result
+        self.lower_initializer(BodyOwner::Const(id), const_def.initializer());
+        item
     }
 
     fn lower_static(&mut self, definition: &Ast<'_, StaticDef>) -> StaticItem {
-        let id = StaticId::new(self.module.statics.len());
-        self.attach_attributes(*definition, AttributeTarget::Item(Item::Static(id)));
-        let previous_owner = self.set_owner(HirOwner::Body(BodyOwner::Static(id)));
+        let id = StaticId::new(self.module.headers.statics.len());
+        self.record_header(
+            AttributeTarget::Item(Item::Static(id)),
+            *definition,
+            definition.name().as_ref().map(token_span),
+        );
+        let initializer = definition.initializer();
+        self.module
+            .item_sources
+            .static_initializers
+            .push(initializer.as_ref().map(syntax_span));
         let item = StaticItem {
-            origin: NodeOrigin::Source(syntax_span(definition)),
-            name_span: definition.name().as_ref().map(token_span),
-            initializer_span: definition.initializer().as_ref().map(syntax_span),
             id,
             visibility: lower_visibility(definition.visibility()),
             name: definition
@@ -713,13 +732,18 @@ impl Lowerer {
                 Writeability::Val
             },
             ty: definition.ty().map(|ty| self.lower_type(&ty)),
-            initializer: definition
-                .initializer()
-                .map(|expr| self.lower_expr(&expr))
-                .unwrap_or_else(|| self.missing_expr()),
         };
-        self.set_owner(previous_owner);
+        self.lower_initializer(BodyOwner::Static(id), initializer);
         item
+    }
+
+    fn lower_initializer(&mut self, owner: BodyOwner, initializer: Option<ExprView<'_>>) {
+        self.lower_body(owner, |lowerer| {
+            BodyRoot::Expr(match initializer {
+                Some(expr) => lowerer.lower_expr(&expr),
+                None => lowerer.missing_expr(),
+            })
+        });
     }
 
     fn lower_associated_const(
@@ -734,7 +758,7 @@ impl Lowerer {
             item.name()
                 .map(|name| token_span(&name))
                 .unwrap_or_else(|| syntax_span(item)),
-            TypeKind::Named(name.clone()),
+            LoweredType::named(name.clone()),
         );
         let (ty, initializer) = if item.initializer().is_some() {
             let initializer_owner = match owner {
@@ -746,7 +770,7 @@ impl Lowerer {
                 .ty
                 .unwrap_or_else(|| self.synthetic_named_type("<missing>"));
             let id = constant.id;
-            self.module.consts.push(constant);
+            self.module.headers.consts.push(constant);
             (ty, Some(id))
         } else {
             (
@@ -756,9 +780,14 @@ impl Lowerer {
                 None,
             )
         };
+        self.module.item_sources.record_associated_const(
+            owner,
+            index,
+            initializer
+                .is_none()
+                .then(|| header_site(item, item.name().as_ref().map(token_span))),
+        );
         AssociatedConst {
-            origin: NodeOrigin::Source(syntax_span(item)),
-            name_span: item.name().as_ref().map(token_span),
             name,
             name_ref,
             ty,
@@ -767,8 +796,12 @@ impl Lowerer {
     }
 
     fn lower_struct(&mut self, struct_def: &Ast<'_, StructDef>) -> Struct {
-        let id = StructId::new(self.module.structs.len());
-        self.attach_attributes(*struct_def, AttributeTarget::Item(Item::Struct(id)));
+        let id = StructId::new(self.module.headers.structs.len());
+        self.record_header(
+            AttributeTarget::Item(Item::Struct(id)),
+            *struct_def,
+            struct_def.name().as_ref().map(token_span),
+        );
         let generic_params = struct_def
             .generic_params()
             .map(|params| self.lower_generic_params(&params))
@@ -776,8 +809,6 @@ impl Lowerer {
         let fields = self.lower_fields(struct_def.field_list(), FieldOwner::Struct(id));
 
         Struct {
-            origin: NodeOrigin::Source(syntax_span(struct_def)),
-            name_span: struct_def.name().as_ref().map(token_span),
             id,
             visibility: lower_visibility(struct_def.visibility()),
             name: struct_def.name_text().unwrap_or_default(),
@@ -798,10 +829,12 @@ impl Lowerer {
                 .enumerate()
                 .map(|(slot, field)| {
                     let field_id = FieldId::new(self.module.nodes.arena(), owner, slot);
-                    self.attach_attributes(field, AttributeTarget::Field(field_id));
+                    self.record_header(
+                        AttributeTarget::Field(field_id),
+                        field,
+                        field.name().as_ref().map(token_span),
+                    );
                     Field {
-                        origin: NodeOrigin::Source(syntax_span(&field)),
-                        name_span: field.name().as_ref().map(token_span),
                         visibility: lower_visibility(field.visibility()),
                         id: field_id,
                         writeability: if field.is_var() {
@@ -822,8 +855,12 @@ impl Lowerer {
     }
 
     fn lower_enum(&mut self, enum_def: &Ast<'_, EnumDef>) -> Enum {
-        let id = EnumId::new(self.module.enums.len());
-        self.attach_attributes(*enum_def, AttributeTarget::Item(Item::Enum(id)));
+        let id = EnumId::new(self.module.headers.enums.len());
+        self.record_header(
+            AttributeTarget::Item(Item::Enum(id)),
+            *enum_def,
+            enum_def.name().as_ref().map(token_span),
+        );
         let generic_params = enum_def
             .generic_params()
             .map(|params| self.lower_generic_params(&params))
@@ -836,7 +873,11 @@ impl Lowerer {
                     .enumerate()
                     .map(|(slot, variant)| {
                         let variant_id = VariantId::new(self.module.nodes.arena(), id, slot);
-                        self.attach_attributes(variant, AttributeTarget::Variant(variant_id));
+                        self.record_header(
+                            AttributeTarget::Variant(variant_id),
+                            variant,
+                            variant.name().as_ref().map(token_span),
+                        );
                         let (shape, payload) = if let Some(named) = variant.named_payload() {
                             let (labels, types) = named
                                 .fields()
@@ -861,8 +902,6 @@ impl Lowerer {
                         };
                         Variant {
                             shape,
-                            origin: NodeOrigin::Source(syntax_span(&variant)),
-                            name_span: variant.name().as_ref().map(token_span),
                             id: variant_id,
                             name: variant.name_text().unwrap_or_default(),
                             payload,
@@ -873,8 +912,6 @@ impl Lowerer {
             .unwrap_or_default();
 
         Enum {
-            origin: NodeOrigin::Source(syntax_span(enum_def)),
-            name_span: enum_def.name().as_ref().map(token_span),
             id,
             visibility: lower_visibility(enum_def.visibility()),
             name: enum_def.name_text().unwrap_or_default(),

@@ -1,6 +1,6 @@
 fn outer<T>(x: T) -> i32 {
     #[meta]
-    fn first<U>(x: U) -> U {
+    fn first<U: Marker<i64>>(x: U) -> U where U: Other<bool> {
         x
     }
     {

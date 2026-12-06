@@ -2,7 +2,7 @@ use crate::AnalyzerQueries;
 use crate::query_tests::with_standard_sources;
 use kagari_base::{identity::DefinitionKind, span::Span};
 use kagari_hir::{analysis::*, types::*};
-use kagari_hir::{declarations::DeclarationId, resolver::resolved::ResolvedName};
+use kagari_hir::{declarations::DeclarationId, hir::item::Item, resolver::resolved::ResolvedName};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -47,13 +47,18 @@ fn named_declarations_point_to_identifier_tokens() {
         .facts()
         .lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|function| function.name == "run")
         .unwrap();
-    let item = file.result().facts().lowered.module.functions[function.id.index()]
-        .origin
-        .diagnostic_span();
+    let item = file
+        .result()
+        .facts()
+        .lowered
+        .module
+        .item_site(Item::Function(function.id))
+        .full;
     assert!(item.start < item.end);
     assert!(item.end > text.find("fn run()").unwrap() + "fn run()".len());
 }
@@ -192,13 +197,7 @@ fn structural_scopes_preserve_binder_regions_and_noncapturing_shadow_blockers() 
         let Some(canonical) = facts.names.binding(&resolved) else {
             continue;
         };
-        let offset = facts
-            .lowered
-            .module
-            .expr(expr)
-            .origin
-            .diagnostic_span()
-            .start;
+        let offset = facts.lowered.module.expr_span(expr).start;
         let visible = index.visible_bindings(offset);
         let selected = visible
             .iter()
@@ -766,8 +765,8 @@ fn implicit_self_types_belong_to_their_trait() {
         analysis.result().diagnostics()
     );
     let module = &analysis.result().facts().lowered.module;
-    let a = &module.traits[0].methods[0];
-    let b = &module.traits[1].methods[0];
+    let a = &module.headers.traits[0].methods[0];
+    let b = &module.headers.traits[1].methods[0];
     assert_eq!((a.id.slot(), b.id.slot()), (0, 0));
     assert_ne!(a.id.owner(), b.id.owner());
     assert_eq!(module.trait_method(a.id).function, a.function);
@@ -822,11 +821,23 @@ fn inherited_generic_parameters_keep_the_trait_or_impl_owner() {
         analysis.result().diagnostics()
     );
     let module = &analysis.result().facts().lowered.module;
-    let contract = &module.traits[0];
-    let method = &module.functions[contract.methods[0].function.index()];
+    let contract = &module.headers.traits[0];
+    let method = &module.headers.functions[contract.methods[0].function.index()];
     assert_eq!(method.generic_params[0], contract.generic_params[0]);
-    assert_eq!(module.generic_parameter(method.generic_params[0]).name, "T");
-    assert_eq!(module.generic_parameter(method.generic_params[1]).name, "U");
+    assert_eq!(
+        module
+            .headers
+            .generic_parameter(method.generic_params[0])
+            .name,
+        "T"
+    );
+    assert_eq!(
+        module
+            .headers
+            .generic_parameter(method.generic_params[1])
+            .name,
+        "U"
+    );
     let inherited = analysis
         .queries()
         .definition_at(text.find("value: T").unwrap() + 7)

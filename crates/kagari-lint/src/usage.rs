@@ -63,9 +63,9 @@ pub(crate) fn binding_usage(
             ResolvedName::Param(_) => BindingKind::Parameter,
             _ => continue,
         };
-        if let Some(declaration) = facts.declarations.target(binding.resolved) {
+        if let Some(declaration) = facts.declarations.target(binding.resolved.clone()) {
             usage
-                .entry(binding.resolved)
+                .entry(binding.resolved.clone())
                 .or_insert_with(|| BindingUsage {
                     declaration: declaration.clone(),
                     kind,
@@ -88,7 +88,7 @@ pub(crate) fn binding_usage(
             binding.reads += 1;
         }
         if let ExprKind::Closure { params, .. } = &expression.kind {
-            for param in params {
+            for param in params.iter() {
                 if let Some(binding) = usage.get_mut(&ResolvedName::Local(param.local)) {
                     binding.kind = BindingKind::Parameter;
                 }
@@ -112,16 +112,21 @@ pub(crate) fn binding_usage(
                 initializer,
                 ..
             } => {
-                for (local, _) in facts.lowered.module.nodes.pattern_bindings(*pattern) {
-                    cancel.check()?;
-                    if let Some(binding) = usage.get_mut(&ResolvedName::Local(local)) {
-                        binding.mutable = *writeability == Writeability::Var;
-                        binding.initialized = !matches!(
-                            facts.lowered.module.expr(*initializer).kind,
-                            ExprKind::Missing
-                        );
-                    }
-                }
+                facts
+                    .lowered
+                    .module
+                    .nodes
+                    .try_for_each_pattern_binding(*pattern, |local, _| {
+                        cancel.check()?;
+                        if let Some(binding) = usage.get_mut(&ResolvedName::Local(local)) {
+                            binding.mutable = *writeability == Writeability::Var;
+                            binding.initialized = !matches!(
+                                facts.lowered.module.expr(*initializer).kind,
+                                ExprKind::Missing
+                            );
+                        }
+                        Ok(())
+                    })?;
             }
             StmtKind::Assign { target, op, .. } => {
                 let mut place = *target;

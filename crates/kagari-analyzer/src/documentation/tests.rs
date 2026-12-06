@@ -6,8 +6,7 @@ use crate::query_tests::{
 use kagari_base::{identity::DefinitionKind, span::Span};
 use kagari_core_source::packaged_modules;
 use kagari_hir::{
-    analysis::AnalysisDatabase,
-    declarations::{DeclarationId, DeclarationOrigin},
+    analysis::AnalysisDatabase, declarations::DeclarationId,
     semantic::signatures::FunctionImplementation,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -403,7 +402,7 @@ fn authored_native_docs_and_navigation_keep_snapshot_owned_locations() {
         assert_eq!(source.text(), text);
         let start = text.find("fn echo(").unwrap() + "fn ".len();
         let location = source.span(Span::new(start, start + "echo".len())).unwrap();
-        assert_eq!(docs.declaration.origin, DeclarationOrigin::Source(location));
+        assert_eq!(docs.declaration.origin, location);
         assert_eq!(queries.documentation_at(root, offset), Some(docs));
         assert_eq!(queries.navigation.borrow().len(), 1);
         location

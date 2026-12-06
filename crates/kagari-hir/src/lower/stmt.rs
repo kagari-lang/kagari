@@ -4,12 +4,15 @@ use crate::{
     hir::{
         ids::{BlockId, PlaceId, StmtId},
         item::function::FunctionKind,
-        pattern::PatternKind,
-        place::PlaceKind,
+        pattern::LoweredPattern,
+        place::LoweredPlace,
         stmt::StmtKind,
         writeability::Writeability,
     },
-    lower::context::{Lowerer, lower_binary_op, syntax_span},
+    lower::{
+        context::{Lowerer, lower_binary_op, syntax_span},
+        expr::lower_plain_path,
+    },
 };
 use kagari_syntax::ast::{
     borrow::Ast,
@@ -26,7 +29,7 @@ impl Lowerer {
     /// Cancellation stops the statement loop but still finalizes the partial block
     /// and restores the enclosing block. The analysis caller rejects cancelled work.
     pub(crate) fn lower_block(&mut self, block: &Ast<'_, BlockExpr>) -> BlockId {
-        let id = self.alloc_block(syntax_span(block), None);
+        let id = self.reserve_block(syntax_span(block));
         let previous_block = self.current_block.replace(id);
         let mut statements = SmallVec::<[_; 8]>::new();
         for stmt in block.statements() {
@@ -37,9 +40,7 @@ impl Lowerer {
         }
         let tail_expr = block.tail_expr().map(|expr| self.lower_expr(&expr));
 
-        let (_, node) = &mut self.module.nodes.blocks[id.index()];
-        node.statements = statements;
-        node.tail_expr = tail_expr;
+        self.body_mut().finish_block(id, &statements, tail_expr);
         self.current_block = previous_block;
         id
     }
@@ -47,12 +48,11 @@ impl Lowerer {
     /// Builds binding/control-flow records, using placeholders where required recovered syntax is absent.
     pub(crate) fn lower_stmt(&mut self, stmt: &StmtView<'_>) -> StmtId {
         let kind = match stmt {
-            StmtView::FnDef(function) => StmtKind::Function(self.lower_function(
-                function,
-                FunctionKind::Local {
-                    block: self.current_block.expect("statement block"),
-                },
-            )),
+            StmtView::FnDef(function) => {
+                let block = self.current_block.expect("statement block");
+                let id = self.lower_function(function, FunctionKind::Local { block });
+                return self.alloc_local_function_stmt(block, syntax_span(stmt), id);
+            }
             StmtView::BindingStmt(stmt) => StmtKind::Binding {
                 pattern: stmt
                     .pattern()
@@ -95,13 +95,13 @@ impl Lowerer {
                 condition: self.lower_condition(stmt.binding_condition(), stmt.condition()),
                 body: match stmt.body() {
                     Some(body) => self.lower_block(&body),
-                    None => self.alloc_block(syntax_span(stmt), None),
+                    None => self.reserve_block(syntax_span(stmt)),
                 },
             },
             StmtView::LoopStmt(stmt) => StmtKind::Loop {
                 body: match stmt.body() {
                     Some(body) => self.lower_block(&body),
-                    None => self.alloc_block(syntax_span(stmt), None),
+                    None => self.reserve_block(syntax_span(stmt)),
                 },
             },
             StmtView::ForStmt(stmt) => StmtKind::For {
@@ -109,7 +109,7 @@ impl Lowerer {
                     .pattern()
                     .map(|pattern| self.lower_pattern(&pattern))
                     .unwrap_or_else(|| {
-                        self.alloc_pattern(syntax_span(stmt), PatternKind::Wildcard)
+                        self.alloc_pattern(syntax_span(stmt), LoweredPattern::Wildcard)
                     }),
                 iterable: stmt
                     .iterable()
@@ -117,7 +117,7 @@ impl Lowerer {
                     .unwrap_or_else(|| self.missing_expr()),
                 body: match stmt.body() {
                     Some(body) => self.lower_block(&body),
-                    None => self.alloc_block(syntax_span(stmt), None),
+                    None => self.reserve_block(syntax_span(stmt)),
                 },
             },
             StmtView::BreakStmt(stmt) => match stmt.expr() {
@@ -139,10 +139,9 @@ impl Lowerer {
     /// Retains field/index chains as places; general roots become expression-backed places for later validation.
     fn lower_place(&mut self, expr: &ExprView<'_>) -> PlaceId {
         match expr {
-            ExprView::PathExpr(path) => self.alloc_place(
-                syntax_span(path),
-                PlaceKind::Name(path.name_text().unwrap_or_default()),
-            ),
+            ExprView::PathExpr(path) if let Some(names) = lower_plain_path(*path) => {
+                self.alloc_place(syntax_span(path), LoweredPlace::Name(names))
+            }
             ExprView::FieldExpr(field) => {
                 let base = field
                     .receiver()
@@ -150,7 +149,7 @@ impl Lowerer {
                     .unwrap_or_else(|| self.synthetic_name_place("<missing>"));
                 self.alloc_place(
                     syntax_span(field),
-                    PlaceKind::Field {
+                    LoweredPlace::Field {
                         base,
                         name: field.name_text().unwrap_or_default(),
                     },
@@ -165,7 +164,7 @@ impl Lowerer {
                     .index()
                     .map(|expr| self.lower_expr(&expr))
                     .unwrap_or_else(|| self.missing_expr());
-                self.alloc_place(syntax_span(index_expr), PlaceKind::Index { base, index })
+                self.alloc_place(syntax_span(index_expr), LoweredPlace::Index { base, index })
             }
             ExprView::ParenExpr(paren) => paren
                 .expr()
@@ -173,7 +172,7 @@ impl Lowerer {
                 .unwrap_or_else(|| self.synthetic_name_place("<missing>")),
             _ => {
                 let value = self.lower_expr(expr);
-                self.alloc_place(syntax_span(expr), PlaceKind::Expr(value))
+                self.alloc_place(syntax_span(expr), LoweredPlace::Expr(value))
             }
         }
     }

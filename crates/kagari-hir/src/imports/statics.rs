@@ -3,9 +3,9 @@
 use crate::{
     PreparedSignatures,
     collections::HashMap,
-    declarations::Declaration,
+    declarations::{Declaration, DeclarationId},
     hir::writeability::Writeability,
-    imports::{SourceDeclRef, SourceItem},
+    imports::SourceItem,
     resolver::resolved::{DeclarationNames, ResolvedName},
     types::TypeId,
 };
@@ -28,16 +28,16 @@ pub struct ImportedStatic {
     pub writeability: Writeability,
 }
 
-/// Foreign runtime cell facts keyed by complete source-unit declaration references.
+/// Foreign runtime cell facts keyed by semantic definition identity.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImportedStatics {
-    statics: HashMap<SourceDeclRef, ImportedStatic>,
+    statics: HashMap<DefinitionId, ImportedStatic>,
 }
 
 impl ImportedStatics {
     /// Finds a canonical imported static, independently of local alias spelling.
-    pub fn get(&self, source: &SourceDeclRef) -> Option<&ImportedStatic> {
-        self.statics.get(source)
+    pub fn get(&self, id: &DefinitionId) -> Option<&ImportedStatic> {
+        self.statics.get(id)
     }
 
     pub(crate) fn bindings(
@@ -63,20 +63,17 @@ impl ImportedStatics {
             let Some(ty) = module.record.signatures.facts.statics.get(&id) else {
                 continue;
             };
-            let target = ResolvedName::Static(id);
-            let Some(declaration) = module.record.declarations.definition(target) else {
+            let Some(site) = module.record.declarations.target(ResolvedName::Static(id)) else {
+                continue;
+            };
+            let DeclarationId::Definition(declaration) = &site.id else {
                 continue;
             };
             result.statics.insert(
-                source,
+                declaration.clone(),
                 ImportedStatic {
                     declaration: declaration.clone(),
-                    site: module
-                        .record
-                        .declarations
-                        .target(target)
-                        .expect("static declaration")
-                        .clone(),
+                    site: site.clone(),
                     ty: ty.clone(),
                     writeability: module.lowered.module.static_item(id).writeability,
                 },

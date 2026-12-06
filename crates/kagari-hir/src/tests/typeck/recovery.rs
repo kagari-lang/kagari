@@ -15,6 +15,7 @@ fn unresolved_body_holes_preserve_neighbor_facts_without_leaking_variables() {
     let good = facts
         .lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|f| f.name == "good")
@@ -24,8 +25,8 @@ fn unresolved_body_holes_preserve_neighbor_facts_without_leaking_variables() {
             facts
                 .lowered
                 .module
-                .block(good.implementation.script_body().unwrap())
-                .tail_expr
+                .block(facts.lowered.module.function_body(good.id).unwrap())
+                .tail_expr()
                 .unwrap()
         ),
         Some(TypeId::Builtin(BuiltinType::U8))
@@ -158,7 +159,15 @@ fn wide_const_dependencies_keep_values_and_error_owners_by_declaration_slot() {
         .expect("installed declaration analysis");
     let facts = result.facts();
     assert_eq!(facts.typed.const_values.len(), 2_001);
-    for (index, item) in facts.lowered.module.consts.iter().take(2_000).enumerate() {
+    for (index, item) in facts
+        .lowered
+        .module
+        .headers
+        .consts
+        .iter()
+        .take(2_000)
+        .enumerate()
+    {
         assert_eq!(
             facts.typed.const_values.get(&item.id),
             Some(&ScalarValue::integer(42 + index as i128, IntegerType::I32).unwrap())

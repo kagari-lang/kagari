@@ -1,117 +1,244 @@
 //! Unchecked source type references, distinct from semantic `crate::types` facts.
 
+use std::borrow::Cow;
+
 use smallvec::SmallVec;
 
-use crate::hir::{ids::TypeRefId, origin::NodeOrigin};
+use crate::hir::{
+    ids::TypeRefId,
+    path::{NameStorage, Path, PathNames, Symbol},
+    stmt::LocalSlot,
+};
 
-/// One unresolved type-syntax row in HirNodes.types, addressed by TypeRefId.
-///
-/// ```text
-/// val value: Pair<i32, String> = ...;
-/// binding.ty = Some(t)
-/// HirNodes.type_ref(t) -> TypeData { kind: Generic {
-///     name: "Pair", args: [int_type, string_type], bindings: [],
-///     positional_after_binding: false, callable_syntax: false,
-/// } }
-/// int_type -> TypeData { kind: Named("i32") }
-/// string_type -> TypeData { kind: Named("String") }
-/// ```
-///
-/// Only `kind` is stored; arena/owner qualification is in t and the storage row.
-/// Lowering produces these records from annotations, trait applications and some
-/// synthetic name/type sites. Signature/body checking publishes semantic types
-/// separately. TypeRefId is a syntax handle; crate::types::TypeId is a semantic
-/// enum, not this table's index. Grouping parentheses collapse, and missing
-/// required syntax can become `Named("<missing>")`.
-#[derive(Debug, Clone)]
-pub struct TypeData {
-    /// Source range in the matching lowering.
-    pub origin: NodeOrigin,
-    /// Source type form and child type-syntax IDs.
-    pub kind: TypeKind,
+/// Borrowed type syntax in a declaration or body, decoded without allocating.
+/// Child IDs are qualified for the same lowering and owner. Use
+/// [`HirNodes::type_ref_span`](crate::hir::nodes::HirNodes::type_ref_span) for the source range.
+#[derive(Debug, Clone, Copy)]
+pub struct TypeView<'a> {
+    pub kind: TypeKind<'a>,
 }
 
-/// An unchecked member spelling, resolved inside its selected owner.
-#[derive(Debug, Clone)]
-pub enum TypeMember {
-    Named(String),
+pub(super) type TypeSlot = LocalSlot<TypeRefId>;
+
+pub(super) fn qualify_type(id: TypeRefId, slot: TypeSlot) -> TypeRefId {
+    TypeRefId::new(id.arena(), id.owner(), slot.index())
 }
 
-impl TypeMember {
-    pub fn name(&self) -> &str {
-        let Self::Named(name) = self;
-        name
+/// A sequence of positional child types, such as tuple elements or function parameters.
+#[derive(Debug, Clone, Copy)]
+pub struct TypeList<'a> {
+    parent: TypeRefId,
+    slots: &'a [TypeSlot],
+}
+
+impl<'a> TypeList<'a> {
+    pub(super) fn new(parent: TypeRefId, slots: &'a [TypeSlot]) -> Self {
+        Self { parent, slots }
+    }
+
+    pub fn iter(self) -> impl ExactSizeIterator<Item = TypeRefId> + DoubleEndedIterator + 'a {
+        self.slots
+            .iter()
+            .map(move |&slot| qualify_type(self.parent, slot))
+    }
+
+    pub fn len(self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.slots.is_empty()
     }
 }
 
-/// Source spelling with unchecked child applications.
+/// One argument applied to a type or trait, in the order it was written.
+#[derive(Debug, Clone, Copy)]
+pub enum TypeArgument<'a> {
+    Positional(TypeRefId),
+    Binding(&'a str, TypeRefId),
+}
+
+impl TypeArgument<'_> {
+    pub fn ty(self) -> TypeRefId {
+        match self {
+            Self::Positional(ty) | Self::Binding(_, ty) => ty,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StoredTypeArgument {
+    pub(super) ty: TypeSlot,
+    pub(super) binding: Option<Symbol>,
+}
+
+const _: () = assert!(size_of::<TypeSlot>() == 4);
+const _: () = assert!(size_of::<StoredTypeArgument>() == 8);
+
+/// Ordered arguments of a type application, including recoverable bindings.
+#[derive(Debug, Clone, Copy)]
+pub struct TypeArguments<'a> {
+    parent: TypeRefId,
+    entries: &'a [StoredTypeArgument],
+    names: &'a NameStorage,
+}
+
+impl<'a> TypeArguments<'a> {
+    pub(super) fn new(
+        parent: TypeRefId,
+        entries: &'a [StoredTypeArgument],
+        names: &'a NameStorage,
+    ) -> Self {
+        Self {
+            parent,
+            entries,
+            names,
+        }
+    }
+
+    pub fn entries(
+        self,
+    ) -> impl ExactSizeIterator<Item = TypeArgument<'a>> + DoubleEndedIterator + 'a {
+        self.entries.iter().map(move |entry| {
+            let ty = qualify_type(self.parent, entry.ty);
+            match entry.binding {
+                Some(name) => TypeArgument::Binding(self.names.resolve(name), ty),
+                None => TypeArgument::Positional(ty),
+            }
+        })
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn positional(self) -> impl Iterator<Item = TypeRefId> + 'a {
+        self.entries
+            .iter()
+            .filter(|entry| entry.binding.is_none())
+            .map(move |entry| qualify_type(self.parent, entry.ty))
+    }
+
+    pub fn bindings(self) -> impl Iterator<Item = (&'a str, TypeRefId)> + 'a {
+        self.entries.iter().filter_map(move |entry| {
+            let name = self.names.resolve(entry.binding?);
+            Some((name, qualify_type(self.parent, entry.ty)))
+        })
+    }
+
+    pub(crate) fn positional_after_binding(self) -> bool {
+        self.entries
+            .iter()
+            .skip_while(|entry| entry.binding.is_none())
+            .any(|entry| entry.binding.is_none())
+    }
+}
+
+/// Source spelling with unchecked child types.
 ///
-/// Symbolic child IDs below enter HirNodes.types through HirNodes::type_ref; quoted names
-/// are actual strings. Examples are syntax fragments, not standalone programs.
-///
-/// | Source type | Stored kind (all fields shown) |
+/// | Source fragment | View |
 /// | --- | --- |
-/// | `i32`, `m::Point`, `T::Item` | `Named("i32")`, `Named("m::Point")`, `Named("T::Item")` |
-/// | `Pair<i32, String>` | `Generic { name: "Pair", args: [i32_type, string_type], bindings: [], positional_after_binding: false, callable_syntax: false }` |
-/// | `Reader<i32, Item = String>` | `Generic { name: "Reader", args: [i32_type], bindings: [(Named("Item"), string_type)], positional_after_binding: false, callable_syntax: false }` |
-/// | `<T as Reader>::Item` | `Projection { arguments: [], receiver: T_type, trait_ref: reader_type, member: Named("Item") }` |
-/// | `<T as Family>::Item<i32>` | Same Projection, with `arguments: [i32_type]` and trait_ref for Family |
-/// | `(i32, String)` / `()` | `Tuple([i32_type, string_type])` / `Tuple([])` |
-/// | `[i32]` | `Array(i32_type)`; no stored length |
-/// | `fn(i32, String) -> bool` | `Function { params: [i32_type, string_type], result: bool_type }` |
+/// | `i32`, `m::Point`, `T::Item` | `Named` with the written path segments |
+/// | `Reader<i32, Item = String>` | `Generic` with positional `i32`, then binding `Item = String` |
+/// | `<T as Family>::Item<i32>` | `Projection` with receiver `T`, trait ref `Family`, member `Item` and argument `i32` |
+/// | `(i32, String)` / `()` | `Tuple` with two / zero elements |
+/// | `[i32]` | `Array` with element `i32`; no stored length |
+/// | `fn(i32, String) -> bool` | `Function` with two parameters and result `bool` |
 ///
-/// `Generic.args` are positional INPUT types; `bindings` are named associated
-/// OUTPUT equalities. In an invalid `Reader<Item = String, i32>` application,
-/// `positional_after_binding: true` preserves the ordering error for checking.
-/// Absence of `<...>` gives Named, rather than Generic with empty arguments.
-///
-/// In trait-bound syntax, `Fn(i32, String) -> bool` is normalized by trait-ref
-/// lowering to `Generic { name: "Fn", args: [tuple_type],
-/// bindings: [(Named("Output"), bool_type)], positional_after_binding: false,
-/// callable_syntax: true }`, with `tuple_type = Tuple([i32_type, string_type])`.
-/// This is distinct from lowercase `fn(...) -> ...`, which uses Function.
-/// Grouped `(i32)` points directly to the inner type; inference `_` is a Named
-/// spelling whose legality depends on the annotation context.
-#[derive(Debug, Clone)]
-pub enum TypeKind {
-    /// A bare type path such as `i32` or `m::Point`, or a recovery placeholder.
-    Named(String),
-    /// A type/trait application with positional arguments and associated bindings.
+/// Callable bounds such as `Fn(i32, String) -> bool` use `Generic` with
+/// `callable_syntax: true`, a tuple argument and an `Output` binding. Grouping
+/// parentheses collapse, while `_` and recovery spellings such as `<missing>`
+/// are represented as names. An explicit empty argument list is still `Generic`.
+#[derive(Debug, Clone, Copy)]
+pub enum TypeKind<'a> {
+    Named(PathNames<'a>),
     Generic {
-        /// Unresolved constructor/trait path.
-        name: String,
-        /// Positional type arguments in source order.
-        args: TypeBuffer,
-        /// Associated-type constraints such as `Output = i32`.
-        bindings: Vec<(TypeMember, TypeRefId)>,
-        /// Records invalid argument ordering so semantic diagnostics can report it.
-        positional_after_binding: bool,
-        /// Marks callable-trait syntax rather than ordinary angle-bracket syntax.
+        path: PathNames<'a>,
+        arguments: TypeArguments<'a>,
         callable_syntax: bool,
     },
-    /// A qualified associated-type projection such as `<T as Trait>::Output`.
     Projection {
-        /// Arguments applied to the associated type member.
-        arguments: TypeBuffer,
-        /// Type whose implementation provides the member.
+        arguments: TypeArguments<'a>,
         receiver: TypeRefId,
-        /// Trait qualification expressed as type syntax.
         trait_ref: TypeRefId,
-        /// Associated member spelling.
-        member: TypeMember,
+        member: &'a str,
     },
-    /// Tuple element type IDs; an empty sequence represents unit syntax.
-    Tuple(TypeBuffer),
-    /// Element type for builtin `[T]`; the fixed object length is not part of its type.
+    Tuple(TypeList<'a>),
     Array(TypeRefId),
-    /// A function type with explicit parameter and result syntax.
     Function {
-        /// Parameter type IDs in declaration order.
-        params: TypeBuffer,
-        /// Result type ID; missing required syntax uses a placeholder.
+        params: TypeList<'a>,
         result: TypeRefId,
     },
 }
 
-/// Type-syntax IDs with four inline slots; additional elements spill to the heap.
-pub type TypeBuffer = SmallVec<[TypeRefId; 4]>;
+impl<'a> TypeKind<'a> {
+    /// The written base path of a bare or applied type, not a projection.
+    pub fn path(self) -> Option<PathNames<'a>> {
+        match self {
+            Self::Named(path) | Self::Generic { path, .. } => Some(path),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn push_children(self, pending: &mut Vec<TypeRefId>) {
+        match self {
+            Self::Named(_) => {}
+            Self::Generic { arguments, .. } => {
+                pending.extend(arguments.entries().map(TypeArgument::ty));
+            }
+            Self::Projection {
+                arguments,
+                receiver,
+                trait_ref,
+                ..
+            } => {
+                pending.extend(arguments.entries().map(TypeArgument::ty));
+                pending.extend([receiver, trait_ref]);
+            }
+            Self::Tuple(elements) => pending.extend(elements.iter()),
+            Self::Array(element) => pending.push(element),
+            Self::Function { params, result } => {
+                pending.extend(params.iter());
+                pending.push(result);
+            }
+        }
+    }
+}
+
+/// Transient inputs consumed by allocation; these qualified IDs never enter the pools.
+pub(crate) type TypeBuffer = SmallVec<[TypeRefId; 4]>;
+pub(crate) type LoweredTypeArguments = SmallVec<[LoweredTypeArgument; 4]>;
+
+#[derive(Debug)]
+pub(crate) enum LoweredTypeArgument {
+    Positional(TypeRefId),
+    Binding(String, TypeRefId),
+}
+
+#[derive(Debug)]
+pub(crate) enum LoweredType<'a> {
+    Named(Path<'a>),
+    Generic {
+        path: Path<'a>,
+        arguments: LoweredTypeArguments,
+        callable_syntax: bool,
+    },
+    Projection {
+        arguments: LoweredTypeArguments,
+        receiver: TypeRefId,
+        trait_ref: TypeRefId,
+        member: String,
+    },
+    Tuple(TypeBuffer),
+    Array(TypeRefId),
+    Function {
+        params: TypeBuffer,
+        result: TypeRefId,
+    },
+}
+
+impl<'a> LoweredType<'a> {
+    pub(crate) fn named(name: impl Into<Cow<'a, str>>) -> Self {
+        Self::Named(Path::single(name))
+    }
+}

@@ -7,6 +7,7 @@ use crate::{
     hir::{
         expr::MatchArm,
         ids::{LocalId, PatternId},
+        path::PathNames,
         pattern::{PatternBound, PatternKind, PositionalPatterns},
     },
     imports::types::aliases::{CanonicalAlias, resolved_alias},
@@ -23,12 +24,12 @@ mod declarations;
 mod enums;
 
 impl<'a> BodyChecker<'a> {
-    fn pattern_alias(&self, path: &str) -> Option<&CanonicalAlias> {
-        let name = self.declarations.resolve_name(path, NameNamespace::Type)?;
+    fn pattern_alias(&self, path: PathNames<'_>) -> Option<&CanonicalAlias> {
+        let name = self.declarations.resolve_type_path(path)?;
         resolved_alias(self.declarations, &name).map(|(_, alias)| alias)
     }
 
-    pub(super) fn alias_pattern_matches(&self, path: &str, expected: &TypeId) -> bool {
+    pub(super) fn alias_pattern_matches(&self, path: PathNames<'_>, expected: &TypeId) -> bool {
         self.pattern_alias(path).is_none_or(|alias| {
             alias.parameters.is_empty()
                 && !self
@@ -71,18 +72,13 @@ impl<'a> BodyChecker<'a> {
     ) {
         let context = self.diverging_pattern_context(pattern, expected);
         let expected = context.as_ref().unwrap_or(expected);
-        let span = self
-            .lowered
-            .module
-            .pattern(pattern)
-            .origin
-            .diagnostic_span();
-        match &self.lowered.module.pattern(pattern).kind {
+        let span = self.lowered.module.pattern_span(pattern);
+        match self.lowered.module.pattern(pattern).kind {
             PatternKind::Wildcard => {}
             PatternKind::Or(alternatives) => {
                 let original = env.clone();
                 let mut canonical = None;
-                for (index, alternative) in alternatives.iter().copied().enumerate() {
+                for (index, alternative) in alternatives.iter().enumerate() {
                     let mut branch = original.clone();
                     self.check_pattern(alternative, expected, &mut branch);
                     let (binding_ids, duplicate) = self.pattern_binding_ids(alternative);
@@ -98,13 +94,7 @@ impl<'a> BodyChecker<'a> {
                                 expected: "each name bound once per alternative".into(),
                                 found: format!("bindings {names:?}"),
                             })
-                            .with_span(
-                                self.lowered
-                                    .module
-                                    .pattern(alternative)
-                                    .origin
-                                    .diagnostic_span(),
-                            ),
+                            .with_span(self.lowered.module.pattern_span(alternative)),
                         );
                     }
                     if let Some(first) = &canonical
@@ -115,13 +105,7 @@ impl<'a> BodyChecker<'a> {
                                 expected: "the same bindings in every alternative".into(),
                                 found: format!("bindings {names:?}"),
                             })
-                            .with_span(
-                                self.lowered
-                                    .module
-                                    .pattern(alternative)
-                                    .origin
-                                    .diagnostic_span(),
-                            ),
+                            .with_span(self.lowered.module.pattern_span(alternative)),
                         );
                     }
                     if index == 0 {
@@ -162,18 +146,18 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             PatternKind::Name { local } if self.names.pattern_variants.contains_key(&pattern) => {
-                let name = self.lowered.module.nodes.local(*local).name.clone();
+                let name = self.lowered.module.nodes.local(local).name;
                 self.check_enum_pattern(
                     pattern,
-                    &name,
-                    &PositionalPatterns::default(),
+                    PathNames::single(name),
+                    PositionalPatterns::empty(pattern),
                     expected,
                     env,
                 );
             }
             PatternKind::Name { local, .. } => {
-                env.locals.insert(*local, expected.clone());
-                self.type_table.insert_local(*local, expected.clone());
+                env.locals.insert(local, expected.clone());
+                self.type_table.insert_local(local, expected.clone());
             }
             PatternKind::Literal(literal) => match ScalarValue::parse_expected(
                 &literal.value,
@@ -227,8 +211,8 @@ impl<'a> BodyChecker<'a> {
                     );
                     return;
                 };
-                let elements = elements.elements.clone();
-                for (element, &slot) in elements.into_iter().zip(&slots) {
+                let slots: Vec<_> = slots.collect();
+                for (element, &slot) in elements.elements.iter().zip(&slots) {
                     self.check_pattern(element, &types[slot], env);
                 }
                 self.type_table.insert_pattern_slots(pattern, slots);
@@ -238,11 +222,8 @@ impl<'a> BodyChecker<'a> {
                 fields,
                 has_rest,
             } => {
-                let path = path.clone();
-                let fields = fields.clone();
-                let has_rest = *has_rest;
                 if matches!(expected, TypeId::Enum(_)) {
-                    self.check_named_pattern(pattern, &path, &fields, has_rest, expected, env);
+                    self.check_named_pattern(pattern, path, fields, has_rest, expected, env);
                     return;
                 }
                 let TypeId::Struct(owner) = expected else {
@@ -255,8 +236,8 @@ impl<'a> BodyChecker<'a> {
                     );
                     return;
                 };
-                if self.resolve_struct_id(&path).as_ref() != Some(&owner.declaration)
-                    || !self.alias_pattern_matches(&path, expected)
+                if self.resolve_struct_id(path).as_ref() != Some(&owner.declaration)
+                    || !self.alias_pattern_matches(path, expected)
                 {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
@@ -269,36 +250,24 @@ impl<'a> BodyChecker<'a> {
                 }
                 let mut identities = Vec::new();
                 let mut seen = HashSet::default();
-                for field in fields {
-                    if !seen.insert(field.name.clone()) {
+                for field in fields.iter() {
+                    if !seen.insert(field.name) {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
                                 expected: "distinct struct fields".into(),
                                 found: format!("duplicate field `{}`", field.name),
                             })
-                            .with_span(
-                                self.lowered
-                                    .module
-                                    .pattern(field.pattern)
-                                    .origin
-                                    .diagnostic_span(),
-                            ),
+                            .with_span(self.lowered.module.pattern_span(field.pattern)),
                         );
                         continue;
                     }
-                    let Some(signature) = self.resolve_field(expected, &field.name) else {
+                    let Some(signature) = self.resolve_field(expected, field.name) else {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
                                 expected: display_type_id(expected),
                                 found: format!("unknown field `{}`", field.name),
                             })
-                            .with_span(
-                                self.lowered
-                                    .module
-                                    .pattern(field.pattern)
-                                    .origin
-                                    .diagnostic_span(),
-                            ),
+                            .with_span(self.lowered.module.pattern_span(field.pattern)),
                         );
                         continue;
                     };
@@ -329,9 +298,7 @@ impl<'a> BodyChecker<'a> {
                 self.type_table.insert_pattern_fields(pattern, identities);
             }
             PatternKind::EnumVariant { path, fields } => {
-                let path = path.clone();
-                let fields = fields.clone();
-                self.check_enum_pattern(pattern, &path, &fields, expected, env);
+                self.check_enum_pattern(pattern, path, fields, expected, env);
             }
         }
     }
@@ -347,20 +314,20 @@ impl<'a> BodyChecker<'a> {
         if !expected.is_never() {
             return None;
         }
-        let kind = &self.lowered.module.pattern(pattern).kind;
+        let kind = self.lowered.module.pattern(pattern).kind;
         let variant_path = match kind {
-            PatternKind::EnumVariant { path, .. } | PatternKind::Struct { path, .. } => {
-                Some(path.as_str())
-            }
+            PatternKind::EnumVariant { path, .. } | PatternKind::Struct { path, .. } => Some(path),
             PatternKind::Name { local } if self.names.pattern_variants.contains_key(&pattern) => {
-                Some(self.lowered.module.nodes.local(*local).name.as_str())
+                Some(PathNames::single(
+                    self.lowered.module.nodes.local(local).name,
+                ))
             }
             _ => None,
         };
         if let Some(path) = variant_path
             && let Some(variant) = self.pattern_variant_signature(pattern, path)
         {
-            if let Some((owner, _)) = path.rsplit_once("::")
+            if let Some((owner, _)) = path.owner_and_member()
                 && let Some(alias) = self.pattern_alias(owner)
                 && alias.parameters.is_empty()
             {
@@ -382,7 +349,7 @@ impl<'a> BodyChecker<'a> {
                     .elements
                     .iter()
                     .map(|element| {
-                        self.diverging_pattern_context(*element, expected)
+                        self.diverging_pattern_context(element, expected)
                             .unwrap_or_else(|| expected.clone())
                     })
                     .collect(),
@@ -398,7 +365,7 @@ impl<'a> BodyChecker<'a> {
             }
             PatternKind::Or(alternatives) => alternatives
                 .first()
-                .and_then(|alternative| self.diverging_pattern_context(*alternative, expected)),
+                .and_then(|alternative| self.diverging_pattern_context(alternative, expected)),
             _ => None,
         }
     }
@@ -409,55 +376,58 @@ impl<'a> BodyChecker<'a> {
     ) -> (HashMap<String, LocalId>, bool) {
         let mut names = HashMap::default();
         let mut duplicate = false;
-        let mut work = vec![pattern];
-        while let Some(pattern) = work.pop() {
-            match &self.lowered.module.pattern(pattern).kind {
-                PatternKind::Name { local } => {
-                    if self.names.pattern_variants.contains_key(&pattern) {
-                        continue;
-                    }
-                    let name = &self.lowered.module.nodes.local(*local).name;
-                    duplicate |= names.insert(name.clone(), *local).is_some();
+        let nodes = &self.lowered.module.nodes;
+        let _: Result<(), ()> = nodes.visit_pattern_names(pattern, &mut |pattern, local| {
+            if !self.names.pattern_variants.contains_key(&pattern) {
+                let name = nodes.local(local).name;
+                if names.contains_key(name) {
+                    duplicate = true;
+                } else {
+                    names.insert(name.to_owned(), local);
                 }
-                PatternKind::Or(alternatives) => work.extend(alternatives.first().copied()),
-                PatternKind::Tuple(alternatives)
-                | PatternKind::EnumVariant {
-                    fields: alternatives,
-                    ..
-                } => work.extend(alternatives.elements.iter().copied()),
-                PatternKind::Struct { fields, .. } => {
-                    work.extend(fields.iter().map(|field| field.pattern));
-                }
-                PatternKind::Wildcard | PatternKind::Literal(_) | PatternKind::Range { .. } => {}
             }
-        }
+            Ok(())
+        });
         (names, duplicate)
     }
 
     pub(super) fn resolve_pattern_bound(
         &mut self,
-        bound: &PatternBound,
+        bound: PatternBound<'_>,
         span: Span,
     ) -> Option<ScalarValue> {
         let value = match bound {
             PatternBound::Literal(literal) => {
                 ScalarValue::parse_expected(&literal.value, None, literal.negative).ok()
             }
-            PatternBound::Path(path) => self
-                .declarations
-                .names
-                .lookup(path, NameNamespace::Value)
-                .and_then(|entry| entry.target())
-                .and_then(|target| match target {
+            PatternBound::Path(path) => path.single_name().and_then(|name| {
+                let target = self
+                    .declarations
+                    .names
+                    .lookup(&self.names.catalog, name, NameNamespace::Value)?
+                    .target()?;
+                match target {
                     ResolvedName::Const(id) => self.const_values?.get(&id).cloned(),
                     _ => None,
-                }),
+                }
+            }),
+            PatternBound::NonPlainPath(_) | PatternBound::Missing => None,
         };
         if value.is_none() {
+            let (found, span) = match bound {
+                PatternBound::Path(path) => (format!("Path(\"{path}\")"), span),
+                PatternBound::Missing => ("Path(\"<missing>\")".into(), span),
+                PatternBound::Literal(_) => (format!("{bound:?}"), span),
+                PatternBound::NonPlainPath(id) => {
+                    let span = self.lowered.module.expr_span(id);
+                    let path = &self.lowered.source.text()[span.start..span.end];
+                    (format!("Path(\"{path}\")"), span)
+                }
+            };
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
                     expected: "scalar constant range bound".into(),
-                    found: format!("{bound:?}"),
+                    found,
                 })
                 .with_span(span),
             );

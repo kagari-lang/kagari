@@ -3,7 +3,7 @@ use crate::{
     imports::{
         BindingCandidate, BindingOrigin, LocalName, NameEntry, SourceUnit,
         bindings::{LookupOutcome, PerNamespace},
-        catalog::{LookupHit, LookupResult},
+        catalog::{LookupHit, LookupResult, NamespaceCatalog},
     },
     resolver::resolved::ResolvedName,
 };
@@ -161,12 +161,17 @@ impl NameTable {
     /// Returns `None` when the spelling is absent/invalid, distinct from
     /// `Some(Unresolved)` when a binding exists without a target. This does not walk
     /// `::` suffixes or filter visibility for a foreign importer.
-    pub fn lookup(&self, name: &str, namespace: NameNamespace) -> Option<NameResolution> {
+    pub fn lookup(
+        &self,
+        catalog: &NamespaceCatalog,
+        name: &str,
+        namespace: NameNamespace,
+    ) -> Option<NameResolution> {
         self.candidates(name, namespace)
             .map(|(c, strong)| match Self::select(c, strong) {
-                LookupResult::Found(hit) => {
-                    NameResolution::Unique(hit.target.resolved(self.unit.as_ref()))
-                }
+                LookupResult::Found(hit) => catalog
+                    .resolved_name(&hit.target, self.unit.as_ref())
+                    .map_or(NameResolution::Unresolved, NameResolution::Unique),
                 LookupResult::Ambiguous(_) => NameResolution::Ambiguous,
                 _ => NameResolution::Unresolved,
             })

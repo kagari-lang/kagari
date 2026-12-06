@@ -96,19 +96,18 @@ impl<'a> FileQueries<'a> {
             .nodes
             .expressions()
             .filter_map(|(id, expr)| {
-                let span = facts.lowered.module.expr(id).origin.diagnostic_span();
                 let span = match &expr.kind {
                     ExprKind::Field { .. } | ExprKind::Name { .. } => {
                         sites.expr_reference_span(id)?
                     }
-                    _ => span,
+                    _ => facts.lowered.module.expr_span(id),
                 };
                 if !(span.start <= offset && offset < span.end) {
                     return None;
                 }
                 let function = facts
                     .imported_functions
-                    .get(facts.names.expr_resolution(id)?)?;
+                    .get(&facts.names.expr_resolution(id)?)?;
                 Some((span.end - span.start, function))
             })
             .min_by_key(|(length, _)| *length)
@@ -140,12 +139,11 @@ impl<'a> FileQueries<'a> {
                     let span = import.span?.range;
                     (span.start <= offset && offset < span.end)
                         .then(|| {
-                            facts.imported_functions.get(
-                                import
-                                    .resolution
-                                    .target()?
-                                    .resolved(facts.names.items.source_unit()),
-                            )
+                            let target = facts.names.catalog.resolved_name(
+                                import.resolution.target()?,
+                                facts.names.items.source_unit(),
+                            )?;
+                            facts.imported_functions.get(&target)
                         })
                         .flatten()
                 })
@@ -198,13 +196,13 @@ impl<'a> FileQueries<'a> {
         )
         .expect("uncancelled source sites");
         let declaration = |target: ResolvedName| {
-            if let ResolvedName::Source(source) = &target
-                && let Some(item) = facts.imported_statics.get(source)
+            if let ResolvedName::Definition(id) = &target
+                && let Some(item) = facts.imported_statics.get(id)
             {
                 return Some(&item.site);
             }
-            if let ResolvedName::Source(source) = &target
-                && let Some(item) = facts.imported_constants.get(source)
+            if let ResolvedName::Definition(id) = &target
+                && let Some(item) = facts.imported_constants.get(id)
             {
                 return Some(&item.site);
             }
@@ -216,12 +214,11 @@ impl<'a> FileQueries<'a> {
             .nodes
             .expressions()
             .filter_map(|(id, expr)| {
-                let span = facts.lowered.module.expr(id).origin.diagnostic_span();
                 let span = match &expr.kind {
                     ExprKind::Field { .. }
                     | ExprKind::Name { .. }
                     | ExprKind::StructInit { .. } => sites.expr_reference_span(id)?,
-                    _ => span,
+                    _ => facts.lowered.module.expr_span(id),
                 };
                 let target = facts
                     .names
@@ -272,7 +269,6 @@ impl<'a> FileQueries<'a> {
                 Some((span, target))
             });
         let places = facts.lowered.module.nodes.places().filter_map(|(id, _)| {
-            let span = facts.lowered.module.place(id).origin.diagnostic_span();
             let target = facts
                 .names
                 .place_resolution(id)
@@ -287,7 +283,7 @@ impl<'a> FileQueries<'a> {
                 })?;
             let span = match &facts.lowered.module.place(id).kind {
                 PlaceKind::Field { .. } => sites.place_member_span(id)?,
-                _ => span,
+                _ => facts.lowered.module.place_span(id),
             };
             Some((span, target))
         });
@@ -341,12 +337,11 @@ impl<'a> FileQueries<'a> {
                     return None;
                 };
                 let call = facts.typed.type_table().call_resolution(id)?;
-                let callee_span = facts.lowered.module.expr(*callee).origin.diagnostic_span();
                 let callee_span = match &facts.lowered.module.expr(*callee).kind {
                     ExprKind::Field { .. } | ExprKind::Name { .. } => {
                         sites.expr_reference_span(*callee)?
                     }
-                    _ => callee_span,
+                    _ => facts.lowered.module.expr_span(*callee),
                 };
                 match call.target {
                     CallTarget::Function(function) => Some((
@@ -399,7 +394,7 @@ impl<'a> FileQueries<'a> {
             .visible_bindings(offset)
             .into_iter()
             .filter_map(|binding| {
-                let declaration = facts.declarations.target(binding.resolved)?.clone();
+                let declaration = facts.declarations.target(binding.resolved.clone())?.clone();
                 let ty = match binding.resolved {
                     ResolvedName::Local(id) => facts.typed.type_table().local_type(id),
                     ResolvedName::Param(id) => facts
@@ -457,8 +452,7 @@ pub(crate) fn type_reference_target_at(
     let (type_id, _) = lowered
         .module
         .nodes
-        .types()
-        .map(|(id, _)| (id, lowered.module.type_ref(id).origin.diagnostic_span()))
+        .type_ref_sites()
         .filter(|(_, span)| span.start <= offset && offset < span.end)
         .min_by_key(|(_, span)| span.end - span.start)?;
     let resolved = table.type_ref(type_id)?;
@@ -476,22 +470,25 @@ pub(crate) fn type_at_in(
     offset: usize,
 ) -> Option<TypeId> {
     let expressions = lowered.module.nodes.expressions().filter_map(|(id, _)| {
-        let span = lowered.module.expr(id).origin.diagnostic_span();
+        let span = lowered.module.expr_span(id);
         (span.start <= offset && offset < span.end)
             .then(|| table.expr_type(id).map(|ty| (span.end - span.start, ty)))
             .flatten()
     });
-    let types = lowered.module.nodes.types().filter_map(|(id, _)| {
-        let span = lowered.module.type_ref(id).origin.diagnostic_span();
-        if !(span.start <= offset && offset < span.end) {
-            return None;
-        }
-        table
-            .type_ref(id)
-            .map(|resolved| (span.end - span.start, resolved.ty.clone()))
-    });
+    let types = lowered
+        .module
+        .nodes
+        .type_ref_sites()
+        .filter_map(|(id, span)| {
+            if !(span.start <= offset && offset < span.end) {
+                return None;
+            }
+            table
+                .type_ref(id)
+                .map(|resolved| (span.end - span.start, resolved.ty.clone()))
+        });
     let places = lowered.module.nodes.places().filter_map(|(id, _)| {
-        let span = lowered.module.place(id).origin.diagnostic_span();
+        let span = lowered.module.place_span(id);
         (span.start <= offset && offset < span.end)
             .then(|| table.place_type(id).map(|ty| (span.end - span.start, ty)))
             .flatten()
@@ -512,7 +509,7 @@ pub(crate) fn member_receiver_type_in(
         let ExprKind::Field { receiver, .. } = &expr.kind else {
             return None;
         };
-        let span = lowered.module.expr(id).origin.diagnostic_span();
+        let span = lowered.module.expr_span(id);
         if span.start <= offset && offset <= span.end {
             table
                 .expr_type(*receiver)
@@ -525,7 +522,7 @@ pub(crate) fn member_receiver_type_in(
         let PlaceKind::Field { base, .. } = &place.kind else {
             return None;
         };
-        let span = lowered.module.place(id).origin.diagnostic_span();
+        let span = lowered.module.place_span(id);
         (span.start <= offset && offset <= span.end)
             .then(|| {
                 table

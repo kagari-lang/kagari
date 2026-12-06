@@ -553,16 +553,27 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
                 })
         }).unwrap()
     };
-    let needs_resume = |id: &ConcreteFunctionIdentity| {
+    let body_for = |id: &ConcreteFunctionIdentity| {
         lowered
             .module
             .functions
             .iter()
             .find(|body| &body.instance == id)
             .unwrap()
-            .effects
-            .may_suspend
     };
+    let closure_label = |name| {
+        let parent = lowered
+            .classifications
+            .iter()
+            .find_map(|(identity, kind)| {
+                matches!(kind, BodyClassification::Named(id) if id.name() == Some(name))
+                    .then_some(identity)
+            })
+            .unwrap();
+        &body_for(closure_at(parent, ClosureKind::Sync)).name
+    };
+    assert_ne!(closure_label("closure"), closure_label("other_closure"));
+    let needs_resume = |id: &ConcreteFunctionIdentity| body_for(id).effects.may_suspend;
     let closure_factory = closure_at(outer_resume, ClosureKind::AsyncFactory);
     let closure_resume = resume_of(closure_factory).unwrap();
     let async_block = closure_at(closure_resume, ClosureKind::AsyncBlock);

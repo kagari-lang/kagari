@@ -198,12 +198,13 @@ fn applied_constraints_preserve_type_arguments() {
     let read = facts
         .lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|function| function.name == "read")
         .unwrap();
     assert!(
-        matches!(facts.typed.type_table.constraint(facts.lowered.module.generic_parameter(read.generic_params[0]).bounds[0].ty),
+        matches!(facts.typed.type_table.constraint(facts.lowered.module.headers.generic_parameter(read.generic_params[0]).bounds[0].ty),
         Some(instance)
             if instance.arguments == [crate::types::TypeId::Builtin(kagari_types::scalar::BuiltinType::I32)])
     );

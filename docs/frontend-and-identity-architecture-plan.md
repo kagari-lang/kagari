@@ -1,7 +1,7 @@
 # Frontend, Identity and Shared-Crate Architecture Plan
 
-Status: FA01–FA03 implementation and scoped local acceptance complete; CI
-acceptance pending. FA04–FA06 remain queued. The FA03b checkpoint records a
+Status: FA01–FA04 implementation and scoped local acceptance complete; CI
+acceptance pending. FA05–FA06 remain queued. The FA03b checkpoint records a
 pre-existing Runtime test failure.
 Source findings: [review.md](review.md#hir-crate-boundaries-and-data-model-review),
 [hir-model-review.md](hir-model-review.md).
@@ -870,6 +870,18 @@ Eliminate 24-byte qualified IDs, ~160–200B `SmallVec<[24B_ID; 4]>` node bloat,
 flat module-wide `HirNodes`, `"::"`-concatenated path strings, single-variant
 origin shells, and standalone node identifier `String`s.
 
+### Prior art and ownership
+
+Rust-analyzer's 2025-05-05 release (`3b57c001518aeb42511e177221f98ecf42104016`)
+lowers a [`Body` and `BodySourceMap`](https://github.com/rust-lang/rust-analyzer/blob/3b57c001518aeb42511e177221f98ecf42104016/crates/hir-def/src/expr_store/body.rs)
+for each definition with a body. Its typed arena indices belong to that body;
+source lookup instead uses file-qualified syntax pointers, including expansion
+sites. Salsa exposes a body-only projection so inference does not depend on the
+map. Kagari takes the ownership split, not the database-interned owner keys or
+macro source model: cross-module meaning uses `DefinitionId`, and span lookup
+must use the exact retained source view and checked analysis. FA04 does not add
+Salsa, persist query results, or claim reuse across edits.
+
 ### Target Data Structures (`crates/kagari-hir/src/hir/`)
 
 ```rust
@@ -1002,6 +1014,144 @@ pub struct BodySourceMap {
 - Focused tests: `kagari-hir` (lowering, paths, generics, closures, patterns,
   typeck), `kagari-analyzer`, `kagari-lint`, `kagari-compiler` (`elaborate`,
   `lower`).
+
+### FA04 checkpoint — node source spans
+
+Whole-node spans now have one authoritative source table in `HirNodes`, separate
+from expression, statement, block, place, pattern, type-reference and local
+payloads. IDs, allocation order, and arena/owner validation are unchanged. The
+new span accessors supersede `node.origin` for these records; there is no second
+lowering path or copy of a span in the payload. Finer sites and full static
+initializer extents keep their existing owners. The cross-revision test inserts
+two newlines, checks the new node range has moved, and rejects the old node ID in
+the new source lookup; the retained lowering still serves the old range.
+
+**Memory baseline.** On Windows 10.0.26300, Core i9-12900K (16 cores/24 logical
+processors), Rust 1.100.0 (`0ef1bc386`, x86_64-pc-windows-msvc), default workspace
+features, Cargo bench profile, target directory and parallelism. Each run starts
+with a fresh process and fresh analysis database; provider setup and initial
+source creation precede the allocation window. Run `cargo bench --locked -p
+kagari-hir --bench hir_memory -- --workload plain --size 96` and again with
+`--workload many_small_functions --size 384`. To reproduce the before result at
+`1e5a3e0a2`, carry only the workload and CLI additions in `hir_baseline/workloads.rs`
+and `hir_baseline/report.rs` into that checkout. Use the same toolchain for the
+comparison. The two revisions produced matching input hashes for each workload.
+The table is the first retained checked snapshot minus the baseline checkpoint:
+process allocation requests (including successful reallocations), and live
+requested bytes, not RSS or elapsed time.
+
+| Workload | Requests before → after | Retained bytes before → after |
+| --- | ---: | ---: |
+| `plain`, 96 arithmetic-chain functions plus `main` | 27,925,007 → 27,925,192 | 47,048,129 → 47,053,985 |
+| `many_small_functions`, 384 single-addition functions plus `main` | 19,492,927 → 19,493,090 | 46,493,033 → 46,499,081 |
+
+This is an intermediate comparison, not phase acceptance: the side tables add
+storage while node rows still carry qualified IDs and inline child lists. Repeat
+both workloads after compact body storage replaces those representations.
+
+**Local validation.** 90 focused tests passed across HIR (lowering, source-map
+ownership, checked bodies), Analyzer (callable and pattern sites), Lint, and
+Compiler (admission and source provenance). Structure, Rust format, workspace
+all-target Clippy, and `git diff --check` passed. The bundled-image consistency
+check passed without regeneration. The independent mixed source-free consumer
+passed ten tests; its emitted KBC still matches the FA03 baseline byte-for-byte.
+Full workspace and backend matrices remain CI-only.
+
+This first checkpoint was followed by the header, owner-local storage and
+consumer cutovers below. Body-dependent module participation still cannot be
+inferred from a header fingerprint alone.
+
+### FA04 step 4 — semantic import identities
+
+The namespace catalog is the boundary between exact graph addresses and semantic
+references. After lookup selects a declaration, the catalog projects foreign items
+(and enum variants) to `ResolvedName::Definition(DefinitionId)`. The importer's
+function, constant, static, type and variant projections use those same keys;
+matching local declaration slots are still local. The graph and navigation/admission
+continue to use exact `SourceDeclRef` addresses, and import routes still carry their
+existing provenance and visibility. Retained transitive type surfaces do not confer
+source access. No new interner, persistent cache, or executable identity is needed.
+
+The compiler admission regression now inserts a sibling before an imported
+function. The unchanged caller's resolved name stays equal, the source slot and
+navigation revision change, and the newer program rejects the older exact address.
+Focused HIR import and access tests, Analyzer import, namespace and static tests,
+Compiler provenance and imported-constant lowering tests, and Lint capture/usage
+tests passed locally. Structure, Rust format, workspace all-target Clippy and
+`git diff --check` passed. Full workspace tests and backend/platform matrices
+remain CI-only.
+
+### FA04 header/body boundary — type syntax
+
+Function and method headers, including local signatures, generic bounds and
+trait arguments, now use the declaration type-syntax owner. Constant and static
+annotations do too. `ParamId` still identifies a parameter of its function;
+only executable nodes enter the corresponding function or initializer body.
+For example, a local `fn identity<T>(x: T) -> T { x }` has declaration-owned
+`T` references, a binding ID owned by `identity`, and a body read of that binding.
+The enclosing statement keeps its original body owner.
+
+Type resolution still uses explicit generic and receiver contexts. Alias
+validation follows the header type trees to preserve function-specific bounds
+without classifying syntax by position; shared impl receiver and inherited
+binder refs keep their enclosing declaration's bounds. Constant/static checking
+selects annotation refs explicitly as well as initializer-owned refs, preserving
+diagnostics in selected-body queries. Static provenance still selects only the
+initializer's own nodes; the regression retains an initializer-local alias fact
+without incorporating the static header.
+
+The focused arena and owner tests pass after migrating the two stale assertions
+from the intermediate ownership cut. They assert declaration ownership for
+parameter types (including missing types) and constant annotations, and retain
+the independent `ParamId` and initializer ownership checks.
+
+### FA04 completion — compact body storage and scoped local acceptance
+
+The [HIR guide](architecture/hir.md#storage-and-ids) owns the continuing model.
+`ModuleItems` contains span-free headers. `ModuleSourceMap` contains authored
+header/member/attribute sites, including the full static initializer extent.
+The declaration type pool and one independently built pool per executable body
+retain separate name tables. The lowering's directory pairs each frozen `Body`
+with its `BodySourceMap` and is the sole authority for executable roots; header
+records no longer store redundant roots. A named local function gets its own
+body, with the parent statement's local link resolved in the directory. Closure
+and async expression roots stay in their enclosing body. Compact child links
+use four-byte typed slots and eight-byte ranges. External views and the existing
+semantic fact tables still use qualified handles, not bare four-byte indices.
+
+Lowering stores structured names, ordered applications and explicit projection
+qualifiers. Paths used as places or constant pattern bounds do not discard
+unsupported applications, and associated bindings on qualified projections
+survive until diagnostics. The deterministic BLAKE3 header and body fingerprints
+are computed on demand instead of during every lowering. They are structural
+values, not persistent cache keys. Equal header digests need not imply equal
+file-order slots; cross-query reuse must use stable `DefinitionId` and cannot
+reuse positional tables or source maps solely from digest equality. Diagnostic
+anchors, query reuse and semantic-table layout remain FA05/FA06 scope.
+
+**Final memory comparison.** Same commands, toolchain, workload input hashes,
+allocator accounting and process setup as the node-span checkpoint. These are
+first-retained-snapshot deltas from the window's baseline, not speed or RSS:
+
+| Workload | Allocation requests before → final | Retained bytes before → final |
+| --- | ---: | ---: |
+| `plain`, 96 plus `main` | 27,925,007 → 27,913,673 | 47,048,129 → 44,051,140 |
+| `many_small_functions`, 384 plus `main` | 19,492,927 → 19,484,895 | 46,493,033 → 43,595,052 |
+
+**Local validation.** Compile-time row and slot assertions passed. A final
+sample passed 149 focused HIR, Analyzer, Lint and Compiler tests, 15 SDK
+registration/reload tests, four HIR doctests and ten independent source-free
+consumer tests. This covers same-slot foreign body rejection, exact retained
+revision spans, stable fingerprints across trivia and sibling edits, local
+function and closure scopes, path recovery, and artifact admission. Structure,
+Rust and ordinary fixture format, workspace all-target Clippy, dependency
+boundaries and `git diff --check` passed. The Core/Std images and maps still
+matched without regeneration. The mixed fixture's emitted KBC is not
+byte-identical to the FA03 baseline: generated closure display labels now use
+module-wide compiler instances for disambiguation, changing serialized text
+and derived metadata, not executable identity, instructions, captures or ABI
+versions. Full workspace and exhaustive feature/backend/platform tests remain
+CI-only. No FA05 or FA06 implementation was started.
 
 ---
 

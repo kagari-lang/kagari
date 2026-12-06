@@ -15,48 +15,44 @@ fn embedded_script_definitions_keep_bodies_fields_and_native_binding_separate() 
         include_str!("../../../tests/fixtures/native/embedded-script.kgr"),
     );
     let lowered = lower_module(&source);
-    assert_eq!(lowered.module.structs[0].fields.len(), 1);
-    assert!(lowered.module.traits[0].methods[0].has_default);
-    let get = lowered.module.traits[0].methods[0].function;
-    let body = lowered.module.functions[get.index()]
-        .implementation
-        .script_body()
-        .unwrap();
+    assert_eq!(lowered.module.headers.structs[0].fields.len(), 1);
+    assert!(lowered.module.headers.traits[0].methods[0].has_default);
+    let get = lowered.module.headers.traits[0].methods[0].function;
+    let body = lowered.module.function_body(get).unwrap();
     assert!(matches!(
         lowered
             .module
-            .expr(lowered.module.block(body).tail_expr.unwrap())
+            .expr(lowered.module.block(body).tail_expr().unwrap())
             .kind,
         ExprKind::Literal(_)
     ));
     let read = lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|function| function.name == "read")
         .unwrap();
-    let body = read.implementation.script_body().unwrap();
+    let body = lowered.module.function_body(read.id).unwrap();
     assert!(matches!(
         lowered
             .module
-            .expr(lowered.module.block(body).tail_expr.unwrap())
+            .expr(lowered.module.block(body).tail_expr().unwrap())
             .kind,
         ExprKind::Binary { .. }
     ));
-    let method = lowered.module.impls[0].methods[0].function;
-    let body = lowered.module.functions[method.index()]
-        .implementation
-        .script_body()
-        .unwrap();
+    let method = lowered.module.headers.impls[0].methods[0].function;
+    let body = lowered.module.function_body(method).unwrap();
     assert!(matches!(
         lowered
             .module
-            .expr(lowered.module.block(body).tail_expr.unwrap())
+            .expr(lowered.module.block(body).tail_expr().unwrap())
             .kind,
         ExprKind::Field { .. }
     ));
     let natives = lowered
         .module
+        .headers
         .functions
         .iter()
         .filter(|function| matches!(function.implementation, FunctionImplementation::Native))

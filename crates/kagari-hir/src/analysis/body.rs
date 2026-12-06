@@ -15,7 +15,7 @@ use crate::{
     declarations::Declarations,
     hir::{
         ids::{BodySelection, FunctionId},
-        item::function::FunctionKind,
+        item::function::{FunctionImplementation, FunctionKind},
     },
     lower::LoweredModule,
     resolver::resolved::{ResolvedName, ResolvedNames},
@@ -159,19 +159,26 @@ impl AnalysisDatabase {
             else {
                 return None;
             };
-            file.prepared.lowered.module.functions.iter().find(|f| {
-                f.id == function
-                    && f.implementation.script_body().is_some()
-                    && (f.kind != FunctionKind::TraitMethod
-                        || file
-                            .prepared
-                            .lowered
-                            .module
-                            .traits
-                            .iter()
-                            .flat_map(|item| &item.methods)
-                            .any(|method| method.function == function && method.has_default))
-            })?;
+            file.prepared
+                .lowered
+                .module
+                .headers
+                .functions
+                .iter()
+                .find(|f| {
+                    f.id == function
+                        && f.implementation == FunctionImplementation::Script
+                        && (f.kind != FunctionKind::TraitMethod
+                            || file
+                                .prepared
+                                .lowered
+                                .module
+                                .headers
+                                .traits
+                                .iter()
+                                .flat_map(|item| &item.methods)
+                                .any(|method| method.function == function && method.has_default))
+                })?;
             Some((file.clone(), function))
         });
         let Some((file, function)) = target else {

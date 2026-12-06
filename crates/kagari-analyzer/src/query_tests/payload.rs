@@ -50,7 +50,7 @@ fn payload_errors_preserve_later_types_and_neighbor_queries() {
     let snapshot = analyze(&mut db, &sources);
     let analysis = snapshot.file(file).unwrap();
     let facts = analysis.result().facts();
-    let variants = &facts.lowered.module.enums[0].variants;
+    let variants = &facts.lowered.module.headers.enums[0].variants;
     assert_eq!(
         variants.iter().map(|v| v.payload.len()).collect::<Vec<_>>(),
         [0, 3, 2]
@@ -61,12 +61,7 @@ fn payload_errors_preserve_later_types_and_neighbor_queries() {
     }
     let missing = text.find(", Point) }").unwrap();
     assert_eq!(
-        facts
-            .lowered
-            .module
-            .type_ref(variants[2].payload[0])
-            .origin
-            .diagnostic_span(),
+        facts.lowered.module.type_ref_span(variants[2].payload[0]),
         Span::new(missing, missing)
     );
     let DeclarationId::Definition(id) = &facts.declarations.variant(variants[2].id).unwrap().id

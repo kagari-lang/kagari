@@ -27,12 +27,14 @@ impl Lowerer {
             if self.cancel.check().is_err() {
                 break;
             }
-            self.module.attributes.push(AttributeFact {
-                target,
-                name: attribute.name_text().unwrap_or_default(),
-                form: attribute_form(attribute),
-                span: token_span(&attribute),
-            });
+            self.attributes.push((
+                AttributeFact {
+                    target,
+                    name: attribute.name_text().unwrap_or_default(),
+                    form: attribute_form(attribute),
+                },
+                token_span(&attribute),
+            ));
         }
     }
 }

@@ -141,14 +141,14 @@ has no project declaration directory to scan.
 flowchart TD
     Snap["Complete SourceSnapshot: bundled, project, provider or editor-export text"] --> Parse["Parse physical documents under their applicable limits"]
     Parse --> Logical["Discover inline children; bind ModuleLocation and parser diagnostics"]
-    Logical --> Ast["lower_module_controlled: allocate declarations, body nodes and source origins"]
+    Logical --> Ast["lower_module_controlled: build headers, per-owner bodies and source maps"]
     Ast --> Join["PreparedSource per logical FileId: ParsedModule plus LoweredModule"]
 ```
 
 | Part | What goes in and out |
 | --- | --- |
 | [`prepare_syntax`](../../crates/kagari-hir/src/analysis/source_preparation.rs) | `SourceFile` → shared `Arc<Parse>` plus each logical module's `ModuleLocation` in that exact parse. An inline child has a synthetic `FileId` keyed by parent/name and retains the physical origin and byte range. HIR discovers `mod inside { … }`; it does not open a file for `mod outside;`. |
-| [`lower_module_controlled`](../../crates/kagari-hir/src/lower.rs) | Logical AST → `LoweredModule`. A call stores callee/argument nodes, an annotation stores a `TypeRefId`, and a function stores a body root. This is true even for a declaration-only request. There is no type inference or lexical binding here. |
+| [`lower_module_controlled`](../../crates/kagari-hir/src/lower.rs) | Logical AST → `LoweredModule`. A call links its callee and argument nodes, an annotation links to type syntax, and `HirNodes::body_root` selects a function's block independently of its header. Even declaration-only requests lower bodies; there is no type inference or lexical binding here. See [storage and IDs](hir.md#storage-and-ids). |
 | [`AnalysisDatabase::declarations`](../../crates/kagari-hir/src/analysis/declarations.rs) | Lowers the provided snapshot and uses its package scopes. It owns no separate core input or preparation path. Competing source units are not resolved by last-writer-wins. |
 
 The [core resource table](../../library/core/src/lib.rs) publishes a `LibrarySource`
@@ -229,7 +229,7 @@ flowchart TD
    export such as `game_id/api.kgr` can get a namespace prefix without a physical root:
    `InstalledPrefix` is a historical name for that namespace, not evidence of installed Rust.
    A prefix, module or member container is not an entire written path.
-2. For `use rules::{Point, height};`, the leaves are already structured in `Module.imports`.
+2. For `use rules::{Point, height};`, the leaves are already structured in `Module.headers.imports`.
    Lookup starts in app's context, uses `rules → rules_id`, and walks members through their
    namespaces, checking access at each component. It records targets and provenance in
    `ModuleImportFacts`; its solved `scope` shares the module's `NameTable` with the
@@ -279,15 +279,18 @@ check block-local *function declarations* because lowering has indexed those in 
 For example, for `rules::height` the rule of thumb is:
 
 ```text
-rules lowering: FunctionId h → a function record with params and a Script body root
+rules lowering: FunctionId h → header with params and a Script tag
+                BodyOwner::Function(h) → body_root → executable block
 canonical name: DefinitionId H → the function's owning module and declaration path
 navigation:     Declarations[Definition(H)] → its declaration and source site
-caller imports: NameTable["height", value namespace] → the resolved target in rules
+caller imports: NameTable["height", value namespace] → exact target in rules
+caller binding: ResolvedName::Definition(H) → imported function signature
 ```
 
 The graph's table answers “what can I look up here?”; declaration records answer “which name
 and definition site does this declared item have?” Equal names across requests do not transfer
-source facts. An old `FunctionId` cannot index a fresh module lowering. See
+source facts. A bare `FunctionId` from an old lowering may select a different
+record in a fresh one; it must only be used with its matching module. See
 [ID families and ownership](hir.md#storage-and-ids).
 
 ## 7. How signatures and aggregate contracts are built

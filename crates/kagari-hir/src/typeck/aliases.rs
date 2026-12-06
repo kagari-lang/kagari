@@ -3,11 +3,12 @@
 use crate::{
     DiagnosticBuffer,
     aggregates::{AggregateCatalog, implementations::ImplementationSearchError},
+    collections::{HashMap, HashSet},
     declarations::Declarations,
     hir::{
         attribute::AttributeTarget,
-        ids::{BodyOwner, HirOwner, TypeRefId},
-        item::{Item, alias::TypeAlias, behavior::AssociatedType},
+        ids::TypeRefId,
+        item::{Item, alias::TypeAlias, behavior::AssociatedType, function::FunctionKind},
         ty::TypeKind,
     },
     imports::types::aliases::{CanonicalAlias, alias_references},
@@ -67,7 +68,7 @@ pub(crate) fn prepare(
             );
         }
     }
-    let invalid_attribute = lowered.module.attributes.iter().find(|attribute| {
+    let invalid_attribute = lowered.module.headers.attributes.iter().find(|attribute| {
         attribute.target == AttributeTarget::Item(Item::TypeAlias(alias.id))
             && attribute.name != "meta"
             && !attribute.name.starts_with("tool::")
@@ -221,12 +222,38 @@ impl AliasValidation<'_> {
         bounds: &GenericBounds,
         diagnostics: &mut DiagnosticBuffer,
     ) {
-        for (reference, _) in self.lowered.module.nodes.types() {
+        for (reference, _) in self.lowered.module.nodes.type_ref_sites() {
             if !select(reference) {
                 continue;
             }
             self.application(reference, bounds, diagnostics);
         }
+    }
+
+    pub(super) fn storage_uses(
+        &self,
+        annotations: impl Iterator<Item = TypeRefId>,
+        in_initializer: impl Fn(TypeRefId) -> bool,
+        diagnostics: &mut DiagnosticBuffer,
+    ) {
+        let mut pending = annotations.collect::<Vec<_>>();
+        let mut header = HashSet::default();
+        while let Some(reference) = pending.pop() {
+            if self.cancel.check().is_err() {
+                return;
+            }
+            header.insert(reference);
+            self.lowered
+                .module
+                .type_ref(reference)
+                .kind
+                .push_children(&mut pending);
+        }
+        self.uses(
+            |reference| in_initializer(reference) || header.contains(&reference),
+            &GenericBounds::default(),
+            diagnostics,
+        );
     }
 
     fn application(
@@ -250,11 +277,11 @@ impl AliasValidation<'_> {
         };
         let args = match &self.lowered.module.type_ref(reference).kind {
             TypeKind::Named(_) => Vec::new(),
-            TypeKind::Generic { args, .. } => args
-                .iter()
+            TypeKind::Generic { arguments, .. } => arguments
+                .positional()
                 .map(|arg| {
                     self.table
-                        .type_ref(*arg)
+                        .type_ref(arg)
                         .map_or(TypeId::Error, |reference| reference.ty.clone())
                 })
                 .collect(),
@@ -263,12 +290,7 @@ impl AliasValidation<'_> {
         if args.len() != alias.parameters.len() {
             return;
         }
-        let span = self
-            .lowered
-            .module
-            .type_ref(reference)
-            .origin
-            .diagnostic_span();
+        let span = self.lowered.module.type_ref_span(reference);
         for argument in &args {
             interfaces::validate_type(argument, self.catalog, span, diagnostics, self.cancel);
             applications::validate(
@@ -314,7 +336,7 @@ impl AliasValidation<'_> {
         signatures: &ModuleSignatures,
         diagnostics: &mut DiagnosticBuffer,
     ) {
-        for alias in &self.lowered.module.type_aliases {
+        for alias in &self.lowered.module.headers.type_aliases {
             let Some(id) = self
                 .declarations
                 .definition(ResolvedName::TypeAlias(alias.id))
@@ -324,9 +346,11 @@ impl AliasValidation<'_> {
             let Some(template) = self.declarations.imported_types().alias(id) else {
                 continue;
             };
-            let span = self.lowered.module.type_aliases[alias.id.index()]
-                .origin
-                .diagnostic_span();
+            let span = self
+                .lowered
+                .module
+                .item_site(Item::TypeAlias(alias.id))
+                .full;
             interfaces::validate_type(
                 &template.target,
                 self.catalog,
@@ -346,36 +370,81 @@ impl AliasValidation<'_> {
                 self.cancel,
             );
         }
-        for (reference, _) in self.lowered.module.nodes.types() {
+        let function_bounds = self.function_header_bounds(signatures);
+        for (reference, _) in self.lowered.module.nodes.type_ref_sites() {
             if self.cancel.check().is_err() {
                 return;
             }
-            let bounds = self.context_bounds(reference, signatures);
-            self.application(reference, &bounds, diagnostics);
+            if let Some(&bounds) = function_bounds.get(&reference) {
+                self.application(reference, bounds, diagnostics);
+            } else {
+                let bounds = self.context_bounds(reference, signatures);
+                self.application(reference, &bounds, diagnostics);
+            }
         }
     }
 
-    fn context_bounds(&self, reference: TypeRefId, signatures: &ModuleSignatures) -> GenericBounds {
-        if let HirOwner::Body(BodyOwner::Function(id)) = reference.owner() {
-            return signatures
-                .functions()
-                .iter()
-                .find(|function| function.id == id)
-                .map(|function| function.bounds.clone())
-                .unwrap_or_default();
+    fn function_header_bounds<'a>(
+        &self,
+        signatures: &'a ModuleSignatures,
+    ) -> HashMap<TypeRefId, &'a GenericBounds> {
+        let module = &self.lowered.module;
+        let inherited: HashSet<_> = module
+            .headers
+            .impls
+            .iter()
+            .flat_map(|item| &item.generic_params)
+            .chain(
+                module
+                    .headers
+                    .traits
+                    .iter()
+                    .flat_map(|item| &item.generic_params),
+            )
+            .copied()
+            .collect();
+        let mut bounds = HashMap::default();
+        let mut pending = Vec::new();
+        for signature in signatures.functions() {
+            let function = &module.headers.functions[signature.id.index()];
+            // Shared impl receivers and inherited binders keep the enclosing declaration's bounds.
+            pending.extend(function.params.iter().filter_map(|parameter| {
+                (function.kind != FunctionKind::ImplMethod || parameter.name != "self")
+                    .then_some(parameter.ty)
+            }));
+            pending.extend(function.return_type);
+            pending.extend(
+                function
+                    .generic_params
+                    .iter()
+                    .filter(|id| !inherited.contains(id))
+                    .flat_map(|id| &module.headers.generic_parameter(*id).bounds)
+                    .map(|bound| bound.ty),
+            );
+            for bound in &function.bounds {
+                pending.push(bound.target_ref);
+                pending.extend(bound.traits.iter().map(|bound| bound.ty));
+            }
+            while let Some(reference) = pending.pop() {
+                if self.cancel.check().is_err() {
+                    return bounds;
+                }
+                bounds.insert(reference, &signature.bounds);
+                module.type_ref(reference).kind.push_children(&mut pending);
+            }
         }
-        let span = self
-            .lowered
-            .module
-            .type_ref(reference)
-            .origin
-            .diagnostic_span();
+        bounds
+    }
+
+    fn context_bounds(&self, reference: TypeRefId, signatures: &ModuleSignatures) -> GenericBounds {
+        let span = self.lowered.module.type_ref_span(reference);
         let contains = |owner: Span| owner.start <= span.start && span.end <= owner.end;
-        for alias in &self.lowered.module.type_aliases {
+        for alias in &self.lowered.module.headers.type_aliases {
             if contains(
-                self.lowered.module.type_aliases[alias.id.index()]
-                    .origin
-                    .diagnostic_span(),
+                self.lowered
+                    .module
+                    .item_site(Item::TypeAlias(alias.id))
+                    .full,
             ) {
                 return self
                     .declarations
@@ -388,18 +457,23 @@ impl AliasValidation<'_> {
         for (origin, owner) in self
             .lowered
             .module
+            .headers
             .structs
             .iter()
-            .map(|item| (item.origin, ResolvedName::Struct(item.id)))
-            .chain(
-                self.lowered
-                    .module
-                    .enums
-                    .iter()
-                    .map(|item| (item.origin, ResolvedName::Enum(item.id))),
-            )
+            .map(|item| {
+                (
+                    self.lowered.module.item_site(Item::Struct(item.id)).full,
+                    ResolvedName::Struct(item.id),
+                )
+            })
+            .chain(self.lowered.module.headers.enums.iter().map(|item| {
+                (
+                    self.lowered.module.item_site(Item::Enum(item.id)).full,
+                    ResolvedName::Enum(item.id),
+                )
+            }))
         {
-            if contains(origin.diagnostic_span()) {
+            if contains(origin) {
                 return self
                     .declarations
                     .definition(owner)
@@ -408,12 +482,8 @@ impl AliasValidation<'_> {
                     .unwrap_or_default();
             }
         }
-        for item in &self.lowered.module.impls {
-            if contains(
-                self.lowered.module.impls[item.id.index()]
-                    .origin
-                    .diagnostic_span(),
-            ) {
+        for item in &self.lowered.module.headers.impls {
+            if contains(self.lowered.module.item_site(Item::Impl(item.id)).full) {
                 let mut bounds = constraints::implementation_bounds(
                     &self.lowered.module,
                     item,
@@ -424,12 +494,8 @@ impl AliasValidation<'_> {
                 return bounds;
             }
         }
-        for item in &self.lowered.module.traits {
-            if contains(
-                self.lowered.module.traits[item.id.index()]
-                    .origin
-                    .diagnostic_span(),
-            ) {
+        for item in &self.lowered.module.headers.traits {
+            if contains(self.lowered.module.item_site(Item::Trait(item.id)).full) {
                 let mut bounds = self
                     .declarations
                     .definition(ResolvedName::Trait(item.id))
@@ -453,19 +519,14 @@ impl AliasValidation<'_> {
                     member
                         .generic_params
                         .iter()
-                        .flat_map(|id| &self.lowered.module.generic_parameter(*id).bounds)
+                        .flat_map(|id| &self.lowered.module.headers.generic_parameter(*id).bounds)
                         .map(|bound| bound.ty),
                 )
                 .chain(member.parameter_bounds.iter().flat_map(|bound| {
                     iter::once(bound.target_ref).chain(bound.traits.iter().map(|bound| bound.ty))
                 }));
             if references.into_iter().any(|reference| {
-                let owner = self
-                    .lowered
-                    .module
-                    .type_ref(reference)
-                    .origin
-                    .diagnostic_span();
+                let owner = self.lowered.module.type_ref_span(reference);
                 owner.start <= span.start && span.end <= owner.end
             }) {
                 for (subject, requirements) in associated::family_inputs(
@@ -490,7 +551,7 @@ pub(super) fn check_definitions(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) {
-    for alias in &lowered.module.type_aliases {
+    for alias in &lowered.module.headers.type_aliases {
         if cancel.check().is_err() {
             return;
         }
@@ -506,11 +567,7 @@ pub(super) fn check_definitions(
                     name: alias.name.clone(),
                     reason: reason.clone(),
                 })
-                .with_span(
-                    lowered.module.type_aliases[alias.id.index()]
-                        .origin
-                        .diagnostic_span(),
-                ),
+                .with_span(lowered.module.item_site(Item::TypeAlias(alias.id)).full),
             );
         }
         let context = TypeContext {
@@ -537,14 +594,14 @@ pub(super) fn check_definitions(
             return;
         };
         for reference in references {
-            if matches!(&lowered.module.type_ref(reference).kind, TypeKind::Named(name) if name == "_")
+            if matches!(&lowered.module.type_ref(reference).kind, TypeKind::Named(path) if path.single_name() == Some("_"))
             {
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidTypeAlias {
                         name: alias.name.clone(),
                         reason: "alias targets cannot contain inference placeholders".into(),
                     })
-                    .with_span(lowered.module.type_ref(reference).origin.diagnostic_span()),
+                    .with_span(lowered.module.type_ref_span(reference)),
                 );
             }
         }

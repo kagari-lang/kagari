@@ -4,7 +4,7 @@ use std::{env, process, time::Instant};
 
 use serde_json::{Value, json};
 
-use crate::workloads::{GENERATION, Workload};
+use crate::workloads::Workload;
 
 pub struct Options {
     pub workload: Workload,
@@ -18,7 +18,7 @@ impl Options {
             Ok(options) => options,
             Err(error) => {
                 eprintln!(
-                    "{error}\nusage: --workload plain|generic|dependency_edit --size 24|96|384 [--check] [--inputs]"
+                    "{error}\nusage: --workload plain|generic|dependency_edit|many_small_functions --size 24|96|384 [--check] [--inputs]"
                 );
                 process::exit(2);
             }
@@ -53,7 +53,10 @@ impl Options {
                 _ => return Err(format!("unknown argument: {arg}")),
             }
         }
-        if !matches!(name.as_str(), "plain" | "generic" | "dependency_edit") {
+        if !matches!(
+            name.as_str(),
+            "plain" | "generic" | "dependency_edit" | "many_small_functions"
+        ) {
             return Err(format!("unknown workload: {name}"));
         }
         if !matches!(size, 24 | 96 | 384) || (name == "dependency_edit" && size != 96) {
@@ -76,7 +79,7 @@ impl Options {
             "source_bytes": workload.source_bytes(),
             "source_files": workload.inputs.len(),
             "scenario_names": workload.scenario_names(memory),
-            "generation": GENERATION,
+            "generation": workload.generation(),
             "logical_user_modules": workload.inputs.len(),
             "source_bytes_scope": "original physical user sources, excluding providers and edit revisions",
             "input_hash_algorithm": "blake3, length-framed original sources, edit revisions, filenames and routes",

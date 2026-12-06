@@ -188,7 +188,7 @@ impl AnalysisSnapshot {
     /// let program = snapshot.check_program(app, &Default::default()).unwrap();
     /// let (module, function) = program.source_function(target).unwrap();
     /// assert_eq!(module.lowered.source.id(), math);
-    /// assert_eq!(module.lowered.module.functions[function.id.index()].name, "sum");
+    /// assert_eq!(module.lowered.module.headers.functions[function.id.index()].name, "sum");
     /// ```
     pub fn check_program(
         &self,

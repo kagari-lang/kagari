@@ -73,8 +73,10 @@ impl OwnedTarget {
             Self::Function(name) => {
                 let function = self.unique(
                     owner,
-                    module.items.iter().filter_map(|item| match *item {
-                        Item::Function(id) if module.functions[id.index()].name == *name => {
+                    module.headers.items.iter().filter_map(|item| match *item {
+                        Item::Function(id)
+                            if module.headers.functions[id.index()].name == *name =>
+                        {
                             Some(id)
                         }
                         _ => None,
@@ -88,7 +90,11 @@ impl OwnedTarget {
             Self::TraitDefault { trait_name, method } => {
                 let trait_ = self.unique(
                     owner,
-                    module.traits.iter().filter(|item| item.name == *trait_name),
+                    module
+                        .headers
+                        .traits
+                        .iter()
+                        .filter(|item| item.name == *trait_name),
                 )?;
                 let method = self.unique(
                     owner,
@@ -118,9 +124,10 @@ impl OwnedTarget {
                 let span = matched.ok_or_else(|| self.missing(owner))?;
                 // Pair syntax and HIR by exact origin, not by parser/lowerer order.
                 let impl_ = module
+                    .headers
                     .impls
                     .iter()
-                    .find(|item| item.origin.source_span() == Some(span))
+                    .find(|item| module.item_site(Item::Impl(item.id)).full == span)
                     .ok_or_else(invalid)?;
                 let method = self.unique(
                     owner,

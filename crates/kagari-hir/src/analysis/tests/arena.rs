@@ -2,6 +2,7 @@ use crate::analysis::*;
 use crate::{
     hir::{
         ids::{HirOwner, LocalId},
+        nodes::HirNodes,
         stmt::StmtKind,
     },
     resolver::resolved::ResolvedName,
@@ -29,16 +30,12 @@ fn identical_local_slots_from_different_lowerings_cannot_resolve() {
         left.lowered.module.nodes.arena(),
         right.lowered.module.nodes.arena()
     );
-    let a = &left.lowered.module.functions[0];
-    let b = &right.lowered.module.functions[0];
-    assert_eq!(
-        a.implementation.script_body().unwrap().index(),
-        b.implementation.script_body().unwrap().index()
-    );
-    assert_ne!(
-        a.implementation.script_body().unwrap(),
-        b.implementation.script_body().unwrap()
-    );
+    let a = &left.lowered.module.headers.functions[0];
+    let b = &right.lowered.module.headers.functions[0];
+    let left_root = left.lowered.module.function_body(a.id).unwrap();
+    let right_root = right.lowered.module.function_body(b.id).unwrap();
+    assert_eq!(left_root.index(), right_root.index());
+    assert_ne!(left_root, right_root);
     assert_eq!(a.params[0].id.index(), b.params[0].id.index());
     assert_ne!(a.params[0].id, b.params[0].id);
     assert_ne!(a.params[0].ty, b.params[0].ty);
@@ -61,13 +58,17 @@ fn identical_local_slots_from_different_lowerings_cannot_resolve() {
     let left_stmt = left
         .lowered
         .module
-        .block(a.implementation.script_body().unwrap())
-        .statements[0];
+        .block(left_root)
+        .statements()
+        .next()
+        .unwrap();
     let right_stmt = right
         .lowered
         .module
-        .block(b.implementation.script_body().unwrap())
-        .statements[0];
+        .block(right_root)
+        .statements()
+        .next()
+        .unwrap();
     assert_eq!(left_stmt.index(), right_stmt.index());
     assert_ne!(left_stmt, right_stmt);
     let StmtKind::Binding {
@@ -84,39 +85,40 @@ fn identical_local_slots_from_different_lowerings_cannot_resolve() {
     else {
         panic!("binding");
     };
-    let left_local = left.lowered.module.nodes.pattern_bindings(left_pattern)[0].0;
-    let right_local = right.lowered.module.nodes.pattern_bindings(right_pattern)[0].0;
+    let nodes = &left.lowered.module.nodes;
+    let binding = |nodes: &HirNodes, pattern| {
+        let mut local = None;
+        nodes
+            .try_for_each_pattern_binding(pattern, |id, name| {
+                assert_eq!(nodes.local(id).name, name);
+                assert!(local.replace(id).is_none());
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        local.unwrap()
+    };
+    let left_local = binding(nodes, left_pattern);
+    let right_local = binding(&right.lowered.module.nodes, right_pattern);
     assert_eq!(left_pattern.index(), right_pattern.index());
     assert_ne!(left_pattern, right_pattern);
     assert_eq!(left_local.index(), right_local.index());
     assert_ne!(left_local, right_local);
     assert!(right.typed.type_table.local_type(left_local).is_none());
-    let nodes = &left.lowered.module.nodes;
-    let (id, name) = nodes.pattern_bindings(left_pattern)[0];
-    assert_eq!(nodes.local(id).name, name);
-    assert!(std::panic::catch_unwind(|| right.lowered.module.nodes.local(id)).is_err());
-    let wrong_owner = LocalId::new(id.arena(), HirOwner::Declaration, id.index());
+    assert!(std::panic::catch_unwind(|| right.lowered.module.nodes.local(left_local)).is_err());
+    let wrong_owner = LocalId::new(
+        left_local.arena(),
+        HirOwner::Declaration,
+        left_local.index(),
+    );
     assert!(std::panic::catch_unwind(|| nodes.local(wrong_owner)).is_err());
     // Internal node/span access rejects foreign IDs before indexing by the slot.
+    assert!(std::panic::catch_unwind(|| right.lowered.module.block(left_root)).is_err());
     assert!(
-        std::panic::catch_unwind(|| right
-            .lowered
-            .module
-            .block(a.implementation.script_body().unwrap()))
-        .is_err()
-    );
-    assert!(
-        std::panic::catch_unwind(|| right
-            .lowered
-            .module
-            .parameter(a.params[0].id)
-            .binding_span())
-        .is_err()
+        std::panic::catch_unwind(|| right.lowered.module.parameter_site(a.params[0].id)).is_err()
     );
     assert!(std::panic::catch_unwind(|| right.lowered.module.stmt(left_stmt)).is_err());
     assert!(
-        std::panic::catch_unwind(|| right.lowered.module.nodes.pattern_bindings(left_pattern))
-            .is_err()
+        std::panic::catch_unwind(|| binding(&right.lowered.module.nodes, left_pattern)).is_err()
     );
 }
 
@@ -139,22 +141,41 @@ fn edited_lowerings_reject_old_local_ids_without_changing_retained_facts() {
         .unwrap()
         .0;
     sources
-        .set("edit.kgr", text.replace("+ 1", "+ 2"), SourceLayer::Overlay)
+        .set("edit.kgr", format!("\n\n{text}"), SourceLayer::Overlay)
         .unwrap();
     let edited = analyze(&mut db, &sources);
     let new = edited.file(id).unwrap().result().facts();
     assert_ne!(old_expr.arena(), new.lowered.module.nodes.arena());
     assert!(new.typed.type_table.expr_type(old_expr).is_none());
     assert!(old_facts.typed.type_table.expr_type(old_expr).is_some());
-    let old_parameter = old_facts.lowered.module.functions[0].params[0].id;
-    let new_parameter = new.lowered.module.functions[0].params[0].id;
+    let old_span = old_facts.lowered.module.expr_span(old_expr);
+    let new_expr = new
+        .lowered
+        .module
+        .nodes
+        .expressions()
+        .nth(old_expr.index())
+        .unwrap()
+        .0;
+    let new_span = new.lowered.module.expr_span(new_expr);
+    assert_eq!(
+        (new_span.start, new_span.end),
+        (old_span.start + 2, old_span.end + 2)
+    );
+    assert!(std::panic::catch_unwind(|| new.lowered.module.expr_span(old_expr)).is_err());
+    let old_parameter = old_facts.lowered.module.headers.functions[0].params[0].id;
+    let new_parameter = new.lowered.module.headers.functions[0].params[0].id;
     assert_eq!((old_parameter.index(), new_parameter.index()), (0, 0));
     assert_eq!(old_facts.lowered.module.parameter(old_parameter).name, "x");
     assert_eq!(new.lowered.module.parameter(new_parameter).name, "x");
     assert!(std::panic::catch_unwind(|| new.lowered.module.parameter(old_parameter)).is_err());
     assert!(
-        std::panic::catch_unwind(|| new.lowered.module.parameter(old_parameter).binding_span())
-            .is_err()
+        std::panic::catch_unwind(|| new
+            .lowered
+            .module
+            .parameter_site(old_parameter)
+            .name_or_full())
+        .is_err()
     );
 }
 
@@ -201,7 +222,7 @@ fn interleaved_query_revisions_rebase_even_identical_source_revisions() {
     assert!(Arc::ptr_eq(file.signatures(), signatures.signatures()));
     let signature = &file.signatures().facts().functions()[0];
     assert_eq!(signature.params[0].id.arena(), arena);
-    let ty = file.result().facts().lowered.module.functions[0].params[0].ty;
+    let ty = file.result().facts().lowered.module.headers.functions[0].params[0].ty;
     assert!(
         file.signatures()
             .facts()

@@ -51,10 +51,15 @@ fn host_conversions_check_bodies_and_select_the_applied_method() {
     let hir = &facts.lowered.module;
     let types = facts.typed.type_table();
     for (caller, contract, name) in [("read", "TryFrom", "try_from"), ("resolve", "From", "from")] {
-        let function = hir.functions.iter().find(|f| f.name == caller).unwrap();
+        let function = hir
+            .headers
+            .functions
+            .iter()
+            .find(|f| f.name == caller)
+            .unwrap();
         let call = hir
-            .block(function.implementation.script_body().unwrap())
-            .tail_expr
+            .block(hir.function_body(function.id).unwrap())
+            .tail_expr()
             .unwrap();
         let resolution = types.call_resolution(call).unwrap();
         let CallTarget::TraitMethod { method, interface } = &resolution.target else {
@@ -174,6 +179,7 @@ fn nested_host_fields_select_the_declared_members_and_enforce_visibility() {
         let update = facts
             .lowered
             .module
+            .headers
             .functions
             .iter()
             .find(|f| f.name == "update")

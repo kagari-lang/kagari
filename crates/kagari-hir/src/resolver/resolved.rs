@@ -11,11 +11,10 @@ use crate::{
         pattern::PatternKind,
         writeability::Writeability,
     },
-    imports::{
-        ModuleImportFacts, NamespaceId, SourceDeclRef, SourceItem, catalog::NamespaceCatalog,
-    },
+    imports::{ModuleImportFacts, NamespaceId, catalog::NamespaceCatalog},
     resolver::table::NameTable,
 };
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::names::NameNamespace;
 use std::sync::Arc;
 
@@ -33,14 +32,14 @@ pub struct Binding {
 }
 
 /// A bound local, qualified declaration, namespace or installed/builtin target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ResolvedName {
     /// A local transparent type alias declaration.
     TypeAlias(TypeAliasId),
     /// A local native-backed type declaration.
     NativeType(NativeTypeId),
-    /// A canonical declaration in a qualified source unit.
-    Source(SourceDeclRef),
+    /// Semantic identity of an imported declaration or enum variant.
+    Definition(DefinitionId),
     /// A member container identified through the namespace catalog.
     Namespace(NamespaceId),
     /// A local function slot.
@@ -65,8 +64,8 @@ pub enum ResolvedName {
 }
 
 impl ResolvedName {
-    pub(crate) fn is_variant(self) -> bool {
-        matches!(self, Self::Source(source) if matches!(source.item, SourceItem::Variant(_)))
+    pub(crate) fn is_variant(&self) -> bool {
+        matches!(self, Self::Definition(id) if id.kind() == Some(DefinitionKind::Variant))
     }
 }
 
@@ -75,10 +74,9 @@ impl ResolvedName {
 /// payload so graph construction retains the route through a re-export.
 pub(crate) fn lookup_named_fields<T>(
     mut lookup: impl FnMut(NameNamespace) -> Option<T>,
-    name: impl Fn(&T) -> ResolvedName,
+    is_variant: impl Fn(&T) -> bool,
 ) -> Option<T> {
-    lookup(NameNamespace::Type)
-        .or_else(|| lookup(NameNamespace::Value).filter(|hit| name(hit).is_variant()))
+    lookup(NameNamespace::Type).or_else(|| lookup(NameNamespace::Value).filter(is_variant))
 }
 
 /// Shared module-level lookup inputs prepared before traversing bodies.
@@ -138,13 +136,13 @@ pub struct ResolvedNames {
 impl ResolvedNames {
     /// Classifies pattern structure using resolved bare-name variants; requires the matching body arena and is not full type validation.
     pub fn pattern_is_irrefutable(&self, body: &HirNodes, id: PatternId) -> bool {
-        match &body.pattern(id).kind {
+        match body.pattern(id).kind {
             PatternKind::Wildcard => true,
             PatternKind::Name { .. } => !self.pattern_variants.contains_key(&id),
             PatternKind::Tuple(elements) => elements
                 .elements
                 .iter()
-                .all(|element| self.pattern_is_irrefutable(body, *element)),
+                .all(|element| self.pattern_is_irrefutable(body, element)),
             PatternKind::Struct { fields, .. } => {
                 self.struct_patterns.contains(&id)
                     && fields
@@ -153,7 +151,7 @@ impl ResolvedNames {
             }
             PatternKind::Or(alternatives) => alternatives
                 .iter()
-                .any(|alternative| self.pattern_is_irrefutable(body, *alternative)),
+                .any(|alternative| self.pattern_is_irrefutable(body, alternative)),
             PatternKind::Range { .. }
             | PatternKind::Literal(_)
             | PatternKind::EnumVariant { .. } => false,
@@ -198,12 +196,12 @@ impl ResolvedNames {
 
     /// Returns the recorded expression binding, or `None` when no binding was recorded.
     pub fn expr_resolution(&self, id: ExprId) -> Option<ResolvedName> {
-        self.exprs.get(&id).copied()
+        self.exprs.get(&id).cloned()
     }
 
     /// Returns the recorded place-root binding, or `None` when no binding was recorded.
     pub fn place_resolution(&self, id: PlaceId) -> Option<ResolvedName> {
-        self.places.get(&id).copied()
+        self.places.get(&id).cloned()
     }
 
     /// Borrows captured bindings in their recorded order; absent entries return an empty slice.
@@ -229,6 +227,8 @@ impl ResolvedNames {
     }
 
     pub(crate) fn insert_binding(&mut self, binding: Binding) {
-        self.bindings.entry(binding.resolved).or_insert(binding);
+        self.bindings
+            .entry(binding.resolved.clone())
+            .or_insert(binding);
     }
 }

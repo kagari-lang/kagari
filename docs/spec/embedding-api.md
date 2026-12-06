@@ -412,7 +412,7 @@ do not resolve to that function. This applies to cross-file definition queries
 and enum-variant references. For `Event::Ready`, `Event` resolves to the enum
 declaration and `Ready` to the variant; `::` has no target. Reference-name
 ranges are derived on demand by analyzer `SourceSites` from the exact retained CST
-and matching whole-node HIR origins, including write-place members. Queries do not infer
+and matching whole-node HIR spans, including write-place members. Queries do not infer
 them by scanning source text or
 subtracting a name length from the whole expression range. Trailing trivia and
 non-ASCII comments therefore cannot move a target.
@@ -429,8 +429,9 @@ queries select only the terminal CST name. For `lib::Box<T>`,
 Nested type arguments keep their own targets. This also applies to trait bounds,
 where targets and explicit constructor type arguments.
 
-Available source declaration locations point to the identifier token. The HIR source map
-separately retains the complete item range for diagnostics and code lowering.
+Available source declaration locations point to the identifier token. The
+module's declaration source map retains that token range separately from the
+complete item extent used by diagnostics and lowering.
 The same token-boundary rule applies to local bindings and named members, so
 leading or trailing trivia does not become part of a declaration target.
 `FileQueries::definition_at` also resolves a declaration's own identifier,
@@ -478,24 +479,25 @@ not an edit-tracking guarantee for renames or reordered duplicate/unnamed items.
 Parameters and locals additionally carry their owning body and an analysis instance
 identity. They must not be retained as bare arena indices across analyses.
 
-Raw HIR expression, block, statement, place, pattern, local, parameter and type
-reference IDs also carry an opaque `LoweringId`. Their bare-index constructors are
-not public. Obtain them from the owning lowering; `index()` alone is not identity.
-A retained lowering keeps this identity. A new request has a distinct lowering
-identity even for identical source text and revision. Existing `arena` fields/accessors refer to
-that identity, not an allocator. Semantic table lookups do not resolve foreign
-IDs. Low-level node and source-map access
-treats a foreign ID as a compiler invariant violation before indexing. Local IDs
-also carry `HirOwner`, distinguishing a function/constant `BodyOwner` from shared
-declaration type references. Lowering assigns that owner, including for missing
-and synthetic nodes; it is not inferred from source spans. Node/source-map access
-checks the stored owner, and name resolution rejects cross-body edges and bindings.
-An impl receiver can reference a declaration-owned
-type while its parameter and expressions belong to the method's function body.
-Arena IDs are not declaration identities and do not enter executable artifacts.
-Analysis-scoped binding handles still carry their own body/analysis identity. HIR storage is shared at module granularity, while
-local IDs explicitly name the body that owns each node. `BodyOwner` is defined in
-`kagari_hir::hir::ids` and is shared by lowering and semantic binding owners.
+Public HIR expression, block, statement, place, pattern, local, parameter and type
+reference IDs carry an opaque `LoweringId`, a `HirOwner` and an owner-relative
+index. Their bare-index constructors are not public. Obtain them from the owning
+lowering; two bodies can both have an expression at index zero. A retained lowering
+keeps its identity. A new request has a distinct lowering identity even for
+identical source text and revision. Existing `arena` accessors refer to that
+identity, not an allocator. Semantic table lookups do not resolve foreign IDs.
+Low-level node and span access checks the lowering before selecting the owner's
+storage and indexing it. Source ranges come from the exact retained lowering,
+not from a structurally equal body in another revision.
+
+`HirOwner` distinguishes declaration type syntax from a function, constant or
+static-initializer `BodyOwner`. Lowering assigns the owner even for missing and
+synthetic nodes; it is not inferred from spans. An impl receiver can reference a
+declaration-owned type while its parameter and expressions belong to the method's
+body. Name resolution still rejects cross-body value bindings. Lowering IDs do
+not identify declarations or enter executable artifacts. Analysis-scoped binding
+handles also carry their own body and analysis identity. See
+[HIR storage and IDs](../architecture/hir.md#storage-and-ids).
 
 `FieldId` and `VariantId` contain their lowering arena, owning declaration
 (Script struct or Native type for fields; enum for variants), and

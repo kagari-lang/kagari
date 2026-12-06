@@ -44,20 +44,27 @@ fn native_fields_share_ownership_types_and_assignment_rules_without_storage_auth
     let file = snapshot.file(id).unwrap();
     let facts = file.result().facts();
     let lowered = &facts.lowered;
-    assert!(lowered.module.native_types.iter().all(|item| !item.is_host));
-    let cell = &lowered.module.native_types[0];
+    assert!(
+        lowered
+            .module
+            .headers
+            .native_types
+            .iter()
+            .all(|item| !item.is_host)
+    );
+    let cell = &lowered.module.headers.native_types[0];
     let field = &cell.fields[0];
     assert_eq!(field.id.owner(), FieldOwner::NativeType(cell.id));
     assert_eq!(field.id.slot(), 0);
     assert!(std::ptr::eq(lowered.module.field(field.id), field));
-    let script = &lowered.module.structs[0].fields[0];
+    let script = &lowered.module.headers.structs[0].fields[0];
     assert_eq!(script.id.slot(), field.id.slot());
     assert_ne!(script.id, field.id);
     assert!(std::ptr::eq(lowered.module.field(script.id), script));
     let (foreign, foreign_id) = analyze(text);
     let foreign = &foreign.file(foreign_id).unwrap().result().facts().lowered;
     assert!(std::panic::catch_unwind(|| foreign.module.field(field.id)).is_err());
-    let span = lowered.module.field(field.id).diagnostic_name_span();
+    let span = lowered.module.field_site(field.id).name_or_full();
     assert_eq!(&text[span.start..span.end], "value");
 
     let diagnostics = file.result().diagnostics();
@@ -76,6 +83,7 @@ fn native_fields_share_ownership_types_and_assignment_rules_without_storage_auth
     let tail = |name: &str| {
         let function = lowered
             .module
+            .headers
             .functions
             .iter()
             .find(|f| f.name == name)
@@ -83,8 +91,8 @@ fn native_fields_share_ownership_types_and_assignment_rules_without_storage_auth
         assert!(facts.typed.valid_bodies.contains(&function.id));
         lowered
             .module
-            .block(function.implementation.script_body().unwrap())
-            .tail_expr
+            .block(lowered.module.function_body(function.id).unwrap())
+            .tail_expr()
             .unwrap()
     };
     assert_eq!(

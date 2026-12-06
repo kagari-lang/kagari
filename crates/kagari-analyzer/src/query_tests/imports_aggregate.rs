@@ -197,7 +197,7 @@ fn inferred_foreign_fields_invalidate_through_unchanged_function_facades() {
             .unwrap();
         facts
             .imported_functions
-            .get(target.resolved(None))
+            .get(&facts.names.catalog.resolved_name(target, None).unwrap())
             .unwrap()
             .clone()
     });

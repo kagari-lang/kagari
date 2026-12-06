@@ -24,7 +24,7 @@ use kagari_hir::{
     CheckedAnalysis,
     collections::{HashMap, HashSet},
     compile_input::native::AuthoredNative,
-    hir::item::{adt::NativeTypeDeclaration, function::FunctionImplementation},
+    hir::item::{Item, adt::NativeTypeDeclaration, function::FunctionImplementation},
     resolver::resolved::ResolvedName,
     typeck::{GenericBounds, native_contracts::NativeProofError},
     types::semantic::{lower_nominal_type, lower_type},
@@ -149,7 +149,7 @@ fn match_storage(
             ));
         }
     }
-    for declaration in &module.lowered.module.native_types {
+    for declaration in &module.lowered.module.headers.native_types {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         if declaration.is_host {
             continue;
@@ -191,10 +191,11 @@ fn validate_storage(
         .ok_or(AdmissionError::InvalidModule(
             "missing checked Native storage signature",
         ))?;
-    let location = declaration
-        .origin
-        .source_span()
-        .and(declaration.name_span)
+    let location = module
+        .lowered
+        .module
+        .item_site(Item::NativeType(declaration.id))
+        .name
         .and_then(|span| source.span(span));
     if location.is_none() || checked.declaration.source_location() != location {
         return Err(AdmissionError::InvalidModule(
@@ -263,7 +264,7 @@ fn match_schemas(
         }
     }
     let mut result = Vec::new();
-    for declaration in &module.lowered.module.native_types {
+    for declaration in &module.lowered.module.headers.native_types {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         if !declaration.is_host {
             continue;
@@ -282,10 +283,11 @@ fn match_schemas(
             .ok_or(AdmissionError::InvalidModule(
                 "missing checked Host signature",
             ))?;
-        let location = declaration
-            .origin
-            .source_span()
-            .and(declaration.name_span)
+        let location = module
+            .lowered
+            .module
+            .item_site(Item::NativeType(declaration.id))
+            .name
             .and_then(|span| source.span(span));
         if location.is_none() || checked.declaration.source_location() != location {
             return Err(AdmissionError::InvalidModule(
@@ -406,7 +408,7 @@ fn match_callables(
         }
         result.insert(id.clone(), native);
     }
-    for function in &module.lowered.module.functions {
+    for function in &module.lowered.module.headers.functions {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         if !matches!(function.implementation, FunctionImplementation::Native) {
             continue;

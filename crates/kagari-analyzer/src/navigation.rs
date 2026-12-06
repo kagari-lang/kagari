@@ -8,8 +8,7 @@ use kagari_base::{
 use kagari_hir::{
     AnalyzedModule,
     analysis::FileAnalysis,
-    declarations::DeclarationId,
-    hir::{expr::ExprKind, ty::TypeKind},
+    hir::expr::{ExprKind, ExprPath},
     imports::{
         BindingOrigin, DirectiveResolution, ImportKind, ResolvedTarget, SourceItem,
         bindings::LookupOutcome,
@@ -19,17 +18,6 @@ use kagari_hir::{
 };
 use kagari_types::names::NameNamespace;
 
-fn prefixes(path: &[(String, Span)]) -> impl Iterator<Item = (String, Span)> + '_ {
-    let mut prefix = String::new();
-    path.iter().map(move |(name, span)| {
-        if !prefix.is_empty() {
-            prefix.push_str("::");
-        }
-        prefix.push_str(name);
-        (prefix.clone(), *span)
-    })
-}
-
 fn type_hits(
     facts: &AnalyzedModule,
     sites: &SourceSites<'_>,
@@ -38,7 +26,7 @@ fn type_hits(
     let mut hits = Vec::new();
     for (id, reference) in facts.lowered.module.nodes.types() {
         cancel.check()?;
-        let (TypeKind::Named(name) | TypeKind::Generic { name, .. }) = &reference.kind else {
+        let Some(path) = reference.kind.path() else {
             continue;
         };
         let Some(target) = facts
@@ -53,24 +41,14 @@ fn type_hits(
             facts
                 .names
                 .catalog
-                .resolve_name(&facts.names.items, name, NameNamespace::Type, cancel)
+                .resolve_path(&facts.names.items, path, NameNamespace::Type, cancel)
         else {
             continue;
         };
         let admitted = match (target, &hit.target) {
-            (ResolvedTypeTarget::Source(expected), ResolvedTarget::Source(_)) => facts
-                .declarations
-                .target(hit.target.resolved(facts.names.items.source_unit()))
-                .or_else(|| {
-                    facts
-                        .declarations
-                        .imported_types()
-                        .resolved(hit.target.resolved(facts.names.items.source_unit()))
-                        .map(|ty| &ty.declaration)
-                })
-                .is_some_and(|declaration| {
-                                    matches!(&declaration.id, DeclarationId::Definition(id) if id == expected)
-                                }),
+            (ResolvedTypeTarget::Source(expected), ResolvedTarget::Source(source)) => {
+                facts.names.catalog.source_definition(source) == Some(expected)
+            }
             (ResolvedTypeTarget::Struct(expected), ResolvedTarget::Source(source)) => {
                 matches!(source.item, SourceItem::Struct(actual) if actual == *expected)
                     && source.unit.matches(&facts.lowered, &facts.names.catalog)
@@ -92,11 +70,15 @@ fn type_hits(
         if !admitted {
             continue;
         }
-        for (prefix, span) in prefixes(sites.type_path(id)) {
+        let spans = sites.type_path_spans(id);
+        if spans.len() != path.len() {
+            continue;
+        }
+        for (index, &span) in spans.iter().enumerate() {
             cancel.check()?;
-            if let Some(hit) = facts.names.catalog.resolve_name(
+            if let Some(hit) = facts.names.catalog.resolve_path(
                 &facts.names.items,
-                &prefix,
+                path.prefix(index + 1),
                 NameNamespace::Type,
                 cancel,
             ) {
@@ -116,48 +98,67 @@ fn expression_hits(
     let names = &facts.names;
     for (id, expr) in facts.lowered.module.nodes.expressions() {
         cancel.check()?;
-        let ExprKind::Name { name, .. } = &expr.kind else {
+        let ExprKind::Name { path } = &expr.kind else {
             continue;
         };
-        let lookup = |name: &str, namespace| {
+        // The qualified receiver and trait are type sites; the member is selected
+        // by the checker, never by the lexical value namespace.
+        if matches!(path, ExprPath::Qualified { .. }) {
+            continue;
+        }
+        let path = path.names(&facts.lowered.module.nodes);
+        let qualify = |path| {
             names
                 .catalog
-                .resolve_name(&names.items, name, namespace, cancel)
+                .resolve_path(&names.items, path, NameNamespace::Type, cancel)
         };
         let selected = names.expr_resolution(id);
-        let full = lookup(name, NameNamespace::Value).filter(|hit| {
-            selected.as_ref() == Some(&hit.target.resolved(names.items.source_unit()))
-        });
+        let full = names
+            .catalog
+            .resolve_path(&names.items, path, NameNamespace::Value, cancel)
+            .filter(|hit| {
+                selected.as_ref().is_some_and(|selected| {
+                    names
+                        .catalog
+                        .resolved_name(&hit.target, names.items.source_unit())
+                        .as_ref()
+                        == Some(selected)
+                })
+            });
         // A lexical binding must not acquire module provenance just because the
         // catalog also contains that spelling (including hoisted local functions).
         if selected.is_some() && full.is_none() {
             continue;
         }
         if let Some(member) = names.qualified_member(id)
-            && let Some((owner, _)) = name.rsplit_once("::")
-            && !lookup(owner, NameNamespace::Type)
-                .is_some_and(|hit| hit.target.resolved(names.items.source_unit()) == member.owner)
+            && !qualify(path.qualifier())
+                .and_then(|hit| {
+                    names
+                        .catalog
+                        .resolved_name(&hit.target, names.items.source_unit())
+                })
+                .is_some_and(|owner| owner == member.owner)
         {
             continue;
         }
-        for (prefix, span) in prefixes(sites.expr_path(id)) {
-            cancel.check()?;
-            let hit = if &prefix == name {
-                full.clone()
-            } else {
-                lookup(&prefix, NameNamespace::Type)
-            };
-            if let Some(hit) = hit {
+        let spans = sites.expr_path_spans(id);
+        if spans.len() == path.len() {
+            for (index, &span) in spans.iter().take(path.qualifier().len()).enumerate() {
+                cancel.check()?;
+                if let Some(hit) = qualify(path.prefix(index + 1)) {
+                    hits.push((span, hit));
+                }
+            }
+            if let (Some(&span), Some(hit)) = (spans.last(), full) {
                 hits.push((span, hit));
             }
-        }
-        // Synthetic shorthand name expressions have no PathExpr syntax.
-        if sites.expr_path(id).is_empty()
+        } else if spans.is_empty()
             && let Some(hit) = full
-            && let Some(span) = sites
-                .expr_reference_span(id)
-                .or_else(|| facts.lowered.module.expr(id).origin.source_span())
         {
+            // Synthetic shorthand name expressions have no PathExpr syntax.
+            let span = sites
+                .expr_reference_span(id)
+                .unwrap_or_else(|| facts.lowered.module.expr_span(id));
             hits.push((span, hit));
         }
     }

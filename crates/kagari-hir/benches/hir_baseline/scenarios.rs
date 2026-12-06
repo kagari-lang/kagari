@@ -104,7 +104,7 @@ pub fn verify_snapshot(
             "{:?}",
             file.result().diagnostics()
         );
-        let count = file.result().facts().lowered.module.functions.len();
+        let count = file.result().facts().lowered.module.headers.functions.len();
         if ids.contains(&file.source().id()) {
             summary.user_functions += count;
             summary.logical_user_modules += 1;
@@ -181,7 +181,7 @@ pub fn verify_edit(
                 .nodes
                 .expressions()
                 .find(|(expr_id, _)| {
-                    let span = facts.lowered.module.expr(*expr_id).origin.diagnostic_span();
+                    let span = facts.lowered.module.expr_span(*expr_id);
                     span.start == offset && span.end == offset + 1
                 })
                 .expect("edited literal expression");

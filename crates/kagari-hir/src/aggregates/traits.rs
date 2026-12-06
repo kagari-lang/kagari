@@ -159,7 +159,7 @@ impl ModuleIndexes {
             cancel.check()?;
             functions.insert(function.id, function);
         }
-        for item in &lowered.module.traits {
+        for item in &lowered.module.headers.traits {
             cancel.check()?;
             let declaration = declarations
                 .target(ResolvedName::Trait(item.id))

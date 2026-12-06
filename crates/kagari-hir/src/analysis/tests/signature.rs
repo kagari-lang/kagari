@@ -77,9 +77,9 @@ fn signature_types_and_parameter_spans_follow_each_source_revision() {
             assert_eq!(parameter.id.index(), index);
             let record = current.module.parameter(parameter.id);
             assert_eq!(record.name, parameter.name);
-            let span = current.module.parameter(parameter.id).binding_span();
+            let span = current.module.parameter_site(parameter.id).name_or_full();
             assert_eq!(&edit[span.start..span.end], parameter.name);
-            let old_parameter = old.module.functions[function.id.index()].params[index].id;
+            let old_parameter = old.module.headers.functions[function.id.index()].params[index].id;
             assert_ne!(old_parameter, parameter.id);
             assert!(std::panic::catch_unwind(|| current.module.parameter(old_parameter)).is_err());
             assert_eq!(old.module.parameter(old_parameter).name, parameter.name);

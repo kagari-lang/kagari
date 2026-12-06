@@ -1,20 +1,14 @@
 use crate::analysis::*;
 use crate::tests::analyze_with_standard;
 use crate::types::*;
+use kagari_source::diagnostic::{DiagnosticKind, TypePosition};
 use kagari_types::scalar::BuiltinType;
+
+const SOURCE: &str = include_str!("../../../tests/fixtures/analysis/gat.kgr");
 
 #[test]
 fn generic_associated_types_preserve_member_arguments_and_normalize_static_calls() {
-    let source = SourceFile::new(
-        "gat.kgr",
-        r#"
-trait Family { type Item<T>; fn make<T>(self, value: T) -> Self::Item<T>; }
-struct Number {}
-impl Family for Number { type Item<U> = U; fn make<V>(self, value: V) -> V { value } }
-fn make<T: Family>(x: T) -> T::Item<i32> { x.make(42) }
-fn main() -> i32 { make(Number {}) }
-"#,
-    );
+    let source = SourceFile::new("gat.kgr", SOURCE);
     let result = analyze_with_standard(&source).expect("installed declaration analysis");
     assert!(
         result.diagnostics().is_empty(),
@@ -34,4 +28,26 @@ fn main() -> i32 { make(Number {}) }
     assert!(
         matches!(&function.return_type, TypeId::Projection { arguments, .. } if arguments == &[TypeId::Builtin(BuiltinType::I32)])
     );
+}
+
+#[test]
+fn qualified_projection_member_rejects_associated_equality_arguments() {
+    let projection = "<T as Family>::Item<i32, Bogus = bool>";
+    let text = SOURCE.replace("<T as Family>::Item<i32>", projection);
+    let source = SourceFile::new("gat.kgr", &text);
+    let result = analyze_with_standard(&source).unwrap();
+    assert!(
+        result.diagnostics().iter().any(|diagnostic| {
+            let Some(span) = diagnostic.span else {
+                return false;
+            };
+            matches!(&diagnostic.kind, DiagnosticKind::UnknownType {
+            type_name, function_name, position: TypePosition::Return,
+        } if type_name == projection && function_name == "make"
+            && &text[span.start..span.end] == projection)
+        }),
+        "{:?}",
+        result.diagnostics()
+    );
+    assert!(result.into_codegen().is_err());
 }

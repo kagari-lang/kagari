@@ -6,7 +6,8 @@ use crate::{
     declarations::DeclarationId,
     hir::{
         ids::PatternId,
-        pattern::{PatternField, PositionalPatterns},
+        path::PathNames,
+        pattern::{PatternFields, PositionalPatterns},
     },
     typeck::{BodyTypeEnv, body::BodyChecker},
     types::TypeId,
@@ -17,19 +18,19 @@ impl BodyChecker<'_> {
     pub(super) fn pattern_variant_signature(
         &self,
         pattern: PatternId,
-        path: &str,
+        path: PathNames<'_>,
     ) -> Option<&VariantSignature> {
         let imported = self
             .names
             .pattern_variants
             .get(&pattern)
-            .and_then(|name| self.declarations.resolved_variant(*name))
+            .and_then(|name| self.declarations.resolved_variant(name))
             .and_then(|declaration| match &declaration.id {
                 DeclarationId::Definition(id) => self.aggregates.variant(id),
                 _ => None,
             });
         imported.or_else(|| {
-            let (owner, name) = path.rsplit_once("::")?;
+            let (owner, name) = path.owner_and_member()?;
             let owner = self.resolve_enum_id(owner)?;
             self.aggregates
                 .enumeration(&owner)?
@@ -42,8 +43,8 @@ impl BodyChecker<'_> {
     pub(super) fn check_named_pattern(
         &mut self,
         pattern: PatternId,
-        path: &str,
-        fields: &[PatternField],
+        path: PathNames<'_>,
+        fields: PatternFields<'_>,
         rest: bool,
         expected: &TypeId,
         env: &mut BodyTypeEnv,
@@ -57,12 +58,12 @@ impl BodyChecker<'_> {
             };
             if owner.declaration != variant.owner
                 || path
-                    .rsplit_once("::")
+                    .owner_and_member()
                     .is_some_and(|(p, _)| !self.alias_pattern_matches(p, expected))
             {
                 return Err(format!("wrong enum owner for `{path}`"));
             }
-            let slots = variant.named_slots(fields.iter().map(|f| f.name.as_str()), rest)?;
+            let slots = variant.named_slots(fields.iter().map(|f| f.name), rest)?;
             let enumeration = self
                 .aggregates
                 .enumeration(&owner.declaration)
@@ -92,13 +93,7 @@ impl BodyChecker<'_> {
                     expected: expected.display_name(),
                     found: reason,
                 })
-                .with_span(
-                    self.lowered
-                        .module
-                        .pattern(pattern)
-                        .origin
-                        .diagnostic_span(),
-                ),
+                .with_span(self.lowered.module.pattern_span(pattern)),
             ),
         }
     }
@@ -106,8 +101,8 @@ impl BodyChecker<'_> {
     pub(super) fn check_enum_pattern(
         &mut self,
         pattern: PatternId,
-        path: &str,
-        fields: &PositionalPatterns,
+        path: PathNames<'_>,
+        fields: PositionalPatterns<'_>,
         expected: &TypeId,
         env: &mut BodyTypeEnv,
     ) {
@@ -115,12 +110,7 @@ impl BodyChecker<'_> {
             .pattern_variant_signature(pattern, path)
             .filter(|v| v.shape.labels().is_none())
             .cloned();
-        let span = self
-            .lowered
-            .module
-            .pattern(pattern)
-            .origin
-            .diagnostic_span();
+        let span = self.lowered.module.pattern_span(pattern);
         let mismatch = || {
             Diagnostic::error(DiagnosticKind::PatternTypeMismatch {
                 expected: expected.display_name(),
@@ -129,7 +119,7 @@ impl BodyChecker<'_> {
             .with_span(span)
         };
         if path
-            .rsplit_once("::")
+            .owner_and_member()
             .is_some_and(|(owner, _)| !self.alias_pattern_matches(owner, expected))
         {
             self.diagnostics.push(mismatch());
@@ -171,7 +161,8 @@ impl BodyChecker<'_> {
             .zip(arguments.iter().cloned())
             .collect();
         self.type_table.insert_pattern_variant(pattern, variant.id);
-        for (&field, &slot) in fields.elements.iter().zip(&slots) {
+        let slots: Vec<_> = slots.collect();
+        for (field, &slot) in fields.elements.iter().zip(&slots) {
             self.check_pattern(
                 field,
                 &variant.payload[slot].instantiate(&substitution),

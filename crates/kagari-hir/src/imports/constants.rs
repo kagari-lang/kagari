@@ -6,12 +6,15 @@ use crate::{
     PreparedSignatures,
     aggregates::AggregateCatalog,
     collections::HashMap,
-    declarations::Declaration,
-    imports::{SourceDeclRef, SourceItem},
+    declarations::{Declaration, DeclarationId},
+    imports::SourceItem,
     resolver::resolved::{DeclarationNames, ResolvedName},
     typeck::{constant_facts::CheckedConstants, scalar::ScalarValue},
 };
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::definition::DefinitionId,
+};
 use kagari_source::{diagnostic::Severity, identity::FileId};
 
 /// A checked scalar and its original declaration, shared by every import alias.
@@ -23,16 +26,16 @@ pub struct ImportedConstant {
     pub value: ScalarValue,
 }
 
-/// Imported constants keyed by source file, revision, arena and declaration slot.
+/// Imported constants keyed by semantic definition identity.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ImportedConstants {
-    constants: HashMap<SourceDeclRef, ImportedConstant>,
+    constants: HashMap<DefinitionId, ImportedConstant>,
 }
 
 impl ImportedConstants {
     /// Finds the checked owner fact without interpreting source spelling.
-    pub fn get(&self, source: &SourceDeclRef) -> Option<&ImportedConstant> {
-        self.constants.get(source)
+    pub fn get(&self, id: &DefinitionId) -> Option<&ImportedConstant> {
+        self.constants.get(id)
     }
 
     pub(crate) fn bindings(
@@ -91,8 +94,11 @@ impl ImportedConstants {
             let Some(site) = module.record.declarations.target(ResolvedName::Const(id)) else {
                 continue;
             };
+            let DeclarationId::Definition(definition) = &site.id else {
+                continue;
+            };
             result.constants.insert(
-                source,
+                definition.clone(),
                 ImportedConstant {
                     site: site.clone(),
                     value: value.clone(),

@@ -355,10 +355,10 @@ Competing source owners are not merged, and ordinary request documents cannot
 replace bundled owners.
 
 Every lowered module retains its source and every file-level analysis exposes its
-matching logical AST. Declaration origins carry source ranges in the owning
+matching logical AST. The module source map retains declaration ranges and optional
+written name-token ranges; collected declarations carry a `FileSpan` in the owning
 physical revision, including virtual bundled documents. Inline modules retain the
-physical parse and offsets. This does not require every recovered node to have a
-written name token. Executable evidence is supplied separately at admission, never
+physical parse and offsets. Recovered nodes need not have a written name token. Executable evidence is supplied separately at admission, never
 as a replacement for source declarations. Portable Native references to exact
 types still require reachable, accessible declarations of the right kind and arity.
 

@@ -242,7 +242,7 @@ fn host_evidence_matches_the_checked_schema_and_path_scope() {
     let foreign = foreign_analysis
         .declarations
         .definition(ResolvedName::NativeType(
-            foreign_analysis.lowered.module.native_types[0].id,
+            foreign_analysis.lowered.module.headers.native_types[0].id,
         ))
         .unwrap();
     assert_eq!(foreign.name(), player.name());
@@ -391,13 +391,13 @@ fn admission_attaches_static_initializer_provenance_without_retaining_other_body
     ));
     let admitted = compilation(&program);
     let module = admitted.module(admitted.root()).unwrap();
-    let [item] = module.headers().statics else {
+    let [item] = module.headers().statics.as_slice() else {
         panic!("one checked static");
     };
     let span = module.static_initializer_span(item.id).unwrap();
     assert_eq!(
         &module.source().text()[span.start..span.end],
-        "((helper() + C))"
+        "{\n    val sum: Number = helper() + C;\n    sum\n}"
     );
 
     let evidence = module.provenance();
@@ -412,13 +412,15 @@ fn admission_attaches_static_initializer_provenance_without_retaining_other_body
         .find(|body| body.declaration == initializer.declaration)
         .unwrap();
     assert_eq!(body.kind, SourceBodyKind::StaticInitializer);
-    assert_eq!(body.initializer, Some(TokenRange { start: 0, end: 9 }));
+    assert_eq!(body.initializer, Some(TokenRange { start: 0, end: 14 }));
     assert_eq!(
         body.tokens
             .iter()
             .map(|token| token.text.as_str())
             .collect::<Vec<_>>(),
-        ["(", "(", "helper", "(", ")", "+", "C", ")", ")"],
+        [
+            "{", "val", "sum", ":", "Number", "=", "helper", "(", ")", "+", "C", ";", "sum", "}"
+        ],
     );
     assert!(body.facts.iter().any(|fact| {
         fact.kind == FactKind::Reference

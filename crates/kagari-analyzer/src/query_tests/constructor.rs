@@ -39,12 +39,14 @@ fn core_and_local_variants_share_checked_constructor_and_pattern_facts() {
         let ExprKind::Call { callee, .. } = &expression.kind else {
             continue;
         };
-        let ExprKind::Name { name, .. } = &facts.lowered.module.expr(*callee).kind else {
+        let ExprKind::Name { path } = &facts.lowered.module.expr(*callee).kind else {
             continue;
         };
-        if !matches!(name.as_str(), "Some" | "LocalSome") {
+        let Some(name @ ("Some" | "LocalSome")) =
+            path.names(&facts.lowered.module.nodes).single_name()
+        else {
             continue;
-        }
+        };
         let constructor = facts.typed.type_table().enum_constructor(id).unwrap();
         let variant = facts
             .aggregates
@@ -77,16 +79,7 @@ fn core_and_local_variants_share_checked_constructor_and_pattern_facts() {
                     return None;
                 };
                 arms.iter()
-                    .find(|arm| {
-                        facts
-                            .lowered
-                            .module
-                            .pattern(arm.pattern)
-                            .origin
-                            .diagnostic_span()
-                            .start
-                            == offset
-                    })
+                    .find(|arm| facts.lowered.module.pattern_span(arm.pattern).start == offset)
                     .map(|arm| arm.pattern)
             })
             .unwrap();
@@ -161,7 +154,7 @@ fn explicit_variant_imports_shadow_prelude_in_calls_patterns_and_navigation() {
         let ExprKind::Match { arms, .. } = &expression.kind else {
             continue;
         };
-        for arm in arms {
+        for arm in arms.iter() {
             assert!(
                 facts
                     .typed

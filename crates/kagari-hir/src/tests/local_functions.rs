@@ -47,11 +47,12 @@ fn local_function_scope_and_callable_contracts(#[case] text: &str) {
         facts
             .lowered
             .module
+            .headers
             .functions
             .iter()
             .any(|f| matches!(f.kind, FunctionKind::Local { .. }))
     );
-    for function in &facts.lowered.module.functions {
+    for function in &facts.lowered.module.headers.functions {
         assert!(
             facts.typed.valid_bodies.contains(&function.id),
             "body was not checked successfully: {} in {text}",

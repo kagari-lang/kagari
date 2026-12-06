@@ -1,0 +1,12 @@
+fn inspect(value: i32) -> i32 {
+    #[meta(api::tag)]
+    fn inner(input: i32) -> i32 {
+        input + 1
+    }
+    val bytes = b"AB";
+    val (first, .., last) = value;
+    api::run::<i32, bool>(first, last);
+    inner(value)
+}
+
+native fn no_body();

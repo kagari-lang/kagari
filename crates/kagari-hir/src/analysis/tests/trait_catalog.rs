@@ -97,11 +97,18 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
     let native_read = native_facts
         .lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|f| f.name == "native_read")
         .unwrap();
-    assert!(native_read.implementation.script_body().is_none());
+    assert!(
+        native_facts
+            .lowered
+            .module
+            .function_body(native_read.id)
+            .is_none()
+    );
     let defaults = || {
         native
             .result()
@@ -125,12 +132,13 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
                     .lowered
                     .module
                     .block(
-                        native.result().facts().lowered.module.functions[function.id.index()]
-                            .implementation
-                            .script_body()
+                        native_facts
+                            .lowered
+                            .module
+                            .function_body(function.id)
                             .unwrap(),
                     )
-                    .tail_expr
+                    .tail_expr()
                     .unwrap(),
             )
             .is_some()
@@ -209,12 +217,13 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
                     .lowered
                     .module
                     .block(
-                        native.result().facts().lowered.module.functions[function.id.index()]
-                            .implementation
-                            .script_body()
+                        native_facts
+                            .lowered
+                            .module
+                            .function_body(function.id)
                             .unwrap(),
                     )
-                    .tail_expr
+                    .tail_expr()
                     .unwrap(),
             )
             .is_some()
@@ -361,10 +370,10 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
         .unwrap();
     let call = |body: &FunctionAnalysis, return_type| {
         let module = &body.lowered().module;
-        let function = &module.functions[body.function().index()];
+        let function = &module.headers.functions[body.function().index()];
         let tail = module
-            .block(function.implementation.script_body().unwrap())
-            .tail_expr
+            .block(module.function_body(function.id).unwrap())
+            .tail_expr()
             .unwrap();
         let call = body.type_table().call_resolution(tail).unwrap();
         assert!(matches!(call.target, CallTarget::TraitMethod { .. }));

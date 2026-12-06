@@ -69,7 +69,7 @@ fn portable_type_lookup_requires_a_source_visible_declaration() {
         .unwrap()
         .expect("the public re-export authorizes the original definition");
     assert_eq!(
-        imported.resolved(resolved).unwrap().declaration.id,
+        imported.resolved(&resolved).unwrap().declaration.id,
         DeclarationId::Definition(child.clone())
     );
     assert!(

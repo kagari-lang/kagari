@@ -94,8 +94,7 @@ impl Builder<'_, '_> {
     ) -> Result<CheckedExprKind, ElaborationError> {
         let syntax = self
             .require(self.input.expression(id), Some(span), "foreign expression")?
-            .kind
-            .clone();
+            .kind;
         let facts = self.require(
             self.input.expression_facts(id),
             Some(span),
@@ -144,7 +143,7 @@ impl Builder<'_, '_> {
             )?;
             let fields = match syntax {
                 ExprKind::Name { .. } => Vec::new(),
-                ExprKind::Call { args, .. } => args.to_vec(),
+                ExprKind::Call { args, .. } => args.iter().collect(),
                 ExprKind::StructInit {
                     fields, base: None, ..
                 } => fields.iter().map(|f| f.value).collect(),
@@ -157,7 +156,7 @@ impl Builder<'_, '_> {
             if contract.owner != owner.id || fields.len() != contract.payload.len() {
                 return Err(self.error(Some(span), "enum constructor contract mismatch"));
             }
-            self.expressions(&fields)?;
+            self.expressions(fields.iter().copied())?;
             return Ok(CheckedExprKind::Enum {
                 field_slots: enumeration.field_slots.clone(),
                 declaration: enumeration.enumeration.clone(),
@@ -192,7 +191,7 @@ impl Builder<'_, '_> {
                     CallTarget::TerminatingCallee => {
                         return Err(self.error(Some(span), "terminating callee completes normally"));
                     }
-                    _ => CheckedExprKind::Call(self.call(id, call, &args)?),
+                    _ => CheckedExprKind::Call(self.call(id, call, args.iter())?),
                 }
             }
             ExprKind::Cast { expr, .. } => {
@@ -225,7 +224,7 @@ impl Builder<'_, '_> {
                 }
             }
             ExprKind::Binary { lhs, op, rhs } => {
-                self.expressions(&[lhs, rhs])?;
+                self.expressions([lhs, rhs])?;
                 if matches!(op, BinaryOp::AndAnd | BinaryOp::OrOr) {
                     CheckedExprKind::Logical { lhs, op, rhs }
                 } else if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
@@ -254,7 +253,7 @@ impl Builder<'_, '_> {
                 }
             }
             ExprKind::Index { receiver, index } => {
-                self.expressions(&[receiver, index])?;
+                self.expressions([receiver, index])?;
                 let operation = if let Some(call) = facts.call {
                     IndexRead::Method(Box::new(self.operator_call(
                         id,
@@ -280,7 +279,7 @@ impl Builder<'_, '_> {
                     return Err(self.error(Some(span), "constructor field count mismatch"));
                 }
                 let mut selected = Vec::with_capacity(fields.len());
-                for (field, declaration) in fields.into_iter().zip(&selection.fields) {
+                for (field, declaration) in fields.iter().zip(&selection.fields) {
                     let declaration =
                         self.require(declaration.clone(), Some(span), "missing initializer field")?;
                     self.expression(field.value)?;
@@ -297,15 +296,15 @@ impl Builder<'_, '_> {
                 }
             }
             ExprKind::Tuple(elements) => {
-                self.expressions(&elements)?;
-                CheckedExprKind::Tuple(elements.to_vec())
+                self.expressions(elements.iter())?;
+                CheckedExprKind::Tuple(elements.iter().collect())
             }
             ExprKind::Array { elements, .. } => {
-                self.expressions(&elements)?;
-                CheckedExprKind::Array(elements.to_vec())
+                self.expressions(elements.iter())?;
+                CheckedExprKind::Array(elements.iter().collect())
             }
             ExprKind::ArrayRepeat { value, count } => {
-                self.expressions(&[value, count])?;
+                self.expressions([value, count])?;
                 CheckedExprKind::ArrayRepeat { value, count }
             }
             ExprKind::Range {
@@ -326,8 +325,8 @@ impl Builder<'_, '_> {
                 }
             }
             ExprKind::InterpolatedString(parts) => {
-                self.expressions(&parts)?;
-                CheckedExprKind::InterpolatedString(parts.to_vec())
+                self.expressions(parts.iter())?;
+                CheckedExprKind::InterpolatedString(parts.iter().collect())
             }
             ExprKind::FormatPart { expr, .. } => {
                 self.expression(expr)?;
@@ -434,9 +433,12 @@ impl Builder<'_, '_> {
         })
     }
 
-    fn expressions(&mut self, values: &[ExprId]) -> Result<(), ElaborationError> {
+    fn expressions(
+        &mut self,
+        values: impl IntoIterator<Item = ExprId>,
+    ) -> Result<(), ElaborationError> {
         for value in values {
-            self.expression(*value)?;
+            self.expression(value)?;
         }
         Ok(())
     }
@@ -450,14 +452,14 @@ impl Builder<'_, '_> {
         // Protocol facts may record a semantic receiver independently of a syntax receiver.
         // The operator's operand list is authoritative for once-only evaluation.
         call.receiver = operands.first().copied();
-        self.call(id, call, &operands[1..])
+        self.call(id, call, operands[1..].iter().copied())
     }
 
     fn call(
         &mut self,
         id: ExprId,
         call: ResolvedCall,
-        args: &[ExprId],
+        args: impl Iterator<Item = ExprId>,
     ) -> Result<CheckedCall, ElaborationError> {
         let span = self.input.expression_span(id);
         let signature = self.require(call.signature, span, "missing applied call signature")?;
@@ -495,7 +497,7 @@ impl Builder<'_, '_> {
                 };
                 let operands = if Protocol::from_definition(&interface.declaration)
                     == Some(Protocol::Fn)
-                    && matches!(self.input.expression(id).map(|expr| &expr.kind), Some(ExprKind::Call { callee, .. }) if Some(*callee) == call.receiver)
+                    && matches!(self.input.expression(id).map(|expr| expr.kind), Some(ExprKind::Call { callee, .. }) if Some(callee) == call.receiver)
                 {
                     MethodOperands::Callable
                 } else {
@@ -523,7 +525,7 @@ impl Builder<'_, '_> {
         {
             operands.push(receiver);
         }
-        operands.extend_from_slice(args);
+        operands.extend(args);
         let parameter_count = if let CheckedCallTarget::Method {
             operands: MethodOperands::Callable,
             interface,
@@ -542,7 +544,7 @@ impl Builder<'_, '_> {
         if operands.len() != parameter_count {
             return Err(self.error(span, "applied call operand count mismatch"));
         }
-        self.expressions(&operands)?;
+        self.expressions(operands.iter().copied())?;
         Ok(CheckedCall {
             target,
             signature,

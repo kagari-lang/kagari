@@ -5,7 +5,10 @@ use crate::{
     analysis::signatures::FileSignatures,
     compile_input::program::SourceInputError,
     declarations::Declarations,
-    hir::item::function::{Function, FunctionImplementation as HirImplementation, FunctionKind},
+    hir::item::{
+        Item,
+        function::{Function, FunctionImplementation as HirImplementation, FunctionKind},
+    },
     lower::LoweredModule,
     resolver::resolved::ResolvedName,
     semantic::signatures::{FunctionImplementation, TypedFunction},
@@ -127,7 +130,11 @@ impl<'a> AuthoredNative<'a> {
             self.module,
             self.declaration,
             self.signature,
-            self.header.origin.diagnostic_span(),
+            self.module
+                .lowered
+                .module
+                .item_site(Item::Function(self.header.id))
+                .full,
             cancel,
         )
     }
@@ -182,6 +189,7 @@ pub(super) fn authored_native<'a>(
     };
     let header = lowered
         .module
+        .headers
         .functions
         .get(function.index())
         .ok_or_else(invalid)?;
@@ -190,10 +198,10 @@ pub(super) fn authored_native<'a>(
         .get(function.index())
         .filter(|signature| signature.id == function)
         .ok_or_else(invalid)?;
-    let location = header
-        .origin
-        .source_span()
-        .and(header.name_span)
+    let location = lowered
+        .module
+        .item_site(Item::Function(function))
+        .name
         .and_then(|span| lowered.source.span(span));
     if header.id != function
         || !matches!(

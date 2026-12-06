@@ -7,6 +7,7 @@ use crate::{
     hir::{
         expr::ExprKind,
         ids::{ExprId, PlaceId},
+        path::PathNames,
         place::PlaceKind,
     },
     imports::types::aliases::resolved_alias,
@@ -20,7 +21,6 @@ use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::Definiti
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     language::Protocol,
-    names::NameNamespace,
     scalar::{BuiltinType, IntegerType},
 };
 use std::sync::LazyLock;
@@ -48,10 +48,10 @@ impl<'a> BodyChecker<'a> {
                         ResolvedName::Static(id) => {
                             self.lowered.module.static_item(id).writeability.is_var()
                         }
-                        ResolvedName::Source(source) => self
+                        ResolvedName::Definition(id) => self
                             .top_level_index
                             .imported_statics
-                            .get(&source)
+                            .get(&id)
                             .is_some_and(|item| item.writeability.is_var()),
                         _ => false,
                     });
@@ -196,10 +196,10 @@ impl<'a> BodyChecker<'a> {
                         ResolvedName::Local(id) => env.locals.get(&id).cloned(),
                         ResolvedName::Const(id) => self.top_level_index.consts.get(&id).cloned(),
                         ResolvedName::Static(id) => self.signatures.static_type(id).cloned(),
-                        ResolvedName::Source(source) => self
+                        ResolvedName::Definition(id) => self
                             .top_level_index
                             .imported_statics
-                            .get(&source)
+                            .get(&id)
                             .map(|item| self.aggregates.normalize_type(&item.ty)),
                         ResolvedName::Function(_)
                         | ResolvedName::Namespace(_)
@@ -288,13 +288,13 @@ impl<'a> BodyChecker<'a> {
                             "`static val` binding cannot be reassigned".to_string()
                         }
                     }
-                    ResolvedName::Source(source)
-                        if self.top_level_index.imported_statics.get(&source).is_some() =>
+                    ResolvedName::Definition(id)
+                        if self.top_level_index.imported_statics.get(&id).is_some() =>
                     {
                         "`static val` binding cannot be reassigned".to_string()
                     }
                     ResolvedName::Function(_) => "function item is not assignable".to_string(),
-                    ResolvedName::Source(_)
+                    ResolvedName::Definition(_)
                     | ResolvedName::Namespace(_)
                     | ResolvedName::Module(_) => "module item is not assignable".to_string(),
 
@@ -363,7 +363,7 @@ impl<'a> BodyChecker<'a> {
                 Diagnostic::error(DiagnosticKind::UnknownName {
                     name: name.to_owned(),
                 })
-                .with_span(self.lowered.module.expr(site).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(site)),
             );
         }
         TypeId::Error
@@ -420,8 +420,8 @@ impl<'a> BodyChecker<'a> {
         Some(field)
     }
 
-    pub(super) fn resolve_struct_id(&self, path: &str) -> Option<DefinitionId> {
-        let resolved = self.declarations.resolve_name(path, NameNamespace::Type)?;
+    pub(super) fn resolve_struct_id(&self, path: PathNames<'_>) -> Option<DefinitionId> {
+        let resolved = self.declarations.resolve_type_path(path)?;
         if matches!(resolved, ResolvedName::Struct(_)) {
             return self.declarations.definition(resolved).cloned();
         }
@@ -431,14 +431,14 @@ impl<'a> BodyChecker<'a> {
                 _ => None,
             };
         }
-        let TypeId::Struct(id) = &self.declarations.imported_types().resolved(resolved)?.ty else {
+        let TypeId::Struct(id) = &self.declarations.imported_types().resolved(&resolved)?.ty else {
             return None;
         };
         Some(id.declaration.clone())
     }
 
-    pub(super) fn resolve_enum_id(&self, path: &str) -> Option<DefinitionId> {
-        let resolved = self.declarations.resolve_name(path, NameNamespace::Type)?;
+    pub(super) fn resolve_enum_id(&self, path: PathNames<'_>) -> Option<DefinitionId> {
+        let resolved = self.declarations.resolve_type_path(path)?;
         if matches!(resolved, ResolvedName::Enum(_)) {
             return self.declarations.definition(resolved).cloned();
         }
@@ -448,7 +448,7 @@ impl<'a> BodyChecker<'a> {
                 _ => None,
             };
         }
-        let TypeId::Enum(id) = &self.declarations.imported_types().resolved(resolved)?.ty else {
+        let TypeId::Enum(id) = &self.declarations.imported_types().resolved(&resolved)?.ty else {
             return None;
         };
         Some(id.declaration.clone())
@@ -471,7 +471,7 @@ impl<'a> BodyChecker<'a> {
                 Diagnostic::error(DiagnosticKind::InvalidIndexTarget {
                     type_name: display_type_id(receiver),
                 })
-                .with_span(self.lowered.module.expr(site).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(site)),
             );
         }
         // An invalid index does not erase an array's or unique Index result contract.

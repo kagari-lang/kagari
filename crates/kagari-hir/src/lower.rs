@@ -2,7 +2,7 @@
 //!
 //! [`lower_module`] is the standalone convenience entrypoint. Analysis uses the
 //! already parsed AST through `lower_module_controlled`. The internal `Lowerer`
-//! coordinates slot allocation and record origins. Category modules implement the
+//! coordinates slot and source-site allocation. Category modules implement the
 //! syntax transformations. No import lookup or type inference happens here.
 
 use crate::{hir::item::Module, lower::context::Lowerer};
@@ -27,7 +27,7 @@ mod ty;
 /// ```text
 /// LoweredModule
 /// +-- source: Arc<SourceFile>       // retained text + identity/revision
-/// +-- module: Module               // declaration vectors + shared HirNodes
+/// +-- module: Module               // headers, header source sites, and node storage
 /// ```
 ///
 /// Lowering preserves incomplete shapes and unresolved names: this value is
@@ -54,15 +54,15 @@ pub struct LoweredModule {
 ///
 /// let source = SourceFile::new("add.kg", "fn add(x: i32) -> i32 { x + 1 }");
 /// let lowered = lower_module(&source);
-/// let function = &lowered.module.functions[0];
-/// let block = lowered.module.block(function.implementation.script_body().unwrap());
-/// let sum = block.tail_expr.unwrap();
+/// let function = &lowered.module.headers.functions[0];
+/// let block = lowered.module.block(lowered.module.function_body(function.id).unwrap());
+/// let sum = block.tail_expr().unwrap();
 /// let ExprKind::Binary { lhs, rhs, .. } = &lowered.module.expr(sum).kind else {
 ///     panic!("expected the addition node");
 /// };
 /// assert!(matches!(lowered.module.expr(*lhs).kind, ExprKind::Name { .. }));
 /// assert!(matches!(lowered.module.expr(*rhs).kind, ExprKind::Literal(_)));
-/// let span = lowered.module.expr(sum).origin.diagnostic_span();
+/// let span = lowered.module.expr_span(sum);
 /// // Semantic ranges include written tokens, excluding outer whitespace and comments.
 /// assert_eq!(&source.text()[span.start..span.end], "x + 1");
 /// ```
@@ -87,7 +87,7 @@ pub(crate) fn supplied_module_syntax(parsed: &Parse) -> Option<ModuleSyntax> {
     }
 }
 
-/// Lowers a logical AST view and its matching source into fresh owned, origin-bearing HIR.
+/// Lowers a logical AST view into owned HIR paired with its source sites.
 ///
 /// The caller must pair the view with its retained source revision and keep parse
 /// diagnostics separately. Cancellation may leave partial structural HIR; callers

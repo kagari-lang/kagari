@@ -22,7 +22,7 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
             .expect("admitted authored declaration")
     };
     let mut records = Vec::new();
-    for function in headers.functions {
+    for function in &headers.functions {
         records.push(NamedDeclaration {
             declaration: definition(ResolvedName::Function(function.id)).clone(),
             visibility: function.visibility,
@@ -48,7 +48,7 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
             ),
         });
     }
-    for item in headers.constants {
+    for item in &headers.consts {
         let constant = environment
             .local_constant(item.id)
             .expect("admitted constant");
@@ -63,7 +63,7 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
             }),
         });
     }
-    for alias in headers.aliases {
+    for alias in &headers.type_aliases {
         let declaration = definition(ResolvedName::TypeAlias(alias.id));
         let template = declarations
             .imported_types()
@@ -81,7 +81,7 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
             }),
         });
     }
-    for header in headers.implementations {
+    for header in &headers.impls {
         let implementation = module
             .implementation(header.id)
             .expect("admitted implementation");

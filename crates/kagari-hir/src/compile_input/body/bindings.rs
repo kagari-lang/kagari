@@ -75,13 +75,12 @@ impl<'a> CheckedBodyInput<'a> {
     pub fn binding(self, id: BindingId) -> Option<BindingFacts<'a>> {
         let (ty, span) = match id {
             BindingId::Local(local) => (self.local_type(local)?, self.local_span(local)?),
-            BindingId::Parameter(parameter) => (
-                self.parameter_type(parameter)?.clone(),
+            BindingId::Parameter(parameter) => (self.parameter_type(parameter)?.clone(), {
                 self.parameters
                     .get(parameter.index())
-                    .filter(|record| record.id == parameter)?
-                    .binding_span(),
-            ),
+                    .filter(|record| record.id == parameter)?;
+                self.item_sources.parameter(parameter).name_or_full()
+            }),
         };
         let binding = self.names.binding(&id.resolution())?;
         Some(BindingFacts {

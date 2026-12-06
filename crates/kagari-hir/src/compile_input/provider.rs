@@ -147,7 +147,7 @@ impl<'a> Projection<'a, '_> {
             .root()
             .ok_or(invalid("missing provider module identity"))?;
         let mut natives = BTreeMap::new();
-        for function in &module.functions {
+        for function in &module.headers.functions {
             check_cancel(self.cancel)?;
             if matches!(function.implementation, HirImplementation::Native) {
                 let id = self.definition(ResolvedName::Function(function.id))?;
@@ -166,11 +166,13 @@ impl<'a> Projection<'a, '_> {
 
         let types = self.types()?;
         let traits = module
+            .headers
             .traits
             .iter()
             .map(|header| self.trait_definition(header, &natives))
             .collect::<Result<Vec<_>, _>>()?;
         let implementations = module
+            .headers
             .impls
             .iter()
             .map(|header| self.implementation(root, header, &natives))
@@ -199,7 +201,7 @@ impl<'a> Projection<'a, '_> {
     fn types(&self) -> Result<Vec<TypeDef>, SourceInputError> {
         let module = &self.file.lowered().module;
         let mut types = Vec::new();
-        for header in &module.structs {
+        for header in &module.headers.structs {
             check_cancel(self.cancel)?;
             let id = self.definition(ResolvedName::Struct(header.id))?;
             let signature = self
@@ -215,7 +217,7 @@ impl<'a> Projection<'a, '_> {
                 variants: vec![],
             });
         }
-        for header in &module.enums {
+        for header in &module.headers.enums {
             check_cancel(self.cancel)?;
             let id = self.definition(ResolvedName::Enum(header.id))?;
             let signature = self
@@ -251,7 +253,7 @@ impl<'a> Projection<'a, '_> {
                 variants,
             });
         }
-        for header in &module.native_types {
+        for header in &module.headers.native_types {
             check_cancel(self.cancel)?;
             if !header.trait_bounds.is_empty() {
                 return Err(invalid(
@@ -509,6 +511,7 @@ impl<'a> Projection<'a, '_> {
             .file
             .lowered()
             .module
+            .headers
             .functions
             .get(function.index())
             .filter(|header| header.id == function && header.kind == kind)
@@ -533,7 +536,7 @@ impl<'a> Projection<'a, '_> {
             .filter(|typed| typed.id == function)
             .ok_or(invalid("missing checked method signature"))?;
         let callable_kind = match (&header.implementation, &typed.implementation) {
-            (HirImplementation::Script(_), FunctionImplementation::Script) => CallableKind::Script,
+            (HirImplementation::Script, FunctionImplementation::Script) => CallableKind::Script,
             (HirImplementation::Required, FunctionImplementation::Required)
                 if kind == FunctionKind::TraitMethod =>
             {

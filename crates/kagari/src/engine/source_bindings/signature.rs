@@ -24,6 +24,7 @@ pub(super) fn project(
     let header = file
         .lowered()
         .module
+        .headers
         .functions
         .get(selected.function.index())
         .filter(|header| header.id == selected.function)

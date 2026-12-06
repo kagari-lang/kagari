@@ -4,7 +4,7 @@ use crate::{
     DiagnosticBuffer,
     aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
     declarations::Declarations,
-    hir::item::{Module, behavior::TraitDef},
+    hir::item::{Item, Module, behavior::TraitDef},
     lower::LoweredModule,
     typeck::{
         applications,
@@ -124,16 +124,13 @@ pub(crate) fn validate(
                 .with_span(
                     lowered
                         .module
+                        .headers
                         .impls
                         .iter()
                         .find(|item| {
                             declarations.impl_identity(item.id) == Some(&implementation.id)
                         })
-                        .map(|item| {
-                            lowered.module.impls[item.id.index()]
-                                .origin
-                                .diagnostic_span()
-                        })
+                        .map(|item| lowered.module.item_site(Item::Impl(item.id)).full)
                         .unwrap_or_default(),
                 ),
             );
@@ -180,16 +177,13 @@ pub(crate) fn validate(
                     .with_span(
                         lowered
                             .module
+                            .headers
                             .impls
                             .iter()
                             .find(|item| {
                                 declarations.impl_identity(item.id) == Some(&implementation.id)
                             })
-                            .map(|item| {
-                                lowered.module.impls[item.id.index()]
-                                    .origin
-                                    .diagnostic_span()
-                            })
+                            .map(|item| lowered.module.item_site(Item::Impl(item.id)).full)
                             .unwrap_or_default(),
                     ),
                 );

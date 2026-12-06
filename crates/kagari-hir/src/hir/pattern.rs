@@ -1,171 +1,271 @@
-//! Match and binding pattern storage, including provisional local identities.
+//! Match and binding patterns, with owner-qualified links into the same body.
+
+use std::num::NonZeroU32;
+
+use smallvec::SmallVec;
 
 use crate::hir::{
     expr::literal::Literal,
-    ids::{LocalId, PatternId},
-    origin::NodeOrigin,
+    ids::{ExprId, LocalId, PatternId},
+    path::{NameStorage, Path, PathNames, Symbol},
+    stmt::{IdRange, LocalExprSlot, LocalSlot},
 };
 
-/// A pattern row in HirNodes.patterns, addressed by PatternId, with `kind` as payload.
-///
-/// ```text
-/// match pair { (x, _) => x }
-/// outer -> Tuple(PositionalPatterns { elements: [p0, p1], rest: None })
-/// p0 -> PatternData { kind: Name { local: l } }
-/// p1 -> PatternData { kind: Wildcard }
-/// l -> provisional binding identity used by resolution/type facts
-/// ```
-///
-/// Pattern lowering allocates child patterns and local IDs; no checked constructor
-/// or matched-value type lives in this row. Grouping `(x)` collapses to the inner
-/// pattern. Recovery can synthesize a Name with `"<missing>"`. Resolution/checking
-/// decide bindings and constructor meanings; allocation alone is not validation.
-#[derive(Debug, Clone)]
-pub struct PatternData {
-    /// Source range in the matching lowering.
-    pub origin: NodeOrigin,
-    /// Pattern structure and binding IDs, before constructor/type resolution.
-    pub kind: PatternKind,
+/// A pattern decoded from its body without copying child lists, paths or literals.
+#[derive(Debug, Clone, Copy)]
+pub struct PatternView<'a> {
+    pub kind: PatternKind<'a>,
 }
 
-/// Source patterns and nested links used by declarations, match, for and binding conditions.
-///
-/// | Pattern source | Kind (positional lists abbreviated) |
-/// | --- | --- |
-/// | `_` | `Wildcard` |
-/// | `1 \| 2` | `Or([one_pattern, two_pattern])` |
-/// | `1..=LIMIT` | `Range { start: Literal(number_one), end: Path("LIMIT"), inclusive: true }` |
-/// | `x` | `Name { local: l }` |
-/// | `-42` | `Literal(PatternLiteral { value: Literal { kind: Number, text: "42" }, negative: true })` |
-/// | `(x, .., z)` | `Tuple(PositionalPatterns { elements: [x_pattern, z_pattern], rest: Some(1) })` |
-/// | `(x, _)` / `()` | `Tuple([x_pattern, wildcard])` / `Tuple([])` |
-/// | `Point { x: n, y }` | `Struct { path: "Point", fields: [PatternField { name: "x", pattern: n_pattern }, PatternField { name: "y", pattern: y_pattern }], has_rest: false }` |
-/// | `Point { x, .. }` | `Struct { path: "Point", fields: [PatternField { name: "x", pattern: x_pattern }], has_rest: true }` |
-/// | `Choice::Some(x)` | `EnumVariant { path: "Choice::Some", fields: [x_pattern] }` |
-/// | `Choice::None` | `EnumVariant { path: "Choice::None", fields: [] }` |
-///
-/// Or/Tuple/variant child IDs enter HirNodes.patterns; struct fields are inline
-/// records linking to subpatterns. Range endpoints are inline PatternBound values,
-/// not ExprIds, and `..` sets `inclusive: false`. Bare names receive provisional
-/// LocalIds: outside ordinary declarations, a visible unit variant can later
-/// resolve as a constructor instead of a binding. Declaration bare names always bind. Struct shorthand `y` creates a nested Name { local }
-/// pattern. Struct rest is a presence flag, not a field or child pattern; without
-/// it, checking requires every field of the nominal declaration, including private
-/// fields. Semantic tables own alternative-binding consistency and constructor
-/// identity; neither is implied by these strings.
-#[derive(Debug, Clone)]
-pub enum PatternKind {
-    /// `_`, which matches without introducing a name.
+/// Unresolved pattern syntax. For example, `(x, .., z)` visits `x` then `z`
+/// with `rest == Some(1)`, and `Point { x, .. }` visits the shorthand `x` binding.
+/// Bare names carry provisional local IDs; resolution may select a unit variant
+/// outside ordinary declarations. Grouping adds no row.
+#[derive(Debug, Clone, Copy)]
+pub enum PatternKind<'a> {
     Wildcard,
-    /// Alternatives separated by `|`, each addressing another pattern.
-    Or(Vec<PatternId>),
-    /// A bounded range pattern such as `1..=3`.
+    Or(PatternList<'a>),
     Range {
-        /// Literal or constant-path lower bound.
-        start: PatternBound,
-        /// Literal or constant-path upper bound.
-        end: PatternBound,
-        /// Whether the upper bound is inclusive (`..=`).
+        start: PatternBound<'a>,
+        end: PatternBound<'a>,
         inclusive: bool,
     },
-    /// A bare identifier with a provisional local binding identity.
     Name {
-        /// Provisional local whose record retains the written name.
         local: LocalId,
     },
-    /// A literal pattern whose value/type is checked later.
-    Literal(PatternLiteral),
-    /// Tuple element patterns and optional rest position.
-    Tuple(PositionalPatterns),
-    /// A named-field pattern.
+    Literal(&'a PatternLiteral),
+    Tuple(PositionalPatterns<'a>),
     Struct {
-        /// Unresolved struct path.
-        path: String,
-        /// Inline field-name/subpattern pairs.
-        fields: Vec<PatternField>,
-        /// Whether a trailing `..` explicitly permits unlisted fields.
+        path: PathNames<'a>,
+        fields: PatternFields<'a>,
         has_rest: bool,
     },
-    /// A qualified or tuple-constructor variant pattern.
     EnumVariant {
-        /// Unresolved variant path.
-        path: String,
-        /// Payload patterns; empty for a payload-free variant.
-        fields: PositionalPatterns,
+        path: PathNames<'a>,
+        fields: PositionalPatterns<'a>,
     },
 }
 
-/// Source-ordered explicit children; in `(a, .., z)` `rest` is `Some(1)`.
-#[derive(Debug, Clone, Default)]
-pub struct PositionalPatterns {
-    /// Child pattern IDs in written order, excluding `..`.
-    pub elements: Vec<PatternId>,
-    /// Number of explicit children to the left of `..`, if written.
+/// Explicit pattern links in source order, excluding rest markers.
+#[derive(Debug, Clone, Copy)]
+pub struct PatternList<'a> {
+    owner: PatternId,
+    slots: &'a [LocalSlot<PatternId>],
+}
+
+impl<'a> PatternList<'a> {
+    pub(super) fn new(owner: PatternId, slots: &'a [LocalSlot<PatternId>]) -> Self {
+        Self { owner, slots }
+    }
+
+    pub fn len(self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.slots.is_empty()
+    }
+
+    pub fn first(self) -> Option<PatternId> {
+        self.iter().next()
+    }
+
+    pub fn iter(self) -> impl ExactSizeIterator<Item = PatternId> + DoubleEndedIterator + 'a {
+        self.slots
+            .iter()
+            .map(move |slot| qualify(self.owner, *slot))
+    }
+}
+
+/// Explicit positional children, with the number written before `..` if present.
+#[derive(Debug, Clone, Copy)]
+pub struct PositionalPatterns<'a> {
+    pub elements: PatternList<'a>,
     pub rest: Option<usize>,
 }
 
-impl PositionalPatterns {
-    /// Map the written children onto a known shape. No rest means exact arity.
-    pub(crate) fn slots(&self, arity: usize) -> Option<Vec<usize>> {
+impl PositionalPatterns<'_> {
+    pub(crate) fn empty(owner: PatternId) -> Self {
+        Self {
+            elements: PatternList::new(owner, &[]),
+            rest: None,
+        }
+    }
+
+    /// Maps the written children onto a known shape. No rest means exact arity.
+    pub(crate) fn slots(self, arity: usize) -> Option<impl ExactSizeIterator<Item = usize>> {
         let gap = arity.checked_sub(self.elements.len())?;
         if gap != 0 && self.rest.is_none() {
             return None;
         }
-        Some(
-            (0..self.elements.len())
-                .map(|i| {
-                    if self.rest.is_some_and(|rest| i >= rest) {
-                        i + gap
-                    } else {
-                        i
-                    }
-                })
-                .collect(),
-        )
+        let rest = self.rest;
+        Some((0..self.elements.len()).map(move |i| {
+            if rest.is_some_and(|rest| i >= rest) {
+                i + gap
+            } else {
+                i
+            }
+        }))
     }
+}
+
+/// Written field selection and its nested pattern. In `Point { x: n }`,
+/// `name` is `x` and `pattern` links the provisional `n` binding.
+#[derive(Debug, Clone, Copy)]
+pub struct PatternField<'a> {
+    pub name: &'a str,
+    pub pattern: PatternId,
+}
+
+/// Borrowed struct or named variant fields, visited in source order.
+#[derive(Debug, Clone, Copy)]
+pub struct PatternFields<'a> {
+    owner: PatternId,
+    fields: &'a [StoredPatternField],
+    names: &'a NameStorage,
+}
+
+impl<'a> PatternFields<'a> {
+    pub(super) fn new(
+        owner: PatternId,
+        fields: &'a [StoredPatternField],
+        names: &'a NameStorage,
+    ) -> Self {
+        Self {
+            owner,
+            fields,
+            names,
+        }
+    }
+
+    pub fn len(self) -> usize {
+        self.fields.len()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.fields.is_empty()
+    }
+
+    pub fn iter(
+        self,
+    ) -> impl ExactSizeIterator<Item = PatternField<'a>> + DoubleEndedIterator + 'a {
+        self.fields.iter().map(move |field| PatternField {
+            name: self.names.resolve(field.name),
+            pattern: qualify(self.owner, field.pattern),
+        })
+    }
+}
+
+fn qualify(owner: PatternId, slot: LocalSlot<PatternId>) -> PatternId {
+    PatternId::new(owner.arena(), owner.owner(), slot.index())
 }
 
 /// Literal magnitude and source sign, checked together against the expected scalar domain.
 #[derive(Debug, Clone)]
 pub struct PatternLiteral {
-    /// Literal token payload without the sign.
     pub value: Literal,
-    /// Whether a numeric token was preceded by `-`.
     pub negative: bool,
 }
 
-/// An inline range-pattern endpoint before constant evaluation.
-///
-/// `1..=LIMIT` stores `start: Literal(Literal { kind: Number, text: "1" })`
-/// and `end: Path("LIMIT")` in PatternKind::Range. A qualified constant retains
-/// the whole path string; missing recovered endpoints can use `"<missing>"`.
-/// These are spellings, not computed scalar values or expression-table links;
-/// checking resolves/evaluates them under pattern constraints.
-#[derive(Debug, Clone)]
-pub enum PatternBound {
-    /// A literal endpoint, such as `-1`.
-    Literal(PatternLiteral),
-    /// A constant path; recovery may produce `<missing>`.
-    Path(String),
+/// Unchecked range endpoint syntax, not an evaluated scalar.
+#[derive(Debug, Clone, Copy)]
+pub enum PatternBound<'a> {
+    Literal(&'a PatternLiteral),
+    Path(PathNames<'a>),
+    /// An applied or explicitly qualified path, retained as a body path expression
+    /// for diagnostics; it cannot be evaluated as a range bound.
+    NonPlainPath(ExprId),
+    Missing,
 }
 
-/// A named struct-pattern member stored inline in PatternKind::Struct.fields.
-///
-/// ```text
-/// Point { x: n, y }
-/// PatternField { name: "x", pattern: n_pattern }
-/// PatternField { name: "y", pattern: y_pattern }
-/// n_pattern -> HirNodes.pattern -> Name { local: n_local }
-/// y_pattern -> HirNodes.pattern -> Name { local: y_local } // synthesized shorthand
-/// ```
-///
-/// `name` selects the matched object's field; the nested pattern can bind a
-/// DIFFERENT name, as x/n demonstrates. This record has no FieldId; checking
-/// selects the declaration from the matched type and validates the subpattern.
-#[derive(Debug, Clone)]
-pub struct PatternField {
-    /// Field spelling to resolve against the matched struct.
-    pub name: String,
-    /// Nested pattern applied to the selected field.
-    pub pattern: PatternId,
+/// Transient construction input; the allocator checks and compacts all links before publishing a row.
+pub(crate) enum LoweredPattern<'a> {
+    Wildcard,
+    Or(SmallVec<[PatternId; 4]>),
+    Range {
+        start: LoweredPatternBound<'a>,
+        end: LoweredPatternBound<'a>,
+        inclusive: bool,
+    },
+    Name {
+        local: LocalId,
+    },
+    Literal(PatternLiteral),
+    Tuple(LoweredPositionalPatterns),
+    Struct {
+        path: Path<'a>,
+        fields: SmallVec<[LoweredPatternField; 4]>,
+        has_rest: bool,
+    },
+    EnumVariant {
+        path: Path<'a>,
+        fields: LoweredPositionalPatterns,
+    },
 }
+
+#[derive(Default)]
+pub(crate) struct LoweredPositionalPatterns {
+    pub(crate) elements: SmallVec<[PatternId; 4]>,
+    pub(crate) rest: Option<usize>,
+}
+
+pub(crate) enum LoweredPatternBound<'a> {
+    Literal(PatternLiteral),
+    Path(Path<'a>),
+    NonPlainPath(ExprId),
+    Missing,
+}
+
+pub(crate) struct LoweredPatternField {
+    pub(crate) name: String,
+    pub(crate) pattern: PatternId,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Pattern {
+    Wildcard,
+    Or(IdRange<LocalSlot<PatternId>>),
+    Range {
+        start: StoredPatternBound,
+        end: StoredPatternBound,
+        inclusive: bool,
+    },
+    Name(LocalSlot<LocalId>),
+    Literal(LocalSlot<PatternLiteralSlot>),
+    Tuple(StoredPositionalPatterns),
+    Struct {
+        path: IdRange<Symbol>,
+        fields: IdRange<StoredPatternField>,
+        has_rest: bool,
+    },
+    EnumVariant {
+        path: IdRange<Symbol>,
+        fields: StoredPositionalPatterns,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StoredPositionalPatterns {
+    pub(super) elements: IdRange<LocalSlot<PatternId>>,
+    pub(super) rest: Option<NonZeroU32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum StoredPatternBound {
+    Literal(LocalSlot<PatternLiteralSlot>),
+    Path(IdRange<Symbol>),
+    NonPlainPath(LocalExprSlot),
+    Missing,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum PatternLiteralSlot {}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StoredPatternField {
+    pub(super) name: Symbol,
+    pub(super) pattern: LocalSlot<PatternId>,
+}
+
+const _: () = assert!(size_of::<Pattern>() <= 40);
+const _: () = assert!(size_of::<StoredPatternField>() == 8);

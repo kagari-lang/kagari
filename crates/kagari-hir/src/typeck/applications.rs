@@ -9,6 +9,7 @@ use crate::{
         },
     },
     declarations::Declarations,
+    hir::item::Item,
     lower::LoweredModule,
     typeck::{
         GenericBounds, ModuleSignatures,
@@ -546,7 +547,7 @@ pub(crate) fn validate_signatures(
         cancel,
     }
     .signatures(signatures, diagnostics);
-    for item in &lowered.module.statics {
+    for item in &lowered.module.headers.statics {
         if cancel.check().is_err() {
             return;
         }
@@ -554,8 +555,8 @@ pub(crate) fn validate_signatures(
             continue;
         };
         let span = item.ty.map_or_else(
-            || lowered.module.static_item(item.id).origin.diagnostic_span(),
-            |ty| lowered.module.type_ref(ty).origin.diagnostic_span(),
+            || lowered.module.item_site(Item::Static(item.id)).full,
+            |ty| lowered.module.type_ref_span(ty),
         );
         let normalized = catalog.normalize_type(ty);
         if !ty.is_unresolved() && !normalized.is_concrete() {
@@ -587,7 +588,7 @@ pub(crate) fn validate_signatures(
             interfaces::validate_type(
                 &parameter.ty,
                 catalog,
-                lowered.module.parameter(parameter.id).binding_span(),
+                lowered.module.parameter_site(parameter.id).name_or_full(),
                 diagnostics,
                 cancel,
             );
@@ -598,7 +599,7 @@ pub(crate) fn validate_signatures(
                 },
                 &parameter.ty,
                 &function.bounds,
-                lowered.module.parameter(parameter.id).binding_span(),
+                lowered.module.parameter_site(parameter.id).name_or_full(),
                 diagnostics,
                 cancel,
             );
@@ -606,9 +607,7 @@ pub(crate) fn validate_signatures(
         interfaces::validate_type(
             &function.return_type,
             catalog,
-            lowered.module.functions[function.id.index()]
-                .origin
-                .diagnostic_span(),
+            lowered.module.item_site(Item::Function(function.id)).full,
             diagnostics,
             cancel,
         );
@@ -619,14 +618,12 @@ pub(crate) fn validate_signatures(
             },
             &function.return_type,
             &function.bounds,
-            lowered.module.functions[function.id.index()]
-                .origin
-                .diagnostic_span(),
+            lowered.module.item_site(Item::Function(function.id)).full,
             diagnostics,
             cancel,
         );
     }
-    for impl_block in &lowered.module.impls {
+    for impl_block in &lowered.module.headers.impls {
         if cancel.check().is_err() {
             return;
         }
@@ -659,17 +656,11 @@ pub(crate) fn validate_signatures(
             },
             &TypeId::Trait(instance.clone()),
             &available,
-            lowered
-                .module
-                .type_ref(trait_ref.ty)
-                .origin
-                .diagnostic_span(),
+            lowered.module.type_ref_span(trait_ref.ty),
             diagnostics,
             cancel,
         );
-        let span = lowered.module.impls[impl_block.id.index()]
-            .origin
-            .diagnostic_span();
+        let span = lowered.module.item_site(Item::Impl(impl_block.id)).full;
         for method in &contract.methods {
             let Some(implementation) = impl_block
                 .methods

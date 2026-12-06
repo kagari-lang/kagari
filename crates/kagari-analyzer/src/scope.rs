@@ -5,7 +5,7 @@ use kagari_hir::{
     hir::{
         expr::{Condition, ExprKind},
         ids::{BlockId, BodyOwner, ExprId, FunctionId, HirOwner, PatternId, PlaceId, StmtId},
-        item::function::FunctionKind,
+        item::{Item, function::FunctionKind},
         place::PlaceKind,
         stmt::StmtKind,
     },
@@ -39,34 +39,22 @@ impl<'a> ScopeIndex<'a> {
             names,
             scopes: Vec::new(),
         };
-        for function in &lowered.module.functions {
+        for function in &lowered.module.headers.functions {
             if !matches!(function.kind, FunctionKind::Local { .. }) {
                 index.function(function.id, None);
             }
         }
-        for constant in &lowered.module.consts {
-            let scope = index.scope(
+        for constant in &lowered.module.headers.consts {
+            index.initializer(
                 BodyOwner::Const(constant.id),
-                lowered
-                    .module
-                    .expr(constant.initializer)
-                    .origin
-                    .diagnostic_span(),
-                None,
+                lowered.module.const_initializer(constant.id),
             );
-            index.expr(constant.initializer, scope);
         }
-        for item in &lowered.module.statics {
-            let scope = index.scope(
+        for item in &lowered.module.headers.statics {
+            index.initializer(
                 BodyOwner::Static(item.id),
-                lowered
-                    .module
-                    .expr(item.initializer)
-                    .origin
-                    .diagnostic_span(),
-                None,
+                lowered.module.static_initializer(item.id),
             );
-            index.expr(item.initializer, scope);
         }
         index
     }
@@ -132,33 +120,36 @@ impl<'a> ScopeIndex<'a> {
     }
 
     fn pattern(&mut self, scope: usize, pattern: PatternId, start: usize) {
-        for (local, _) in self.lowered.module.nodes.pattern_bindings(pattern) {
-            self.binding(scope, ResolvedName::Local(local), start);
-        }
+        let _: Result<(), ()> =
+            self.lowered
+                .module
+                .nodes
+                .try_for_each_pattern_binding(pattern, |local, _| {
+                    self.binding(scope, ResolvedName::Local(local), start);
+                    Ok(())
+                });
+    }
+
+    fn initializer(&mut self, owner: BodyOwner, root: ExprId) {
+        let scope = self.scope(owner, self.lowered.module.expr_span(root), None);
+        self.expr(root, scope);
     }
 
     fn function(&mut self, id: FunctionId, parent: Option<usize>) {
-        let function = &self.lowered.module.functions[id.index()];
-        let Some(body) = function.implementation.script_body() else {
+        let function = &self.lowered.module.headers.functions[id.index()];
+        let Some(body) = self.lowered.module.function_body(id) else {
             return;
         };
         let scope = self.scope(
             BodyOwner::Function(id),
-            self.lowered.module.functions[id.index()]
-                .origin
-                .diagnostic_span(),
+            self.lowered.module.item_site(Item::Function(id)).full,
             parent,
         );
         for param in &function.params {
             self.binding(
                 scope,
                 ResolvedName::Param(param.id),
-                self.lowered
-                    .module
-                    .block(body)
-                    .origin
-                    .diagnostic_span()
-                    .start,
+                self.lowered.module.block_span(body).start,
             );
         }
         self.block(body, scope);
@@ -166,19 +157,19 @@ impl<'a> ScopeIndex<'a> {
 
     fn block(&mut self, id: BlockId, parent: usize) {
         let block = self.lowered.module.block(id);
-        let span = self.lowered.module.block(id).origin.diagnostic_span();
+        let span = self.lowered.module.block_span(id);
         let scope = self.child(parent, span);
         // Local function names are hoisted, but their non-capturing environments
         // see only the lexical prefix at their own declaration.
-        for stmt in &block.statements {
-            if let StmtKind::Function(id) = self.lowered.module.stmt(*stmt).kind {
+        for stmt in block.statements() {
+            if let StmtKind::Function(id) = self.lowered.module.stmt(stmt).kind {
                 self.binding(scope, ResolvedName::Function(id), span.start);
             }
         }
-        for stmt in &block.statements {
-            self.stmt(*stmt, scope);
+        for stmt in block.statements() {
+            self.stmt(stmt, scope);
         }
-        if let Some(expr) = block.tail_expr {
+        if let Some(expr) = block.tail_expr() {
             self.expr(expr, scope);
         }
     }
@@ -186,7 +177,7 @@ impl<'a> ScopeIndex<'a> {
     fn condition_block(&mut self, condition: &Condition, body: BlockId, scope: usize) {
         self.expr(condition.value(), scope);
         let scope = if let Condition::Binding { pattern, .. } = condition {
-            let span = self.lowered.module.block(body).origin.diagnostic_span();
+            let span = self.lowered.module.block_span(body);
             let child = self.child(scope, span);
             self.pattern(child, *pattern, span.start);
             child
@@ -208,11 +199,7 @@ impl<'a> ScopeIndex<'a> {
                 if let Some(block) = else_block {
                     self.block(*block, scope);
                 }
-                self.pattern(
-                    scope,
-                    *pattern,
-                    self.lowered.module.stmt(id).origin.diagnostic_span().end,
-                );
+                self.pattern(scope, *pattern, self.lowered.module.stmt_span(id).end);
             }
             StmtKind::Assign { target, value, .. } => {
                 self.place(*target, scope);
@@ -231,7 +218,7 @@ impl<'a> ScopeIndex<'a> {
                 body,
             } => {
                 self.expr(*iterable, scope);
-                let span = self.lowered.module.block(*body).origin.diagnostic_span();
+                let span = self.lowered.module.block_span(*body);
                 let child = self.child(scope, span);
                 self.pattern(child, *pattern, span.start);
                 self.block(*body, child);
@@ -265,8 +252,8 @@ impl<'a> ScopeIndex<'a> {
             }
             ExprKind::Call { callee, args, .. } => {
                 self.expr(*callee, scope);
-                for arg in args {
-                    self.expr(*arg, scope);
+                for arg in args.iter() {
+                    self.expr(arg, scope);
                 }
             }
             ExprKind::Field { receiver, .. } => self.expr(*receiver, scope),
@@ -286,16 +273,10 @@ impl<'a> ScopeIndex<'a> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(*scrutinee, scope);
-                for arm in arms {
-                    let mut span = self.lowered.module.expr(arm.expr).origin.diagnostic_span();
+                for arm in arms.iter() {
+                    let mut span = self.lowered.module.expr_span(arm.expr);
                     if let Some(guard) = arm.guard {
-                        span.start = self
-                            .lowered
-                            .module
-                            .expr(guard)
-                            .origin
-                            .diagnostic_span()
-                            .start;
+                        span.start = self.lowered.module.expr_span(guard).start;
                     }
                     let child = self.child(scope, span);
                     self.pattern(child, arm.pattern, span.start);
@@ -306,7 +287,7 @@ impl<'a> ScopeIndex<'a> {
                 }
             }
             ExprKind::StructInit { fields, base, .. } => {
-                for field in fields {
+                for field in fields.iter() {
                     self.expr(field.value, scope);
                 }
                 if let Some(base) = base {
@@ -316,31 +297,24 @@ impl<'a> ScopeIndex<'a> {
             ExprKind::InterpolatedString(elements)
             | ExprKind::Tuple(elements)
             | ExprKind::Array { elements, .. } => {
-                for expr in elements {
-                    self.expr(*expr, scope);
+                for expr in elements.iter() {
+                    self.expr(expr, scope);
                 }
             }
             ExprKind::Block(block) | ExprKind::Loop { body: block } => self.block(*block, scope),
             ExprKind::Closure { params, body, .. } => {
-                let child =
-                    self.child(scope, self.lowered.module.expr(id).origin.diagnostic_span());
-                for param in params {
+                let child = self.child(scope, self.lowered.module.expr_span(id));
+                for param in params.iter() {
                     self.binding(
                         child,
                         ResolvedName::Local(param.local),
-                        self.lowered
-                            .module
-                            .expr(*body)
-                            .origin
-                            .diagnostic_span()
-                            .start,
+                        self.lowered.module.expr_span(*body).start,
                     );
                 }
                 self.expr(*body, child);
             }
             ExprKind::AsyncBlock { body } => {
-                let child =
-                    self.child(scope, self.lowered.module.expr(id).origin.diagnostic_span());
+                let child = self.child(scope, self.lowered.module.expr_span(id));
                 self.expr(*body, child);
             }
         }

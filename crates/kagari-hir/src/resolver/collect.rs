@@ -6,7 +6,10 @@ use crate::{
     collections::{HashMap, HashSet},
     hir::{
         ids::{BodyOwner, BodySelection, HirOwner},
-        item::function::FunctionKind,
+        item::{
+            Item,
+            function::{FunctionImplementation, FunctionKind},
+        },
     },
     imports::{BindingOrigin, ModuleGraph, ModuleImportFacts, catalog::NamespaceCatalog},
     lower::LoweredModule,
@@ -58,14 +61,12 @@ pub(crate) fn collect_declarations(
     let mut diagnostics = SmallVec::<[Diagnostic; 4]>::new();
 
     let mut local_names = HashMap::default();
-    for function in &lowered.module.functions {
+    for function in &lowered.module.headers.functions {
         if cancel.check().is_err() {
             break;
         }
         if let FunctionKind::Local { block } = function.kind {
-            let span = lowered.module.functions[function.id.index()]
-                .origin
-                .diagnostic_span();
+            let span = lowered.module.item_site(Item::Function(function.id)).full;
             let names = local_names.entry(block).or_insert_with(HashSet::default);
             if !function.name.is_empty() && !names.insert(&function.name) {
                 diagnostics.push(
@@ -79,7 +80,7 @@ pub(crate) fn collect_declarations(
                 Some("visibility on a local function")
             } else if matches!(block.owner(), HirOwner::Body(BodyOwner::Const(_))) {
                 Some("function declarations in constant initializers")
-            } else if function.implementation.script_body().is_none() {
+            } else if function.implementation != FunctionImplementation::Script {
                 Some("local functions without a body")
             } else {
                 None
@@ -125,7 +126,7 @@ pub(crate) fn collect_declarations(
         }
     }
     diagnostics.extend(imports.diagnostics.iter().cloned());
-    for enum_def in &lowered.module.enums {
+    for enum_def in &lowered.module.headers.enums {
         if cancel.check().is_err() {
             break;
         }
@@ -140,13 +141,13 @@ pub(crate) fn collect_declarations(
                         enum_name: enum_def.name.clone(),
                         name: variant.name.clone(),
                     })
-                    .with_span(lowered.module.variant(variant.id).diagnostic_name_span()),
+                    .with_span(lowered.module.variant_site(variant.id).name_or_full()),
                 );
             }
         }
     }
 
-    for item in &lowered.module.traits {
+    for item in &lowered.module.headers.traits {
         if cancel.check().is_err() {
             break;
         }
@@ -162,15 +163,16 @@ pub(crate) fn collect_declarations(
                         name: method.name.clone(),
                     })
                     .with_span(
-                        lowered.module.functions[method.function.index()]
-                            .origin
-                            .diagnostic_span(),
+                        lowered
+                            .module
+                            .item_site(Item::Function(method.function))
+                            .full,
                     ),
                 );
             }
         }
     }
-    for impl_block in &lowered.module.impls {
+    for impl_block in &lowered.module.headers.impls {
         if cancel.check().is_err() {
             break;
         }
@@ -187,9 +189,10 @@ pub(crate) fn collect_declarations(
                         name: method.name.clone(),
                     })
                     .with_span(
-                        lowered.module.functions[method.function.index()]
-                            .origin
-                            .diagnostic_span(),
+                        lowered
+                            .module
+                            .item_site(Item::Function(method.function))
+                            .full,
                     ),
                 );
             }

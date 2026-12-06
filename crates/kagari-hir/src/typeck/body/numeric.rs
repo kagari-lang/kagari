@@ -59,7 +59,7 @@ impl BodyChecker<'_> {
                     Diagnostic::error(DiagnosticKind::InvalidLiteral {
                         reason: reason.to_string(),
                     })
-                    .with_span(self.lowered.module.expr(site).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(site)),
                 );
                 TypeId::Error
             }

@@ -7,9 +7,9 @@ use crate::{
     hir::{
         ids::TypeRefId,
         item::{Module, alias::TypeAlias},
-        ty::TypeKind,
+        path::PathNames,
     },
-    imports::{SourceItem, types::TypeCatalog},
+    imports::{ResolvedTarget, SourceItem, types::TypeCatalog},
     resolver::resolved::ResolvedName,
     typeck::{GenericBounds, aliases},
     types::{GenericParameterType, TypeId, TypeSubstitution},
@@ -69,7 +69,7 @@ impl TypeCatalog<'_> {
     pub(super) fn prepare_aliases(&self, cancel: &CancellationToken) -> Result<(), Cancelled> {
         let mut owners = HashMap::default();
         for module in self.modules.values() {
-            for alias in &module.lowered.module.type_aliases {
+            for alias in &module.lowered.module.headers.type_aliases {
                 cancel.check()?;
                 if let Some(id) = module
                     .record
@@ -87,19 +87,13 @@ impl TypeCatalog<'_> {
         for (id, &(module, alias)) in &owners {
             let mut edges = HashSet::default();
             for reference in alias_references(&module.lowered.module, alias, cancel)? {
-                let (TypeKind::Named(name) | TypeKind::Generic { name, .. }) =
-                    &module.lowered.module.type_ref(reference).kind
-                else {
+                let Some(path) = module.lowered.module.type_ref(reference).kind.path() else {
                     continue;
                 };
-                if alias
-                    .generic_params
-                    .iter()
-                    .any(|id| module.lowered.module.generic_parameter(*id).name == *name)
-                {
+                if is_alias_parameter(module, alias, path) {
                     continue;
                 }
-                if let Some(dependency) = self.alias_dependency(module, name, cancel) {
+                if let Some(dependency) = self.alias_dependency(module, path, cancel) {
                     edges.insert(dependency);
                 }
             }
@@ -169,19 +163,13 @@ impl TypeCatalog<'_> {
             active.insert(id.clone());
             for reference in alias_references(&module.lowered.module, alias, cancel)? {
                 cancel.check()?;
-                let (TypeKind::Named(name) | TypeKind::Generic { name, .. }) =
-                    &module.lowered.module.type_ref(reference).kind
-                else {
+                let Some(path) = module.lowered.module.type_ref(reference).kind.path() else {
                     continue;
                 };
-                if alias
-                    .generic_params
-                    .iter()
-                    .any(|id| module.lowered.module.generic_parameter(*id).name == *name)
-                {
+                if is_alias_parameter(module, alias, path) {
                     continue;
                 }
-                let dependency = self.alias_dependency(module, name, cancel);
+                let dependency = self.alias_dependency(module, path, cancel);
                 if let Some(dependency) = dependency {
                     self.prepare_alias(dependency.clone(), owners, active, cancel)?;
                     if let Some(error) = self
@@ -193,9 +181,9 @@ impl TypeCatalog<'_> {
                         result.error = Some(error.clone());
                     }
                 }
-                if !self.alias_visibility_allowed(module, alias.visibility, name, cancel) {
+                if !self.alias_visibility_allowed(module, alias.visibility, path, cancel) {
                     result.error = Some(format!(
-                        "target `{name}` is less visible than alias `{}`",
+                        "target `{path}` is less visible than alias `{}`",
                         alias.name
                     ));
                 }
@@ -214,91 +202,60 @@ impl TypeCatalog<'_> {
     fn alias_dependency(
         &self,
         module: &DeclaredAnalysis,
-        name: &str,
+        path: PathNames<'_>,
         cancel: &CancellationToken,
     ) -> Option<DefinitionId> {
-        let resolved = module
-            .record
-            .names
-            .facts
+        let names = module.record.names.facts();
+        let hit = names
             .catalog
-            .resolve_name(
-                &module.record.names.facts.items,
-                name,
-                NameNamespace::Type,
-                cancel,
-            )?
-            .target
-            .resolved(module.record.names.facts.items.unit.as_ref());
-        match resolved {
-            ResolvedName::TypeAlias(local) => module
-                .record
-                .declarations
-                .definition(ResolvedName::TypeAlias(local))
-                .cloned(),
-            ResolvedName::Source(source) if matches!(source.item, SourceItem::TypeAlias(_)) => self
-                .modules
-                .get(&source.unit.file)
-                .filter(|owner| {
-                    source
-                        .unit
-                        .matches(&owner.lowered, &owner.record.names.facts.catalog)
-                })
-                .and_then(|owner| {
-                    owner
-                        .record
-                        .declarations
-                        .definition(source.item.local()?)
-                        .cloned()
-                }),
-            _ => None,
+            .resolve_path(&names.items, path, NameNamespace::Type, cancel)?;
+        let ResolvedTarget::Source(source) = hit.target else {
+            return None;
+        };
+        if !matches!(source.item, SourceItem::TypeAlias(_)) {
+            return None;
         }
+        let owner = self.modules.get(&source.unit.file)?;
+        if !source
+            .unit
+            .matches(&owner.lowered, &owner.record.names.facts.catalog)
+        {
+            return None;
+        }
+        names.catalog.source_definition(&source).cloned()
     }
 
     fn alias_visibility_allowed(
         &self,
         module: &DeclaredAnalysis,
         visibility: Visibility,
-        name: &str,
+        path: PathNames<'_>,
         cancel: &CancellationToken,
     ) -> bool {
-        let Some(resolved) = module
-            .record
-            .names
-            .facts
+        let names = module.record.names.facts();
+        let Some(ResolvedTarget::Source(source)) = names
             .catalog
-            .resolve_name(
-                &module.record.names.facts.items,
-                name,
-                NameNamespace::Type,
-                cancel,
-            )
-            .map(|hit| {
-                hit.target
-                    .resolved(module.record.names.facts.items.unit.as_ref())
-            })
+            .resolve_path(&names.items, path, NameNamespace::Type, cancel)
+            .map(|hit| hit.target)
         else {
             return true;
         };
-        let (owner, resolved) = match resolved {
-            ResolvedName::Source(source) => {
-                let Some(owner) = self.modules.get(&source.unit.file) else {
-                    return false;
-                };
-                let Some(local) = source.item.local() else {
-                    return false;
-                };
-                (*owner, local)
-            }
-            local => (module, local),
+        let Some(owner) = self.modules.get(&source.unit.file) else {
+            return false;
         };
+        if !source
+            .unit
+            .matches(&owner.lowered, &owner.record.names.facts.catalog)
+        {
+            return false;
+        }
         let lowered = &owner.lowered.module;
-        let target_visibility = match resolved {
-            ResolvedName::TypeAlias(id) => lowered.type_aliases[id.index()].visibility,
-            ResolvedName::Struct(id) => lowered.structs[id.index()].visibility,
-            ResolvedName::Enum(id) => lowered.enums[id.index()].visibility,
-            ResolvedName::Trait(id) => lowered.traits[id.index()].visibility,
-            ResolvedName::NativeType(id) => lowered.native_types[id.index()].visibility,
+        let target_visibility = match source.item {
+            SourceItem::TypeAlias(id) => lowered.headers.type_aliases[id.index()].visibility,
+            SourceItem::Struct(id) => lowered.headers.structs[id.index()].visibility,
+            SourceItem::Enum(id) => lowered.headers.enums[id.index()].visibility,
+            SourceItem::Trait(id) => lowered.headers.traits[id.index()].visibility,
+            SourceItem::NativeType(id) => lowered.headers.native_types[id.index()].visibility,
             _ => return true,
         };
         target_visibility.allows_reexport(
@@ -307,6 +264,15 @@ impl TypeCatalog<'_> {
             module.lowered.source.module_identity(),
         )
     }
+}
+
+fn is_alias_parameter(module: &DeclaredAnalysis, alias: &TypeAlias, path: PathNames<'_>) -> bool {
+    path.single_name().is_some_and(|name| {
+        alias
+            .generic_params
+            .iter()
+            .any(|id| module.lowered.module.headers.generic_parameter(*id).name == name)
+    })
 }
 
 /// Iterates target and bound syntax without recursively expanding declarations.
@@ -320,7 +286,7 @@ pub(crate) fn alias_references(
         alias
             .generic_params
             .iter()
-            .flat_map(|id| &module.generic_parameter(*id).bounds)
+            .flat_map(|id| &module.headers.generic_parameter(*id).bounds)
             .map(|bound| bound.ty),
     );
     for bound in &alias.bounds {
@@ -331,28 +297,7 @@ pub(crate) fn alias_references(
     while let Some(id) = pending.pop() {
         cancel.check()?;
         result.push(id);
-        match &module.type_ref(id).kind {
-            TypeKind::Named(_) => {}
-            TypeKind::Generic { args, bindings, .. } => {
-                pending.extend(args);
-                pending.extend(bindings.iter().map(|(_, ty)| ty));
-            }
-            TypeKind::Projection {
-                arguments,
-                receiver,
-                trait_ref,
-                ..
-            } => {
-                pending.extend(arguments);
-                pending.extend([receiver, trait_ref]);
-            }
-            TypeKind::Tuple(elements) => pending.extend(elements),
-            TypeKind::Array(element) => pending.push(*element),
-            TypeKind::Function { params, result } => {
-                pending.extend(params);
-                pending.push(*result);
-            }
-        }
+        module.type_ref(id).kind.push_children(&mut pending);
     }
     Ok(result)
 }
@@ -362,12 +307,9 @@ pub(crate) fn resolved_alias<'a>(
     declarations: &'a Declarations,
     name: &ResolvedName,
 ) -> Option<(DefinitionId, &'a CanonicalAlias)> {
-    let id = declarations.definition(*name).or_else(|| {
-        let DeclarationId::Definition(id) = &declarations
-            .imported_types()
-            .resolved(*name)?
-            .declaration
-            .id
+    let id = declarations.definition(name.clone()).or_else(|| {
+        let DeclarationId::Definition(id) =
+            &declarations.imported_types().resolved(name)?.declaration.id
         else {
             return None;
         };

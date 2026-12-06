@@ -242,7 +242,7 @@ fn selected_prelude_does_not_activate_unreferenced_rootless_dependencies() {
     assert!(
         facts
             .scope
-            .lookup("extension", NameNamespace::Type)
+            .lookup(&graph.catalog, "extension", NameNamespace::Type)
             .is_none()
     );
     let prelude_scope = &graph.node(&prelude).unwrap().imports.scope;

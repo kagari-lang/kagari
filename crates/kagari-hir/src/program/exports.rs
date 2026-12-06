@@ -160,19 +160,25 @@ impl ProgramExports {
             }
             result.namespaces.insert(identity.clone(), exported);
         }
-        result.entry = root.lowered.module.functions.iter().find_map(|function| {
-            let source = SourceDeclRef {
-                unit,
-                item: SourceItem::Function(function.id),
-            };
-            (function.name == "main"
-                && function.params.is_empty()
-                && script_function(program, &source)
-                && program
-                    .source_function(&source)
-                    .is_some_and(|(_, signature)| signature.generic_params.is_empty()))
-            .then_some(source)
-        });
+        result.entry = root
+            .lowered
+            .module
+            .headers
+            .functions
+            .iter()
+            .find_map(|function| {
+                let source = SourceDeclRef {
+                    unit,
+                    item: SourceItem::Function(function.id),
+                };
+                (function.name == "main"
+                    && function.params.is_empty()
+                    && script_function(program, &source)
+                    && program
+                        .source_function(&source)
+                        .is_some_and(|(_, signature)| signature.generic_params.is_empty()))
+                .then_some(source)
+            });
         cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
         Ok(result)
     }
@@ -272,7 +278,7 @@ fn script_function(program: &CheckedProgram, source: &SourceDeclRef) -> bool {
     program
         .source_function(source)
         .is_some_and(|(module, signature)| {
-            module.lowered.module.functions[signature.id.index()].kind == FunctionKind::User
+            module.lowered.module.headers.functions[signature.id.index()].kind == FunctionKind::User
                 && matches!(signature.implementation, FunctionImplementation::Script)
         })
 }

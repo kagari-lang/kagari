@@ -44,7 +44,7 @@ fn undeclared_former_helpers_report_an_unknown_callee() {
             .module
             .nodes
             .expressions()
-            .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { name: n, .. } if n == name))
+            .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { path } if path.names(&facts.lowered.module.nodes).single_name() == Some(name)))
             .unwrap();
         assert_eq!(facts.names.expr_resolution(callee), None);
         let (call, _) = facts
@@ -98,6 +98,7 @@ fn former_helper_spellings_resolve_as_ordinary_functions_and_parameters() {
         let function = facts
             .lowered
             .module
+            .headers
             .functions
             .iter()
             .find(|function| function.name == name)
@@ -136,7 +137,7 @@ fn former_helper_spellings_resolve_as_ordinary_functions_and_parameters() {
             .module
             .nodes
             .expressions()
-            .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { name: n, .. } if n == name))
+            .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { path } if path.names(&facts.lowered.module.nodes).single_name() == Some(name)))
             .unwrap();
         assert!(matches!(
             facts.names.expr_resolution(callee),
@@ -161,12 +162,16 @@ fn invalid_values_and_type_only_names_are_rejected_without_losing_neighbor_targe
         let (snapshot, file) = analyze(&text);
         let file = snapshot.file(file).unwrap();
         let facts = file.result().facts();
+        let value_start = text.find("val value = ").unwrap() + "val value = ".len();
         let (value, _) = facts
             .lowered
             .module
             .nodes
             .expressions()
-            .find(|(_, expr)| matches!(&expr.kind, ExprKind::Name { name: n, .. } if n == name))
+            .find(|(id, expr)| {
+                matches!(expr.kind, ExprKind::Name { .. })
+                    && facts.lowered.module.expr_span(*id).start == value_start
+            })
             .unwrap();
         let type_only = matches!(name, "Point" | "Mode" | "View" | "bindings");
         let expected_code = if type_only {

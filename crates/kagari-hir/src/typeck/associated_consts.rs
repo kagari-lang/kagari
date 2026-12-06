@@ -5,6 +5,7 @@ use crate::{
     aggregates::{AggregateCatalog, InherentConstSignature},
     collections::{HashMap, HashSet},
     declarations::Declarations,
+    hir::{attribute::AssociatedOwner, item::Item},
     lower::LoweredModule,
     typeck::{
         inference,
@@ -62,6 +63,7 @@ pub(super) fn prepare(
 ) {
     let owners = lowered
         .module
+        .headers
         .traits
         .iter()
         .map(|item| {
@@ -72,7 +74,7 @@ pub(super) fn prepare(
                 None,
             )
         })
-        .chain(lowered.module.impls.iter().map(|item| {
+        .chain(lowered.module.headers.impls.iter().map(|item| {
             (
                 &item.associated_consts,
                 &item.generic_params,
@@ -86,11 +88,7 @@ pub(super) fn prepare(
             if cancel.check().is_err() {
                 return;
             }
-            let span = lowered
-                .module
-                .type_ref(member.name_ref)
-                .origin
-                .diagnostic_span();
+            let span = lowered.module.type_ref_span(member.name_ref);
             if !names.insert(&member.name) {
                 diagnostics.push(error(&member.name, "duplicate declaration", span));
             }
@@ -181,7 +179,7 @@ pub(crate) fn validate(
     cancel: &CancellationToken,
 ) {
     let mut inherent_headers: HashMap<&str, Vec<ImplHeader>> = HashMap::default();
-    for item in &lowered.module.impls {
+    for item in &lowered.module.headers.impls {
         if cancel.check().is_err() {
             return;
         }
@@ -191,7 +189,7 @@ pub(crate) fn validate(
                 .and_then(|ty| table.type_ref(ty))
                 .filter(|ty| !ty.ty.is_unresolved())
             {
-                for member in &item.associated_consts {
+                for (index, member) in item.associated_consts.iter().enumerate() {
                     if cancel.check().is_err() {
                         return;
                     }
@@ -201,7 +199,10 @@ pub(crate) fn validate(
                         diagnostics.push(error(
                             &member.name,
                             "duplicate inherent constant on overlapping receivers",
-                            member.origin.diagnostic_span(),
+                            lowered
+                                .module
+                                .associated_const_site(AssociatedOwner::Impl(item.id), index)
+                                .full,
                         ));
                     }
                     previous.push(header);
@@ -221,11 +222,7 @@ pub(crate) fn validate(
             let expected = id
                 .as_ref()
                 .and_then(|id| contract?.associated_consts.get(id));
-            let span = lowered
-                .module
-                .type_ref(member.name_ref)
-                .origin
-                .diagnostic_span();
+            let span = lowered.module.type_ref_span(member.name_ref);
             let Some(expected) = expected else {
                 diagnostics.push(error(
                     &member.name,
@@ -252,9 +249,7 @@ pub(crate) fn validate(
                     diagnostics.push(error(
                         id.name().expect("named declaration"),
                         "missing definition in trait implementation",
-                        lowered.module.impls[item.id.index()]
-                            .origin
-                            .diagnostic_span(),
+                        lowered.module.item_site(Item::Impl(item.id)).full,
                     ));
                 }
             }

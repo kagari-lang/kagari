@@ -713,9 +713,9 @@ HR00–HR08 implementation is complete; required acceptance remains open. The
 [HIR architecture](architecture/hir.md) owns current structures and contracts: owned ID-linked
 `Module`/`HirNodes`, function-local parameters, typed attributes, canonical binding records,
 analyzer `.queries()` views and demand-built editor indexes, and private lint projections.
-`Module.nodes` stores module-wide nodes; semantic `BodyOwner`, `BodyRoot` and `CheckedBodyInput`
-names remain unchanged. `LoweringId`, `ResolvedTypeTarget` and internal `PreparedSignatures`
-clarify existing roles. The external-arena/direct-reference migration was withdrawn, not completed.
+That migration retained module-wide node storage. [FA04](frontend-and-identity-architecture-plan.md#fa04-completion--compact-body-storage-and-scoped-local-acceptance)
+later replaced it with per-body arenas, compact local slots and paired source
+maps. The external-arena/direct-reference migration was withdrawn.
 The later HC01–HC04 change removes cross-request source-stage reuse; snapshots still own their facts.
 The completed execution plan is removed; Git history retains its phase ledger.
 
@@ -2173,8 +2173,9 @@ passed local acceptance; the full test and platform/feature matrices remain in C
 [FA02](frontend-and-identity-architecture-plan.md#fa02-completion) completed the
 HIR/compiler boundary and typed executable identity cutover with local acceptance.
 [FA03](frontend-and-identity-architecture-plan.md#fa03b--crate-consolidation-renames--boundary-enforcement)
-completed the shared-crate split and dependency gates. FA04 and later frontend
-changes remain queued; the full matrices remain CI-only.
+completed the shared-crate split and dependency gates. [FA04](frontend-and-identity-architecture-plan.md#fa04-completion--compact-body-storage-and-scoped-local-acceptance)
+completed compact per-body HIR with scoped local acceptance. FA05 and FA06
+remain queued; the full matrices remain CI-only.
 
 The 2026-11-09 post-migration repair resolves the 24 reported SDK language
 failures. Executable recipes retain product-local IDs; operation/associated-output

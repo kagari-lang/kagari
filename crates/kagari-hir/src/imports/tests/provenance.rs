@@ -139,7 +139,8 @@ fn recovered_import_leaves_preserve_names_and_physical_sites() {
             assert_eq!(span.end, text.len());
         }
         let lowered = lower_module(&source);
-        let [import] = lowered.module.imports.as_slice() else {
+        let imports = lowered.module.imports_with_sites().collect::<Vec<_>>();
+        let [(import, site)] = imports.as_slice() else {
             panic!("one recovered leaf expected for {text}");
         };
         assert_eq!(
@@ -148,10 +149,10 @@ fn recovered_import_leaves_preserve_names_and_physical_sites() {
         );
         assert_eq!(import.local_name(), (!path.is_empty()).then_some(path));
         assert!(matches!(import.kind, ImportLeaf::Named { alias: None }));
-        assert_eq!(import.root_span, import.span);
-        assert_eq!(&text[import.span.start..import.span.end], leaf);
+        assert_eq!(site.root, site.leaf);
+        assert_eq!(&text[site.leaf.start..site.leaf.end], leaf);
         if text == "use ;" {
-            assert_eq!(import.span, Span::new(4, 4));
+            assert_eq!(site.leaf, Span::new(4, 4));
         }
 
         let graph = ModuleGraph::build([&lowered], &Default::default()).unwrap();
@@ -161,8 +162,8 @@ fn recovered_import_leaves_preserve_names_and_physical_sites() {
         let [directive] = facts.directives.as_slice() else {
             panic!("one recovered directive expected for {text}");
         };
-        assert_eq!(directive.span, source.span(import.span));
-        assert_eq!(directive.root_span, source.span(import.root_span));
+        assert_eq!(directive.span, source.span(site.leaf));
+        assert_eq!(directive.root_span, source.span(site.root));
         assert_eq!(
             facts
                 .diagnostics
@@ -171,9 +172,14 @@ fn recovered_import_leaves_preserve_names_and_physical_sites() {
                 .collect::<Vec<_>>(),
             [DiagnosticKind::UnknownName { name: path.into() }]
         );
-        assert_eq!(facts.diagnostics[0].span, Some(import.span));
+        assert_eq!(facts.diagnostics[0].span, Some(site.leaf));
         for namespace in NameNamespace::ALL {
-            assert!(facts.scope.lookup(path, namespace).is_none());
+            assert!(
+                facts
+                    .scope
+                    .lookup(&graph.catalog, path, namespace)
+                    .is_none()
+            );
         }
     }
 }
@@ -260,7 +266,12 @@ fn unused_leaf_imports_keep_facade_and_implementation_dependencies() {
     let imports = &snapshot.file(root).unwrap().result().facts().names.imports;
     for namespace in NameNamespace::ALL {
         for name in ["_", "value"] {
-            assert!(imports.scope.lookup(name, namespace).is_none());
+            assert!(
+                imports
+                    .scope
+                    .lookup(&snapshot.module_graph().catalog, name, namespace)
+                    .is_none()
+            );
         }
     }
     for name in ["facade", "library"] {
@@ -295,8 +306,18 @@ fn duplicate_logical_modules_keep_source_units_and_reject_absolute_lookup() {
         let unit = graph.catalog.unit_for_lowering(lowered).unwrap();
         let facts = graph.imports_for(&unit).unwrap();
         assert_eq!(facts.directives[0].id.unit, unit);
-        assert!(facts.scope.lookup(own, NameNamespace::Value).is_some());
-        assert!(facts.scope.lookup(other, NameNamespace::Value).is_none());
+        assert!(
+            facts
+                .scope
+                .lookup(&graph.catalog, own, NameNamespace::Value)
+                .is_some()
+        );
+        assert!(
+            facts
+                .scope
+                .lookup(&graph.catalog, other, NameNamespace::Value)
+                .is_none()
+        );
         let table = &graph.catalog.namespaces[&NamespaceId::Module(unit)];
         assert!(Arc::ptr_eq(&facts.scope, &table.names));
         assert!(facts.diagnostics.iter().any(|d| matches!(

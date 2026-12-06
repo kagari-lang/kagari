@@ -4,6 +4,7 @@
 
 use crate::{
     declarations::Declarations,
+    hir::item::Item,
     lower::LoweredModule,
     resolver::resolved::ResolvedName,
     typeck::{
@@ -24,7 +25,7 @@ pub(super) fn validate_trait_surface(
     diagnostics: &mut SmallVec<[Diagnostic; 4]>,
 ) {
     let mut seen_impls: Vec<(_, ImplHeader)> = Vec::new();
-    for impl_block in &lowered.module.impls {
+    for impl_block in &lowered.module.headers.impls {
         let Some(reference) = &impl_block.trait_ref else {
             continue;
         };
@@ -38,6 +39,7 @@ pub(super) fn validate_trait_surface(
             .and_then(|target| match target {
                 ResolvedName::Trait(local_id) => lowered
                     .module
+                    .headers
                     .traits
                     .iter()
                     .find(|item| item.id == local_id),
@@ -61,11 +63,7 @@ pub(super) fn validate_trait_surface(
                     type_name: "<missing>".to_string(),
                     reason: "impl target type is unknown".to_string(),
                 })
-                .with_span(
-                    lowered.module.impls[impl_block.id.index()]
-                        .origin
-                        .diagnostic_span(),
-                ),
+                .with_span(lowered.module.item_site(Item::Impl(impl_block.id)).full),
             );
             continue;
         };
@@ -77,11 +75,7 @@ pub(super) fn validate_trait_surface(
                     type_name,
                     reason: "impl trait argument is unknown".to_string(),
                 })
-                .with_span(
-                    lowered.module.impls[impl_block.id.index()]
-                        .origin
-                        .diagnostic_span(),
-                ),
+                .with_span(lowered.module.item_site(Item::Impl(impl_block.id)).full),
             );
             continue;
         }
@@ -95,7 +89,7 @@ pub(super) fn validate_trait_surface(
                     type_name,
                     reason: reason.into(),
                 })
-                .with_span(impl_block.origin.diagnostic_span()),
+                .with_span(lowered.module.item_site(Item::Impl(impl_block.id)).full),
             );
             continue;
         }
@@ -108,11 +102,7 @@ pub(super) fn validate_trait_surface(
                     type_name: type_name.clone(),
                     reason: "overlapping impl".to_string(),
                 })
-                .with_span(
-                    lowered.module.impls[impl_block.id.index()]
-                        .origin
-                        .diagnostic_span(),
-                ),
+                .with_span(lowered.module.item_site(Item::Impl(impl_block.id)).full),
             );
             continue;
         }
@@ -128,11 +118,7 @@ pub(super) fn validate_trait_surface(
                     type_name: type_name.clone(),
                     reason: "this language protocol does not support Host receivers".into(),
                 })
-                .with_span(
-                    lowered.module.impls[impl_block.id.index()]
-                        .origin
-                        .diagnostic_span(),
-                ),
+                .with_span(lowered.module.item_site(Item::Impl(impl_block.id)).full),
             );
             continue;
         }

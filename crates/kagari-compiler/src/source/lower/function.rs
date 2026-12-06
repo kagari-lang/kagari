@@ -434,6 +434,7 @@ pub(crate) fn lower_closure<'a>(
     } else {
         return Err(MirLoweringError::MissingBinding("closure type"));
     };
+    // Disassembly selects these names within the output module, not within a HIR body.
     let typed = LoweringSignature {
         bounds: Default::default(),
         name: format!(
@@ -443,7 +444,7 @@ pub(crate) fn lower_closure<'a>(
             } else {
                 "closure"
             },
-            closure.index()
+            instance.id.index()
         ),
         params: Default::default(),
         return_type: if instance.is_future_body() {

@@ -78,6 +78,7 @@ fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
         let start = facts
             .lowered
             .module
+            .headers
             .consts
             .iter()
             .find(|item| item.name == "START")

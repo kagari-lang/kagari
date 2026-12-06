@@ -5,6 +5,7 @@ use crate::{
     builtin::surface,
     collections::HashMap,
     declarations::Declarations,
+    hir::item::Item,
     hir::{
         expr::{
             ExprKind,
@@ -80,35 +81,25 @@ pub(super) fn validate_const_initializers(
                         Diagnostic::error(DiagnosticKind::ConstCycle {
                             const_name: const_item.name.clone(),
                         })
-                        .with_span(
-                            self.lowered
-                                .module
-                                .constant(const_id)
-                                .origin
-                                .diagnostic_span(),
-                        ),
+                        .with_span(self.lowered.module.item_site(Item::Const(const_id)).full),
                     );
                     return;
                 }
                 None => {}
             }
 
-            let initializer = self.lowered.module.constant(const_id).initializer;
-            if !self.budget.enter(
-                self.lowered
-                    .module
-                    .expr(initializer)
-                    .origin
-                    .diagnostic_span(),
-                self.diagnostics,
-            ) {
+            let initializer = self.lowered.module.const_initializer(const_id);
+            if !self
+                .budget
+                .enter(self.lowered.module.expr_span(initializer), self.diagnostics)
+            {
                 return;
             }
-            self.validate_const_inner(const_id);
+            self.validate_const_inner(const_id, initializer);
             self.budget.leave();
         }
 
-        fn validate_const_inner(&mut self, const_id: ConstId) {
+        fn validate_const_inner(&mut self, const_id: ConstId, initializer: ExprId) {
             self.states.insert(const_id, ConstVisitState::Visiting);
             let const_item = self.lowered.module.constant(const_id);
             if let Some(const_ty) = self.top_level_index.consts.get(&const_id)
@@ -122,27 +113,21 @@ pub(super) fn validate_const_initializers(
                             display_type_id(const_ty)
                         ),
                     })
-                    .with_span(
-                        self.lowered
-                            .module
-                            .constant(const_id)
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(self.lowered.module.item_site(Item::Const(const_id)).full),
                 );
                 self.states.insert(const_id, ConstVisitState::Done);
                 return;
             }
 
             // The root was charged before checking whether its type is const-safe.
-            self.validate_const_expr_inner(const_item.id, const_item.initializer);
+            self.validate_const_expr_inner(const_id, initializer);
             if self.budget.exhausted || self.cancel.check().is_err() {
                 return;
             }
             let const_item = self.lowered.module.constant(const_id);
             if let (Some(declared), Some(actual)) = (
                 self.top_level_index.consts.get(&const_id),
-                self.type_table.expr_type(const_item.initializer),
+                self.type_table.expr_type(initializer),
             ) && declared.conflicts_with(&actual)
             {
                 self.diagnostics.push(
@@ -154,13 +139,7 @@ pub(super) fn validate_const_initializers(
                             display_type_id(&actual)
                         ),
                     })
-                    .with_span(
-                        self.lowered
-                            .module
-                            .expr(const_item.initializer)
-                            .origin
-                            .diagnostic_span(),
-                    ),
+                    .with_span(self.lowered.module.expr_span(initializer)),
                 );
             }
             self.states.insert(const_id, ConstVisitState::Done);
@@ -168,10 +147,9 @@ pub(super) fn validate_const_initializers(
 
         fn validate_const_expr(&mut self, owner: ConstId, expr_id: ExprId) {
             if self.cancel.check().is_err()
-                || !self.budget.enter(
-                    self.lowered.module.expr(expr_id).origin.diagnostic_span(),
-                    self.diagnostics,
-                )
+                || !self
+                    .budget
+                    .enter(self.lowered.module.expr_span(expr_id), self.diagnostics)
             {
                 return;
             }
@@ -256,12 +234,12 @@ pub(super) fn validate_const_initializers(
                     }
                 }
                 ExprKind::Tuple(elements) | ExprKind::Array { elements, .. } => {
-                    for element in elements {
-                        self.validate_const_expr(owner, *element);
+                    for element in elements.iter() {
+                        self.validate_const_expr(owner, element);
                     }
                 }
                 ExprKind::StructInit { fields, base, .. } => {
-                    for field in fields {
+                    for field in fields.iter() {
                         self.validate_const_expr(owner, field.value);
                     }
                     if let Some(base) = base {
@@ -286,7 +264,7 @@ pub(super) fn validate_const_initializers(
                     const_name: const_item.name.clone(),
                     reason: reason.to_owned(),
                 })
-                .with_span(self.lowered.module.expr(expr_id).origin.diagnostic_span()),
+                .with_span(self.lowered.module.expr_span(expr_id)),
             );
         }
     }
@@ -339,7 +317,7 @@ pub(super) fn validate_const_initializers(
         states: HashMap::default(),
         budget,
     };
-    for const_item in &lowered.module.consts {
+    for const_item in &lowered.module.headers.consts {
         if validator.budget.exhausted || cancel.check().is_err() {
             break;
         }

@@ -3,10 +3,9 @@
 use crate::hir::{
     ids::{EnumId, FieldId, GenericParamId, ImplId, NativeTypeId, StructId, TypeRefId, VariantId},
     item::behavior::{TraitBound, TraitRef},
-    origin::NodeOrigin,
     writeability::Writeability,
 };
-use kagari_base::{identity::DefinitionKind, span::Span};
+use kagari_base::identity::DefinitionKind;
 use kagari_types::{variant::VariantShape, visibility::Visibility};
 
 /// A `native struct` or `host struct` interface, independent of installed storage.
@@ -19,7 +18,7 @@ use kagari_types::{variant::VariantShape, visibility::Visibility};
 ///     bounds: [], trait_bounds: [],
 ///     fields: [Field { id: f, visibility: Public, writeability: Var, name: "value", ty: t }],
 /// }
-/// n -> Module.native_types[n.index()]
+/// n -> ModuleItems.native_types[n.index()]
 /// f = FieldId { arena, owner: FieldOwner::NativeType(n), slot: 0 }
 /// t / each TraitRef.ty -> HirNodes.type_ref -> field / trait application syntax
 /// ```
@@ -34,11 +33,7 @@ use kagari_types::{variant::VariantShape, visibility::Visibility};
 /// declarations have a separate alias owner and create no Native identity.
 #[derive(Debug, Clone)]
 pub struct NativeTypeDeclaration {
-    /// Source range in the matching lowering.
-    pub origin: NodeOrigin,
-    /// Exact written name when available.
-    pub name_span: Option<Span>,
-    /// Slot in `Module.native_types`.
+    /// Slot in `ModuleItems.native_types`.
     pub id: NativeTypeId,
     /// Whether values have Host identity (not owning Native storage).
     pub is_host: bool,
@@ -78,7 +73,7 @@ impl NativeTypeDeclaration {
 /// }
 /// x_field = Field { id: x, visibility: Public, writeability: Var, name: "x", ty: t }
 /// x = FieldId { arena, owner: FieldOwner::Struct(s), slot: 0 }
-/// Module.field(x) -> Module.structs[s.index()].fields[0]
+/// Module.field(x) -> ModuleItems.structs[s.index()].fields[0]
 /// t -> HirNodes.type_ref -> Named("T")
 /// label_field has slot 1, Private visibility, Val writeability and String type syntax
 /// ```
@@ -87,15 +82,11 @@ impl NativeTypeDeclaration {
 /// order; `struct Empty {}` has no fields, and omitted generics leave no binders.
 /// Field types and generic requirements are unresolved until signature checking.
 /// Current lowering leaves `impls` empty, including when a separate
-/// `impl Point<i32> { ... }` exists; active method ownership lives in Module.impls.
+/// `impl Point<i32> { ... }` exists; active method ownership lives in ModuleItems.impls.
 /// This vector must not be read as a complete list of associated implementations.
 #[derive(Debug, Clone)]
 pub struct Struct {
-    /// Source range in the matching lowering.
-    pub origin: NodeOrigin,
-    /// Exact written name when available.
-    pub name_span: Option<Span>,
-    /// Slot in `Module.structs`.
+    /// Slot in `ModuleItems.structs`.
     pub id: StructId,
     /// Declared visibility.
     pub visibility: Visibility,
@@ -107,7 +98,7 @@ pub struct Struct {
     pub bounds: Vec<TraitBound>,
     /// Inline fields addressed by arena, struct owner and slot.
     pub fields: Vec<Field>,
-    /// Unpopulated impl links; inspect `Module.impls` and checked lookup facts instead.
+    /// Unpopulated impl links; inspect `ModuleItems.impls` and checked lookup facts instead.
     pub impls: Vec<ImplId>,
 }
 
@@ -118,7 +109,7 @@ pub struct Struct {
 /// Field { id: f, visibility: Public, writeability: Var, name: "x", ty: t }
 /// f = FieldId { arena, owner: FieldOwner::Struct(point_id), slot: 0 }
 /// t -> HirNodes.type_ref -> Named("i32")
-/// f -> Module.field(f); field.name_span records the name site
+/// f -> Module.field(f) for its header and Module.field_site(f) for its name range
 /// ```
 ///
 /// `pub`, `var`, `x` and `i32` supply visibility, writeability, name and type syntax;
@@ -128,10 +119,6 @@ pub struct Struct {
 /// Checking determines field layout/access; missing type syntax becomes a placeholder.
 #[derive(Debug, Clone)]
 pub struct Field {
-    /// Source range in the matching lowering.
-    pub origin: NodeOrigin,
-    /// Exact written name when available.
-    pub name_span: Option<Span>,
     /// Lowering/declaration/slot identity used by `Module::field`.
     pub id: FieldId,
     /// Visibility required to select this field.
@@ -142,13 +129,6 @@ pub struct Field {
     pub name: String,
     /// Unresolved field type syntax.
     pub ty: TypeRefId,
-}
-
-impl Field {
-    /// Uses the written name location when available, otherwise the record's anchor.
-    pub fn diagnostic_name_span(&self) -> Span {
-        self.origin.diagnostic_name(self.name_span)
-    }
 }
 
 /// A nominal enum declaration with inline positional variant payload types.
@@ -174,11 +154,7 @@ impl Field {
 /// aggregate/executable metadata determines representation, not this source row.
 #[derive(Debug, Clone)]
 pub struct Enum {
-    /// Source range in the matching lowering.
-    pub origin: NodeOrigin,
-    /// Exact written name when available.
-    pub name_span: Option<Span>,
-    /// Slot in `Module.enums`.
+    /// Slot in `ModuleItems.enums`.
     pub id: EnumId,
     /// Declared visibility.
     pub visibility: Visibility,
@@ -190,7 +166,7 @@ pub struct Enum {
     pub bounds: Vec<TraitBound>,
     /// Inline variants addressed by arena, enum owner and slot.
     pub variants: Vec<Variant>,
-    /// Unpopulated impl links; inspect `Module.impls` and checked lookup facts instead.
+    /// Unpopulated impl links; inspect `ModuleItems.impls` and checked lookup facts instead.
     pub impls: Vec<ImplId>,
 }
 
@@ -211,21 +187,10 @@ pub struct Enum {
 #[derive(Debug, Clone)]
 pub struct Variant {
     pub shape: VariantShape,
-    /// Source range in the matching lowering.
-    pub origin: NodeOrigin,
-    /// Exact written name when available.
-    pub name_span: Option<Span>,
     /// Arena/enum/slot identity used by `Module::variant`.
     pub id: VariantId,
     /// Variant name within its enum.
     pub name: String,
     /// Payload type syntax in positional order; empty for a unit variant.
     pub payload: Vec<TypeRefId>,
-}
-
-impl Variant {
-    /// Uses the written name location when available, otherwise the record's anchor.
-    pub fn diagnostic_name_span(&self) -> Span {
-        self.origin.diagnostic_name(self.name_span)
-    }
 }

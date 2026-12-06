@@ -7,7 +7,8 @@ use crate::{
     hir::{
         ids::{BodyOwner, GenericParamId, HirOwner, ImplId, TraitId, TypeRefId},
         item::Module,
-        ty::{TypeKind, TypeMember},
+        path::PathNames,
+        ty::{TypeArgument, TypeArguments, TypeKind},
     },
     imports::types::aliases::CanonicalAlias,
     language::types::TypeConstructor,
@@ -24,7 +25,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_types::{language::Protocol, names::NameNamespace, scalar::BuiltinType};
+use kagari_types::{language::Protocol, scalar::BuiltinType};
 use std::iter;
 
 /// Borrowed declaration environment for resolving one written type.
@@ -84,49 +85,44 @@ pub(super) fn native_type(
     }
 }
 
-pub(super) fn resolve_named_type(
+pub(super) fn resolve_path_reference(
     module: &Module,
-    name: &str,
-    context: TypeContext<'_>,
-) -> ResolvedTypeRef {
-    resolve_named_reference(module, name, context, true)
-}
-
-fn resolve_named_reference(
-    module: &Module,
-    name: &str,
+    path: PathNames<'_>,
     context: TypeContext<'_>,
     materialize_alias: bool,
 ) -> ResolvedTypeRef {
+    let single_name = path.single_name();
     let mut target = None;
     let ty = (|| {
-        if let Some(param) = context
-            .generics
-            .iter()
-            .rev()
-            .copied()
-            .find(|param| module.generic_parameter(*param).name == name)
-        {
+        if let Some(param) = single_name.and_then(|name| {
+            context
+                .generics
+                .iter()
+                .rev()
+                .copied()
+                .find(|param| module.headers.generic_parameter(*param).name == name)
+        }) {
             target = Some(ResolvedTypeTarget::Generic(param));
             context
                 .declarations
                 .generic_type(param)
                 .map(TypeId::Generic)
-        } else if name == "Self" && context.self_type.is_some() {
+        } else if single_name == Some("Self") && context.self_type.is_some() {
             target = context.self_type.map(ResolvedTypeTarget::Trait);
             context
                 .declarations
                 .definition(ResolvedName::Trait(context.self_type?))
                 .cloned()
                 .map(TypeId::SelfType)
-        } else if let Some(ty) =
-            TypeId::from_name(name).filter(|ty| *ty != TypeId::Builtin(BuiltinType::String))
+        } else if let Some(ty) = single_name
+            .and_then(TypeId::from_name)
+            .filter(|ty| *ty != TypeId::Builtin(BuiltinType::String))
         {
             Some(ty)
         } else {
             context
                 .declarations
-                .resolve_name(name, NameNamespace::Type)
+                .resolve_type_path(path)
                 .and_then(|resolved| {
                     resolve_declaration_reference(resolved, context, materialize_alias, &mut target)
                 })
@@ -144,7 +140,7 @@ fn resolve_declaration_reference(
     materialize_alias: bool,
     target: &mut Option<ResolvedTypeTarget>,
 ) -> Option<TypeId> {
-    if let Some(imported) = context.declarations.imported_types().resolved(resolved) {
+    if let Some(imported) = context.declarations.imported_types().resolved(&resolved) {
         *target = Some(ResolvedTypeTarget::Source(match &imported.declaration.id {
             DeclarationId::Definition(id) => id.clone(),
             _ => return None,
@@ -154,7 +150,7 @@ fn resolve_declaration_reference(
         }
         return Some(imported.ty.clone());
     }
-    let definition = context.declarations.definition(resolved)?.clone();
+    let definition = context.declarations.definition(resolved.clone())?.clone();
     if let ResolvedName::TypeAlias(_) = resolved {
         *target = Some(ResolvedTypeTarget::Source(definition.clone()));
         if !materialize_alias {
@@ -211,9 +207,8 @@ fn resolve_declaration_reference(
 fn associated_member<'a>(
     declarations: &Declarations,
     owner: &DefinitionId,
-    member: &'a TypeMember,
+    name: &'a str,
 ) -> Option<(DefinitionId, &'a str)> {
-    let name = member.name();
     declarations
         .member(owner, DefinitionKind::AssociatedType, name, 0)
         .cloned()
@@ -291,6 +286,7 @@ fn resolve_type_bounded(
         TypeContext {
             self_type: context.self_type.or_else(|| {
                 module
+                    .headers
                     .traits
                     .iter()
                     .find(|item| {
@@ -302,6 +298,7 @@ fn resolve_type_bounded(
             }),
             implementation: context.implementation.or_else(|| {
                 module
+                    .headers
                     .impls
                     .iter()
                     .find(|item| {
@@ -317,24 +314,31 @@ fn resolve_type_bounded(
         context
     };
     let mut target = None;
-    let resolved = match &module.type_ref(ty).kind {
-        TypeKind::Named(name) if name == "Self" && context.implementation.is_some() => module
-            .impls
-            .iter()
-            .find(|item| Some(item.id) == context.implementation)
-            .and_then(|item| item.for_type)
-            .map(|receiver| resolve_type_argument(module, receiver, context, table, cancel, budget))
-            .unwrap_or(TypeId::Error),
-        TypeKind::Named(name) => {
-            let reference = resolve_named_reference(module, name, context, false);
+    let resolved = match module.type_ref(ty).kind {
+        TypeKind::Named(path)
+            if path.single_name() == Some("Self") && context.implementation.is_some() =>
+        {
+            module
+                .headers
+                .impls
+                .iter()
+                .find(|item| Some(item.id) == context.implementation)
+                .and_then(|item| item.for_type)
+                .map(|receiver| {
+                    resolve_type_argument(module, receiver, context, table, cancel, budget)
+                })
+                .unwrap_or(TypeId::Error)
+        }
+        TypeKind::Named(path) => {
+            let reference = resolve_path_reference(module, path, context, false);
             target = reference.target;
             if reference.ty == TypeId::Error
-                && name.contains("::")
+                && path.len() > 1
                 && alias_target(target.as_ref(), context.declarations).is_none()
             {
-                let resolved = associated::resolve_projection_name(
+                let resolved = associated::resolve_projection_path(
                     module,
-                    name,
+                    path,
                     Vec::new(),
                     context,
                     table,
@@ -367,46 +371,45 @@ fn resolve_type_bounded(
             }
         }
         TypeKind::Generic {
-            name,
-            args,
-            bindings,
-            positional_after_binding,
+            path,
+            arguments,
             callable_syntax,
         } => {
-            let reference = resolve_named_reference(module, name, context, false);
+            let reference = resolve_path_reference(module, path, context, false);
             target = reference.target;
             // Visit every argument even if an earlier one cannot resolve.
-            let args = args
-                .iter()
-                .map(|arg| resolve_type_argument(module, *arg, context, table, cancel, budget))
+            let args = arguments
+                .positional()
+                .map(|arg| resolve_type_argument(module, arg, context, table, cancel, budget))
                 .collect::<Vec<_>>();
-            let resolved_bindings = bindings
-                .iter()
+            let resolved_bindings = arguments
+                .bindings()
                 .map(|(member, ty)| {
                     (
                         member,
-                        resolve_type_argument(module, *ty, context, table, cancel, budget),
+                        resolve_type_argument(module, ty, context, table, cancel, budget),
                     )
                 })
                 .collect::<Vec<_>>();
+            let has_bindings = !resolved_bindings.is_empty();
             if reference.ty.is_unresolved()
-                && name.contains("::")
-                && bindings.is_empty()
+                && path.len() > 1
+                && !has_bindings
                 && alias_target(target.as_ref(), context.declarations).is_none()
             {
                 let resolved =
-                    associated::resolve_projection_name(module, name, args, context, table, cancel);
+                    associated::resolve_projection_path(module, path, args, context, table, cancel);
                 target = resolved.target;
                 resolved.ty
             } else if let Some(alias) = alias_target(target.as_ref(), context.declarations) {
-                if bindings.is_empty() && !*callable_syntax && !*positional_after_binding {
+                if !has_bindings && !callable_syntax {
                     alias.apply(&args, budget, cancel)
                 } else {
                     TypeId::Error
                 }
             } else {
                 match native_type(target.clone(), context.declarations) {
-                    Some(kind) if kind.arity() != 0 && bindings.is_empty() && !*callable_syntax => {
+                    Some(kind) if kind.arity() != 0 && !has_bindings && !callable_syntax => {
                         kind.apply(&args).unwrap_or(TypeId::Error)
                     }
                     Some(_) => TypeId::Error,
@@ -414,7 +417,7 @@ fn resolve_type_bounded(
                         TypeId::Struct(mut nominal)
                             if !nominal.arguments.is_empty()
                                 && nominal.arguments.len() == args.len()
-                                && bindings.is_empty() =>
+                                && !has_bindings =>
                         {
                             nominal.arguments = args;
                             TypeId::Struct(nominal)
@@ -422,16 +425,16 @@ fn resolve_type_bounded(
                         TypeId::Enum(mut nominal)
                             if !nominal.arguments.is_empty()
                                 && nominal.arguments.len() == args.len()
-                                && bindings.is_empty() =>
+                                && !has_bindings =>
                         {
                             nominal.arguments = args;
                             TypeId::Enum(nominal)
                         }
                         TypeId::Trait(mut nominal)
                             if nominal.arguments.len() == args.len()
-                                && (!nominal.arguments.is_empty() || !bindings.is_empty())
-                                && !*positional_after_binding
-                                && (!*callable_syntax
+                                && (!nominal.arguments.is_empty() || has_bindings)
+                                && !arguments.positional_after_binding()
+                                && (!callable_syntax
                                     || Protocol::from_definition(&nominal.declaration)
                                         == Some(Protocol::Fn)) =>
                         {
@@ -471,15 +474,21 @@ fn resolve_type_bounded(
             member,
             arguments,
         } => {
-            let receiver = resolve_type_argument(module, *receiver, context, table, cancel, budget);
+            let receiver = resolve_type_argument(module, receiver, context, table, cancel, budget);
             let interface =
-                resolve_type_argument(module, *trait_ref, context, table, cancel, budget);
-            let arguments = arguments
-                .iter()
-                .map(|arg| resolve_type_argument(module, *arg, context, table, cancel, budget))
-                .collect();
+                resolve_type_argument(module, trait_ref, context, table, cancel, budget);
+            let mut positional = Vec::new();
+            let mut has_bindings = false;
+            for argument in arguments.entries() {
+                let argument_ty =
+                    resolve_type_argument(module, argument.ty(), context, table, cancel, budget);
+                match argument {
+                    TypeArgument::Positional(_) => positional.push(argument_ty),
+                    TypeArgument::Binding(..) => has_bindings = true,
+                }
+            }
             let selected = match &interface {
-                TypeId::Trait(interface) => {
+                TypeId::Trait(interface) if !has_bindings => {
                     associated_member(context.declarations, &interface.declaration.clone(), member)
                 }
                 _ => None,
@@ -489,7 +498,7 @@ fn resolve_type_bounded(
                     module,
                     receiver,
                     interface,
-                    (name, arguments),
+                    (name, positional),
                     context,
                     table,
                     cancel,
@@ -506,26 +515,19 @@ fn resolve_type_bounded(
             if elements.is_empty() {
                 TypeId::from_name("()").expect("unit builtin")
             } else {
-                resolve_composite_members(
-                    module,
-                    elements.iter().copied(),
-                    context,
-                    table,
-                    cancel,
-                    budget,
-                )
-                .map_or(TypeId::Error, TypeId::Tuple)
+                resolve_composite_members(module, elements.iter(), context, table, cancel, budget)
+                    .map_or(TypeId::Error, TypeId::Tuple)
             }
         }
         TypeKind::Array(element) => {
-            resolve_composite_members(module, iter::once(*element), context, table, cancel, budget)
+            resolve_composite_members(module, iter::once(element), context, table, cancel, budget)
                 .map_or(TypeId::Error, |mut members| {
                     TypeId::Array(Box::new(members.pop().expect("array element")))
                 })
         }
         TypeKind::Function { params, result } => resolve_composite_members(
             module,
-            params.iter().copied().chain(iter::once(*result)),
+            params.iter().chain(iter::once(result)),
             context,
             table,
             cancel,
@@ -608,24 +610,11 @@ fn resolve_composite_members(
 }
 
 pub(super) fn display_type(module: &Module, ty: TypeRefId) -> String {
-    match &module.type_ref(ty).kind {
-        TypeKind::Named(name) => name.clone(),
+    match module.type_ref(ty).kind {
+        TypeKind::Named(path) => path.to_string(),
         TypeKind::Generic {
-            name,
-            args,
-            bindings,
-            ..
-        } => {
-            let inner = args
-                .iter()
-                .map(|arg| display_type(module, *arg))
-                .chain(bindings.iter().map(|(member, ty)| {
-                    format!("{} = {}", member.name(), display_type(module, *ty))
-                }))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{name}<{inner}>")
-        }
+            path, arguments, ..
+        } => format!("{path}<{}>", display_type_arguments(module, arguments)),
         TypeKind::Projection {
             receiver,
             trait_ref,
@@ -635,26 +624,18 @@ pub(super) fn display_type(module: &Module, ty: TypeRefId) -> String {
             let suffix = if arguments.is_empty() {
                 String::new()
             } else {
-                format!(
-                    "<{}>",
-                    arguments
-                        .iter()
-                        .map(|arg| display_type(module, *arg))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
+                format!("<{}>", display_type_arguments(module, arguments))
             };
             format!(
-                "<{} as {}>::{}{suffix}",
-                display_type(module, *receiver),
-                display_type(module, *trait_ref),
-                member.name()
+                "<{} as {}>::{member}{suffix}",
+                display_type(module, receiver),
+                display_type(module, trait_ref),
             )
         }
         TypeKind::Tuple(elements) => {
             let inner = elements
                 .iter()
-                .map(|element| display_type(module, *element))
+                .map(|element| display_type(module, element))
                 .collect::<Vec<_>>()
                 .join(", ");
             if elements.len() == 1 {
@@ -663,17 +644,28 @@ pub(super) fn display_type(module: &Module, ty: TypeRefId) -> String {
                 format!("({inner})")
             }
         }
-        TypeKind::Array(element) => format!("[{}]", display_type(module, *element)),
+        TypeKind::Array(element) => format!("[{}]", display_type(module, element)),
         TypeKind::Function { params, result } => format!(
             "fn({}) -> {}",
             params
                 .iter()
-                .map(|param| display_type(module, *param))
+                .map(|param| display_type(module, param))
                 .collect::<Vec<_>>()
                 .join(", "),
-            display_type(module, *result),
+            display_type(module, result),
         ),
     }
+}
+
+fn display_type_arguments(module: &Module, arguments: TypeArguments<'_>) -> String {
+    arguments
+        .entries()
+        .map(|argument| match argument {
+            TypeArgument::Positional(ty) => display_type(module, ty),
+            TypeArgument::Binding(member, ty) => format!("{member} = {}", display_type(module, ty)),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub(crate) fn display_type_id(ty: &TypeId) -> String {

@@ -28,8 +28,12 @@ fn string_literals_lower_decoded_content_without_synthetic_quoting() {
         let facts = analysis.facts();
         let module = &facts.lowered.module;
         let expr = module
-            .block(module.functions[0].implementation.script_body().unwrap())
-            .tail_expr
+            .block(
+                module
+                    .function_body(module.headers.functions[0].id)
+                    .unwrap(),
+            )
+            .tail_expr()
             .unwrap();
         let ExprKind::Literal(value) = &module.expr(expr).kind else {
             panic!("no-hole literal");
@@ -50,26 +54,30 @@ fn interpolation_text_and_occurrences_keep_decoded_values_and_physical_spans() {
     let lowered = common::lower_ok(text);
     let module = &lowered.module;
     let expr = module
-        .block(module.functions[0].implementation.script_body().unwrap())
-        .tail_expr
+        .block(
+            module
+                .function_body(module.headers.functions[0].id)
+                .unwrap(),
+        )
+        .tail_expr()
         .unwrap();
     let ExprKind::InterpolatedString(parts) = &module.expr(expr).kind else {
         panic!("interpolation");
     };
     let mut names = Vec::new();
     let mut strings = Vec::new();
-    for part in parts {
-        match &module.expr(*part).kind {
+    for part in parts.iter() {
+        match &module.expr(part).kind {
             ExprKind::Literal(value) => {
                 assert_eq!(value.kind, LiteralKind::String);
                 strings.push(value.text.as_str());
             }
             ExprKind::FormatPart { expr, debug } => {
-                let ExprKind::Name { name, .. } = &module.expr(*expr).kind else {
+                let ExprKind::Name { path } = &module.expr(*expr).kind else {
                     panic!("name hole");
                 };
-                assert_eq!(name, "name");
-                let span = lowered.module.expr(*expr).origin.diagnostic_span();
+                assert_eq!(path.names(&module.nodes).single_name(), Some("name"));
+                let span = lowered.module.expr_span(*expr);
                 assert_eq!(&text[span.start..span.end], "name");
                 names.push((*expr, *debug));
             }

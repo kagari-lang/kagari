@@ -58,7 +58,7 @@ impl<'a> BodyChecker<'a> {
                             },
                             &resolved,
                             &env.generic_bounds,
-                            self.lowered.module.type_ref(ty).origin.diagnostic_span(),
+                            self.lowered.module.type_ref_span(ty),
                             self.diagnostics,
                             self.cancel,
                         );
@@ -69,7 +69,7 @@ impl<'a> BodyChecker<'a> {
                             Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
                                 type_name: display_type(&self.lowered.module, ty),
                             })
-                            .with_span(self.lowered.module.type_ref(ty).origin.diagnostic_span()),
+                            .with_span(self.lowered.module.type_ref_span(ty)),
                         );
                     }
                     resolved
@@ -85,7 +85,7 @@ impl<'a> BodyChecker<'a> {
                 interfaces::validate_type(
                     &local_ty,
                     self.aggregates,
-                    self.lowered.module.stmt(stmt_id).origin.diagnostic_span(),
+                    self.lowered.module.stmt_span(stmt_id),
                     self.diagnostics,
                     self.cancel,
                 );
@@ -96,7 +96,7 @@ impl<'a> BodyChecker<'a> {
                     },
                     &local_ty,
                     &env.generic_bounds,
-                    self.lowered.module.stmt(stmt_id).origin.diagnostic_span(),
+                    self.lowered.module.stmt_span(stmt_id),
                     self.diagnostics,
                     self.cancel,
                 );
@@ -115,13 +115,7 @@ impl<'a> BodyChecker<'a> {
                             expected: display_type_id(&local_ty),
                             found: display_type_id(&initializer_ty),
                         })
-                        .with_span(
-                            self.lowered
-                                .module
-                                .expr(*initializer)
-                                .origin
-                                .diagnostic_span(),
-                        ),
+                        .with_span(self.lowered.module.expr_span(*initializer)),
                     );
                 }
                 if let Some(block) = else_block {
@@ -188,16 +182,14 @@ impl<'a> BodyChecker<'a> {
                                 expected: display_type_id(&expected),
                                 found: display_type_id(&value_ty),
                             })
-                            .with_span(self.lowered.module.place(*target).origin.diagnostic_span()),
+                            .with_span(self.lowered.module.place_span(*target)),
                         )
                     }
                     None => {
                         let reason = self.assignment_target_error_reason(*target, env);
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::InvalidAssignmentTarget { reason })
-                                .with_span(
-                                    self.lowered.module.place(*target).origin.diagnostic_span(),
-                                ),
+                                .with_span(self.lowered.module.place_span(*target)),
                         );
                     }
                     _ => {}
@@ -232,7 +224,7 @@ impl<'a> BodyChecker<'a> {
                             expected: display_type_id(&self.expected_return),
                             found: display_type_id(&found),
                         })
-                        .with_span(self.lowered.module.stmt(stmt_id).origin.diagnostic_span()),
+                        .with_span(self.lowered.module.stmt_span(stmt_id)),
                     );
                 }
             }
@@ -277,9 +269,7 @@ impl<'a> BodyChecker<'a> {
                             Diagnostic::error(DiagnosticKind::InvalidForIterable {
                                 type_name: display_type_id(&iterable_ty),
                             })
-                            .with_span(
-                                self.lowered.module.expr(*iterable).origin.diagnostic_span(),
-                            ),
+                            .with_span(self.lowered.module.expr_span(*iterable)),
                         );
                     }
                     return;
@@ -295,13 +285,7 @@ impl<'a> BodyChecker<'a> {
                             expected: "irrefutable for binding".into(),
                             found: "refutable pattern".into(),
                         })
-                        .with_span(
-                            self.lowered
-                                .module
-                                .pattern(*pattern)
-                                .origin
-                                .diagnostic_span(),
-                        ),
+                        .with_span(self.lowered.module.pattern_span(*pattern)),
                     );
                 }
                 self.loop_depth += 1;
@@ -314,13 +298,13 @@ impl<'a> BodyChecker<'a> {
                 if self.loop_depth == 0 {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::BreakOutsideLoop)
-                            .with_span(self.lowered.module.stmt(stmt_id).origin.diagnostic_span()),
+                            .with_span(self.lowered.module.stmt_span(stmt_id)),
                     );
                 } else {
                     self.record_loop_break_type(
                         TypeId::Builtin(BuiltinType::Unit),
                         false,
-                        self.lowered.module.stmt(stmt_id).origin.diagnostic_span(),
+                        self.lowered.module.stmt_span(stmt_id),
                     );
                 }
             }
@@ -335,21 +319,17 @@ impl<'a> BodyChecker<'a> {
                 if self.loop_depth == 0 {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::BreakOutsideLoop)
-                            .with_span(self.lowered.module.stmt(stmt_id).origin.diagnostic_span()),
+                            .with_span(self.lowered.module.stmt_span(stmt_id)),
                     );
                 } else {
-                    self.record_loop_break_type(
-                        ty,
-                        true,
-                        self.lowered.module.stmt(stmt_id).origin.diagnostic_span(),
-                    );
+                    self.record_loop_break_type(ty, true, self.lowered.module.stmt_span(stmt_id));
                 }
             }
             StmtKind::Continue => {
                 if self.loop_depth == 0 {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::ContinueOutsideLoop)
-                            .with_span(self.lowered.module.stmt(stmt_id).origin.diagnostic_span()),
+                            .with_span(self.lowered.module.stmt_span(stmt_id)),
                     );
                 }
             }
@@ -374,7 +354,7 @@ impl<'a> BodyChecker<'a> {
         if !self.stopped && !result.is_never() {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::BindingElseMustDiverge)
-                    .with_span(self.lowered.module.block(block).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.block_span(block)),
             );
         }
     }

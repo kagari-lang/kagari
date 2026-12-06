@@ -55,7 +55,12 @@ fn print_requires_a_declaration_and_resolves_to_a_script_function() {
         .into_checked()
         .expect("user-defined print should use its own signature");
     let module = &analyzed.lowered.module;
-    let print = module.functions.iter().find(|f| f.name == "print").unwrap();
+    let print = module
+        .headers
+        .functions
+        .iter()
+        .find(|f| f.name == "print")
+        .unwrap();
     let (call, _) = module
         .nodes
         .expressions()

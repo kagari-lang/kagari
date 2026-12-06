@@ -22,14 +22,15 @@ fn main(point: Point) -> Point {
         .expect("type checker should accept plain call");
     let function = lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|function| function.name == "main")
         .expect("expected main function");
     let block = lowered
         .module
-        .block(function.implementation.script_body().unwrap());
-    let tail_expr = block.tail_expr.expect("tail expr");
+        .block(lowered.module.function_body(function.id).unwrap());
+    let tail_expr = block.tail_expr().expect("tail expr");
 
     assert_eq!(
         typed.type_table.expr_type(tail_expr),
@@ -67,17 +68,17 @@ fn records_expression_types_for_resolved_body_expressions() {
     let typed = check_module(&lowered, &names)
         .into_checked()
         .expect("type checker should succeed");
-    let function = &lowered.module.functions[0];
+    let function = &lowered.module.headers.functions[0];
 
     let block = lowered
         .module
-        .block(function.implementation.script_body().unwrap());
-    let let_stmt = lowered.module.stmt(block.statements[0]);
+        .block(lowered.module.function_body(function.id).unwrap());
+    let let_stmt = lowered.module.stmt(block.statements().next().unwrap());
     let init_expr = match &let_stmt.kind {
         StmtKind::Binding { initializer, .. } => *initializer,
         other => panic!("unexpected stmt kind: {other:?}"),
     };
-    let tail_expr = block.tail_expr.expect("tail expr");
+    let tail_expr = block.tail_expr().expect("tail expr");
 
     assert_eq!(
         typed.type_table.expr_type(init_expr),
@@ -99,11 +100,11 @@ fn allows_assignment_to_var_local_but_not_val_local_or_param() {
     let typed = check_module(&var_local, &names)
         .into_checked()
         .expect("type checker should succeed");
-    let function = &var_local.module.functions[0];
+    let function = &var_local.module.headers.functions[0];
     let block = var_local
         .module
-        .block(function.implementation.script_body().unwrap());
-    let tail_expr = block.tail_expr.expect("tail expr");
+        .block(var_local.module.function_body(function.id).unwrap());
+    let tail_expr = block.tail_expr().expect("tail expr");
     assert_eq!(
         typed.type_table.expr_type(tail_expr),
         Some(TypeId::Builtin(BuiltinType::I32))
@@ -131,11 +132,11 @@ fn main() -> i32 {
     let typed = check_module(&field_assignment, &names)
         .into_checked()
         .expect("field assignment should type check");
-    let function = &field_assignment.module.functions[0];
+    let function = &field_assignment.module.headers.functions[0];
     let block = field_assignment
         .module
-        .block(function.implementation.script_body().unwrap());
-    let tail_expr = block.tail_expr.expect("tail expr");
+        .block(field_assignment.module.function_body(function.id).unwrap());
+    let tail_expr = block.tail_expr().expect("tail expr");
     assert_eq!(
         typed.type_table.expr_type(tail_expr),
         Some(TypeId::Builtin(BuiltinType::I32))
@@ -158,11 +159,14 @@ fn main(point: Point) -> i32 {
     let typed = check_module(&param_field_assignment, &names)
         .into_checked()
         .expect("var field assignment through parameter should type check");
-    let function = &param_field_assignment.module.functions[0];
-    let block = param_field_assignment
-        .module
-        .block(function.implementation.script_body().unwrap());
-    let tail_expr = block.tail_expr.expect("tail expr");
+    let function = &param_field_assignment.module.headers.functions[0];
+    let block = param_field_assignment.module.block(
+        param_field_assignment
+            .module
+            .function_body(function.id)
+            .unwrap(),
+    );
+    let tail_expr = block.tail_expr().expect("tail expr");
     assert_eq!(
         typed.type_table.expr_type(tail_expr),
         Some(TypeId::Builtin(BuiltinType::I32))
@@ -184,11 +188,11 @@ fn main() -> i32 {
     let typed = check_module(&index_assignment, &names)
         .into_checked()
         .expect("index assignment should type check");
-    let function = &index_assignment.module.functions[0];
+    let function = &index_assignment.module.headers.functions[0];
     let block = index_assignment
         .module
-        .block(function.implementation.script_body().unwrap());
-    let tail_expr = block.tail_expr.expect("tail expr");
+        .block(index_assignment.module.function_body(function.id).unwrap());
+    let tail_expr = block.tail_expr().expect("tail expr");
     assert_eq!(
         typed.type_table.expr_type(tail_expr),
         Some(TypeId::Builtin(BuiltinType::I32))
@@ -205,17 +209,19 @@ fn records_named_match_pattern_binding_type() {
     let typed = check_module(&lowered, &names)
         .into_checked()
         .expect("type checker should succeed");
-    let function = &lowered.module.functions[0];
+    let function = &lowered.module.headers.functions[0];
     let block = lowered
         .module
-        .block(function.implementation.script_body().unwrap());
-    let tail_expr = block.tail_expr.expect("tail expr");
+        .block(lowered.module.function_body(function.id).unwrap());
+    let tail_expr = block.tail_expr().expect("tail expr");
 
     let pattern_local = match &lowered.module.expr(tail_expr).kind {
-        ExprKind::Match { arms, .. } => match lowered.module.pattern(arms[0].pattern).kind {
-            PatternKind::Name { local, .. } => local,
-            ref other => panic!("unexpected pattern kind: {other:?}"),
-        },
+        ExprKind::Match { arms, .. } => {
+            match lowered.module.pattern(arms.get(0).unwrap().pattern).kind {
+                PatternKind::Name { local, .. } => local,
+                ref other => panic!("unexpected pattern kind: {other:?}"),
+            }
+        }
         ref other => panic!("unexpected expr kind: {other:?}"),
     };
 
@@ -243,21 +249,22 @@ fn main() -> i32 { VERSION }
         .expect("type checker should succeed");
     let function = lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|function| function.name == "main")
         .expect("expected main function");
     let block = lowered
         .module
-        .block(function.implementation.script_body().unwrap());
-    let tail_expr = block.tail_expr.expect("tail expr");
+        .block(lowered.module.function_body(function.id).unwrap());
+    let tail_expr = block.tail_expr().expect("tail expr");
 
     assert_eq!(
         typed.type_table.expr_type(tail_expr),
         Some(TypeId::Builtin(BuiltinType::I32))
     );
     assert_eq!(
-        typed.consts.get(&lowered.module.consts[0].id),
+        typed.consts.get(&lowered.module.headers.consts[0].id),
         Some(&TypeId::Builtin(BuiltinType::I32))
     );
 }

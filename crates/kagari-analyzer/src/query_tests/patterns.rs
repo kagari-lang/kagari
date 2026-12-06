@@ -142,29 +142,28 @@ fn declaration_pattern_canonical_leaf_order_uses_the_first_alternative() {
         file.result().diagnostics()
     );
     let module = &file.result().facts().lowered.module;
-    let block = module.block(module.functions[0].implementation.script_body().unwrap());
-    let StmtKind::Binding { pattern, .. } = module.stmt(block.statements[0]).kind else {
+    let block = module.block(
+        module
+            .function_body(module.headers.functions[0].id)
+            .unwrap(),
+    );
+    let StmtKind::Binding { pattern, .. } = module.stmt(block.statements().next().unwrap()).kind
+    else {
         panic!("declaration");
     };
-    let bindings = module.nodes.pattern_bindings(pattern);
-    assert_eq!(
-        bindings.iter().map(|(_, name)| *name).collect::<Vec<_>>(),
-        ["second", "first", "last"]
-    );
-    for (local, name) in bindings {
-        let span = file
-            .result()
-            .facts()
-            .lowered
-            .module
-            .nodes
-            .local(local)
-            .origin
-            .diagnostic_span();
-        assert_eq!(&source[span.start..span.end], name);
-        assert_eq!(
-            file.queries().type_at(source.rfind(name).unwrap()),
-            Some(TypeId::Builtin(BuiltinType::I32))
-        );
-    }
+    let mut names = Vec::new();
+    module
+        .nodes
+        .try_for_each_pattern_binding(pattern, |local, name| {
+            names.push(name);
+            let span = module.local_span(local);
+            assert_eq!(&source[span.start..span.end], name);
+            assert_eq!(
+                file.queries().type_at(source.rfind(name).unwrap()),
+                Some(TypeId::Builtin(BuiltinType::I32))
+            );
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert_eq!(names, ["second", "first", "last"]);
 }

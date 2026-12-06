@@ -46,31 +46,39 @@ fn impl_headers_keep_trait_targets_arguments_and_exact_source_positions() {
     let snapshot = analyze(&mut db, &sources);
     let analysis = snapshot.file(file).unwrap();
     let facts = analysis.result().facts();
-    let valid = facts.lowered.module.impls[0].trait_ref.as_ref().unwrap();
-    let applied = facts.lowered.module.impls[1].trait_ref.as_ref().unwrap();
+    let valid = facts.lowered.module.headers.impls[0]
+        .trait_ref
+        .as_ref()
+        .unwrap();
+    let applied = facts.lowered.module.headers.impls[1]
+        .trait_ref
+        .as_ref()
+        .unwrap();
     assert_eq!(valid.ty.owner(), HirOwner::Declaration);
     assert_eq!(applied.ty.owner(), HirOwner::Declaration);
     let nominal = facts.typed.type_table().type_ref(valid.ty).unwrap();
     assert_eq!(
         nominal.target,
-        Some(ResolvedTypeTarget::Trait(facts.lowered.module.traits[0].id))
+        Some(ResolvedTypeTarget::Trait(
+            facts.lowered.module.headers.traits[0].id
+        ))
     );
     assert!(facts.typed.type_table().constraint(valid.ty).is_some());
     let invalid = facts.typed.type_table().type_ref(applied.ty).unwrap();
     assert_eq!(invalid.ty, TypeId::Error);
     assert_eq!(invalid.target, nominal.target);
     assert!(facts.typed.type_table().constraint(applied.ty).is_none());
-    let TypeKind::Generic { args, .. } = &facts.lowered.module.type_ref(applied.ty).kind else {
+    let TypeKind::Generic { arguments, .. } = &facts.lowered.module.type_ref(applied.ty).kind
+    else {
         panic!("retained application");
     };
-    assert_eq!(args.len(), 2);
-    assert!(args.iter().all(|arg| arg.owner() == HirOwner::Declaration));
-    let span = facts
-        .lowered
-        .module
-        .type_ref(applied.ty)
-        .origin
-        .diagnostic_span();
+    assert_eq!(arguments.positional().count(), 2);
+    assert!(
+        arguments
+            .positional()
+            .all(|arg| arg.owner() == HirOwner::Declaration)
+    );
+    let span = facts.lowered.module.type_ref_span(applied.ty);
     assert_eq!(&text[span.start..span.end], "View<Missing, Point>");
     let error = analysis
         .result()
@@ -81,15 +89,9 @@ fn impl_headers_keep_trait_targets_arguments_and_exact_source_positions() {
     assert_eq!(error.span, Some(span));
     assert_eq!(
         analysis.queries().definition_at(span.start),
-        analysis.queries().definition_at(
-            facts
-                .lowered
-                .module
-                .type_ref(valid.ty)
-                .origin
-                .diagnostic_span()
-                .start
-        )
+        analysis
+            .queries()
+            .definition_at(facts.lowered.module.type_ref_span(valid.ty).start)
     );
     assert_eq!(
         analysis.queries().type_at(text.rfind(" x }").unwrap() + 1),
@@ -142,10 +144,11 @@ fn imported_generic_traits_require_arguments_and_keep_their_navigation_target() 
                 ))
         );
         let facts = analysis.result().facts();
-        for function in &facts.lowered.module.functions {
+        for function in &facts.lowered.module.headers.functions {
             let bound = facts
                 .lowered
                 .module
+                .headers
                 .generic_parameter(function.generic_params[0])
                 .bounds[0]
                 .ty;

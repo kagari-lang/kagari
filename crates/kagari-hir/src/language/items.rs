@@ -50,39 +50,38 @@ pub(crate) fn collect(
             .with_span(span),
         )
     };
-    for attribute in lowered
+    for (attribute, span) in lowered
         .module
-        .attributes
-        .iter()
-        .filter(|attribute| attribute.name == "lang")
+        .attributes()
+        .filter(|(attribute, _)| attribute.name == "lang")
     {
         let AttributeForm::Value(AttributeValue::Literal(value)) = &attribute.form else {
-            report("lang", "expected #[lang = \"role\"]", attribute.span);
+            report("lang", "expected #[lang = \"role\"]", span);
             continue;
         };
         let Ok(name) = decode_string_literal(value) else {
-            report("lang", "role must be a String literal", attribute.span);
+            report("lang", "role must be a String literal", span);
             continue;
         };
         let Some(role) = LangRole::parse(&name) else {
-            report(&name, "unknown reserved role", attribute.span);
+            report(&name, "unknown reserved role", span);
             continue;
         };
         if lowered.source.module_identity() != &role.protocol().module() {
             report(
                 &name,
                 "language roles require their canonical owning module",
-                attribute.span,
+                span,
             );
             continue;
         }
         let AttributeTarget::Item(Item::Trait(id)) = attribute.target else {
-            report(&name, "role requires a trait declaration", attribute.span);
+            report(&name, "role requires a trait declaration", span);
             continue;
         };
-        let item = &lowered.module.traits[id.index()];
+        let item = &lowered.module.headers.traits[id.index()];
         let Some(declaration) = declarations.target(ResolvedName::Trait(id)) else {
-            report(&name, "missing declaration identity", attribute.span);
+            report(&name, "missing declaration identity", span);
             continue;
         };
         let DeclarationId::Definition(id) = &declaration.id else {
@@ -94,7 +93,7 @@ pub(crate) fn collect(
             report(
                 &name,
                 "role differs from the canonical declaration identity or visibility",
-                attribute.span,
+                span,
             );
             continue;
         }
@@ -102,7 +101,7 @@ pub(crate) fn collect(
             Entry::Vacant(entry) => {
                 entry.insert(id.clone());
             }
-            Entry::Occupied(_) => report(&name, "duplicate role", attribute.span),
+            Entry::Occupied(_) => report(&name, "duplicate role", span),
         }
     }
     if language::is_language_module(lowered.source.module_identity()) {
@@ -145,7 +144,7 @@ pub(crate) fn validate_shapes(
         }
         let public = matches!(
             declarations.definition_target(&declaration),
-            Some(ResolvedName::Enum(id)) if lowered.module.enums[id.index()].visibility == Visibility::Public
+            Some(ResolvedName::Enum(id)) if lowered.module.headers.enums[id.index()].visibility == Visibility::Public
         );
         let valid = public
             && aggregates
@@ -173,7 +172,7 @@ pub(crate) fn validate_shapes(
             }));
         }
     }
-    for item in &lowered.module.traits {
+    for item in &lowered.module.headers.traits {
         if cancel.check().is_err() {
             return;
         }

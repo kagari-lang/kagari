@@ -1,6 +1,9 @@
 use crate::{
     analysis::{AnalysisDatabase, AnalysisSnapshot, error::AnalysisError},
-    hir::{item::function::FunctionImplementation, writeability::Writeability},
+    hir::{
+        item::{Item, function::FunctionImplementation},
+        writeability::Writeability,
+    },
     semantic::signatures::FunctionImplementation as CheckedImplementation,
     tests::{authored_sources, edit_source, with_foundation_sources},
     types::TypeId,
@@ -69,7 +72,7 @@ fn external_source_preserves_fields_members_and_complete_script_definitions_with
     assert_clean(&snapshot);
     let file = snapshot.file(library_source.id()).unwrap();
     let facts = file.result().facts();
-    let counter = &facts.lowered.module.native_types[0];
+    let counter = &facts.lowered.module.headers.native_types[0];
     assert_eq!(counter.fields.len(), 3);
     assert_eq!(counter.fields[0].writeability, Writeability::Var);
     assert_eq!(counter.fields[1].writeability, Writeability::Val);
@@ -83,14 +86,12 @@ fn external_source_preserves_fields_members_and_complete_script_definitions_with
         let function = facts
             .lowered
             .module
+            .headers
             .functions
             .iter()
             .find(|function| function.name == name)
             .unwrap();
-        assert!(matches!(
-            function.implementation,
-            FunctionImplementation::Script(_)
-        ));
+        assert_eq!(function.implementation, FunctionImplementation::Script);
         assert!(facts.typed.valid_bodies.contains(&function.id));
         assert_eq!(
             facts
@@ -105,6 +106,7 @@ fn external_source_preserves_fields_members_and_complete_script_definitions_with
     let native = facts
         .lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|function| function.name == "new")
@@ -118,9 +120,11 @@ fn external_source_preserves_fields_members_and_complete_script_definitions_with
             .implementation,
         CheckedImplementation::Native
     );
-    let span = facts.lowered.module.functions[native.id.index()]
-        .origin
-        .diagnostic_span();
+    let span = facts
+        .lowered
+        .module
+        .item_site(Item::Function(native.id))
+        .full;
     assert!(library_source.text()[span.start..span.end].contains("native fn new"));
     snapshot.check_program(root, &Default::default()).unwrap();
 
@@ -161,7 +165,7 @@ fn ordinary_native_syntax_is_checked_without_installed_bindings() {
         file.result().diagnostics()
     );
     let facts = file.result().facts();
-    assert_eq!(facts.lowered.module.native_types.len(), 1);
+    assert_eq!(facts.lowered.module.headers.native_types.len(), 1);
     assert_eq!(
         facts
             .typed

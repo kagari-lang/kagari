@@ -76,6 +76,7 @@ fn generic_binders_and_explicit_traits_use_ordinary_constraint_names() {
         .facts()
         .lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|f| f.name == "pass")
@@ -90,6 +91,7 @@ fn generic_binders_and_explicit_traits_use_ordinary_constraint_names() {
                     .facts()
                     .lowered
                     .module
+                    .headers
                     .generic_parameter(function.generic_params[0])
                     .bounds[0]
                     .ty
@@ -341,7 +343,7 @@ fn impl_trait_references_belong_to_their_own_lowering() {
     let old = analyze(&mut db, &sources);
     let authoring_old_facts = old.file(file).unwrap().to_unverified();
     let old_facts = authoring_old_facts.facts();
-    let old_ref = old_facts.lowered.module.impls[0]
+    let old_ref = old_facts.lowered.module.headers.impls[0]
         .trait_ref
         .as_ref()
         .unwrap()

@@ -157,14 +157,15 @@ mod tests {
             }
             let hir = &facts.lowered.module;
             let forwarder = hir
+                .headers
                 .functions
                 .iter()
-                .find(|f| f.name == "try_into" && f.implementation.script_body().is_some())
+                .find(|f| f.name == "try_into" && hir.function_body(f.id).is_some())
                 .unwrap()
                 .clone();
             let call = hir
-                .block(forwarder.implementation.script_body().unwrap())
-                .tail_expr
+                .block(hir.function_body(forwarder.id).unwrap())
+                .tail_expr()
                 .unwrap();
             let resolution = facts.typed.type_table().call_resolution(call).unwrap();
             assert!(

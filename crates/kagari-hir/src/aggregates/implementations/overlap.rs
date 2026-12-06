@@ -4,6 +4,7 @@ use crate::{
     DiagnosticBuffer,
     aggregates::{AggregateCatalog, implementations::ImplementationSignature},
     declarations::Declarations,
+    hir::item::Item,
     lower::LoweredModule,
     types::semantic::ImplHeader,
 };
@@ -50,7 +51,7 @@ impl<'a> ImplementationOverlapIndex<'a> {
         if declarations.source_unit(lowered).is_none() {
             return Ok(());
         }
-        for item in &lowered.module.impls {
+        for item in &lowered.module.headers.impls {
             cancel.check()?;
             let Some(implementation) = declarations
                 .impl_identity(item.id)
@@ -58,7 +59,7 @@ impl<'a> ImplementationOverlapIndex<'a> {
             else {
                 continue;
             };
-            let local_span = item.origin.diagnostic_span();
+            let local_span = lowered.module.item_site(Item::Impl(item.id)).full;
             self.traits
                 .entry(&implementation.trait_type.declaration)
                 .or_default()

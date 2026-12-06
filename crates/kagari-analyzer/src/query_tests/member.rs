@@ -32,7 +32,7 @@ fn member_queries_use_cst_name_ranges_with_trailing_trivia() {
         .result()
         .facts()
         .declarations
-        .field(file.result().facts().lowered.module.structs[0].fields[0].id);
+        .field(file.result().facts().lowered.module.headers.structs[0].fields[0].id);
     for (start, _) in text.match_indices("p.x") {
         assert_eq!(file.queries().definition_at(start + 2), field);
         assert_ne!(file.queries().definition_at(start), field);
@@ -50,10 +50,18 @@ fn missing_member_names_do_not_claim_their_recovery_spans() {
     let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let header = snapshot.declaration_snapshot().file(id).unwrap();
     let facts = snapshot.file(id).unwrap().result().facts();
-    assert_eq!(facts.lowered.module.structs[0].fields.len(), 2);
-    assert_eq!(facts.lowered.module.enums[0].variants.len(), 2);
-    assert!(facts.lowered.module.structs[0].fields[0].name.is_empty());
-    assert!(facts.lowered.module.enums[0].variants[0].name.is_empty());
+    assert_eq!(facts.lowered.module.headers.structs[0].fields.len(), 2);
+    assert_eq!(facts.lowered.module.headers.enums[0].variants.len(), 2);
+    assert!(
+        facts.lowered.module.headers.structs[0].fields[0]
+            .name
+            .is_empty()
+    );
+    assert!(
+        facts.lowered.module.headers.enums[0].variants[0]
+            .name
+            .is_empty()
+    );
     assert!(
         header
             .queries()
@@ -104,7 +112,7 @@ fn struct_initializer_labels_follow_checked_field_targets_after_errors() {
         .unwrap();
     let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
     let file = snapshot.file(id).unwrap();
-    let fields = &file.result().facts().lowered.module.structs[0].fields;
+    let fields = &file.result().facts().lowered.module.headers.structs[0].fields;
 
     for (start, _) in text.match_indices("count:") {
         if start < text.find("fn good").unwrap() {
@@ -209,8 +217,8 @@ fn members_keep_module_ownership_and_exact_declaration_locations() {
         a.result().diagnostics()
     );
     let facts = a.result().facts();
-    let variant = facts.lowered.module.enums[0].variants[0].id;
-    let other_variant = b.lowered.module.enums[0].variants[0].id;
+    let variant = facts.lowered.module.headers.enums[0].variants[0].id;
+    let other_variant = b.lowered.module.headers.enums[0].variants[0].id;
     assert_eq!(variant.slot(), other_variant.slot());
     assert_eq!(variant.owner(), other_variant.owner());
     assert_ne!(variant.arena(), other_variant.arena());
@@ -222,8 +230,7 @@ fn members_keep_module_ownership_and_exact_declaration_locations() {
     assert!(b.declarations.variant(variant).is_none());
     assert!(std::panic::catch_unwind(|| b.lowered.module.variant(variant)).is_err());
     assert!(
-        std::panic::catch_unwind(|| b.lowered.module.variant(variant).diagnostic_name_span())
-            .is_err()
+        std::panic::catch_unwind(|| b.lowered.module.variant_site(variant).name_or_full()).is_err()
     );
     assert_eq!(facts.lowered.module.variant(variant).name, "Ready");
     let offset = text.find("Ready").unwrap();
@@ -259,12 +266,12 @@ fn members_keep_module_ownership_and_exact_declaration_locations() {
     assert_eq!(segments[1].kind, DefinitionKind::Variant);
     assert_eq!(segments[1].name, "Ready");
 
-    let field = facts.lowered.module.structs[0].fields[0].id;
+    let field = facts.lowered.module.headers.structs[0].fields[0].id;
     assert!(b.declarations.field(field).is_none());
     assert!(b.typed.type_table().field_type(field).is_none());
     assert!(std::panic::catch_unwind(|| b.lowered.module.field(field)).is_err());
     assert!(
-        std::panic::catch_unwind(|| b.lowered.module.field(field).diagnostic_name_span()).is_err()
+        std::panic::catch_unwind(|| b.lowered.module.field_site(field).name_or_full()).is_err()
     );
     assert_eq!(
         a.queries().definition_at(text.find("x:").unwrap()),
@@ -283,7 +290,7 @@ fn variant_reordering_preserves_nominal_identity_and_retires_raw_ids() {
     let old = analyze(&mut db, &sources);
     let old_file = old.file(file).unwrap();
     let old_facts = old_file.result().facts();
-    let old_id = old_facts.lowered.module.enums[0].variants[0].id;
+    let old_id = old_facts.lowered.module.headers.enums[0].variants[0].id;
     let old_declaration = old_facts.declarations.variant(old_id).unwrap();
     let edited = "enum State { Running, Ready }";
     sources
@@ -292,7 +299,7 @@ fn variant_reordering_preserves_nominal_identity_and_retires_raw_ids() {
     let new = analyze(&mut db, &sources);
     let new_file = new.file(file).unwrap();
     let new_facts = new_file.result().facts();
-    let new_id = new_facts.lowered.module.enums[0].variants[1].id;
+    let new_id = new_facts.lowered.module.headers.enums[0].variants[1].id;
     let new_declaration = new_facts.declarations.variant(new_id).unwrap();
     assert_ne!(old_id.slot(), new_id.slot());
     assert_ne!(old_id.arena(), new_id.arena());

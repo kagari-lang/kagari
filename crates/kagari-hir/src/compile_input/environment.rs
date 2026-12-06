@@ -57,9 +57,7 @@ impl<'a> CheckedEnvironment<'a> {
     pub fn constant_value(self, binding: &ResolvedName) -> Option<&'a ScalarValue> {
         match binding {
             ResolvedName::Const(id) => self.local_constants.get(id),
-            ResolvedName::Source(source) => {
-                self.constants.get(source).map(|constant| &constant.value)
-            }
+            ResolvedName::Definition(id) => self.constants.get(id).map(|constant| &constant.value),
             _ => None,
         }
     }
@@ -83,9 +81,9 @@ impl<'a> CheckedEnvironment<'a> {
         match binding {
             ResolvedName::Static(id) => {
                 self.signatures.static_type(*id)?;
-                self.definition(*binding)
+                self.definition(ResolvedName::Static(*id))
             }
-            ResolvedName::Source(source) => self.statics.get(source).map(|item| &item.declaration),
+            ResolvedName::Definition(id) => self.statics.get(id).map(|item| &item.declaration),
             _ => None,
         }
     }

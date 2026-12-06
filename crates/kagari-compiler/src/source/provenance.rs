@@ -78,7 +78,7 @@ pub fn collect_authored_sources(
     for module in program.modules() {
         check_cancel(cancel)?;
         let headers = module.headers();
-        for function in headers.functions {
+        for function in &headers.functions {
             let typed = module
                 .environment()
                 .signatures()
@@ -104,7 +104,7 @@ pub fn collect_authored_sources(
                 cancel,
             )?;
         }
-        for item in headers.constants {
+        for item in &headers.consts {
             collector.named(
                 module,
                 ResolvedName::Const(item.id),
@@ -115,7 +115,7 @@ pub fn collect_authored_sources(
                 cancel,
             )?;
         }
-        for item in headers.statics {
+        for item in &headers.statics {
             collector.named(
                 module,
                 ResolvedName::Static(item.id),
@@ -126,7 +126,7 @@ pub fn collect_authored_sources(
                 cancel,
             )?;
         }
-        for item in headers.items {
+        for item in &headers.items {
             let name = match *item {
                 Item::Function(_) | Item::Const(_) | Item::Static(_) => continue,
                 Item::Struct(id) => ResolvedName::Struct(id),

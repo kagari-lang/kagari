@@ -31,7 +31,12 @@ pub(crate) fn implementation_members(
         let local = declarations
             .definition_target(&interface.declaration)
             .and_then(|target| match target {
-                ResolvedName::Trait(id) => lowered.module.traits.iter().find(|item| item.id == id),
+                ResolvedName::Trait(id) => lowered
+                    .module
+                    .headers
+                    .traits
+                    .iter()
+                    .find(|item| item.id == id),
                 _ => None,
             });
         let local_methods = local

@@ -94,7 +94,7 @@ fn host_and_opaque_receivers_keep_distinct_protocol_and_identity_rules() {
             let facts = file.result().facts();
             let header = facts
                 .declarations
-                .impl_identity(facts.lowered.module.impls[0].id)
+                .impl_identity(facts.lowered.module.headers.impls[0].id)
                 .unwrap();
             let implementation = facts.aggregates.implementation_signature(header).unwrap();
             assert!(matches!(implementation.for_type, TypeId::NativeObject(_)));

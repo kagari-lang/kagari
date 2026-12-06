@@ -375,7 +375,7 @@ and Rust adapters remain outside HIR.
 ### Core-model inputs and derived analysis
 
 The implemented core is the complete binding-free declaration and body model together with its
-explicit semantic environment and origins. All retained semantic results derive from these inputs
+explicit semantic environment and source maps. All retained semantic results derive from these inputs
 under common language rules. "Core" names ownership categories below, not a new `CoreHirModel`
 container, parallel catalog, crate or authoring framework. Section 9 records the implemented
 producer/consumer boundaries; concrete reference access/runtime design remains undecided.
@@ -388,9 +388,10 @@ retain their existing records; selected-field projections of derived structures 
 explicitly marked and do not authorize dropping unshown semantic facts. These sketches describe
 the implemented model; the Ref/RefMut removal boundary is described separately below.
 
-**Module and node storage.** [Module](../crates/kagari-hir/src/hir/item.rs) owns `Module.nodes`,
-the shared [HirNodes](../crates/kagari-hir/src/hir/nodes.rs) store.
-[LoweredModule](../crates/kagari-hir/src/lower.rs) retains only the source and its module.
+**Module and node storage.** [LoweredModule](../crates/kagari-hir/src/lower.rs)
+retains the exact source and its [Module](../crates/kagari-hir/src/hir/item.rs).
+The module separates its declaration inventory from header sites and executable
+bodies:
 
 ```rust,ignore
 struct LoweredModule {
@@ -399,42 +400,21 @@ struct LoweredModule {
 }
 
 struct Module {
-    attributes: Vec<AttributeFact>,
-    uses: Vec<UseDecl>,
-    items: Vec<Item>, // Top-level declaration order.
-    functions: Vec<Function>,
-    consts: Vec<ConstItem>,
-    statics: Vec<StaticItem>,
-    modules: Vec<ModuleDecl>,
-    imports: Vec<Import>,
-    structs: Vec<Struct>,
-    native_types: Vec<NativeTypeDeclaration>,
-    type_aliases: Vec<TypeAlias>,
-    enums: Vec<Enum>,
-    traits: Vec<TraitDef>,
-    impls: Vec<Impl>,
-    nodes: HirNodes,
-    generic_params: Vec<GenericParam>, // Binder records indexed by GenericParamId.
-}
-
-struct HirNodes {
-    arena: LoweringId,
-    blocks: Vec<(HirOwner, BlockData)>,
-    stmts: Vec<(HirOwner, StmtData)>,
-    exprs: Vec<(HirOwner, ExprData)>,
-    places: Vec<(HirOwner, PlaceData)>,
-    patterns: Vec<(HirOwner, PatternData)>,
-    types: Vec<(HirOwner, TypeData)>, // Declared type references, not inferred types.
-    locals: Vec<(HirOwner, Local)>,
+    headers: ModuleItems, // Span-free declarations, attributes, binders and imports.
+    item_sources: ModuleSourceMap, // Exact header and member sites.
+    nodes: HirNodes, // Declaration type syntax and per-owner body entries.
 }
 ```
 
-HirNodes is module-wide storage for declaration type references and all function/constant/static
-body nodes, not one callable's implementation body. Owner-qualified vectors and lowering identity
-are preserved; this introduces neither per-function allocation nor an arena allocator.
-A Script function still selects its root with BlockId. BodyOwner, BodyRoot and CheckedBodyInput
-continue to name actual semantic body owners, roots and checked views; do not rename them merely
-to match the storage container.
+[HirNodes](../crates/kagari-hir/src/hir/nodes.rs) pairs each executable owner
+with its frozen `Body` and `BodySourceMap`. The payload uses body-local slots and
+its own name and path pools; views qualify child links with the exact lowering
+and owner. Declaration type syntax has separate storage. `HirNodes::body_root`
+is the sole authority for executable roots: it supplies a block for Script
+functions and an expression for constant or static initializers. A Native or
+required function header carries no executable root. On-demand item and body
+fingerprints describe the lowered structure, not provider evidence or identity
+across snapshots. See [HIR storage and IDs](architecture/hir.md#storage-and-ids).
 
 The nodes retain child/evaluation order, real Script/default bodies and written references.
 They contain no dedicated default recipes, forwarding substitutes, executable instructions
@@ -460,22 +440,16 @@ struct Function {
 
 enum FunctionImplementation {
     Required,
-    Script(BlockId),
-    Native(NativeContract),
-}
-
-struct NativeContract {
-    host_policy: Option<HostCallPolicy>,
-    // Ordered slots; repeated requirements stay distinct.
-    callable_requirements: Vec<NativeCallableRequirement>,
-    concrete_result: Option<Ty>,
+    Script,
+    Native,
 }
 ```
 
 There is no Native entry selector, provider identity, callback, codec or ABI adapter in these
 records. The receiver’s Rust loan mode is not a HIR method-selection input.
-Written Native declarations lower with empty evidence. Independent operation and result
-contracts are checked at [admission](#b-remove-duplicate-registration-contracts-from-the-compiler-handoff).
+Written Native declarations carry no executable evidence. Host policy, ordered
+operation requirements and concrete result evidence are supplied independently and
+checked at [admission](#b-remove-duplicate-registration-contracts-from-the-compiler-handoff).
 
 **Type and member declarations.** Ordinary and Native fields share
 [Field](../crates/kagari-hir/src/hir/item/adt.rs); no physical representation is attached.
@@ -502,6 +476,7 @@ struct Field {
 
 // Failure origin is derived later, after resolving the owner and payload types.
 struct Variant {
+    shape: VariantShape,
     id: VariantId,
     name: String,
     payload: Vec<TypeRefId>,
@@ -509,17 +484,18 @@ struct Variant {
 ```
 
 Struct/enum/trait/impl records retain binder IDs, inline members and ordinary default links.
-Authored binder records live in `Module.generic_params`. HIR checks field type,
-visibility and `val`/`var`. The Host marker preserves handle identity in source;
+Authored binder records live in `Module.headers` and are read through
+`ModuleItems::generic_parameter`. HIR checks field type, visibility and `val`/`var`.
+The Host marker preserves handle identity in source;
 it grants neither a Script constructor nor a loan. [Executable admission](../crates/kagari-compiler/src/source/admission/source_registration.rs)
 matches independent Host schemas, path evidence and callable policies to checked owners.
 
-**Identity and origins.** Shared `DefinitionId` names are distinct from declaration
-membership, module ownership and lowering-local IDs. A name alone proves no declaration
-or language obligation. There is no registration-only HIR identity scope, global name
-lookup authority or universal node ID. HIR records carry a
-[NodeOrigin](../crates/kagari-hir/src/hir/origin.rs) in the retained source, including recovery
-anchors where needed.
+**Identity and source sites.** Foreign references use shared `DefinitionId` names,
+not positional slots in the supplying lowering. A name alone proves no membership,
+access or language obligation. Exact source lookup still checks the catalog and
+lowering. HIR maps store plain byte spans, including recovery anchors; a collected
+[Declaration](../crates/kagari-hir/src/declarations.rs) carries its physical `FileSpan`.
+There is no registration-only HIR identity scope or universal node ID.
 
 Declared static contracts are essential inputs, not facts inferred from opaque Rust bodies. For
 example, an ordered operation requirement or a Host access restriction cannot be reconstructed
@@ -529,7 +505,7 @@ missing declarations remain errors rather than being obtained from a live Runtim
 
 `LoweredModule` retains the structural module and its authored source, not a registration
 attachment bag.
-`Module.native_types` contains both ordinary Native and Host handle declarations.
+`Module.headers.native_types` contains both ordinary Native and Host handle declarations.
 Constructor interpretation and physical representation have separate owners;
 [9D](#d-remove-nativetypekind-as-the-mixed-hir-type-model) records their separate owners.
 
@@ -598,7 +574,8 @@ struct NameEntry {
 These indexes add no privileged declarations. Each request derives them from its current inputs.
 
 **Checked declarations.** BodySignatures/TypedFunction and AggregateCatalog resolve declared types,
-binders, bounds, fields, trait/impl relationships, language roles and static Native contracts.
+binders, bounds, fields, trait/impl relationships and language roles. Native
+signatures describe the authored callable, not its executable implementation.
 The following excerpt is in the semantic-signature owner, separate from structural Function above:
 
 ```rust,ignore
@@ -617,7 +594,7 @@ struct TypedFunction {
 enum FunctionImplementation {
     Required,
     Script,
-    Native(NativeContract),
+    Native,
 }
 ```
 
@@ -1215,13 +1192,13 @@ No new provider/prebuild product, Runtime-to-HIR edge or public registration DSL
 
 ### A. Remove registration-dependent HIR state and rules
 
-**Implemented ownership.** [LoweredModule](../crates/kagari-hir/src/lower.rs) retains source
-and module. [HirNodes](../crates/kagari-hir/src/hir/nodes.rs) stores module-wide nodes
-with their origins and preserves semantic body identities and owner/lowering checks. HIR has no
-installed Native entry selector or registered/external permission bit.
+**Implemented ownership.** Lowering retains authored source, span-free headers and
+per-owner bodies with matching source maps; [the storage model](#authoritative-inputs-to-retain)
+above explains the current layout. HIR has no installed Native entry selector or
+registered/external permission bit.
 
-[Checked signatures](../crates/kagari-hir/src/semantic/signatures.rs) distinguish Required, Script
-and Native(NativeContract), without a bound/unbound semantic split. Common declaration, body,
+[Checked signatures](../crates/kagari-hir/src/semantic/signatures.rs) distinguish
+`Required`, `Script` and `Native`, without a bound/unbound semantic split. Common declaration, body,
 application and bound checking needs no implementation registry. Coherence and conversion
 eligibility use the [package orphan rule](../crates/kagari-types/src/ownership.rs).
 A local trait suffices. For a foreign trait, scan the receiver then trait arguments:

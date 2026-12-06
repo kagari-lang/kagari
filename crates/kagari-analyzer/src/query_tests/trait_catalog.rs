@@ -88,12 +88,7 @@ fn native_and_script_defaults_keep_source_identity() {
         else {
             panic!("default method function");
         };
-        assert!(
-            facts.lowered.module.functions[function.index()]
-                .implementation
-                .script_body()
-                .is_some()
-        );
+        assert!(facts.lowered.module.function_body(function).is_some());
         assert!(
             facts
                 .typed
@@ -102,13 +97,8 @@ fn native_and_script_defaults_keep_source_identity() {
                     facts
                         .lowered
                         .module
-                        .block(
-                            facts.lowered.module.functions[function.index()]
-                                .implementation
-                                .script_body()
-                                .unwrap()
-                        )
-                        .tail_expr
+                        .block(facts.lowered.module.function_body(function).unwrap())
+                        .tail_expr()
                         .unwrap()
                 )
                 .is_some()

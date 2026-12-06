@@ -1,0 +1,10 @@
+const LIMIT: i32 = 10;
+
+fn ranges(value: i32) {
+    match value {
+        _..=LIMIT => (),
+        LIMIT.. => (),
+        limits::LIMIT..=LIMIT => (),
+        _ => (),
+    };
+}

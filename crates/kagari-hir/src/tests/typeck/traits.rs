@@ -45,6 +45,7 @@ fn contextual_trait_static_calls_share_checked_dispatch_and_expected_boundaries(
         let function = checked
             .lowered
             .module
+            .headers
             .functions
             .iter()
             .find(|function| function.name == name)
@@ -52,8 +53,8 @@ fn contextual_trait_static_calls_share_checked_dispatch_and_expected_boundaries(
         let call = checked
             .lowered
             .module
-            .block(function.implementation.script_body().unwrap())
-            .tail_expr
+            .block(checked.lowered.module.function_body(function.id).unwrap())
+            .tail_expr()
             .unwrap();
         let resolution = checked
             .typed
@@ -355,6 +356,7 @@ fn blanket_method_applications_infer_trait_arguments_from_call_signatures() {
         let function = checked
             .lowered
             .module
+            .headers
             .functions
             .iter()
             .find(|f| f.name == name)
@@ -362,8 +364,8 @@ fn blanket_method_applications_infer_trait_arguments_from_call_signatures() {
         let call = checked
             .lowered
             .module
-            .block(function.implementation.script_body().unwrap())
-            .tail_expr
+            .block(checked.lowered.module.function_body(function.id).unwrap())
+            .tail_expr()
             .unwrap();
         let resolved = checked.typed.type_table.call_resolution(call).unwrap();
         let CallTarget::TraitMethod { method, interface } = &resolved.target else {

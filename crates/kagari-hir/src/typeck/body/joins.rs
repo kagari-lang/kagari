@@ -2,7 +2,7 @@
 
 use crate::{
     hir::{
-        expr::{Condition, MatchArm},
+        expr::{Condition, MatchArms},
         ids::{BlockId, ExprId},
     },
     typeck::{
@@ -97,16 +97,14 @@ impl BodyChecker<'_> {
                                 expected: display_type_id(&then_ty),
                                 found: display_type_id(&else_ty),
                             })
-                            .with_span(
-                                self.lowered.module.expr(else_expr).origin.diagnostic_span(),
-                            ),
+                            .with_span(self.lowered.module.expr_span(else_expr)),
                         );
                     } else if else_completes {
                         // Unify unresolved constructor payloads without converting values.
                         self.constrain_types(&then_ty, &else_ty);
                         then_ty.recover_from(&else_ty);
                         if !then_ty.is_unresolved()
-                            && let Some(tail) = self.lowered.module.block(then_branch).tail_expr
+                            && let Some(tail) = self.lowered.module.block(then_branch).tail_expr()
                         {
                             self.refine_standard_tail(tail, &then_ty, &mut then_env);
                         }
@@ -122,7 +120,7 @@ impl BodyChecker<'_> {
     pub(super) fn infer_match_type(
         &mut self,
         scrutinee: ExprId,
-        arms: &[MatchArm],
+        arms: MatchArms<'_>,
         env: &mut BodyTypeEnv,
         expected: Option<&TypeId>,
     ) -> TypeId {
@@ -145,14 +143,14 @@ impl BodyChecker<'_> {
         let mut reachable = scrutinee_completes;
         let mut hint: Option<TypeId> = None;
         let mut completing = Vec::new();
-        for arm in arms {
+        for arm in arms.iter() {
             if self.cancelled() {
                 return TypeId::Unknown;
             }
             let sibling = hint.as_ref().filter(|_| reachable).map(inference_hint);
             let context = expected.or(sibling.as_ref());
             let (found, arm_env) =
-                self.infer_match_arm_type(arm, &scrutinee_ty, env, context, expected.is_some());
+                self.infer_match_arm_type(&arm, &scrutinee_ty, env, context, expected.is_some());
             if !reachable {
                 continue;
             }
@@ -160,7 +158,7 @@ impl BodyChecker<'_> {
                 &self.lowered.module,
                 self.names,
                 self.type_table,
-                arm,
+                &arm,
                 self.cancel,
             ) else {
                 return TypeId::Unknown;
@@ -170,7 +168,7 @@ impl BodyChecker<'_> {
                 &self.lowered.module,
                 self.names,
                 self.type_table,
-                arm,
+                &arm,
                 self.cancel,
             ) else {
                 return TypeId::Unknown;
@@ -201,7 +199,7 @@ impl BodyChecker<'_> {
                         expected: display_type_id(&result),
                         found: display_type_id(&found),
                     })
-                    .with_span(self.lowered.module.expr(expr).origin.diagnostic_span()),
+                    .with_span(self.lowered.module.expr_span(expr)),
                 );
             } else {
                 self.stopped =

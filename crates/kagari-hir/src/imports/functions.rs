@@ -31,10 +31,10 @@ pub struct ImportedFunction {
     pub signature: TypedFunction,
 }
 
-/// Foreign callable facts keyed by canonical source references or inherent-method definitions.
+/// Foreign callable facts keyed by semantic definition identity.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImportedFunctions {
-    functions: HashMap<SourceDeclRef, ImportedFunction>,
+    functions: HashMap<DefinitionId, ImportedFunction>,
     methods: HashMap<DefinitionId, ImportedFunction>,
 }
 
@@ -79,7 +79,9 @@ impl<'a> FunctionCatalog<'a> {
         for source in names.catalog.reachable_sources(&names.items, cancel)? {
             cancel.check()?;
             if let Some(function) = self.resolve(&source, cancel)? {
-                result.functions.insert(source, function);
+                result
+                    .functions
+                    .insert(function.declaration.clone(), function);
             }
         }
         Ok(result)
@@ -137,17 +139,13 @@ impl<'a> FunctionCatalog<'a> {
 impl ImportedFunctions {
     /// Finds an inherent/imported callable by semantic definition identity, or `None` if not projected.
     pub fn target(&self, id: &DefinitionId) -> Option<&ImportedFunction> {
-        self.methods.get(id).or_else(|| {
-            self.functions
-                .values()
-                .find(|function| function.declaration == *id)
-        })
+        self.methods.get(id).or_else(|| self.functions.get(id))
     }
 
     /// Finds a projected source callable; non-source resolver names return `None`.
-    pub fn get(&self, name: ResolvedName) -> Option<&ImportedFunction> {
+    pub fn get(&self, name: &ResolvedName) -> Option<&ImportedFunction> {
         match name {
-            ResolvedName::Source(source) => self.functions.get(&source),
+            ResolvedName::Definition(id) => self.functions.get(id),
             _ => None,
         }
     }

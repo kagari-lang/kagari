@@ -25,7 +25,7 @@ impl Builder<'_, '_> {
     pub(super) fn diverging_prefix(
         &mut self,
         id: ExprId,
-        syntax: &ExprKind,
+        syntax: &ExprKind<'_>,
     ) -> Result<Option<Vec<ExprId>>, ElaborationError> {
         let span = self.input.expression_span(id);
         let facts = self.require(self.input.expression_facts(id), span, "foreign expression")?;
@@ -43,7 +43,7 @@ impl Builder<'_, '_> {
                         call.receiver
                     }
                 });
-                receiver.into_iter().chain(args.iter().copied()).collect()
+                receiver.into_iter().chain(args.iter()).collect()
             }
             ExprKind::Prefix { expr, .. }
             | ExprKind::Cast { expr, .. }
@@ -69,7 +69,7 @@ impl Builder<'_, '_> {
                 .collect(),
             ExprKind::InterpolatedString(elements)
             | ExprKind::Tuple(elements)
-            | ExprKind::Array { elements, .. } => elements.to_vec(),
+            | ExprKind::Array { elements, .. } => elements.iter().collect(),
             // Structural branches and nested callable roots have separate evaluation boundaries.
             ExprKind::Missing
             | ExprKind::Name { .. }

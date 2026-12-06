@@ -9,6 +9,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_hir::{
     analysis::{body::FunctionAnalysis, signatures::FileSignatures},
     declarations::Declaration,
+    hir::item::{Item, function::FunctionImplementation},
     types::TypeId,
 };
 
@@ -70,16 +71,14 @@ impl<'a> FunctionQueries<'a> {
 
     fn contains(&self, offset: usize) -> bool {
         let lowered = self.analysis.lowered();
-        let function = &lowered.module.functions[self.analysis.function().index()];
+        let function = &lowered.module.headers.functions[self.analysis.function().index()];
         assert_eq!(
             function.id,
             self.analysis.function(),
             "selected function owner mismatch"
         );
-        function.implementation.script_body().is_some() && {
-            let span = lowered.module.functions[function.id.index()]
-                .origin
-                .diagnostic_span();
+        function.implementation == FunctionImplementation::Script && {
+            let span = lowered.module.item_site(Item::Function(function.id)).full;
             span.start <= offset && offset <= span.end
         }
     }

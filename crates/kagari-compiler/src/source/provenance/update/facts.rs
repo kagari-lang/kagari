@@ -27,19 +27,19 @@ impl BodyBuilder {
         name: ResolvedName,
         budget: &mut SourceBudget<'_>,
     ) -> Result<(), DefinitionReferenceError> {
-        let target = module.declarations.target(name).or_else(|| {
-            if let ResolvedName::Source(source) = &name {
+        let target = module.declarations.target(name.clone()).or_else(|| {
+            if let ResolvedName::Definition(id) = &name {
                 module
                     .imported_functions
-                    .get(name)
+                    .get(&name)
                     .map(|function| &function.site)
-                    .or_else(|| module.imported_constants.get(source).map(|item| &item.site))
-                    .or_else(|| module.imported_statics.get(source).map(|item| &item.site))
+                    .or_else(|| module.imported_constants.get(id).map(|item| &item.site))
+                    .or_else(|| module.imported_statics.get(id).map(|item| &item.site))
                     .or_else(|| {
                         module
                             .declarations
                             .imported_types()
-                            .target(*source)
+                            .target(id)
                             .map(|item| &item.declaration)
                     })
             } else {
@@ -74,17 +74,11 @@ impl BodyBuilder {
         }
         let (binding, ty) = match name {
             ResolvedName::Local(id) => (
-                module
-                    .lowered
-                    .module
-                    .nodes
-                    .local(id)
-                    .origin
-                    .diagnostic_span(),
+                module.lowered.module.local_span(id),
                 module.typed.type_table().local_type(id),
             ),
             ResolvedName::Param(id) => (
-                module.lowered.module.parameter(id).binding_span(),
+                module.lowered.module.parameter_site(id).name_or_full(),
                 module
                     .typed
                     .signatures()
@@ -178,7 +172,7 @@ impl BodyBuilder {
         budget: &mut SourceBudget<'_>,
     ) -> Result<(), DefinitionReferenceError> {
         let table = module.typed.type_table();
-        let span = module.lowered.module.expr(id).origin.diagnostic_span();
+        let span = module.lowered.module.expr_span(id);
         if let Some(ty) = table.expr_type(id) {
             self.fact(span, FactKind::Type, vec![], vec![lower_type(&ty)], budget)?;
         }
@@ -333,7 +327,7 @@ impl BodyBuilder {
                 };
                 self.fact(span, creation, vec![], vec![], budget)?;
                 for capture in module.names.closure_captures(id) {
-                    self.reference(module, span, *capture, budget)?;
+                    self.reference(module, span, capture.clone(), budget)?;
                     self.body
                         .facts
                         .last_mut()
@@ -362,13 +356,13 @@ pub(super) fn collect(
             builders[*index].expression(module, id, &expression.kind, budget)?;
         }
     }
-    for (id, place) in hir.places() {
+    for (id, _) in hir.places() {
         budget.charge(1, 0)?;
         let Some(index) = owners.get(&id.owner()) else {
             continue;
         };
         let body = &mut builders[*index];
-        let span = place.origin.diagnostic_span();
+        let span = hir.place_span(id);
         if let Some(name) = module.names.place_resolution(id) {
             body.reference(module, span, name, budget)?;
         }
@@ -397,12 +391,11 @@ pub(super) fn collect(
             )?;
         }
     }
-    for (id, node) in hir.types() {
+    for (id, span) in hir.type_ref_sites() {
         budget.charge(1, 0)?;
         let Some(body) = owners.get(&id.owner()) else {
             continue;
         };
-        let span = node.origin.diagnostic_span();
         let initializer = builders[*body].span;
         if span.start < initializer.start || span.end > initializer.end {
             continue;
@@ -444,7 +437,7 @@ pub(super) fn collect(
             )?;
         }
     }
-    for (id, node) in hir.patterns() {
+    for (id, _) in hir.patterns() {
         budget.charge(1, 0)?;
         let Some(body) = owners.get(&id.owner()) else {
             continue;
@@ -457,7 +450,7 @@ pub(super) fn collect(
             .chain(table.pattern_variant(id).cloned())
             .collect();
         builders[*body].fact(
-            node.origin.diagnostic_span(),
+            hir.pattern_span(id),
             FactKind::Member,
             targets,
             vec![],

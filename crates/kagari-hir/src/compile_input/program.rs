@@ -4,14 +4,13 @@ use crate::{
     CheckedAnalysis,
     collections::HashMap,
     compile_input::{
-        body::{BodyKey, BodyRoot, CheckedBodyInput},
-        declarations::{DeclarationHeaders, ImplementationInput},
+        body::{BodyKey, CheckedBodyInput},
+        declarations::ImplementationInput,
         environment::CheckedEnvironment,
     },
     hir::{
         ids::{BodyOwner, HirOwner, ImplId, StaticId},
-        item::{Item, function::FunctionImplementation as HirImplementation},
-        origin::NodeOrigin,
+        item::{Item, ModuleItems, function::FunctionImplementation as HirImplementation},
     },
     program::CheckedProgram,
     semantic::signatures::FunctionImplementation,
@@ -101,7 +100,7 @@ fn require_definition(
 ///     .find(|function| function.name == "echo").unwrap();
 /// let body = module.body_for(BodyOwner::Function(function.id)).unwrap();
 /// let BodyRoot::Block(root) = body.root() else { panic!("function block") };
-/// let tail = body.block(root).unwrap().tail_expr.unwrap();
+/// let tail = body.block(root).unwrap().tail_expr().unwrap();
 /// assert_eq!(body.expression_facts(tail).unwrap().ty,
 ///            Some(TypeId::Builtin(BuiltinType::I32)));
 /// let span = body.expression_span(tail).unwrap();
@@ -182,7 +181,7 @@ impl<'a> CheckedSourceModule<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), SourceInputError> {
         let module = self.analysis;
-        for implementation in &module.lowered.module.impls {
+        for implementation in &module.lowered.module.headers.impls {
             cancel.check().map_err(|_| SourceInputError::Cancelled)?;
             let input = if implementation.trait_ref.is_some() {
                 let declaration = module.declarations.impl_identity(implementation.id).ok_or(
@@ -214,7 +213,7 @@ impl<'a> CheckedSourceModule<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), SourceInputError> {
         let module = self.analysis;
-        for function in &module.lowered.module.functions {
+        for function in &module.lowered.module.headers.functions {
             cancel.check().map_err(|_| SourceInputError::Cancelled)?;
             let signature = module.typed.signatures().function(function.id).ok_or(
                 SourceInputError::InvalidModule("function signature missing from checked module"),
@@ -252,7 +251,7 @@ impl<'a> CheckedSourceModule<'a> {
                 (
                     HirImplementation::Required,
                     FunctionImplementation::Required
-                ) | (HirImplementation::Script(_), FunctionImplementation::Script)
+                ) | (HirImplementation::Script, FunctionImplementation::Script)
                     | (HirImplementation::Native, FunctionImplementation::Native)
             );
             if !implementation_matches {
@@ -276,17 +275,20 @@ impl<'a> CheckedSourceModule<'a> {
                     "parameter signature belongs to another body",
                 ));
             }
-            if let Some(root) = function.implementation.script_body() {
+            if function.implementation == HirImplementation::Script {
                 if !module.typed.valid_bodies.contains(&function.id) {
                     return Err(SourceInputError::InvalidBody {
                         key: BodyKey::for_owner(module, owner),
                         reason: "function has no positive completion evidence",
                     });
                 }
-                self.bodies.insert(
-                    owner,
-                    CheckedBodyInput::new(module, owner, BodyRoot::Block(root))?,
-                );
+                self.bodies
+                    .insert(owner, CheckedBodyInput::new(module, owner)?);
+            } else if module.lowered.module.nodes.body_root(owner).is_some() {
+                return Err(SourceInputError::InvalidBody {
+                    key: BodyKey::for_owner(module, owner),
+                    reason: "non-script function has a declaration body root",
+                });
             }
         }
         Ok(())
@@ -294,7 +296,7 @@ impl<'a> CheckedSourceModule<'a> {
 
     fn check_initializers(&mut self, cancel: &CancellationToken) -> Result<(), SourceInputError> {
         let module = self.analysis;
-        for item in &module.lowered.module.statics {
+        for item in &module.lowered.module.headers.statics {
             cancel.check().map_err(|_| SourceInputError::Cancelled)?;
             let owner = BodyOwner::Static(item.id);
             if !module.typed.valid_static_initializers.contains(&item.id) {
@@ -303,12 +305,10 @@ impl<'a> CheckedSourceModule<'a> {
                     reason: "static initializer has no positive completion evidence",
                 });
             }
-            self.bodies.insert(
-                owner,
-                CheckedBodyInput::new(module, owner, BodyRoot::Expression(item.initializer))?,
-            );
+            self.bodies
+                .insert(owner, CheckedBodyInput::new(module, owner)?);
         }
-        for item in &module.lowered.module.consts {
+        for item in &module.lowered.module.headers.consts {
             cancel.check().map_err(|_| SourceInputError::Cancelled)?;
             let owner = BodyOwner::Const(item.id);
             if self
@@ -321,10 +321,8 @@ impl<'a> CheckedSourceModule<'a> {
                     reason: "constant has no checked type and evaluated value",
                 });
             }
-            self.bodies.insert(
-                owner,
-                CheckedBodyInput::new(module, owner, BodyRoot::Expression(item.initializer))?,
-            );
+            self.bodies
+                .insert(owner, CheckedBodyInput::new(module, owner)?);
         }
         Ok(())
     }
@@ -345,13 +343,8 @@ impl<'a> CheckedSourceModule<'a> {
     }
 
     /// Borrows declaration metadata without exposing the shared body node tables.
-    pub fn headers(&self) -> DeclarationHeaders<'a> {
-        DeclarationHeaders::new(&self.analysis.lowered.module)
-    }
-
-    /// Returns the authored origin for a declaration slot in this module.
-    pub fn declaration_origin(&self, item: Item) -> Option<NodeOrigin> {
-        self.analysis.lowered.module.item_origin(item)
+    pub fn headers(&self) -> &'a ModuleItems {
+        &self.analysis.lowered.module.headers
     }
 
     /// Returns a declaration's authored source extent, or `None` for an absent local slot.
@@ -359,7 +352,7 @@ impl<'a> CheckedSourceModule<'a> {
     /// Plain item IDs require this module's context; they cannot detect a coincident
     /// numeric slot from another module. Use canonical identities across modules.
     pub fn declaration_span(&self, item: Item) -> Option<Span> {
-        self.declaration_origin(item)?.source_span()
+        Some(self.analysis.lowered.module.get_item_site(item)?.full)
     }
 
     /// Borrows the checked receiver/binder contract of a local implementation header.
@@ -395,13 +388,7 @@ impl<'a> CheckedSourceModule<'a> {
     /// node's extent. Absent module-local static slots return `None`.
     pub fn static_initializer_span(&self, id: StaticId) -> Option<Span> {
         self.bodies.get(&BodyOwner::Static(id))?;
-        self.analysis
-            .lowered
-            .module
-            .statics
-            .get(id.index())
-            .filter(|item| item.id == id)?
-            .initializer_span
+        self.analysis.lowered.module.static_initializer_span(id)
     }
 
     /// Visits checked bodies; order is unspecified and does not define execution order.

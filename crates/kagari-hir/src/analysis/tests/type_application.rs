@@ -37,7 +37,7 @@ fn native_collection_constructors_infer_items_through_source_aliases() {
                     return None;
                 };
                 matches!(&facts.lowered.module.expr(*callee).kind,
-                ExprKind::Name { name: actual, .. } if actual == name)
+                ExprKind::Name { path } if path.names(&facts.lowered.module.nodes).to_string() == name)
                 .then(|| facts.typed.type_table.expr_type(id))
                 .flatten()
             })
@@ -82,7 +82,7 @@ fn explicit_empty_applications_are_not_erased_to_bare_types() {
         let start = text.find(&format!("{name}<>")).unwrap();
         let reference = facts
             .lowered
-            .module
+            .module.headers
             .functions
             .iter()
             .find(|f| f.name == "bad")
@@ -90,7 +90,7 @@ fn explicit_empty_applications_are_not_erased_to_bare_types() {
             .params[0]
             .ty;
         assert!(matches!(&facts.lowered.module.type_ref(reference).kind,
-            TypeKind::Generic { name: base, args, .. } if base == name && args.is_empty()));
+            TypeKind::Generic { path, arguments, .. } if path.single_name() == Some(name) && arguments.is_empty()));
         assert_eq!(file.type_at(start), Some(TypeId::Error), "{name}");
         assert_eq!(
             file.definition_at(start).map(|d| d.name.as_str()),

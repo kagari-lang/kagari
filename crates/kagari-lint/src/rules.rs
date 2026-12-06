@@ -6,7 +6,7 @@ use crate::{
     usage::{self, BindingKind},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_hir::analysis::FileAnalysis;
+use kagari_hir::{analysis::FileAnalysis, hir::item::Item};
 use kagari_source::identity::FileSpan;
 use kagari_syntax::ast::{borrow::Ast, misc::ParamList, visit::NodeRef};
 
@@ -19,11 +19,18 @@ pub(crate) fn collect(
     let exempt: Vec<_> = facts
         .lowered
         .module
+        .headers
         .impls
         .iter()
         .filter(|implementation| implementation.trait_ref.is_some())
         .flat_map(|implementation| &implementation.methods)
-        .filter_map(|method| facts.lowered.module.functions[method.function.index()].name_span)
+        .filter_map(|method| {
+            facts
+                .lowered
+                .module
+                .item_site(Item::Function(method.function))
+                .name
+        })
         .collect();
     let syntax = file.syntax();
     for node in syntax.descendants() {

@@ -149,12 +149,12 @@ fn struct_pattern_rest_is_local_and_distinct_from_ranges() {
     let inclusive = fields[1].pattern().unwrap();
     assert!(!inclusive.has_rest());
     assert_eq!(inclusive.range_inclusive(), Some(true));
-    let bounds = inclusive.range_bounds().collect::<Vec<_>>();
+    let [start, end] = inclusive.range_bounds().unwrap();
     assert!(
-        matches!(&bounds[0], PatternBoundView::Literal(value) if value.magnitude().text().as_deref() == Some("1"))
+        matches!(start, Some(PatternBoundView::Literal(value)) if value.magnitude().text().as_deref() == Some("1"))
     );
     assert!(
-        matches!(&bounds[1], PatternBoundView::Path(path) if path.name_text().as_deref() == Some("MAX"))
+        matches!(end, Some(PatternBoundView::Path(path)) if path.name_text().as_deref() == Some("MAX"))
     );
 
     let tuple = &patterns[1];
@@ -166,13 +166,10 @@ fn struct_pattern_rest_is_local_and_distinct_from_ranges() {
     let exclusive = &elements[1];
     assert!(!exclusive.has_rest());
     assert_eq!(exclusive.range_inclusive(), Some(false));
-    let bounds = exclusive
-        .range_bounds()
-        .map(|bound| match bound {
-            PatternBoundView::Path(path) => path.name_text().unwrap(),
-            PatternBoundView::Literal(_) => panic!("expected named range bound"),
-        })
-        .collect::<Vec<_>>();
+    let bounds = exclusive.range_bounds().unwrap().map(|bound| match bound {
+        Some(PatternBoundView::Path(path)) => path.name_text().unwrap(),
+        _ => panic!("expected named range bound"),
+    });
     assert_eq!(bounds, ["MIN", "MAX"]);
 
     assert!(patterns[2].is_tuple_struct());

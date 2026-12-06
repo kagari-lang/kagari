@@ -23,14 +23,14 @@ pub(crate) fn policy_site(
 ) -> Result<PolicySite, ModuleIdentityError> {
     let module = &file.result().facts().lowered.module;
     let inherited = if let AttributeTarget::Item(Item::Module(id)) = target {
-        let child = &module.modules[id.index()];
+        let child = &module.headers.modules[id.index()];
         assert_eq!(child.id, id, "module declaration slot mismatch");
         Some(file.source().module_identity().child(&child.name)?)
     } else {
         None
     };
     Ok(PolicySite {
-        declaration: module.attribute_target_origin(target).diagnostic_span(),
+        declaration: module.attribute_target_span(target),
         module: inherited,
     })
 }

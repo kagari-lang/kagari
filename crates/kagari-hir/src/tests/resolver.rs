@@ -24,11 +24,13 @@ fn standard_item_spellings_require_installed_declarations() {
     ] {
         let lowered = common::lower_ok(&format!("fn main() {{ {name}; }}"));
         let resolved = resolve_names(&lowered).unwrap();
-        let function = &lowered.module.functions[0];
+        let function = &lowered.module.headers.functions[0];
         let statement = lowered
             .module
-            .block(function.implementation.script_body().unwrap())
-            .statements[0];
+            .block(lowered.module.function_body(function.id).unwrap())
+            .statements()
+            .next()
+            .unwrap();
         let StmtKind::Expr(expression) = lowered.module.stmt(statement).kind else {
             panic!("name expression statement");
         };
@@ -48,25 +50,27 @@ fn resolves_params_and_locals_in_function_body() {
         .unwrap()
         .into_checked()
         .expect("resolver should succeed");
-    let function = &lowered.module.functions[0];
+    let function = &lowered.module.headers.functions[0];
 
     let block = lowered
         .module
-        .block(function.implementation.script_body().unwrap());
-    let let_stmt = lowered.module.stmt(block.statements[0]);
+        .block(lowered.module.function_body(function.id).unwrap());
+    let let_stmt = lowered.module.stmt(block.statements().next().unwrap());
     let (let_local, init_expr) = match &let_stmt.kind {
         StmtKind::Binding {
             pattern,
             initializer,
             ..
-        } => (
-            lowered.module.nodes.pattern_bindings(*pattern)[0].0,
-            *initializer,
-        ),
+        } => {
+            let PatternKind::Name { local } = lowered.module.pattern(*pattern).kind else {
+                panic!("expected a simple binding pattern");
+            };
+            (local, *initializer)
+        }
         other => panic!("unexpected stmt kind: {other:?}"),
     };
 
-    let tail_expr = block.tail_expr.expect("tail expr");
+    let tail_expr = block.tail_expr().expect("tail expr");
 
     assert_eq!(
         resolved.expr_resolution(init_expr),
@@ -93,7 +97,7 @@ fn resolves_params_and_locals_in_function_body() {
             binding
         ));
         let mutable = matches!(binding.resolved, ResolvedName::Local(local)
-            if lowered.module.nodes.local(local).origin.diagnostic_span().start == text.find("(unused, _)").unwrap() + 1);
+            if lowered.module.nodes.local_span(local).start == text.find("(unused, _)").unwrap() + 1);
         assert_eq!(
             binding.writeability,
             if mutable {
@@ -102,9 +106,9 @@ fn resolves_params_and_locals_in_function_body() {
                 Writeability::Val
             }
         );
-        let expected = if matches!(binding.resolved, ResolvedName::Param(id) if id == lowered.module.functions[1].params[0].id)
+        let expected = if matches!(binding.resolved, ResolvedName::Param(id) if id == lowered.module.headers.functions[1].params[0].id)
         {
-            lowered.module.functions[1].id
+            lowered.module.headers.functions[1].id
         } else {
             function.id
         };
@@ -139,15 +143,15 @@ fn resolves_named_match_pattern_bindings_inside_arm() {
         .unwrap()
         .into_checked()
         .expect("resolver should succeed");
-    let function = &lowered.module.functions[0];
+    let function = &lowered.module.headers.functions[0];
     let block = lowered
         .module
-        .block(function.implementation.script_body().unwrap());
-    let tail_expr = block.tail_expr.expect("tail expr");
+        .block(lowered.module.function_body(function.id).unwrap());
+    let tail_expr = block.tail_expr().expect("tail expr");
 
     let (pattern_local, arm_expr) = match &lowered.module.expr(tail_expr).kind {
         ExprKind::Match { arms, .. } => {
-            let arm = &arms[0];
+            let arm = &arms.get(0).unwrap();
             let pattern_local = match &lowered.module.pattern(arm.pattern).kind {
                 PatternKind::Name { local, .. } => *local,
                 other => panic!("unexpected pattern kind: {other:?}"),
@@ -178,18 +182,19 @@ fn main() -> i32 { VERSION }
         .expect("resolver should succeed");
     let function = lowered
         .module
+        .headers
         .functions
         .iter()
         .find(|function| function.name == "main")
         .expect("expected main function");
     let block = lowered
         .module
-        .block(function.implementation.script_body().unwrap());
-    let tail_expr = block.tail_expr.expect("tail expr");
+        .block(lowered.module.function_body(function.id).unwrap());
+    let tail_expr = block.tail_expr().expect("tail expr");
 
     assert_eq!(
         resolved.expr_resolution(tail_expr),
-        Some(ResolvedName::Const(lowered.module.consts[0].id))
+        Some(ResolvedName::Const(lowered.module.headers.consts[0].id))
     );
 }
 
@@ -226,27 +231,34 @@ fn main() -> i32 { 1 }
     let resolved = result.facts();
 
     assert_eq!(
-        resolved.items.lookup("gameplay", NameNamespace::Type),
+        resolved
+            .items
+            .lookup(&resolved.catalog, "gameplay", NameNamespace::Type),
         Some(NameResolution::Unresolved),
         "a missing module keeps its blocking name without inventing a namespace",
     );
     assert!(
         resolved
             .items
-            .lookup("Display", NameNamespace::Type)
+            .lookup(&resolved.catalog, "Display", NameNamespace::Type)
             .is_some_and(|r| matches!(r.target(), Some(ResolvedName::Trait(_))))
     );
     assert!(
         resolved
             .items
-            .lookup("Player", NameNamespace::Type)
+            .lookup(&resolved.catalog, "Player", NameNamespace::Type)
             .is_some_and(|r| matches!(r.target(), Some(ResolvedName::Struct(_))))
     );
     assert!(
         resolved
             .items
-            .lookup("main", NameNamespace::Value)
+            .lookup(&resolved.catalog, "main", NameNamespace::Value)
             .is_some_and(|r| matches!(r.target(), Some(ResolvedName::Function(_))))
     );
-    assert_eq!(resolved.items.lookup("show", NameNamespace::Value), None);
+    assert_eq!(
+        resolved
+            .items
+            .lookup(&resolved.catalog, "show", NameNamespace::Value),
+        None
+    );
 }

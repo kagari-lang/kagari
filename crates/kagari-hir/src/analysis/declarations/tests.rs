@@ -79,7 +79,7 @@ fn declaration_query_stops_before_body_resolution_signatures_and_const_evaluatio
     assert!(
         file.names()
             .items
-            .lookup("good", NameNamespace::Value)
+            .lookup(&file.names().catalog, "good", NameNamespace::Value)
             .is_some_and(|r| matches!(r.target(), Some(ResolvedName::Function(_))))
     );
     let complete = db
@@ -165,6 +165,7 @@ fn declaration_attribute_errors_are_shared_header_diagnostics() {
             .facts()
             .lowered
             .module
+            .headers
             .functions
             .iter()
             .find(|f| f.name == selected)
@@ -259,13 +260,11 @@ fn declaration_queries_keep_recovery_across_out_of_order_requests() {
         )
         .unwrap();
     let latest = query(&mut db, &sources);
+    let names = latest.file(id).unwrap().names();
     assert!(
-        latest
-            .file(id)
-            .unwrap()
-            .names()
+        names
             .items
-            .lookup("good", NameNamespace::Value)
+            .lookup(&names.catalog, "good", NameNamespace::Value)
             .is_some_and(|r| matches!(r.target(), Some(ResolvedName::Function(_))))
     );
     assert!(!latest.file(id).unwrap().diagnostics().is_empty());
@@ -277,13 +276,11 @@ fn declaration_queries_keep_recovery_across_out_of_order_requests() {
         Err(AnalysisError::Cancelled)
     ));
     let stale = db.declarations(old_source, &Default::default()).unwrap();
+    let names = stale.file(id).unwrap().names();
     assert!(
-        stale
-            .file(id)
-            .unwrap()
-            .names()
+        names
             .items
-            .lookup("old", NameNamespace::Value)
+            .lookup(&names.catalog, "old", NameNamespace::Value)
             .is_some_and(|r| matches!(r.target(), Some(ResolvedName::Function(_))))
     );
     let again = query(&mut db, &sources);

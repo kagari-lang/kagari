@@ -3,9 +3,7 @@
 use crate::hir::{
     ids::{GenericParamId, TypeAliasId, TypeRefId},
     item::behavior::TraitBound,
-    origin::NodeOrigin,
 };
-use kagari_base::span::Span;
 use kagari_types::visibility::Visibility;
 
 /// A source alias whose target is resolved in its declaring module.
@@ -14,7 +12,7 @@ use kagari_types::visibility::Visibility;
 /// pub type Values<T> = [T];
 /// TypeAlias { id: a, visibility: Public, name: "Values",
 ///             generic_params: [T], bounds: [], target: Some(t) }
-/// a -> Module.type_aliases[a.index()]
+/// a -> ModuleItems.type_aliases[a.index()]
 /// t -> HirNodes.type_ref -> Array(element) -> Named("T")
 /// ```
 ///
@@ -23,11 +21,7 @@ use kagari_types::visibility::Visibility;
 /// target is retained for malformed-source recovery and rejected by checking.
 #[derive(Debug, Clone)]
 pub struct TypeAlias {
-    /// Source range in the matching lowering.
-    pub origin: NodeOrigin,
-    /// Exact written name when available.
-    pub name_span: Option<Span>,
-    /// Local slot in `Module.type_aliases`.
+    /// Local slot in `ModuleItems.type_aliases`.
     pub id: TypeAliasId,
     /// Declared exposure, which must not widen target visibility.
     pub visibility: Visibility,

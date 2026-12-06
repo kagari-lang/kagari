@@ -8,4 +8,9 @@ fn unused<T>(x: T) -> i32 {
     1
 }
 
-static val N: i32 = ((helper() + C));
+type Number = i32;
+
+static val N: Number = {
+    val sum: Number = helper() + C;
+    sum
+};

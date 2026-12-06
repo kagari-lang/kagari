@@ -47,7 +47,10 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
                 .unwrap();
             let header = headers.file(file).unwrap();
             assert_eq!(
-                header.names().items.lookup("Clash", namespace),
+                header
+                    .names()
+                    .items
+                    .lookup(&header.names().catalog, "Clash", namespace),
                 Some(NameResolution::Ambiguous)
             );
             let duplicates = header
@@ -103,7 +106,7 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
                 .structures()
                 .find(|item| item.declaration.name == "Valid")
                 .unwrap();
-            for item in &facts.lowered.module.traits {
+            for item in &facts.lowered.module.headers.traits {
                 assert_eq!(
                     facts
                         .aggregates

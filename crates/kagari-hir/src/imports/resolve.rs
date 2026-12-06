@@ -67,7 +67,7 @@ pub(super) fn resolve_imports(
     let mut result = ModuleImportFacts::default();
     let mut next_pending_globs = Vec::new();
     let mut dependencies = BTreeSet::new();
-    for (slot, import) in module.module.imports.iter().enumerate() {
+    for (slot, (import, site)) in module.module.imports_with_sites().enumerate() {
         cancel.check()?;
         let id = DirectiveId {
             unit,
@@ -83,8 +83,8 @@ pub(super) fn resolve_imports(
             id,
             segments: import.segments.clone(),
             kind,
-            span: source_location(module, Some(import.span)),
-            root_span: source_location(module, Some(import.root_span)),
+            span: source_location(module, Some(site.leaf)),
+            root_span: source_location(module, Some(site.root)),
             visibility: import.visibility,
             resolution: match import.kind {
                 ImportLeaf::Named { .. } => DirectiveResolution::Named(PerNamespace {

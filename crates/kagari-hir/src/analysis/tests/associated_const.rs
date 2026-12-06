@@ -1,7 +1,10 @@
 use crate::analysis::AnalysisDatabase;
 use crate::types::*;
 use crate::{
-    hir::{expr::ExprKind, pattern::PatternKind},
+    hir::{
+        expr::ExprKind,
+        pattern::{PatternBound, PatternKind},
+    },
     tests::with_standard_sources,
     typeck::scalar::ScalarValue,
 };
@@ -89,7 +92,7 @@ fn classify(value: char) -> char {
         .nodes
         .expressions()
         .find_map(|(_, expr)| {
-            if let ExprKind::Match { arms, .. } = &expr.kind {
+            if let ExprKind::Match { arms, .. } = expr.kind {
                 Some(arms)
             } else {
                 None
@@ -97,13 +100,93 @@ fn classify(value: char) -> char {
         })
         .unwrap();
     assert_eq!(
-        facts.typed.type_table.pattern_range(arms[0].pattern),
+        facts
+            .typed
+            .type_table
+            .pattern_range(arms.get(0).unwrap().pattern),
         Some(&(ScalarValue::Char('a'), ScalarValue::Char('z')))
     );
     assert_eq!(
-        facts.typed.type_table.pattern_scalar_value(arms[1].pattern),
+        facts
+            .typed
+            .type_table
+            .pattern_scalar_value(arms.get(1).unwrap().pattern),
         Some(&ScalarValue::Char('🙂'))
     );
+}
+
+#[test]
+fn range_patterns_keep_recovered_endpoints_and_local_constant_diagnostics() {
+    let text = include_str!("../../../tests/fixtures/analysis/range_pattern_recovery.kgr");
+    let mut sources = SourceDatabase::default();
+    let file = sources
+        .set("ranges.kgr", text.into(), SourceLayer::Base)
+        .unwrap();
+    let snapshot = AnalysisDatabase::default()
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let result = snapshot.file(file).unwrap().result();
+    let facts = result.facts();
+    let module = &facts.lowered.module;
+    let mut ranges = module
+        .nodes
+        .patterns()
+        .filter_map(|(id, pattern)| match pattern.kind {
+            PatternKind::Range {
+                start,
+                end,
+                inclusive,
+            } => Some((id, start, end, inclusive)),
+            _ => None,
+        });
+    let (first, PatternBound::Missing, PatternBound::Path(end), true) = ranges.next().unwrap()
+    else {
+        panic!("the surviving upper bound must not move into the missing lower slot");
+    };
+    assert_eq!(end.single_name(), Some("LIMIT"));
+    let (second, PatternBound::Path(start), PatternBound::Missing, false) = ranges.next().unwrap()
+    else {
+        panic!("expected a surviving lower bound and missing upper bound");
+    };
+    assert_eq!(start.single_name(), Some("LIMIT"));
+    let (third, PatternBound::Path(start), PatternBound::Path(end), true) = ranges.next().unwrap()
+    else {
+        panic!("expected two present paths in the third range");
+    };
+    assert!(start.qualifier().iter().eq(["limits"]));
+    assert_eq!(start.terminal(), Some("LIMIT"));
+    assert_eq!(end.single_name(), Some("LIMIT"));
+    assert!(ranges.next().is_none());
+
+    let diagnostics = result.diagnostics();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| matches!(d.kind, DiagnosticKind::ExpectedMatchPattern))
+    );
+    let bounds = diagnostics
+        .iter()
+        .filter_map(|d| match &d.kind {
+            DiagnosticKind::PatternTypeMismatch { expected, found }
+                if expected == "scalar constant range bound" =>
+            {
+                Some((d.span.unwrap(), found.as_str()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for (id, found) in [
+        (first, "Path(\"<missing>\")"),
+        (second, "Path(\"<missing>\")"),
+        (third, "Path(\"limits::LIMIT\")"),
+    ] {
+        assert!(
+            bounds.contains(&(module.pattern_span(id), found)),
+            "{diagnostics:?}"
+        );
+        assert!(facts.typed.type_table.pattern_range(id).is_none());
+    }
+    assert_eq!(bounds.len(), 3, "{diagnostics:?}");
 }
 
 #[test]
@@ -196,16 +279,13 @@ fn arrays() {
                 Some(TypeId::Array(Box::new(TypeId::Builtin(BuiltinType::U8))))
             );
             assert!(facts.typed.type_table.scalar_value(id).is_none());
-            let span = facts.lowered.module.expr(id).origin.diagnostic_span();
+            let span = facts.lowered.module.expr_span(id);
             let values = elements
                 .iter()
                 .map(|item| {
-                    assert_eq!(
-                        facts.lowered.module.expr(*item).origin.diagnostic_span(),
-                        span
-                    );
+                    assert_eq!(facts.lowered.module.expr_span(item), span);
                     let Some(ScalarValue::Integer { value, ty }) =
-                        facts.typed.type_table.scalar_value(*item)
+                        facts.typed.type_table.scalar_value(item)
                     else {
                         panic!("byte item has a checked integer fact");
                     };
@@ -216,19 +296,26 @@ fn arrays() {
             arrays.push(values);
         }
         if let ExprKind::Match { arms, .. } = &expr.kind {
-            let PatternKind::Or(alternatives) = &facts.lowered.module.pattern(arms[0].pattern).kind
+            let PatternKind::Or(alternatives) = &facts
+                .lowered
+                .module
+                .pattern(arms.get(0).unwrap().pattern)
+                .kind
             else {
                 panic!("byte alternatives remain scalar literal patterns");
             };
             assert_eq!(alternatives.len(), 2);
             for (pattern, expected) in alternatives.iter().zip([byte(65), byte(90)]) {
                 assert_eq!(
-                    facts.typed.type_table.pattern_scalar_value(*pattern),
+                    facts.typed.type_table.pattern_scalar_value(pattern),
                     Some(&expected)
                 );
             }
             assert_eq!(
-                facts.typed.type_table.pattern_scalar_value(arms[1].pattern),
+                facts
+                    .typed
+                    .type_table
+                    .pattern_scalar_value(arms.get(1).unwrap().pattern),
                 Some(&byte(255))
             );
         }

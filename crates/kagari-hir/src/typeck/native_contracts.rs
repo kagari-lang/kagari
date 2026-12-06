@@ -42,8 +42,8 @@ fn validate_type_access(
             .resolve_definition(id, NameNamespace::Type, cancel)
             .map_err(|_| DefinitionReferenceError::Cancelled)?;
         let selected = resolved.and_then(|resolved| {
-            declarations.definition(resolved).or_else(|| {
-                let imported = declarations.imported_types().resolved(resolved)?;
+            declarations.definition(resolved.clone()).or_else(|| {
+                let imported = declarations.imported_types().resolved(&resolved)?;
                 match &imported.declaration.id {
                     DeclarationId::Definition(id) => Some(id),
                     _ => None,
