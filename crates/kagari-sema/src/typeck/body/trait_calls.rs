@@ -51,7 +51,7 @@ impl BodyChecker<'_> {
             return available;
         }
         for contract in self.aggregates.traits() {
-            if self.cancelled() {
+            if self.interrupted() {
                 return available;
             }
             if contract.generic_params.is_empty() || !scope.allows(&contract.id) {
@@ -213,7 +213,7 @@ impl BodyChecker<'_> {
         name: &str,
     ) -> Option<NominalTy> {
         if receiver.is_unresolved() || receiver.is_never() {
-            if !self.solving {
+            if !self.mode.is_solving() {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::CannotInferGenericArgument {
                         function_name: name.to_owned(),

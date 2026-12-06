@@ -326,6 +326,30 @@ impl TypeTable {
         self.bodies.for_owner_mut(arena, owner).valid = valid;
     }
 
+    /// Prepare scratch facts for just this owner, sharing the checked signatures.
+    pub(super) fn trial_body(&self, owner: BodyOwner) -> Self {
+        let mut trial = Self::from_signatures(self.shared_signatures());
+        if let Some(body) = self.detached_body(owner) {
+            trial.bodies.arena = self.bodies.arena;
+            trial.restore_body(owner, Some(body));
+        }
+        trial
+    }
+
+    /// A trial may replace only its own body, not shared signatures or other owners.
+    pub(super) fn commit_trial_body(&mut self, owner: BodyOwner, mut trial: Self) -> bool {
+        if !Arc::ptr_eq(&self.signature, &trial.signature)
+            || trial.bodies.owners.keys().any(|key| *key != owner)
+        {
+            return false;
+        }
+        if let Some(arena) = trial.bodies.arena {
+            assert_eq!(*self.bodies.arena.get_or_insert(arena), arena);
+        }
+        self.restore_body(owner, trial.bodies.owners.remove(&owner));
+        true
+    }
+
     pub(super) fn restore_body(&mut self, owner: BodyOwner, fact: Option<Arc<BodyCheckResult>>) {
         if let Some(fact) = fact {
             self.bodies.owners.insert(owner, fact);

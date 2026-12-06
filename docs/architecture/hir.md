@@ -1127,6 +1127,19 @@ infers declared type arguments, not these temporary variables. The final
 checked pass still owns diagnostics and prevents unresolved variables from
 entering checked facts.
 
+A function or runtime static initializer with immediate type context can finish
+in one [direct checking traversal](../../crates/kagari-sema/src/typeck/body/direct.rs).
+The trial shares checked signatures but owns scratch facts for one body and a
+private diagnostic buffer. An explicitly typed literal can record its scalar in
+that traversal; an untyped local whose initializer depends on a later use requests
+inference at the initializer. On retry the checker discards the scratch facts,
+diagnostics and mutable environment entries, then starts the solver from the
+original entry state. Cancellation takes precedence over retry. A successful trial
+only commits to the caller's checking state; the caller still checks return or
+initializer compatibility, anchors diagnostics, records validity and publishes
+its result. Neither trial state nor its trait memo is reused across a retry.
+Constant evaluation does not use the trial.
+
 **Reuse is narrower than retention.** An old view keeps its exact HIR, source maps
 and coordinates after an edit or cache eviction. A new view always prepares its own
 graph and declaration sites. Bounded caches can avoid some work without carrying source-bound semantic

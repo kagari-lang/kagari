@@ -52,7 +52,7 @@ impl InferVarKind {
         }
     }
 
-    fn accepts(self, ty: &Ty) -> bool {
+    pub(super) fn accepts(self, ty: &Ty) -> bool {
         match self {
             Self::General => true,
             Self::Int => ty.is_integer(),

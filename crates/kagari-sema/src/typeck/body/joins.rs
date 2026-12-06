@@ -143,7 +143,7 @@ impl BodyChecker<'_> {
         let mut hint: Option<Ty> = None;
         let mut completing = Vec::new();
         for arm in arms.iter() {
-            if self.cancelled() {
+            if self.interrupted() {
                 return Ty::unknown();
             }
             let sibling = hint.as_ref().filter(|_| reachable).map(inference_hint);
@@ -184,7 +184,7 @@ impl BodyChecker<'_> {
             }
             completing.push((arm.expr, found, arm_env));
         }
-        if !self.solving && self.diagnostics.len() == before_arms {
+        if !self.mode.is_solving() && self.diagnostics.len() == before_arms {
             self.check_enum_coverage(scrutinee, &scrutinee_ty, arms);
         }
         let Some(result) = hint else {
@@ -201,8 +201,7 @@ impl BodyChecker<'_> {
                     .with_span(self.lowered.module.expr_span(expr)),
                 );
             } else {
-                self.stopped =
-                    self.stopped || self.inference.equate(&found, &result, self.cancel).is_err();
+                self.constrain_types(&found, &result);
                 if !result.is_unresolved() {
                     self.refine_standard_tail(expr, &result, &mut arm_env);
                 }

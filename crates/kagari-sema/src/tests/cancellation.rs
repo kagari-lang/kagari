@@ -75,8 +75,8 @@ impl Drop for ResetRequest {
 #[test]
 fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
     let text = format!(
-        "const START: i32 = 1 + 2; trait Marker {{}} impl Marker for i32 {{}} fn id<T: Marker>(x: T) -> T {{ x }} fn main() -> i32 {{ var sum = START; {} id(sum) }}",
-        "sum += 1; ".repeat(128),
+        "const START: i32 = 1 + 2; trait Marker {{}} impl Marker for i32 {{}} fn id<T: Marker>(x: T) -> T {{ x }} fn main() -> i32 {{ var sum = START; val step = 1; {} id(sum) }}",
+        "sum += step; ".repeat(128),
     );
     let mut sources = SourceDatabase::default();
     let file = sources

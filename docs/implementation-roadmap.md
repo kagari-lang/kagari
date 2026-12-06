@@ -839,10 +839,13 @@ also carry forward: `complete_package_batch_adds_modules_and_preserves_state_and
 
 ### Sema catalog and body-checking performance
 
-The [Sema engine plan](sema-engine-redesign-plan.md) owns sequencing and local
-acceptance. `SE01` indexes source semantic candidates and separates retained
-visibility specifications from pass-scoped membership. Trait memoization and
-inference changes remain queued; the full deferred-obligation engine is unscheduled.
+`SE01`–`SE04` are implemented and locally validated; see the
+[Sema engine plan](sema-engine-redesign-plan.md#se04-local-acceptance) for the
+paired evidence and CI scope. The checker uses indexed candidates, pass-scoped
+visibility, scoped trait-query memoization and body-local union-find inference.
+Context-typed bodies can complete in one checked traversal; bodies needing
+non-local inference retry with the existing solver. The full deferred-obligation
+engine is unscheduled pending real-workload evidence.
 
 ### Post-FA06 on-disk red-green cache
 

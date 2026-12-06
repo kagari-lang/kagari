@@ -354,7 +354,7 @@ impl<'a> BodyChecker<'a> {
         if let Some(enclosing) = enclosing {
             *self.loop_results.last_mut().expect("enclosing value loop") = enclosing;
         }
-        if !self.stopped && !result.is_never() {
+        if !self.stop_requested() && !result.is_never() {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::BindingElseMustDiverge)
                     .with_span(self.lowered.module.block_span(block)),

@@ -276,7 +276,7 @@ impl<'a> BodyChecker<'a> {
             bounds,
             env,
         );
-        if self.cancelled() {
+        if self.interrupted() {
             return Ty::unknown();
         }
         let mut suppress_missing = arg_tys.iter().any(|(_, ty)| ty.is_unresolved());
@@ -503,7 +503,7 @@ impl<'a> BodyChecker<'a> {
         }
         let signature = self.apply_callable_signature(function, substitution);
         for (index, ((name, _), ty)) in parameters.zip(&signature.params).enumerate() {
-            if self.cancelled() {
+            if self.interrupted() {
                 break;
             }
             self.check_arg_type(function.name(), name, ty.clone(), index, arg_tys);
@@ -558,7 +558,7 @@ impl<'a> BodyChecker<'a> {
     ) -> Vec<Ty> {
         let mut arguments = Vec::with_capacity(parameters.len());
         for (index, parameter) in parameters.iter().enumerate() {
-            if self.body_inference && !suppress_missing {
+            if self.mode.uses_inference() && !suppress_missing {
                 let variable = self.inference_variable(site, index + 1024);
                 if let Some(inferred) = substitution.get(parameter) {
                     self.constrain_types(&variable, inferred);
@@ -567,8 +567,11 @@ impl<'a> BodyChecker<'a> {
                 substitution.insert(parameter.clone(), inferred);
             }
             let inferred = substitution.get(parameter);
+            if self.is_direct() && !suppress_missing && inferred.is_none_or(Ty::is_unresolved) {
+                self.require_inference();
+            }
             let unknown = inferred.is_some_and(Ty::contains_unknown);
-            if !self.solving && (unknown || (inferred.is_none() && !suppress_missing)) {
+            if !self.mode.is_solving() && (unknown || (inferred.is_none() && !suppress_missing)) {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::CannotInferGenericArgument {
                         function_name: name.to_string(),
@@ -579,7 +582,7 @@ impl<'a> BodyChecker<'a> {
             }
             let argument = inferred
                 .map(|ty| {
-                    if self.solving {
+                    if self.mode.is_solving() {
                         ty.clone()
                     } else {
                         ty.diagnose_unknowns()
@@ -619,10 +622,12 @@ impl<'a> BodyChecker<'a> {
         bounds: &GenericBounds,
         substitution: &mut TypeSubstitution,
     ) {
-        if !bounds.values().flatten().any(|interface| {
-            Protocol::from_definition(&interface.declaration) == Some(Protocol::Fn)
-                || !interface.associated_types.is_empty()
-        }) {
+        if !self.mode.uses_inference()
+            || !bounds.values().flatten().any(|interface| {
+                Protocol::from_definition(&interface.declaration) == Some(Protocol::Fn)
+                    || !interface.associated_types.is_empty()
+            })
+        {
             return;
         }
         // Later arguments can provide the input type of an earlier callback.
@@ -631,9 +636,7 @@ impl<'a> BodyChecker<'a> {
         // than recovering an already defaulted numeric type after the call.
         for (index, parameter) in generics.iter().enumerate() {
             let inferred = self.inference_variable(site, index + 1024);
-            if self.body_inference {
-                substitution.entry(parameter.identity()).or_insert(inferred);
-            }
+            substitution.entry(parameter.identity()).or_insert(inferred);
         }
     }
 
@@ -649,7 +652,7 @@ impl<'a> BodyChecker<'a> {
         let parameters = parameters.collect::<Vec<_>>();
         let mut actual = Vec::new();
         for (index, argument) in args.enumerate() {
-            if self.cancelled() {
+            if self.interrupted() {
                 break;
             }
             let parameter = parameters.get(index).cloned();
@@ -677,8 +680,7 @@ impl<'a> BodyChecker<'a> {
             };
             if completes && let Some(parameter) = parameter.as_ref() {
                 let context = parameter.argument_context(substitution, generics);
-                self.stopped =
-                    self.stopped || self.inference.equate(&context, &ty, self.cancel).is_err();
+                self.constrain_types(&context, &ty);
             }
             if completes
                 && !generics.is_empty()
@@ -729,7 +731,7 @@ impl<'a> BodyChecker<'a> {
         // expression again or replacing an already selected conversion.
         if !generics.is_empty() {
             for ((argument, ty), parameter) in actual.iter_mut().zip(&parameters) {
-                if self.cancelled() {
+                if self.interrupted() {
                     break;
                 }
                 if self.type_table.interface_coercion(*argument).is_some() {

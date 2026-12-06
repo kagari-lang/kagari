@@ -77,8 +77,12 @@ impl BodyChecker<'_> {
                     self.cancel,
                 )
             } else if let Some(ty) = expected_params.and_then(|types| types.get(index)) {
+                if self.is_direct() && ty.is_unresolved() {
+                    self.require_inference();
+                    return Ty::unknown();
+                }
                 ty.clone()
-            } else if self.body_inference {
+            } else if self.is_direct() || self.mode.uses_inference() {
                 self.inference_variable(expr_id, 128 + index)
             } else {
                 self.diagnostics.push(

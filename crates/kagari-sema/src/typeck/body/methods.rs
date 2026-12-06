@@ -831,7 +831,7 @@ impl<'a> BodyChecker<'a> {
             );
         }
         for (index, param) in params.iter().enumerate() {
-            if self.cancelled() {
+            if self.interrupted() {
                 return Some(Ty::unknown());
             }
             self.check_arg_type(
@@ -847,7 +847,7 @@ impl<'a> BodyChecker<'a> {
         if proven {
             self.record_protocol_application(call_expr, &self_ty, return_type.clone());
         }
-        Some(if proven || self.solving {
+        Some(if proven || self.mode.is_solving() {
             return_type
         } else {
             Ty::error()

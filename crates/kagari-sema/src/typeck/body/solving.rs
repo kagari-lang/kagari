@@ -5,7 +5,7 @@
 use crate::{
     typeck::{
         BodyTypeEnv,
-        body::BodyChecker,
+        body::{BodyChecker, CheckingMode},
         completion, generic_match,
         ty::{TypeContext, display_type, resolve_type_in},
     },
@@ -15,7 +15,7 @@ use kagari_hir::{
     collections::HashSet,
     hir::{
         expr::{CallTypeArgs, ExprKind, ExprPath},
-        ids::{BlockId, ExprId, HirOwner, TypeRefId},
+        ids::{BlockId, BodyOwner, ExprId, HirOwner, TypeRefId},
         ty::{TypeArguments, TypeKind},
     },
 };
@@ -23,16 +23,28 @@ use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 #[derive(Clone, Copy)]
-enum InferenceRoot {
+pub(super) enum InferenceRoot {
     Block(BlockId),
     Initializer(ExprId),
+}
+
+impl InferenceRoot {
+    pub(super) fn body_owner(self) -> BodyOwner {
+        let HirOwner::Body(owner) = (match self {
+            Self::Block(id) => id.owner(),
+            Self::Initializer(id) => id.owner(),
+        }) else {
+            unreachable!("only executable roots are solved");
+        };
+        owner
+    }
 }
 
 impl BodyChecker<'_> {
     /// Accumulates inference facts and records cancellation in the private stop state.
     /// Compatibility is diagnosed by the final checking pass, not this constraint pass.
     pub(super) fn constrain_types(&mut self, left: &Ty, right: &Ty) {
-        if !self.stopped {
+        if !self.is_direct() && !self.stop_requested() {
             self.stopped = self.inference.equate(left, right, self.cancel).is_err();
         }
     }
@@ -93,7 +105,7 @@ impl BodyChecker<'_> {
                 self.type_table,
                 self.cancel,
             );
-            if !self.solving && resolved.is_unresolved() {
+            if !self.mode.is_solving() && resolved.is_unresolved() {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
                         type_name: display_type(&self.lowered.module, ty),
@@ -154,15 +166,19 @@ impl BodyChecker<'_> {
     pub(super) fn prepare_annotation_holes(&mut self, ty: TypeRefId) {
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
-            if self.cancelled() {
+            if self.interrupted() {
                 return;
             }
             match self.lowered.module.type_ref(ty).kind {
                 TypeKind::Named(path) if path.single_name() == Some("_") => {
+                    if self.is_direct() {
+                        self.require_inference();
+                        return;
+                    }
                     let inferred = self.inference.annotation_hole(ty);
                     self.type_table.inference_holes.insert(
                         ty,
-                        if self.solving {
+                        if self.mode.is_solving() {
                             inferred
                         } else {
                             inferred.diagnose_unknowns()
@@ -180,7 +196,7 @@ impl BodyChecker<'_> {
         interface: &NominalTy,
         env: &BodyTypeEnv,
     ) {
-        if !self.solving {
+        if !self.mode.is_solving() {
             return;
         }
         // A caller's checked bound supplies associated equalities even when its
@@ -222,7 +238,7 @@ impl BodyChecker<'_> {
             }
             let mut candidates = Vec::new();
             for implementation in self.aggregates.implementations() {
-                if self.cancelled() {
+                if self.interrupted() {
                     return;
                 }
                 if implementation.trait_type.declaration != interface.declaration {
@@ -295,7 +311,7 @@ impl BodyChecker<'_> {
         env: &mut BodyTypeEnv,
         expected: Option<&Ty>,
     ) -> Ty {
-        self.solve_root(InferenceRoot::Block(block), env, expected)
+        self.check_root(InferenceRoot::Block(block), env, expected)
     }
 
     /// Checks a runtime initializer with the same inference/finalization as a function body.
@@ -305,10 +321,10 @@ impl BodyChecker<'_> {
         env: &mut BodyTypeEnv,
         expected: Option<&Ty>,
     ) -> Ty {
-        self.solve_root(InferenceRoot::Initializer(expr), env, expected)
+        self.check_root(InferenceRoot::Initializer(expr), env, expected)
     }
 
-    fn infer_root(
+    pub(super) fn infer_root(
         &mut self,
         root: InferenceRoot,
         env: &mut BodyTypeEnv,
@@ -320,27 +336,21 @@ impl BodyChecker<'_> {
         }
     }
 
-    fn solve_root(
+    pub(super) fn solve_root(
         &mut self,
         root: InferenceRoot,
         env: &mut BodyTypeEnv,
         expected: Option<&Ty>,
     ) -> Ty {
         let initial_env = env.clone();
-        let HirOwner::Body(owner) = (match root {
-            InferenceRoot::Block(id) => id.owner(),
-            InferenceRoot::Initializer(id) => id.owner(),
-        }) else {
-            unreachable!("only executable roots are solved")
-        };
+        let owner = root.body_owner();
         let checkpoint = self.type_table.checkpoint_body(owner);
         let diagnostic_start = self.diagnostics.len();
-        self.body_inference = true;
-        self.solving = true;
+        self.mode = CheckingMode::Solving;
         const MAX_ROUNDS: usize = 128;
         let mut converged = false;
         for _ in 0..MAX_ROUNDS {
-            if self.cancelled() {
+            if self.interrupted() {
                 return Ty::unknown();
             }
             let revision = self.inference.revision;
@@ -349,7 +359,7 @@ impl BodyChecker<'_> {
             self.diagnostics.truncate(diagnostic_start);
             self.propagation_defaults.clear();
             self.infer_root(root, env, expected);
-            if self.cancelled() {
+            if self.interrupted() {
                 return Ty::unknown();
             }
             if self.inference.revision == revision {
@@ -377,7 +387,7 @@ impl BodyChecker<'_> {
         *env = initial_env;
         self.type_table.restore_checkpoint(owner, &checkpoint);
         self.diagnostics.truncate(diagnostic_start);
-        self.solving = false;
+        self.mode = CheckingMode::Final;
         if !converged {
             self.diagnostics
                 .push(Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
@@ -391,7 +401,10 @@ impl BodyChecker<'_> {
     }
 
     pub(super) fn inference_variable(&mut self, site: ExprId, slot: usize) -> Ty {
-        if !self.body_inference {
+        if self.is_direct() {
+            self.require_inference();
+        }
+        if !self.mode.uses_inference() {
             return Ty::unknown();
         }
         let variable = self.inference.variable(site, slot);
@@ -399,7 +412,7 @@ impl BodyChecker<'_> {
     }
 
     pub(super) fn expression_context(&mut self, site: ExprId, expected: Option<&Ty>) -> Option<Ty> {
-        if !self.body_inference {
+        if !self.mode.uses_inference() {
             return expected.cloned();
         }
         let variable = self.inference.variable(site, 0);
@@ -417,7 +430,7 @@ impl BodyChecker<'_> {
         ty: Ty,
         expected: Option<&Ty>,
     ) -> Ty {
-        if !self.body_inference {
+        if !self.mode.uses_inference() {
             return ty;
         }
         if ty.is_never()
@@ -446,7 +459,7 @@ impl BodyChecker<'_> {
             }
         }
         let resolved = self.inference.deep_resolve(&ty);
-        if !self.solving && resolved.has_infer() {
+        if !self.mode.is_solving() && resolved.has_infer() {
             if completes {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::CannotInferGenericArgument {

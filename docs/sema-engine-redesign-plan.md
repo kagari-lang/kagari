@@ -1,7 +1,7 @@
 # Sema Engine Architecture Redesign Plan (`SE01`–`SE04`)
 
-**Status:** `SE01`–`SE03` implemented and locally validated; `SE04` queued.
-Full workspace tests and exhaustive matrices remain CI-only.
+**Status:** `SE01`–`SE04` implemented and locally validated. Full workspace
+tests and exhaustive matrices remain pending in CI.
 Prerequisite milestone: `FA01`–`FA06` complete (`f66cff432`, cumulative reference).
 Frozen pre-`SE01` parent baseline: `089370cb8`. Attribute each following phase
 against its immediately preceding accepted phase.
@@ -81,16 +81,18 @@ into the core algorithm PRs:
    per structural match while preserving LIFO order and continue-on-conflict
    partial success) in `typeck/inference.rs` (moving callee matching to
    `typeck/generic_match.rs`), retaining `solve_root`'s final checked pass.
-4. **`SE04` — Optimistic Single-Pass Direct Checking + Bail-Out to `solve_root`:**
-   executes bodies optimistically in direct checked mode (`self.solving = false`,
-   zero `BodyCheckpoint`, concrete-context literals resolved inline without
-   creating `InferVar`), completing concrete bodies in **1 pass** with
-   bit-for-bit identical diagnostics, order, and truncation; immediately bails
-   out cleanly to `solve_root` (reusing `TraitSolver`'s concrete caches) on the
-   first genuinely unresolved `TyKind::Infer(_)`. Full local-obligation
-   `DeferredChecks` is explicitly deferred as a measurement-gated **`SE05`**
-   (Section 5.4) only if post-`SE04` profiling proves bail-out multi-round
-   bodies remain a real bottleneck.
+4. **`SE04` — Optimistic Single-Pass Direct Trial + Isolated Bail-Out to `solve_root`:**
+   introduces an explicit `Direct` trial mode distinct from legacy
+   `body_inference = false`, writes only into isolated per-body state, and
+   explicitly triggers bail-out whenever a site still depends on non-local /
+   later inference (never relying on `TyKind::Infer` scanning after
+   `body_inference = false` recovery). Successful trials hand off to the
+   existing post-body caller pipeline (`check.rs` / `check/statics.rs`) for
+   return-type checking, diagnostic anchoring, and validity; bail-out cleanly
+   restarts `solve_root` from the original environment with cancellation taking
+   precedence. Existing `completion::*` queries stay unchanged in step 1. Full
+   local-obligation `DeferredChecks` remains an unscheduled, measurement-gated
+   **`SE05`** (Section 5.4).
 
 ### Non-Negotiable Rules for Implementing Agents
 
@@ -884,114 +886,232 @@ regenerated. Full workspace tests and exhaustive matrices remain CI-only.
 
 ---
 
-## 5. Phase `SE04` — Optimistic Single-Pass Direct Checking + Bail-Out to `solve_root`
+## 5. Phase `SE04` — Optimistic Single-Pass Direct Trial + Isolated Bail-Out to `solve_root`
 
 ### Objective
 
 Eliminate redundant multi-pass `solve_root` walks, `BodyCheckpoint` snapshots,
-`env.clone()`, and `restore_checkpoint` on concrete / context-typed bodies (the
-vast majority of ordinary functions) — **without** duplicating expression
-checkers into an eager + deferred dual engine and **without** risking any
-regression in `match` exhaustiveness, `[x; N]` validation, `ScalarValue`
-parsing, `BranchJoin` completion, closures, or diagnostic order/caps.
+`env.clone()`, and `restore_checkpoint` on concrete / context-typed bodies —
+**without** duplicating expression checkers into an eager + deferred dual
+engine, **without** conflating `Direct` with legacy `body_inference = false`,
+and **without** bypassing the caller's post-body return-checking, diagnostic
+anchoring, and validity pipeline.
 
-### Architectural Design: Optimistic Direct Pass + Clean Bail-Out
+### Architectural Design: Explicit `Direct` Trial Mode + Isolated Write Boundary
 
-Why this beats a speculative full `DeferredChecks` rewrite right now:
-- On concrete/typed bodies (e.g., `plain/96`, `many_small_functions/384`, and
-  typed functions in general), `solve_root` currently runs **at least 2 full
-  body passes** (`self.solving = true` with `BodyCheckpoint` → rollback →
-  `self.solving = false`) purely because Round 0 suppresses final-only checks
-  like [`joins.rs#L187`](../crates/kagari-sema/src/typeck/body/joins.rs#L187)
+Why this requires explicit mode separation and isolated state:
+- On concrete/typed bodies (e.g., `plain/96`, `many_small_functions/384`),
+  `solve_root` currently runs **at least 2 full body passes**
+  (`self.solving = true` with `BodyCheckpoint` → rollback →
+  `self.solving = false`) because Round 0 suppresses final-only checks like
+  [`joins.rs#L187`](../crates/kagari-sema/src/typeck/body/joins.rs#L187)
   (`check_enum_coverage`),
   [`body.rs#L643`](../crates/kagari-sema/src/typeck/body.rs#L643)
   (`supports_array_repetition`), and
   [`numeric.rs#L45`](../crates/kagari-sema/src/typeck/body/numeric.rs#L45)
   (`ScalarValue`).
-- Instead of running Round 0 with `self.solving = true` and then trying to
-  re-implement every suppressed check out-of-band, **start optimistically in
-  direct checked mode (`self.solving = false`)**:
+- However, three naive shortcuts are **invalid** against the current
+  codebase and MUST be avoided:
+  1. **Cannot reuse `body_inference = false` and scan for `TyKind::Infer(_)`:**
+     in [`solving.rs#L393-L399`](../crates/kagari-sema/src/typeck/body/solving.rs#L393-L399),
+     `!self.body_inference` makes `inference_variable` return `Ty::unknown()`
+     (e.g., an unconstrained empty array `[]` at
+     [`body.rs#L759`](../crates/kagari-sema/src/typeck/body.rs#L759)), and
+     generic-argument finalization can turn missing arguments into recovery
+     types without ever producing `TyKind::Infer(_)`.
+  2. **Cannot "drop the checker" to roll back, or publish from `Direct`:**
+     [`BodyChecker`](../crates/kagari-sema/src/typeck/body.rs#L99-L101)
+     borrows external `&mut SmallVec<[Diagnostic; 4]>` and
+     `&mut TypeCheckState`, so dropping `BodyChecker` does **not** undo
+     already-written facts or diagnostics; and
+     [`check.rs#L911-L976`](../crates/kagari-sema/src/typeck/check.rs#L911-L976)
+     still runs alias validation, `block_can_complete` + `ReturnTypeMismatch`,
+     `valid_static_initializers`, `record_body_diagnostics`,
+     `set_body_validity`, and `memo.record` *after* `solve_body` returns.
+  3. **Cannot assume finished child expressions are immutable for cross-node
+     completion caching:**
+     [`refine_standard_tail`](../crates/kagari-sema/src/typeck/body/standard.rs#L26-L68)
+     mutates already-visited expression types (`type_table.insert_expr`,
+     `env.exprs.insert`) and retracts prior `CannotInferGenericArgument`
+     diagnostics (`diagnostics.retain(...)`).
 
 ```text
-check_body_entry(body, catalog_view, trait_solver, cancel):
-    Step 1 — Optimistic Direct Pass (`mode = Direct`, `self.solving = false`):
-        - Fresh `BodyCheckResult`, fresh `diagnostics`, NO `BodyCheckpoint`, NO `env.clone()`.
+Function or runtime static body entry (frozen SE03 baseline: 616e059f7):
+    Step 1 — Optimistic trial (`CheckingMode::Direct`, distinct from `LegacyNonInfer`, `Solving`, and `Final`):
+        - Writes ONLY into isolated per-body state (isolated `BodyCheckResult` / `owner` slice,
+          isolated trial diagnostics buffer, and a moved entry environment whose initially
+          empty local, writeability and expression maps can be reset on retry).
         - Concrete-context numeric literals (e.g. `x + 1` with `expected = Some(i32)`,
           `val n: i64 = 1`) resolve directly to the compatible concrete `BuiltinType`,
-          parse `ScalarValue`, and write `scalars` inline — zero `InferVar` allocated.
-        - Every final check (`match` exhaustiveness, `[x; N]`, `ScalarValue`, coercions,
-          diagnostics & cap truncation) executes natively in exact authored order.
-        - On ANY site that genuinely requires an unresolved `TyKind::Infer(_)`
-          (unsuffixed literal without concrete numeric `expected`, omitted generic arg
-          that stays unbound, unannotated closure param without concrete `Fn` param type,
-          `?` propagation requiring residual inference, type hole `_`):
-            -> if `cancel.is_cancelled()` return `Err(Cancelled)` (cancellation wins!)
-            -> otherwise abort immediately with `BailOut::NeedsInference`.
-        - If Step 1 completes without bail-out:
-            -> Publish `BodyCheckResult` directly! (EXACTLY 1 pass, bit-for-bit identical
-               to `solve_root`'s final pass.)
+          parse `ScalarValue`, and write `scalars` inline.
+        - Generic calls whose type arguments are completely resolved by explicit args +
+          immediate argument/expected context stay on the `Direct` path (no blanket bail-out).
+        - Every site whose type still depends on later / non-local inference (unconstrained
+          literal, contextless `[]`, unannotated closure param without concrete `Fn` param
+          type, `?` propagation needing residual inference, `_` type hole, generic call/
+          constructor with still-unresolved type params) explicitly requests fallback:
+            -> set the trial's sticky inference-demand flag; traversal checkpoints unwind.
+            -> observe cancellation at the retry boundary before considering a retry.
+        - Keep existing `completion::*` queries unchanged in step 1 (NO cross-node
+          `CompletionCache` during the mutable trial pass).
+        - If Step 1 succeeds without bail-out:
+            -> Commit the isolated body facts & diagnostics into `TypeCheckState` / caller
+               `diagnostics`, and hand `body_ty` back to the existing post-body caller flow
+               (`check.rs` / `check/statics.rs`) for alias validation, return-type checking,
+               diagnostic anchoring, validity setting, and memo recording.
 
-    Step 2 — Clean Fallback (`solve_root` on `BailOut::NeedsInference`):
-        - Discard the partial optimistic `BodyCheckResult`, `diagnostics`, and
-          `InferenceTable` (zero leaked diagnostics or half-written facts).
-        - Retain `TraitSolver`'s concrete top-level caches across the bail-out (100%
-          sound because `TraitSolver` only caches concrete, cycle-free, non-error roots!).
-        - Execute `solve_root` (backed by `SE01` CSR indexes, `SE02` warm `TraitSolver`,
-          and `SE03` Union-Find `InferenceTable`).
+    Step 2 — Clean fallback (`solve_root` when a trial cannot be committed):
+        - Discard the isolated trial facts and diagnostics completely.
+        - If uncancelled, start `solve_root` from the original entry inputs and pre-trial facts.
+        - Do NOT force sharing `TraitSolver` caches across bail-out in v1; measure late
+          bail-out cost first before coupling cache lifetimes across fallback.
 ```
 
 ### Exact Invariants for `SE04`
 
-1. **Zero silent mis-typing in `Direct` mode:**
-   In `Direct` mode (`self.solving = false`), **every** site that allocates an
-   inference variable MUST check whether the resulting type is still unresolved
-   (`matches!(ty.kind(), TyKind::Infer(_))` or `ty.has_infer()`): if so, set
-   `self.needs_inference = true` and short-circuit out of the optimistic pass
-   immediately — NEVER silently default an unconstrained literal to `i32` or
-   commit a premature `Ty::unknown()` in `Direct` mode when `solve_root` could
-   have inferred a different type from later statements!
-2. **Concrete-context literal fast path (`numeric.rs`):**
+1. **Explicit `CheckingMode` separation — bail out on "still needs inference", not `TyKind::Infer`:**
+   `Direct` is distinct from `LegacyNonInfer`, `Solving`, and `Final`.
+   Never reuse `body_inference = false` for `Direct`: in `Direct` mode, every
+   site where missing type information would otherwise rely on later
+   constraints or silently degrade to `Ty::unknown()` (`inference_variable`,
+   contextless `[]`, unconstrained numeric literals, unannotated closure
+   params, `?` propagation residuals, `_` holes, and generic calls/constructors
+   whose arguments are not concretely determined by immediate context) MUST
+   explicitly trigger `NeedsInference`. Conversely, generic calls that resolve
+   concretely from immediate call/expected context do NOT need to bail out.
+2. **Strict trial write boundary & handoff to existing caller commit flow:**
+   - Trial writes MUST stay strictly isolated to the current body's scratch
+     state (`owner`'s facts, `inference_holes`, `explicit_arguments` /
+     `used_explicit_arguments`, trial diagnostics, and isolated `env`
+     mutations), committing into `TypeCheckState` and caller `diagnostics` ONLY
+     when the trial finishes uncancelled without bail-out.
+   - `Direct` never publishes a body directly: the existing caller in
+     [`check.rs`](../crates/kagari-sema/src/typeck/check.rs) or
+     [`check/statics.rs`](../crates/kagari-sema/src/typeck/check/statics.rs)
+     retains its post-body checks, diagnostic anchoring, validity marking,
+     and any memo recording. Constant evaluation does not enter the trial.
+   - On bail-out, restart `solve_root` from the original `initial_env`;
+     cancellation ALWAYS takes precedence over bail-out. Do not force
+     cross-bail-out `TraitSolver` cache reuse in v1 without measurement.
+3. **Concrete-context literal fast path (`numeric.rs`):**
    When `expected` is `Some(TyKind::Builtin(target))` and `target` is
    compatible with the literal's integer/float family, resolve directly to
-   `Ty::builtin(target)` without allocating an `InferVar` (so ordinary
-   expressions like `x + 1` or `return 0` stay on the 1-pass fast path). When
-   `expected` is `None`, non-numeric, or contains `Infer`, bail out to
-   `solve_root` so later context (`val y = 1; y + x_i64`) still infers `y: i64`.
-3. **Within-pass completion efficiency (no cross-round stale `CompletionCache`):**
-   - In `Direct` mode, because every finished child expression's type is final
-     (any unbound `Infer` bails out immediately), bottom-up `Exits` (or a
-     single-pass `CompletionCache` populated only on finished subtrees) is 100%
-     immutable and avoids O(N²) subtree re-walks.
-   - Inside `solve_root` fallback rounds, `CompletionCache` MUST NEVER be
-     reused across rounds that mutate `TypeTable` facts.
-4. **Cancellation precedence & zero state leakage:**
-   - Cancellation checks always win over `BailOut::NeedsInference` (a cancelled
-     optimistic pass returns `Cancelled`, never falling back to `solve_root`).
-   - On `BailOut::NeedsInference`, the partial `BodyCheckResult` and
-     `diagnostics` are discarded cleanly before `solve_root` begins; only
-     `TraitSolver`'s concrete root caches persist.
+   `Ty::builtin(target)` and parse/record `ScalarValue` inline. When `expected`
+   is `None`, non-numeric, or unresolved, trigger `NeedsInference` in `Direct`
+   mode so later context (`val y = 1; y + x_i64`) still infers `y: i64`.
+4. **No cross-node `CompletionCache` in `SE04` step 1:**
+   Because [`refine_standard_tail`](../crates/kagari-sema/src/typeck/body/standard.rs#L26-L68)
+   can rewrite already-visited expression types and retract diagnostics during
+   a pass, keep existing `completion::*` queries untouched in step 1 and
+   measure single-pass gains in isolation. Only explore completion caching
+   later if subtree re-walks remain a measured bottleneck and frozen completion
+   boundaries are explicitly proven.
 
-### Validation (`SE04`)
+### Rollout Order & Validation (`SE04`)
 
-- Measure and report **optimistic single-pass hit rate** AND **bail-out
-  overhead** on `plain/96`, `many_small_functions/384`, `generic/96`, and an
-  inference-heavy workload (confirming concrete bodies take 1 pass and
-  inference-heavy bail-out bodies do NOT regress wall time vs `SE03`).
-- Focused regression tests verifying:
-  - Concrete bodies with `match` exhaustiveness errors, `[x; N]` errors,
-    `ScalarValue` overflow diagnostics, and low diagnostic-cap truncation
-    complete in **1 pass** with identical diagnostics (asserting which exact
-    diagnostic is kept under the cap);
-  - Concrete-context literals (`x + 1`, `val a: i64 = 1`) take the 1-pass fast
-    path and record exact `ScalarValue`s without bailing out;
-  - Unconstrained literals (`val y = 1; y + x_i64`), omitted generic calls
-    (`id(1)`), bidirectional closures (`apply(|x| need_i64(x))`), `if`/`match`
-    `Infer -> never` joins, `?` propagation, and `_` type holes bail out
-    cleanly to `solve_root` with zero leaked diagnostics or facts;
-  - Cancellation during the optimistic pass returns `Cancelled` without
-    entering `solve_root`.
-- All mandatory local gates pass, plus attributable benchmarks against `SE03`
-  (and cumulative comparison against `089370cb8` / `f66cff432`).
+1. **Freeze the `SE03` baseline (`616e059f7`)** before editing code.
+2. **Conservative initial scope + test-only parity switch:**
+   - First enable `Direct` only for clearly context-typed bodies.
+   - Add a `#[cfg(test)]` switch forcing legacy `solve_root` and run
+     differential parity tests comparing `Direct` vs forced `solve_root` across
+     concrete, error-recovery, and mixed fixtures, asserting **identical
+     `BodyCheckResult` facts, identical diagnostic order, identical exact
+     diagnostic retained under low diagnostic caps, and identical
+     `is_valid()`**.
+3. **Incremental fast-path expansion:** once parity is green, expand `Direct`
+   coverage (e.g., concrete-context literals and immediately-resolved generic
+   calls) under the same differential parity gate.
+4. **Focused regression tests:**
+   - Contextless `[]` (must bail out rather than silently becoming
+     `Ty::unknown()`), unconstrained literals (`val y = 1; y + x_i64`),
+     generic calls with missing vs immediately-resolved args (`id(1i32)` stays
+     on `Direct`; `val f = id` / unresolved args bail out), bidirectional
+     closures (`apply(|x| need_i64(x))`), `if`/`match` `Infer -> never` joins,
+     `refine_standard_tail` branches (`Option::None` refined by sibling), `?`
+     propagation, and `_` type holes;
+   - Concrete bodies with `match` exhaustiveness errors, `[x; N]` errors,
+     `ScalarValue` overflow diagnostics, `ReturnTypeMismatch`, and low
+     diagnostic-cap truncation (asserting **which exact diagnostic** survives
+     and matching forced `solve_root` identically);
+   - Bail-out isolation (zero leaked facts/diagnostics from the aborted trial)
+     and cancellation precedence (cancelled trial returns `Cancelled` without
+     entering `solve_root`).
+5. **Granular benchmarks & mandatory local gates:**
+   - Report **single-pass hit rate** AND **late-bail-out extra cost**
+     separately alongside wall time and allocations on `plain/96`,
+     `many_small_functions/384`, `generic/96`, and a late-bail-out workload
+     (never reporting only aggregate wall time).
+   - Compare against the frozen `SE03` baseline (`616e059f7`), plus cumulative
+     context against `089370cb8` / `f66cff432`, and pass all mandatory local
+     gates (`check_structure`, `fmt`, workspace `clippy`, `git diff --check`,
+     `check_features.py --boundaries-only`, `--mixed-only`, and
+     `generate_standard_image -- --check`).
+
+### SE04 local acceptance
+
+[`check_root`](../crates/kagari-sema/src/typeck/body/direct.rs) creates a fresh
+checker over scratch facts for one body owner, shared signatures and a private
+ordered diagnostic buffer. It moves the entry environment, resetting its three
+initially empty mutable maps on retry. The fact table checks that no other body
+owner or replacement signature table would be committed. For example,
+`val n: i64 = 1` can record the checked scalar on the first walk. In
+`val step = 1; total_i64 + step`, the initializer has no immediate context;
+`Direct` discards the prefix and the solver can infer `step: i64` from the use.
+Cancellation prevents both trial commit and retry. Completion queries, constant
+evaluation, the caller's publication path and the executable formats are unchanged.
+
+[Rust's body checker at `5f4effd57950`](https://github.com/rust-lang/rust/blob/5f4effd579500175af844241eb179e756190f1e7/compiler/rustc_hir_typeck/src/lib.rs)
+checks the function in a local context, applies inference fallback, and resolves
+variables during writeback. It separates tentative types from published facts;
+it does not run Kagari's optimistic whole-body trial and retry.
+
+The paired comparison against frozen `616e059f7` used
+`uv run python scripts/benchmark_hir.py --size 96 --runs 5 --baseline target/se04-parent --output target/se04-candidate`.
+For `many_small_functions/384`, the same frozen `hir_baseline` and `hir_memory`
+executables ran `--workload many_small_functions --size 384` directly. Windows 11
+build 26300 x64, Intel Family 6 Model 151 (24 logical CPUs), Rust 1.100.0
+(`0ef1bc386`), release profile, default features and Cargo parallelism. Processes
+ran serially in alternating pairs, with a warmup and fresh scenario databases;
+build time was excluded. Input manifests and semantic evidence matched.
+
+| Route | SE03 median | SE04 median | Median paired SE04/SE03 |
+| --- | ---: | ---: | ---: |
+| `plain/96` cold snapshot | 248.56 ms | 124.11 ms | 0.497 |
+| `generic/96` cold snapshot | 259.20 ms | 126.85 ms | 0.484 |
+| `dependency_edit/96` cold snapshot | 137.89 ms | 91.47 ms | 0.661 |
+| `dependency_edit/96` cold selected body | 36.95 ms | 37.00 ms | 0.993 |
+| `many_small_functions/384` cold snapshot | 198.67 ms | 108.86 ms | 0.546 |
+
+Allocation requests at the two-live-snapshot checkpoint fell from 4,255,012 to
+2,143,796 (plain), 4,333,044 to 2,158,255 (generic), 2,356,770 to 1,637,678
+(dependency edit), and 3,255,590 to 1,843,352 (many small functions). Peak live
+requested bytes were nearly unchanged. For cumulative context, the historical
+pre-`SE01` run in [§8](#8-se01-local-acceptance) measured 1,431 / 1,498 / 534 ms
+for the first three cold snapshots; the historical `f66cff432` dependency-edit
+sample was 531.56 ms with the same input hash and reported semantic evidence.
+Those runs are not paired with SE04 and do not isolate its effect.
+
+A separate instrumented release build counted direct successes and retries at
+`check_root`, one correctness-only suite per workload: 884/0 (plain), 746/0
+(generic), 1,620/0 (dependency edit), and 1,740/0 (many small functions).
+These are trial invocations including provider bodies and repeated routes, not a
+hit-rate estimate for real projects. To measure late retry separately, generate
+96 functions with `var total = x + 0;`, 24 writes `total += 1;`, then
+`val step = 1; total + step`. All generated functions retried. In five pairs of
+the same instrumented binary, forcing `solve_root` only for generated functions
+versus enabling the trial gave 138.47 → 153.48 ms for the cold snapshot (paired
+1.091) and 100.12 → 112.86 ms for snapshot after signatures (paired 1.114).
+Requests rose from 2,258,119 to 2,453,672 with the same peak. This measures the
+cost of discarding a substantial prefix, not a general regression estimate.
+
+Local validation passed: 107 focused Sema cases (including fresh-project
+forced-solver parity for checked facts, validity, diagnostic order, the exact
+diagnostic retained under cap 1, and cancellation before retry) and 13 Analyzer,
+Compiler and SDK cases sampling downstream consumers. Structure, Rust and new
+fixture formatting, workspace Clippy, `git diff --check`, feature boundaries,
+mixed source-free loading, and Core/Std image consistency passed. No tracked
+images were regenerated. Full-workspace tests and exhaustive matrices were not
+run locally.
 
 ### 5.4 Deferred Measurement-Gated `SE05` — Full Local-Obligation `DeferredChecks` (Unscheduled)
 
@@ -1063,7 +1183,7 @@ wall time, allocation requests, retained bytes, and relevant counters:
 | Multi-SCC directed chain (multi-module analysis) | Targeted chain holding all `AnalyzedModule`s alive: live retained filter bytes, materialization count, signature-prep wall time | `SE01` |
 | Selected single-body query (`ModuleView::body`) | Targeted single-body check in a large multi-function module (verifies `db/body.rs` zero-clone & sparse cost) | `SE01`, `SE03`, `SE04` |
 | Impl-heavy / multi-module trait search & signature prep | Targeted multi-module, high-impl-count workload reporting candidate scan counts + cold/warm proof counts | `SE01`, `SE02` |
-| Concrete vs inference-heavy body checking | Targeted body workload reporting solver rounds, `equate` allocations, optimistic single-pass hit rate, and bail-out overhead | `SE03`, `SE04` |
+| Concrete vs late-bail-out body checking | Targeted body workload reporting solver rounds, `equate` allocations, single-pass hit rate, and late-bail-out extra cost separately (never aggregate wall time alone) | `SE03`, `SE04` |
 
 ## 8. SE01 Local Acceptance
 

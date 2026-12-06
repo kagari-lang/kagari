@@ -32,7 +32,13 @@ impl BodyChecker<'_> {
         };
         let ty = if let Some(suffix) = suffix {
             Ty::builtin(suffix)
-        } else if self.body_inference {
+        } else if self.is_direct() {
+            let Some(expected) = expected.filter(|ty| kind.accepts(ty)) else {
+                self.require_inference();
+                return Ty::unknown();
+            };
+            expected.clone()
+        } else if self.mode.uses_inference() {
             let variable = self.inference.numeric_variable(site, kind);
             if let Some(expected) = expected {
                 self.constrain_types(&variable, expected);
@@ -43,7 +49,7 @@ impl BodyChecker<'_> {
                 .cloned()
                 .unwrap_or_else(|| Ty::builtin(kind.fallback().expect("numeric literal kind")))
         };
-        if self.solving && matches!((ty).kind(), TyKind::Infer(_)) {
+        if self.mode.is_solving() && matches!((ty).kind(), TyKind::Infer(_)) {
             return ty;
         }
         let target = match ty.kind() {

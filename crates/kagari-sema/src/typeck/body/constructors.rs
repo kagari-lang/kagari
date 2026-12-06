@@ -249,7 +249,7 @@ impl<'a> BodyChecker<'a> {
             &mut substitution,
             env,
         );
-        if self.cancelled() {
+        if self.interrupted() {
             return Some(Ty::unknown());
         }
         let Ok(completes) = completion::expr_can_complete(
@@ -302,7 +302,7 @@ impl<'a> BodyChecker<'a> {
                 );
             }
             for (index, expected) in parameters.iter().enumerate() {
-                if self.cancelled() {
+                if self.interrupted() {
                     return Some(Ty::unknown());
                 }
                 self.check_arg_type(
@@ -428,7 +428,7 @@ impl<'a> BodyChecker<'a> {
         }
         // Update operands share persistent slots before finalization, so a typed
         // base can refine an earlier factory field on the next bounded body round.
-        if base.is_some() && self.body_inference {
+        if base.is_some() && self.mode.uses_inference() {
             for (index, parameter) in struct_def.generic_params.iter().enumerate() {
                 let variable = self.inference_variable(expr_id, index + 1024);
                 if let Some(seeded) = substitution.get(parameter) {
@@ -440,7 +440,7 @@ impl<'a> BodyChecker<'a> {
         let mut field_tys = Vec::with_capacity(fields.len());
         let mut completes = true;
         for field in fields.iter() {
-            if self.cancelled() {
+            if self.interrupted() {
                 return Ty::unknown();
             }
             let parameter = struct_def.fields.iter().find(|member| {

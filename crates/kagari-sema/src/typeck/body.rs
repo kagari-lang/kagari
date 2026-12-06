@@ -43,6 +43,7 @@ mod asynchronous;
 mod calls;
 mod closures;
 mod constructors;
+mod direct;
 mod methods;
 mod patterns;
 mod places;
@@ -112,14 +113,32 @@ pub(crate) struct BodyChecker<'a> {
     closure_returns: Vec<Vec<Ty>>,
     /// Body-local variables and constraints, never a reusable signature object.
     inference: InferenceTable,
-    /// Whether the current traversal is accumulating/solving body constraints.
-    solving: bool,
-    body_inference: bool,
+    mode: CheckingMode,
+    /// Abandon the private trial, not the source query.
+    needs_inference: bool,
     /// Call-site type arguments retained across inference/recheck passes.
     explicit_arguments: HashMap<ExprId, Vec<Ty>>,
     used_explicit_arguments: HashSet<ExprId>,
     /// Deferred propagation output/residual defaults awaiting inference resolution.
     propagation_defaults: Vec<(Ty, Ty)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CheckingMode {
+    LegacyNonInfer,
+    Direct,
+    Solving,
+    Final,
+}
+
+impl CheckingMode {
+    fn uses_inference(self) -> bool {
+        matches!(self, Self::Solving | Self::Final)
+    }
+
+    fn is_solving(self) -> bool {
+        self == Self::Solving
+    }
 }
 
 impl<'a> BodyChecker<'a> {
@@ -140,17 +159,34 @@ impl<'a> BodyChecker<'a> {
         self.stopped
     }
 
+    fn interrupted(&mut self) -> bool {
+        self.cancelled() || self.needs_inference
+    }
+
+    fn stop_requested(&self) -> bool {
+        self.stopped || self.needs_inference
+    }
+
+    fn is_direct(&self) -> bool {
+        self.mode == CheckingMode::Direct
+    }
+
+    fn require_inference(&mut self) {
+        debug_assert!(self.is_direct());
+        self.needs_inference = true;
+    }
+
     /// Ordinary node traversals share one progress counter, including recursion.
     /// Long algorithms keep their own internal checks and exact resource budgets.
     fn checkpoint(&mut self) -> bool {
         #[cfg(test)]
         checkpoint(Checkpoint::BodyNodes);
-        if self.stopped {
+        if self.stop_requested() {
             return false;
         }
         if self.visits_until_poll == 0 {
             self.visits_until_poll = 63;
-            !self.cancelled()
+            !self.interrupted()
         } else {
             self.visits_until_poll -= 1;
             true
@@ -199,8 +235,8 @@ impl<'a> BodyChecker<'a> {
             inference_depth: 0,
             closure_returns: Vec::new(),
             inference: Default::default(),
-            solving: false,
-            body_inference: false,
+            mode: CheckingMode::LegacyNonInfer,
+            needs_inference: false,
             explicit_arguments: Default::default(),
             used_explicit_arguments: Default::default(),
             propagation_defaults: Vec::new(),
@@ -237,7 +273,7 @@ impl<'a> BodyChecker<'a> {
         let block = self.lowered.module.block(block_id);
         for stmt in block.statements() {
             self.check_stmt(stmt, env);
-            if self.stopped {
+            if self.stop_requested() {
                 return Ty::unknown();
             }
         }
@@ -292,8 +328,12 @@ impl<'a> BodyChecker<'a> {
         self.inference_depth += 1;
         let expected = self.expression_context(expr_id, expected);
         self.prepare_call_type_arguments(expr_id, env);
+        if self.stop_requested() {
+            self.inference_depth -= 1;
+            return Ty::unknown();
+        }
         let result = self.infer_expr_type_expected_inner(expr_id, env, expected.as_ref());
-        if self.stopped {
+        if self.stop_requested() {
             self.inference_depth -= 1;
             return Ty::unknown();
         }
@@ -637,7 +677,7 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     let mut types = Vec::with_capacity(elements.len());
                     for (index, expr) in elements.iter().enumerate() {
-                        if self.cancelled() {
+                        if self.interrupted() {
                             return Ty::unknown();
                         }
                         let member = match (expected).map(Ty::kind) {
@@ -655,11 +695,11 @@ impl<'a> BodyChecker<'a> {
                 let member = expected.and_then(Ty::array_element);
                 let element = self.infer_expr_with_coercion(*value, env, member);
                 let cancel = self.cancel;
-                if !self.solving
+                if !self.mode.is_solving()
                     && !supports_array_repetition(
                         &element,
                         |instance| {
-                            if self.cancelled() {
+                            if self.interrupted() {
                                 return None;
                             }
                             let contract = self.aggregates.enumeration(&instance.declaration)?;
@@ -716,7 +756,7 @@ impl<'a> BodyChecker<'a> {
                 let mut element_ty = intrinsic.clone();
                 let mut reachable = true;
                 for expr in elements.iter() {
-                    if self.cancelled() {
+                    if self.interrupted() {
                         return Ty::unknown();
                     }
                     let ty =

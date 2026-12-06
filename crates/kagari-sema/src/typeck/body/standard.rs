@@ -31,7 +31,7 @@ impl BodyChecker<'_> {
     ) {
         let mut pending = vec![site];
         while let Some(site) = pending.pop() {
-            if self.cancelled() {
+            if self.interrupted() {
                 return;
             }
             let Some(mut actual) = self.type_table.expr_type(site) else {
@@ -76,11 +76,15 @@ impl BodyChecker<'_> {
         env: &mut BodyTypeEnv,
         expected: Option<&Ty>,
     ) -> Ty {
-        let output = self.inference_variable(site, 2048);
-        let residual = self.inference_variable(site, 2049);
-        if let Some(expected) = expected {
-            self.constrain_types(&output, expected);
-        }
+        let direct = self.is_direct();
+        let slots = (!direct).then(|| {
+            let output = self.inference_variable(site, 2048);
+            let residual = self.inference_variable(site, 2049);
+            if let Some(expected) = expected {
+                self.constrain_types(&output, expected);
+            }
+            (output, residual)
+        });
         let ty = self.infer_expr_type(operand, env);
         if !completion::expr_can_complete(
             &self.lowered.module,
@@ -122,19 +126,25 @@ impl BodyChecker<'_> {
         else {
             return Ty::error();
         };
-        requested
-            .associated_types
-            .insert(output_id.clone(), output.clone());
-        requested
-            .associated_types
-            .insert(residual_id.clone(), residual.clone());
-        self.constrain_declared_bound(&ty, &requested, env);
+        if let Some((output, residual)) = &slots {
+            requested
+                .associated_types
+                .insert(output_id.clone(), output.clone());
+            requested
+                .associated_types
+                .insert(residual_id.clone(), residual.clone());
+            self.constrain_declared_bound(&ty, &requested, env);
+        }
         let ty = self.inference.deep_resolve(&ty);
         let Some((interface, _)) = self.select_operator(
             &ty,
             self.aggregates.language_trait(Protocol::Try).unwrap(),
             env,
         ) else {
+            let Some((output, _)) = slots else {
+                self.require_inference();
+                return Ty::unknown();
+            };
             if !ty.is_unresolved() {
                 self.propagation_bound_error(site, &ty, "Try".into());
             }
@@ -142,7 +152,10 @@ impl BodyChecker<'_> {
         };
         let projection_interface = interface.clone();
         let mut outputs = Vec::new();
-        for (member, fallback) in [(output_id.clone(), output), (residual_id, residual)] {
+        for (member, placeholder) in [
+            (output_id.clone(), slots.as_ref().map(|(output, _)| output)),
+            (residual_id, slots.as_ref().map(|(_, residual)| residual)),
+        ] {
             let value = interface
                 .associated_types
                 .get(&member)
@@ -155,11 +168,21 @@ impl BodyChecker<'_> {
                         arguments: vec![],
                     }))
                 });
-            self.constrain_types(&fallback, &value);
+            if let Some(placeholder) = placeholder {
+                self.constrain_types(placeholder, &value);
+            }
             outputs.push(self.inference.deep_resolve(&value));
         }
         let output = outputs[0].clone();
         let residual = outputs[1].clone();
+        if direct
+            && [&output, &residual, &self.expected_return]
+                .into_iter()
+                .any(|ty| ty.is_unresolved() || ty.contains_projection())
+        {
+            self.require_inference();
+            return Ty::unknown();
+        }
         if self.expected_return == Ty::unknown() && !self.closure_returns.is_empty() {
             self.expected_return = self.propagation_return_context(&ty, &output_id);
         }
@@ -275,7 +298,7 @@ impl BodyChecker<'_> {
     }
 
     fn defer_residual_conversions(&mut self, receiver: &Ty, interface: &NominalTy) {
-        if !self.solving {
+        if !self.mode.is_solving() {
             return;
         }
         let mut candidates = Vec::new();
@@ -285,7 +308,7 @@ impl BodyChecker<'_> {
             .filter(|implementation| implementation.trait_type.declaration == interface.declaration)
             .take(4096)
         {
-            if self.cancelled() {
+            if self.interrupted() {
                 return;
             }
             let mut substitution = TypeSubstitution::default();
