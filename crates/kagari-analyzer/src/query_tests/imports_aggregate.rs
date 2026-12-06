@@ -1,6 +1,7 @@
 use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
-use kagari_sema::{analysis::AnalysisDatabase, resolver::resolved::project_name};
+use kagari_sema::{db::SemanticDb, resolver::resolved::project_name};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -24,17 +25,21 @@ fn imported_struct_initializers_and_nested_mutations_use_nominal_fields() {
     let snapshot = analyze(&db);
     assert!(
         snapshot
-            .file(models)
+            .module(models)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
-    let file = snapshot.file(root).unwrap();
+    let file = snapshot.module(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     for offset in [
         text.find("x.inner.number +=").unwrap(),
@@ -42,24 +47,52 @@ fn imported_struct_initializers_and_nested_mutations_use_nominal_fields() {
     ] {
         let field = snapshot
             .queries()
-            .definition_at(root, offset + "x.inner.".len())
+            .definition_at(root, offset + "x.inner.".len(), &Default::default())
+            .unwrap()
             .unwrap();
         assert_eq!(field.source_location().unwrap().file, models);
         assert_eq!(field.name, "number");
     }
-    for (id, _) in file.result().facts().lowered.module.nodes.expressions() {
-        if let Some(init) = file.result().facts().typed.type_table().struct_init(id) {
+    for (id, _) in file
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .lowered
+        .module
+        .nodes
+        .expressions()
+    {
+        if let Some(init) = file
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .typed
+            .type_table()
+            .struct_init(id)
+        {
             assert!(init.structure.module().path_eq(&["models"]));
             for field in init.fields.iter().flatten() {
                 assert!(field.module().path_eq(&["models"]));
                 assert_eq!(
-                    file.result().facts().aggregates.field(field).unwrap().slot,
+                    file.analyze(&Default::default())
+                        .unwrap()
+                        .facts()
+                        .aggregates
+                        .field(field)
+                        .unwrap()
+                        .slot,
                     0
                 );
             }
         }
     }
-    assert!(file.result().clone().into_codegen().is_ok());
+    assert!(
+        file.analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_ok()
+    );
 }
 
 #[test]
@@ -77,7 +110,8 @@ fn imported_inherent_method_navigation_uses_its_source_declaration() {
     assert_eq!(
         snapshot
             .queries()
-            .definition_at(root, at)
+            .definition_at(root, at, &Default::default())
+            .unwrap()
             .unwrap()
             .source_location()
             .unwrap()
@@ -85,10 +119,8 @@ fn imported_inherent_method_navigation_uses_its_source_declaration() {
         model
     );
     assert_eq!(
-        snapshot
-            .file(root)
+        FileQueries::new(snapshot.module(root).unwrap(), &Default::default())
             .unwrap()
-            .queries()
             .source_function_at(at)
             .unwrap()
             .id
@@ -105,13 +137,21 @@ fn incomplete_foreign_member_access_retains_the_nominal_receiver() {
     let text = "use pkg::models::Data; fn good() -> i32 { 42 } fn partial(x: Data) { x. }";
     let root = insert(&mut db, "root", text);
     let snapshot = analyze(&db);
-    let file = snapshot.file(root).unwrap();
-    assert!(!file.result().diagnostics().is_empty());
+    let file = snapshot.module(root).unwrap();
     assert!(
-        matches!((file.queries().member_receiver_type(text.find("x.").unwrap() + 2)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(id)) if id.declaration.module().path_eq(&["models"]))
+        !file
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    assert!(
+        matches!((FileQueries::new(file, &Default::default()).unwrap().member_receiver_type(text.find("x.").unwrap() + 2)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(id)) if id.declaration.module().path_eq(&["models"]))
     );
     assert_eq!(
-        file.queries().type_at(text.find("42").unwrap()),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(text.find("42").unwrap()),
         Some(Ty::builtin(BuiltinType::I32))
     );
 }
@@ -127,8 +167,8 @@ fn imported_readonly_fields_and_initializer_errors_keep_receiver_facts() {
     let text = "use pkg::models::Data; fn bad(x: Data) { x.fixed = 1; x.count = true; } fn broken() -> Data { Data { count: true, extra: 2 } } fn good(x: Data) -> i32 { x.count }";
     let root = insert(&mut db, "root", text);
     let snapshot = analyze(&db);
-    let file = snapshot.file(root).unwrap();
-    let diagnostics = file.result().diagnostics();
+    let file = snapshot.module(root).unwrap();
+    let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     assert!(
         diagnostics
             .iter()
@@ -149,7 +189,8 @@ fn imported_readonly_fields_and_initializer_errors_keep_receiver_facts() {
     assert_eq!(
         snapshot
             .queries()
-            .definition_at(root, text.find("fixed =").unwrap())
+            .definition_at(root, text.find("fixed =").unwrap(), &Default::default())
+            .unwrap()
             .unwrap()
             .source_location()
             .unwrap()
@@ -157,7 +198,9 @@ fn imported_readonly_fields_and_initializer_errors_keep_receiver_facts() {
         models
     );
     assert_eq!(
-        file.queries().type_at(text.rfind("x.count").unwrap() + 2),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(text.rfind("x.count").unwrap() + 2),
         Some(Ty::builtin(BuiltinType::I32))
     );
 }
@@ -174,11 +217,19 @@ fn inferred_foreign_fields_invalidate_through_unchanged_function_facades() {
     let text = "use pkg::api::make; fn read() -> i32 { make().count }";
     let root = insert(&mut db, "root", text);
 
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let first = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
-    assert!(first.file(root).unwrap().result().diagnostics().is_empty());
+    assert!(
+        first
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     db.set(
         "mem://models",
         "pub struct Data { pub var count: bool }".into(),
@@ -189,11 +240,16 @@ fn inferred_foreign_fields_invalidate_through_unchanged_function_facades() {
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
     assert_eq!(
-        first.file(api).unwrap().source().revision(),
-        second.file(api).unwrap().source().revision()
+        first.module(api).unwrap().source().revision(),
+        second.module(api).unwrap().source().revision()
     );
     let [before, after] = [&first, &second].map(|snapshot| {
-        let facts = snapshot.file(root).unwrap().result().facts();
+        let facts = snapshot
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts();
         let target = facts.names.imports.directives[0]
             .resolution
             .target()
@@ -212,26 +268,23 @@ fn inferred_foreign_fields_invalidate_through_unchanged_function_facades() {
 
     assert!(
         second
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::ReturnTypeMismatch { .. }))
     );
     assert_eq!(
-        first
-            .file(root)
+        FileQueries::new(first.module(root).unwrap(), &Default::default())
             .unwrap()
-            .queries()
             .type_at(text.find("make().count").unwrap() + "make().".len()),
         Some(Ty::builtin(BuiltinType::I32))
     );
     assert_eq!(
-        second
-            .file(root)
+        FileQueries::new(second.module(root).unwrap(), &Default::default())
             .unwrap()
-            .queries()
             .type_at(text.find("make().count").unwrap() + "make().".len()),
         Some(Ty::builtin(BuiltinType::Bool))
     );

@@ -33,7 +33,7 @@ impl FileQueries<'_> {
         if receiver.is_unresolved() {
             return Vec::new();
         }
-        let facts = self.analysis.result().facts();
+        let facts = self.facts;
         let empty = GenericBounds::default();
         let assumptions = facts
             .typed

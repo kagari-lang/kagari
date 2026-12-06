@@ -23,7 +23,7 @@ use kagari_runtime::native::{
 
 use kagari_bytecode::program::verify_program;
 
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::diagnostic::DiagnosticKind;
 
 use kagari_exec::declarations::reference::ReferenceAccess;
@@ -174,10 +174,14 @@ fn rust_trait_implementations_do_not_supply_implicit_script_traits() {
         false,
         &[(&module, PROVIDER)],
     );
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(input, &Default::default())
         .unwrap();
-    let analysis = snapshot.file(root).unwrap().result();
+    let analysis = snapshot
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
     assert!(
         analysis.diagnostics().iter().any(|diagnostic| matches!(
             &diagnostic.kind,

@@ -27,41 +27,6 @@ the compiler owns executable admission. Lint projections are private to lint; co
 SDK, HIR and sema production targets do not depend on analyzer. No new LSP capability,
 references/rename index or scheduling model is implied.
 
-Each source-analysis request computes fresh facts. Within a request, stages share their
-inputs; already returned snapshots retain their exact facts and source. Validated Native
-registration inputs are separate from retained source-stage results. See
-[request ownership](architecture/hir.md#query-work-reuse-and-publication) and the
-[measured tradeoff](performance-baseline.md#single-run-hir-frontend-macos).
-
-`LoweringId`, `ResolvedTypeTarget` and internal `PreparedSignatures` name current roles;
-`VisibleBinding`/`CompletionCandidate` name analyzer products. `FileAnalysis`/`AnalyzedModule`,
-`BodySignatures` and `update_source` stay unchanged. Broader naming, incremental parsing,
-function-granularity reuse/reclamation and LSP scheduling require separate scope.
-
-## Crate-wide ownership and sharing review
-
-**Status: stage and result ownership remain open in FA06.** Audit both `kagari-hir`
-and `kagari-sema`, not just source preparation. `Arc` can share one allocation
-while adding multiple retention paths. Every such path should identify its owner,
-consumers, identity and lifetime contract. This is an ownership review, not an
-`Arc` count or a cache-capacity change.
-
-| Starting point | Ownership question |
-| --- | --- |
-| [`PreparedSource`](../crates/kagari-sema/src/analysis/source_preparation.rs) and [module assembly](../crates/kagari-sema/src/analysis/declarations.rs) | Preserve the exact parse/lowering pairing when consolidating retained products. The parse and lowering have distinct lifetimes. |
-| [`FileSignatures`](../crates/kagari-sema/src/analysis/signatures.rs) | Its declaration and prepared signatures both retain the same lowering. Give the live result one lookup path without losing the exact lowering/declaration pairing. |
-| [`FileAnalysis`](../crates/kagari-sema/src/analysis.rs) | It stores `source` separately from `result.facts().lowered.source`. Check whether the separate strong reference owns any independent lifetime or identity. |
-| [`FunctionAnalysis` and `FunctionFacts`](../crates/kagari-sema/src/analysis/body.rs) | Keep shareable body facts distinct from the current request's signature context and eligibility. |
-
-Map each product's authoritative owner, strong retention paths and read-only borrowers. Cover source/parse/HIR, declarations/imports, signatures/body facts, declaration inventories, snapshots and checked compiler input. Trace a retained old snapshot through a new edit and document what each handle keeps alive. Prefer
-`&T` for read-only access and `Arc<T>` only where independent ownership is required. Audit pointer
-identity checks before removing or relocating handles.
-
-Review output: one ownership map and a bounded retain/remove/merge proposal, coordinated with
-[flow and naming](#analysis-flow-and-naming-review). Preserve in-request parse sharing,
-old-snapshot validity, lowering-local ownership and checked compiler admission. No whole-crate `Arc` removal
-or storage redesign is implied.
-
 ## Immutable HIR-to-compiler handoff
 
 The [current handoff](architecture/hir.md#checked-handoff-and-registered-inputs)
@@ -94,63 +59,26 @@ No implementation authorized here; global lock removal and unrelated cache chang
 
 ## Analysis flow and naming review
 
-**Status: FA05 extracted semantic checking and split fact storage.** Stage wrapper
-consolidation, naming and cross-request reuse remain in
-[FA06](frontend-and-identity-architecture-plan.md#7-phase-fa06--unified-semanticdb--projectview-api-3-tier-cache--downstream-cleanup).
+FA06 replaces the separate stage wrappers with
+[`SemanticDb`](../crates/kagari-sema/src/db.rs) and its
+[`ProjectView` / `ModuleView`](../crates/kagari-sema/src/db/views.rs) and
+[`BodyView`](../crates/kagari-sema/src/db/body.rs). `SourceSnapshot` supplies
+written source and its package projection. Follow
+[source preparation](../crates/kagari-sema/src/db/source_preparation.rs) and
+[declaration assembly](../crates/kagari-sema/src/db/declarations.rs) before
+[signatures](../crates/kagari-sema/src/db/signatures.rs) or
+[full-module facts](../crates/kagari-sema/src/db/full.rs). A declaration query does
+not check signatures or bodies; a selected-body query checks its prerequisites
+without checking unrelated function bodies. Recovered diagnostics are not a
+compilable project.
 
-The main flow is hard to discover: declaration/signature/body orchestration is
-split between `kagari-sema`'s `lib.rs`, `analysis.rs` and
-`analysis/{declarations,signatures,body}.rs`. Names also mix stage results,
-retained facts and query views without consistently identifying those roles.
-
-The conceptual full-analysis path is:
-
-```text
-Prepare structure     authored AST -> LoweredModule per module
-Build declarations    module namespaces + imports + declaration identities/conflicts
-Analyze signatures    semantic types, generics, bounds and aggregate contracts
-Analyze bodies        constant prerequisites, lexical resolution, types and selected operations
-Admit compilation     checked dependency closure + matching facts/origins -> CheckedCompilation
-```
-
-HIR already contains declaration contents. "Build declarations" means establishing lookup and
-semantic identity around those records, not constructing another Function/Struct definition.
-Calls and field accesses are checked in body analysis; registering an impl does not validate its
-trait obligations. This is a dependency outline, not a mandatory whole-input pass sequence:
-declaration-only, signature-only and selected-body queries retain their existing depth boundaries.
-
-### Direction to evaluate
-
-- Put a short input/output/non-responsibility contract at each stage entry and link one reading
-  path from the crate root. Distinguish per-module work from whole-input graph/catalog preparation.
-- Prefer the existing stage owners under `analysis/`; move core orchestration out of `lib.rs`
-  where responsibilities fit. Keep import solving in `imports`, name-resolution algorithms in
-  `resolver`, checking algorithms in `typeck` and checked source views in `program`/`compile_input`.
-  Executable admission stays in the compiler.
-- Separate semantic stage work from database scheduling, cache reuse and snapshot retention.
-  Full and selected-body routes should share applicable mechanisms without eagerly checking more.
-- Review stage results, retained facts and file/query wrappers together before renaming; merge
-  overlapping ownership where demonstrated, rather than add forwarding wrappers or aliases.
-
-| Current structures | Review question |
-| --- | --- |
-| `DeclaredAnalysis`, `PreparedSignatures`, `AnalyzedModule` | Can names consistently identify the completed stage? `DeclarationAnalysis`, `SignatureAnalysis`, `ModuleAnalysis` are candidates only. |
-| `DeclarationRecord`, `SignatureRecord` | Can names express retained semantic facts and distinguish them from graph-bearing stage views? |
-| `FileDeclarations`, `FileSignatures`, `FileAnalysis` | Which wrappers own distinct source/query context, and which overlap internal stage results? Do not merge away real lifetime/retention boundaries. |
-| `TypeTable`, `ModuleFacts`, `ModuleSignatures`, `BodySignatures` | The table now projects separate signature and per-body storage. Make the remaining stage views discoverable without collapsing their lifetime and validation boundaries. |
-
-Before implementation, agree on a stage input/output diagram, an existing-type retain/merge/rename
-map and a file-ownership map. Preserve recoverable diagnostics, positive completion evidence,
-source-free input, declaration membership, checked admission and snapshot retention.
-This is not authorization to redesign storage, introduce a pipeline framework or change semantics.
-
-
-### Single input contract before import solving
-
-Each request supplies authored source and one package projection in `SourceSnapshot`.
-The [HIR architecture](architecture/hir.md#analysis-flow-from-source-to-checked-facts)
-explains the input boundary. The [roadmap](implementation-roadmap.md#native-model-replacement)
-records verification and remaining independent work.
+The project retains its exact source and lowering; the bounded
+[source](../crates/kagari-sema/src/db/source_cache.rs) and
+[semantic](../crates/kagari-sema/src/db/semantic_cache.rs) caches do not replace the
+view's source-bound facts. Analyzer has one query adapter over `ProjectView`.
+The [roadmap](implementation-roadmap.md#fa06-semantic-views-and-in-memory-reuse)
+links the checkpoint evidence; remaining preparation costs belong to the
+[repository review](review.md#remaining-frontend-preparation-costs).
 
 ### Language protocol shapes and member selection (deferred)
 
@@ -251,7 +179,7 @@ These are separate substitutions, neither of which proves the impl's bounds.
 | Equality ownership is hard to trace | `qualified_projection` can replace its local qualifier with the matching caller bound and reduce immediately. Other routes carry equalities on `Projection.interface`, on the interface value, or in search assumptions. The same source expression does not necessarily reach all consumers in the same representation. |
 | Normalization and proof have different impl-selection rules | `normalize_type`'s ordinary fallback calls [`match_implementation`](../crates/kagari-sema/src/typeck/table.rs#L780), which matches headers and compares substituted associated equalities but does not itself prove candidate impl bounds. `normalize_for_search` uses `explicit_applications` and proves those bounds. Thus two locally similar lookups have different guarantees; audit callers before classifying any divergence as a language bug. |
 | Protocol logic overlaps general lookup | `normalize_type` tries primitive/iteration outputs before its interface and impl branches. [`iteration_outputs`](../crates/kagari-sema/src/language/semantics.rs#L407) can itself search parent interfaces and explicit impls, then reenter `normalize_type` with an `Iterator` projection. The interface branch can return `None` without reaching the ordinary impl scan. These are not four independent fallback providers; do not move branches purely for readability. |
-| The two walks have different failure contracts | `associated::normalize` uses its own node/depth limits and an `Option` lookup. Exact search has a shared work budget, active-goal tracking and typed errors. Some `normalize_type` callback paths start fresh searches or convert errors to `None`. A symbolic generic projection, ambiguous evidence and an exhausted/cancelled pass must not become interchangeable at a checked boundary. |
+| The two walks have different failure contracts | `associated::normalize` uses its own node/depth limits and an `Option` lookup. The bounded count path now propagates protocol search errors under the caller budget. Separate normalization callbacks and [declared native selection](../crates/kagari-sema/src/aggregates/native.rs) still need a caller-context audit: native selection uses fixed limits and a default token, then converts search errors to `None`. A symbolic projection, ambiguity and exhaustion/cancellation must not become interchangeable at a checked boundary. |
 | The applied call signature is calculated twice | In the ordinary call route, `check_function_arguments` and `record_callable_application` in [body calls](../crates/kagari-sema/src/typeck/body/calls.rs) instantiate and normalize parameter types from the finalized substitution. Review sharing that result, not dropping operand/coercion validation. A shared `Ty` does not remove compiler substitution limits or source-free validation. |
 
 ### Rust reference and the part to borrow
@@ -360,18 +288,19 @@ candidates, since distinct records can cover the same range. Existing editor ind
 derived by the analyzer from the matching source and semantic facts. The cross-edit body and
 signature remapping scans are removed; they are not part of this follow-up.
 
-The selected-body route still locates a scoped function definition by checking per-file
-[declaration mappings](../crates/kagari-sema/src/analysis/body.rs). If measurement warrants it,
-evaluate a lookup owned by the current request or retained snapshot, not a cross-request cache.
-No module storage migration is selected.
+The [selected-body route](../crates/kagari-sema/src/db/body.rs) already resolves a
+known `DefinitionId` through the module
+[declaration inventory](../crates/kagari-sema/src/declarations.rs). That is not a
+span-to-node index. No additional lookup or storage migration is selected.
 
 ## HIR visibility follow-up
 
 Origin validation follows the owner and source identity carried by each record.
 It does not follow from equality of declaration names. The remaining visibility candidates are separate from the origin fix:
 
-- **Internal helpers:** `CheckedAnalysis::to_unverified` has only HIR admission test callers; keep `FileAnalysis::to_unverified` separate because analyzer/compiler
-  tests use it. `ModuleSignatures::type_bounds` and `statics` have only HIR callers.
+- **Internal helpers:** review visibility of Sema-only `ModuleSignatures` helpers
+  (`type_bounds` and `statics`) separately from the body-signature reads used by
+  compiler lowering.
 - **ID construction:** make plain local HIR ID constructors crate-visible after moving
   the analyzer test from `StructId::new(0)` to the ID of the actual lowered declaration.
   Keep public ID types and accessors. Plain IDs still require the matching module.
@@ -380,11 +309,10 @@ It does not follow from equality of declaration names. The remaining visibility 
   vectors or independent replacement of `HirNodes`. Keep record origins/name ranges,
   IDs, binder lists and body/initializer roots writable only on the construction side.
   Check `DeclarationHeaders` and its binder access when migrating these readers.
-- **Published analysis:** `AnalyzedModule.signatures` already has external read routes
-  through file-stage APIs. Other facts have actual external readers; preserve those
-  reads through the owning views before restricting fields. Keep checked admission
-  and owner-scoped body access intact. Public read-only enums and ID accessors do not
-  require a replacement model.
+- **Published analysis:** the unified views expose signatures and body queries,
+  but `AnalyzedModule` still has external fact readers. Audit actual readers before
+  restricting fields; keep checked admission and owner-scoped body access intact.
+  Public read-only enums and ID accessors do not require a replacement model.
 
 Confirm the changes against compiler, analyzer, lint, SDK examples and benchmarks;
 workspace-only caller evidence does not establish downstream compatibility. Do not add

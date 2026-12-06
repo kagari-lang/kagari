@@ -30,7 +30,7 @@ use kagari_runtime::native::{
     },
     storage::NativeStorage,
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{
     scalar::BuiltinType,
@@ -55,8 +55,8 @@ fn compiled() -> VerifiedMirProgram {
         include_str!("../../tests/fixtures/package-exports-provider.kgr"),
     );
     let source = provider::with_dependency(sources.snapshot(), &application, "host", &owner);
-    let mut analysis = AnalysisDatabase::default();
-    let signatures = analysis.signatures(source.clone(), &cancel).unwrap();
+    let mut analysis = SemanticDb::default();
+    let signatures = analysis.snapshot(source.clone(), &cancel).unwrap();
     let catalog = provider::catalog(&signatures, [api]);
     let token = DefinitionId::root(owner.clone())
         .unwrap()

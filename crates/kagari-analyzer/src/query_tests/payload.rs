@@ -1,7 +1,8 @@
-use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use kagari_base::span::Span;
 use kagari_hir::hir::ids::HirOwner;
-use kagari_sema::analysis::*;
+use kagari_sema::db::ProjectView;
+use kagari_sema::db::SemanticDb;
 use kagari_sema::declarations::DeclarationId;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
@@ -9,7 +10,7 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
-fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn analyze(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(sources.snapshot(), &Default::default())
         .unwrap()
 }
@@ -21,41 +22,52 @@ fn payload_errors_preserve_later_types_and_neighbor_queries() {
     let file = sources
         .set("payload.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let signatures = db
-        .signatures(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let signature = signatures.file(file).unwrap();
+    let signature = signatures.module(file).unwrap();
     assert!(
         signature
-            .diagnostics()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
             .iter()
             .any(|d| d.kind.code() == "KG_TYPE_UNKNOWN_ANNOTATION")
     );
-    assert!(!signature.diagnostics().iter().any(|d| {
-        d.span
-            .is_some_and(|span| span.start == text.find("unknown").unwrap())
-    }));
+    assert!(
+        !signature
+            .signature_diagnostics(&Default::default())
+            .unwrap()
+            .iter()
+            .any(|d| {
+                d.span
+                    .is_some_and(|span| span.start == text.find("unknown").unwrap())
+            })
+    );
     let point_offset = text.find("Point)").unwrap();
     assert!(matches!(
-        (signature.queries().type_at(point_offset))
-            .as_ref()
-            .map(|ty| ty.kind()),
+        (FileQueries::new(signature, &Default::default())
+            .unwrap()
+            .type_at(point_offset))
+        .as_ref()
+        .map(|ty| ty.kind()),
         Some(TyKind::Struct(_))
     ));
     assert_eq!(
-        signature.queries().type_at(text.find("Missing").unwrap()),
+        FileQueries::new(signature, &Default::default())
+            .unwrap()
+            .type_at(text.find("Missing").unwrap()),
         Some(Ty::error())
     );
     assert_eq!(
-        signature
-            .queries()
+        FileQueries::new(signature, &Default::default())
+            .unwrap()
             .type_at(text.find("i32), Hole").unwrap()),
         Some(Ty::builtin(BuiltinType::I32))
     );
     let snapshot = analyze(&mut db, &sources);
-    let analysis = snapshot.file(file).unwrap();
-    let facts = analysis.result().facts();
+    let analysis = snapshot.module(file).unwrap();
+    let facts = analysis.analyze(&Default::default()).unwrap().facts();
     let variants = &facts.lowered.module.headers.enums[0].variants;
     assert_eq!(
         variants.iter().map(|v| v.payload.len()).collect::<Vec<_>>(),
@@ -78,12 +90,25 @@ fn payload_errors_preserve_later_types_and_neighbor_queries() {
     assert_eq!(hole.payload[0], Ty::error());
     assert!(matches!((hole.payload[1]).kind(), TyKind::Struct(_)));
     assert_eq!(
-        analysis.queries().definition_at(point_offset).unwrap().name,
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .definition_at(point_offset)
+            .unwrap()
+            .name,
         "Point"
     );
     assert_eq!(
-        analysis.queries().type_at(text.rfind("p.x").unwrap() + 2),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(text.rfind("p.x").unwrap() + 2),
         Some(Ty::builtin(BuiltinType::I32))
     );
-    assert!(analysis.result().clone().into_codegen().is_err());
+    assert!(
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_err()
+    );
 }

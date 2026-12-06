@@ -33,7 +33,7 @@ use kagari_compiler::{
     },
 };
 use kagari_exec::source::ExecutableOrigin;
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::SourceDatabase;
 use rstest::rstest;
 use std::sync::Arc;
@@ -52,7 +52,7 @@ fn compiled_in(
 ) -> (VerifiedBytecodeProgram, VerifiedSourcePackage) {
     let (input, root) =
         authored::input(&mut SourceDatabase::default(), "exact.kgr", text, providers);
-    let checked = AnalysisDatabase::default()
+    let checked = SemanticDb::default()
         .snapshot(input, &Default::default())
         .unwrap()
         .check_program(root, &Default::default())

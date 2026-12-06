@@ -1,15 +1,15 @@
-use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use kagari_base::identity::ModuleIdentity;
 use kagari_hir::hir::ids::BodyOwner;
 use kagari_sema::{
-    analysis::{AnalysisDatabase, AnalysisSnapshot},
     compile_input::{body::BodyKey, program::CheckedSourceModule},
+    db::{ProjectView, SemanticDb},
     declarations::DeclarationId,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::ptr;
 
-fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn snapshot(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(sources.snapshot(), &Default::default())
         .unwrap()
 }
@@ -27,26 +27,20 @@ fn definitions_are_module_owned_but_bindings_are_analysis_and_body_owned() {
     sources
         .set("b.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let first = snapshot(&mut db, &sources);
-    let function_a = first
-        .file(a)
+    let function_a = FileQueries::new(first.module(a).unwrap(), &Default::default())
         .unwrap()
-        .queries()
         .definition_at(text.rfind("same(1)").unwrap())
         .unwrap()
         .clone();
-    let function_b = first
-        .file(b)
+    let function_b = FileQueries::new(first.module(b).unwrap(), &Default::default())
         .unwrap()
-        .queries()
         .definition_at(text.rfind("same(1)").unwrap())
         .unwrap();
     assert_ne!(function_a.id, function_b.id);
-    let binding_a = first
-        .file(a)
+    let binding_a = FileQueries::new(first.module(a).unwrap(), &Default::default())
         .unwrap()
-        .queries()
         .definition_at(text.find("n }").unwrap())
         .unwrap()
         .clone();
@@ -57,9 +51,19 @@ fn definitions_are_module_owned_but_bindings_are_analysis_and_body_owned() {
         panic!("function definition")
     };
     assert_eq!(&binding.body, owner);
-    let independent = snapshot(&mut AnalysisDatabase::default(), &sources);
+    let independent = snapshot(&mut SemanticDb::default(), &sources);
     assert_eq!(independent.declaration(&function_a.id), Some(&function_a));
-    assert!(independent.declaration(&binding_a.id).is_none());
+    assert!(
+        independent
+            .module(a)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .get(&binding_a.id)
+            .is_none()
+    );
 
     let cancel = Default::default();
     let first_program = first.check_program(a, &cancel).unwrap();
@@ -124,10 +128,8 @@ fn definitions_are_module_owned_but_bindings_are_analysis_and_body_owned() {
         b
     );
     let unchanged = snapshot(&mut db, &sources);
-    let same_source_binding = unchanged
-        .file(a)
+    let same_source_binding = FileQueries::new(unchanged.module(a).unwrap(), &Default::default())
         .unwrap()
-        .queries()
         .definition_at(text.find("n }").unwrap())
         .unwrap();
     let DeclarationId::Binding(fresh_binding) = &same_source_binding.id else {
@@ -139,9 +141,26 @@ fn definitions_are_module_owned_but_bindings_are_analysis_and_body_owned() {
         same_source_binding.source_location(),
         binding_a.source_location()
     );
-    assert!(unchanged.declaration(&binding_a.id).is_none());
+    assert!(
+        unchanged
+            .module(a)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .get(&binding_a.id)
+            .is_none()
+    );
     assert_eq!(
-        unchanged.declaration(&same_source_binding.id),
+        unchanged
+            .module(a)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .get(&same_source_binding.id),
         Some(same_source_binding)
     );
 
@@ -159,12 +178,30 @@ fn definitions_are_module_owned_but_bindings_are_analysis_and_body_owned() {
         new_function.source_location().unwrap().file,
         function_a.source_location().unwrap().file
     );
-    assert!(second.declaration(&binding_a.id).is_none());
-    assert_eq!(first.declaration(&binding_a.id), Some(&binding_a));
-    let new_binding = second
-        .file(a)
+    assert!(
+        second
+            .module(a)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .get(&binding_a.id)
+            .is_none()
+    );
+    assert_eq!(
+        first
+            .module(a)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .get(&binding_a.id),
+        Some(&binding_a)
+    );
+    let new_binding = FileQueries::new(second.module(a).unwrap(), &Default::default())
         .unwrap()
-        .queries()
         .definition_at(edited.find("n }").unwrap())
         .unwrap();
     assert_ne!(new_binding.id, binding_a.id);

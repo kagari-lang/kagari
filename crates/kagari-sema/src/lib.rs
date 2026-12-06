@@ -16,7 +16,7 @@
 //! ```
 //!
 //! This is a dependency outline, not a claim that every query scans or checks every
-//! body. [`analysis::AnalysisDatabase`] prepares immutable snapshots; their query
+//! body. [`db::SemanticDb`] prepares immutable snapshots; their query
 //! APIs distinguish declaration, signature and body work.
 //! Semantic analysis does not execute scripts. [`CheckedAnalysis`] validates a single module;
 //! [`program::CheckedProgram`] fixes a complete dependency closure.
@@ -30,48 +30,18 @@
 //! links the local and cross-module example traces to their implementation owners.
 
 use crate::{
-    analysis::{
-        AnalysisDatabase,
-        declarations::validate_attribute_names,
-        error::AnalysisError,
-        records::{DeclarationRecord, SignatureRecord},
-        recovery::recover_invalid_identity,
-        signatures::BodyEnvironment,
-        source_preparation::ParsedModule,
-    },
+    analysis::error::AnalysisError,
+    db::{SemanticDb, recovery::recover_invalid_identity},
     declarations::Declarations,
-    language::{items as language_items, types::validate_constructors},
     resolver::resolved::ResolvedNames,
-    semantic::{body::ModuleFacts, selection::BodySelection},
-    typeck::{
-        applications::validate_signatures,
-        associated_consts,
-        check::{check_bodies_controlled, check_signatures},
-        const_budget::ConstLimits,
-        definition_registration,
-        diagnostics::anchor_items,
-        supertraits::validate,
-    },
+    semantic::body::ModuleFacts,
     typed_imports::{
         constants::ImportedConstants, functions::ImportedFunctions, statics::ImportedStatics,
-        types::ImportedTypes,
     },
 };
-
-use kagari_base::{
-    cancellation::{CancellationToken, Cancelled},
-    identity::{MAX_IDENTITY_PATH_SEGMENTS, references::DefinitionReferenceError},
-    span::Span,
-};
-use kagari_hir::{
-    imports::{
-        ModuleGraph, ModuleImportFacts, catalog::NamespaceCatalog, collect::collect_declarations,
-        declared::DeclarationBudget,
-    },
-    lower::LoweredModule,
-};
+use kagari_hir::lower::LoweredModule;
 use kagari_source::{
-    diagnostic::{Diagnostic, DiagnosticKind, Severity},
+    diagnostic::{Diagnostic, Severity},
     source::SourceFile,
     source_database::SourceSnapshot,
 };
@@ -83,6 +53,7 @@ pub mod analysis;
 pub mod builtin;
 pub mod callable;
 pub mod compile_input;
+pub mod db;
 pub mod declarations;
 pub mod language;
 pub mod program;
@@ -201,7 +172,8 @@ impl Deref for CheckedAnalysis {
 
 impl CheckedAnalysis {
     /// Clones the semantic facts without retaining checked admission evidence.
-    pub fn to_unverified(&self) -> AnalyzedModule {
+    #[cfg(test)]
+    pub(crate) fn to_unverified(&self) -> AnalyzedModule {
         self.0.clone()
     }
 
@@ -210,232 +182,10 @@ impl CheckedAnalysis {
     }
 }
 
-/// Internal signature-stage bundle passed to body checking.
-///
-/// Pairs the exact lowering with shared owned signature records. The record's local
-/// diagnostics are retained when the signature stage adds checks against completed aggregates.
-#[derive(Debug, Clone)]
-pub(crate) struct PreparedSignatures {
-    lowered: Arc<LoweredModule>,
-    record: Arc<SignatureRecord>,
-}
-
-use aggregates::implementations::overlap::ImplementationOverlapIndex;
-
-impl PreparedSignatures {
-    /// Validates signature contracts that require all modules' aggregate declarations to exist.
-    fn completed_signatures(
-        &self,
-        aggregates: &aggregates::AggregateCatalog,
-        overlaps: &mut ImplementationOverlapIndex<'_>,
-        cancel: &CancellationToken,
-    ) -> Result<Option<Arc<AnalysisResult<typeck::ModuleSignatures>>>, Cancelled> {
-        cancel.check()?;
-        if !self.lowered.source.module_identity().within_path_limit() {
-            return Ok(None);
-        }
-        let mut diagnostics = DiagnosticBuffer::new();
-        language_items::validate_shapes(
-            &self.lowered,
-            &self.record.declarations,
-            aggregates,
-            &mut diagnostics,
-            cancel,
-        );
-
-        associated_consts::validate(
-            &self.lowered,
-            &self.record.declarations,
-            aggregates,
-            self.record.signatures.facts().signature_facts(),
-            &mut diagnostics,
-            cancel,
-        );
-        validate(
-            &self.lowered,
-            &self.record.declarations,
-            aggregates,
-            &mut diagnostics,
-            cancel,
-        );
-        validate_signatures(
-            &self.lowered,
-            &self.record.declarations,
-            self.record.signatures.facts(),
-            aggregates,
-            &mut diagnostics,
-            cancel,
-        );
-        let source_span = |span: Span| self.lowered.source.span(span);
-        overlaps.diagnose(aggregates, source_span, &mut diagnostics, cancel)?;
-        cancel.check()?;
-        if diagnostics.is_empty() {
-            return Ok(None);
-        }
-        let mut result = self.record.signatures.as_ref().clone();
-        result
-            .facts
-            .diagnostics
-            .extend(anchor_items(&self.lowered, &mut diagnostics, cancel)?);
-        result.diagnostics.extend(diagnostics);
-        Ok(Some(Arc::new(result)))
-    }
-}
-
-/// Internal declaration-stage bundle: shared lowering, resolved module names and declaration sites.
-#[derive(Debug, Clone)]
-pub(crate) struct DeclaredAnalysis {
-    lowered: Arc<LoweredModule>,
-    record: Arc<DeclarationRecord>,
-}
-
-impl DeclaredAnalysis {
-    /// Checks signatures against this request's declarations and imported types.
-    fn check_signatures(
-        self,
-        imported_types: ImportedTypes,
-        budget: &mut DeclarationBudget,
-        cancel: &CancellationToken,
-    ) -> Result<PreparedSignatures, DefinitionReferenceError> {
-        let mut declarations = self.record.declarations.clone();
-        declarations.imported_types = imported_types;
-        let signatures = Arc::new(
-            check_signatures(&self.lowered, &declarations, cancel)
-                .map_err(|_| DefinitionReferenceError::Cancelled)?,
-        );
-        definition_registration::implementation_members(
-            &self.lowered,
-            &mut declarations,
-            signatures.facts(),
-            budget,
-            cancel,
-        )?;
-        Ok(PreparedSignatures {
-            lowered: self.lowered,
-            record: Arc::new(SignatureRecord {
-                names: self.record.names.clone(),
-                declarations,
-                signatures,
-            }),
-        })
-    }
-}
-
-fn declare_analysis(
-    lowered: Arc<LoweredModule>,
-    imports: Arc<ModuleImportFacts>,
-    catalog: Arc<NamespaceCatalog>,
-    cancel: &CancellationToken,
-) -> Result<DeclaredAnalysis, AnalysisError> {
-    let (imports, catalog) = if imports.scope.source_unit().is_none()
-        && lowered.source.module_identity().within_path_limit()
-    {
-        let graph = ModuleGraph::build([lowered.as_ref()], cancel)?;
-        let unit = graph
-            .catalog
-            .unit_for_lowering(&lowered)
-            .expect("indexed source module");
-        (
-            graph.imports_for(&unit).expect("module node").clone(),
-            graph.catalog,
-        )
-    } else {
-        (imports, catalog)
-    };
-    let (facts, diagnostics) = collect_declarations(&lowered, imports, catalog, cancel);
-    let mut names = AnalysisResult { facts, diagnostics };
-    validate_attribute_names(&lowered, &mut names.diagnostics, cancel)?;
-    if !lowered.source.module_identity().within_path_limit() {
-        names
-            .diagnostics
-            .push(Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
-                resource: "module identity path segments",
-                limit: MAX_IDENTITY_PATH_SEGMENTS,
-            }));
-    }
-    let mut declarations = Declarations::new(&names.facts, &lowered, cancel)?;
-    if lowered.source.module_identity().within_path_limit() {
-        validate_constructors(
-            &lowered.module,
-            &declarations,
-            &mut names.diagnostics,
-            cancel,
-        )?;
-        declarations.language_items =
-            language_items::collect(&lowered, &declarations, &mut names.diagnostics);
-    }
-    Ok(DeclaredAnalysis {
-        lowered,
-        record: Arc::new(DeclarationRecord {
-            names: Arc::new(names),
-            declarations,
-        }),
-    })
-}
-
-fn analyze_prepared(
-    prepared: &PreparedSignatures,
-    const_limits: ConstLimits,
-    environment: BodyEnvironment<'_>,
-    cancel: &CancellationToken,
-) -> Result<AnalysisResult<AnalyzedModule>, Cancelled> {
-    let BodyEnvironment {
-        resolver,
-        signatures: body_signatures,
-        imported_functions,
-        imported_statics,
-        imported_constants,
-        constants,
-        aggregates,
-    } = environment;
-    let PreparedSignatures { lowered, record } = prepared;
-    let names = resolver.finish(BodySelection::All)?;
-    let declarations = record
-        .declarations
-        .clone()
-        .with_bindings(lowered, &names, cancel);
-    let signatures = record.signatures.clone();
-    let typed = check_bodies_controlled(
-        lowered,
-        &names,
-        &declarations,
-        typeck::BodyInputs {
-            const_limits,
-            selection: BodySelection::All,
-            signatures: &signatures,
-            body_signatures: &body_signatures,
-            imported_functions: &imported_functions,
-            imported_statics: &imported_statics,
-            imported_constants: &imported_constants,
-            constants: constants.as_deref(),
-            aggregates: &aggregates,
-        },
-        cancel,
-    )?;
-    let mut diagnostics = record.names.diagnostics.clone();
-    diagnostics.extend(typed.diagnostics);
-    cancel.check()?;
-    Ok(AnalysisResult {
-        facts: AnalyzedModule {
-            source_diagnostics: Arc::default(),
-            aggregates,
-            lowered: lowered.clone(),
-            names,
-            declarations,
-            signatures,
-            imported_functions,
-            imported_statics,
-            imported_constants,
-            typed: typed.facts,
-        },
-        diagnostics,
-    })
-}
-
 /// Analyzes one source without adding library inputs.
 ///
 /// Returns recoverable facts and source diagnostics. This convenience entrypoint
-/// creates a fresh database; use [`AnalysisDatabase`] for additional inputs or staged queries.
+/// creates a fresh database; use [`db::SemanticDb`] for additional inputs or staged queries.
 ///
 /// # Errors
 ///
@@ -464,49 +214,16 @@ pub fn analyze_source(
     if !source.module_identity().within_path_limit() {
         return recover_invalid_identity(source);
     }
-    let cancel = CancellationToken::default();
-    let snapshot = AnalysisDatabase::default().snapshot(
+    let cancel = Default::default();
+    let snapshot = SemanticDb::default().snapshot(
         SourceSnapshot::single_file(Arc::new(source.clone())),
         &cancel,
     )?;
     Ok(snapshot
-        .file(source.id())
+        .module(source.id())
         .expect("requested source belongs to its snapshot")
-        .to_unverified())
-}
-
-/// Per-analysis constant-evaluation and semantic diagnostic limits.
-pub(crate) struct AnalysisPolicy {
-    const_limits: ConstLimits,
-    max_semantic_diagnostics: usize,
-}
-
-/// Resolves selected lexical bodies, checks their facts and merges staged diagnostics.
-pub(crate) fn analyze_parsed(
-    prepared: &PreparedSignatures,
-    parsed: &ParsedModule,
-    policy: AnalysisPolicy,
-    environment: BodyEnvironment<'_>,
-    cancel: &CancellationToken,
-) -> Result<AnalysisResult<AnalyzedModule>, Cancelled> {
-    let mut analyzed = analyze_prepared(prepared, policy.const_limits, environment, cancel)?;
-
-    analyzed.facts.source_diagnostics = parsed.physical().shared_diagnostics();
-
-    if analyzed.diagnostics.len() > policy.max_semantic_diagnostics {
-        analyzed
-            .diagnostics
-            .truncate(policy.max_semantic_diagnostics);
-        analyzed
-            .diagnostics
-            .push(Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
-                resource: "semantic diagnostics",
-                limit: policy.max_semantic_diagnostics,
-            }));
-    }
-    analyzed.diagnostics.extend(parsed.diagnostics().cloned());
-    cancel.check()?;
-    Ok(analyzed)
+        .analyze(&cancel)?
+        .clone())
 }
 
 #[cfg(test)]

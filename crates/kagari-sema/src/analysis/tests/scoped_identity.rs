@@ -1,6 +1,6 @@
 //! Canonical declaration names do not carry source or binding authority.
 
-use crate::{analysis::AnalysisDatabase, declarations::DeclarationId};
+use crate::{db::SemanticDb, declarations::DeclarationId};
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
@@ -8,14 +8,17 @@ use kagari_source::source_database::{SourceDatabase, SourceLayer};
 fn old_snapshot_retains_declarations_and_its_own_bindings() {
     let cancel = Default::default();
     let mut sources = SourceDatabase::default();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let path = "snapshot-identity.kgr";
     let text = "fn read(value: i32) -> i32 { value }";
     let file = sources.set(path, text.into(), SourceLayer::Base).unwrap();
     let old = db.snapshot(sources.snapshot(), &cancel).unwrap();
-    let declaration = old.file(file).unwrap();
+    let declaration = old.module(file).unwrap();
     let binding = declaration
-        .declarations()
+        .analyze(&cancel)
+        .unwrap()
+        .facts()
+        .declarations
         .iter()
         .find(|site| matches!(site.id, DeclarationId::Binding(_)))
         .unwrap()
@@ -27,8 +30,13 @@ fn old_snapshot_retains_declarations_and_its_own_bindings() {
         .unwrap();
     let read = DeclarationId::Definition(owner.clone());
     let retained = old.declaration(&read).unwrap().source_location().unwrap();
-    let selected = AnalysisDatabase::default()
-        .body(sources.snapshot(), &owner, &cancel)
+    let selected_project = SemanticDb::default()
+        .snapshot(sources.snapshot(), &cancel)
+        .unwrap();
+    let selected = selected_project
+        .module(file)
+        .unwrap()
+        .body(&owner, &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(selected.owner(), &owner);
@@ -51,7 +59,7 @@ fn old_snapshot_retains_declarations_and_its_own_bindings() {
     );
     assert!(old.declaration(&added).is_none());
     assert!(newer.declaration(&added).is_some());
-    assert_eq!(old.file(file).unwrap().source().text(), text);
+    assert_eq!(old.module(file).unwrap().source().text(), text);
     assert_eq!(
         old.declaration(&read).unwrap().source_location(),
         Some(retained)
@@ -60,6 +68,24 @@ fn old_snapshot_retains_declarations_and_its_own_bindings() {
         newer.declaration(&read).unwrap().source_location(),
         Some(retained)
     );
-    assert!(old.declaration(&binding).is_some());
-    assert!(newer.declaration(&binding).is_none());
+    assert!(
+        declaration
+            .analyze(&cancel)
+            .unwrap()
+            .facts()
+            .declarations
+            .get(&binding)
+            .is_some()
+    );
+    assert!(
+        newer
+            .module(file)
+            .unwrap()
+            .analyze(&cancel)
+            .unwrap()
+            .facts()
+            .declarations
+            .get(&binding)
+            .is_none()
+    );
 }

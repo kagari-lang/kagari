@@ -1,7 +1,7 @@
 use crate::{
     aggregates::AggregateCatalog,
-    analysis::AnalysisDatabase,
     compile_input::provider::project_provider_modules,
+    db::SemanticDb,
     language::semantics::{ProtocolSemantics, intrinsic_holds},
     tests::with_standard_sources,
 };
@@ -29,12 +29,11 @@ fn portable_collection_view_preserves_concrete_iterator_proofs() {
         Protocol::Iterable.module(),
         Protocol::Iterator.module(),
     ];
-    let signatures = AnalysisDatabase::default()
-        .signatures(with_standard_sources(SourceSnapshot::default()), &cancel)
+    let signatures = SemanticDb::default()
+        .snapshot(with_standard_sources(SourceSnapshot::default()), &cancel)
         .unwrap();
     let files = signatures
-        .declaration_snapshot()
-        .files()
+        .modules()
         .filter(|file| owners.contains(file.source().module_identity()))
         .map(|file| file.source().id());
     let modules = project_provider_modules(&signatures, files, &cancel).unwrap();
@@ -93,16 +92,17 @@ fn diagnostics(text: &str) -> Vec<String> {
     let id = sources
         .set("contracts.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             with_standard_sources(sources.snapshot()),
             &CancellationToken::default(),
         )
         .unwrap();
     snapshot
-        .file(id)
+        .module(id)
         .unwrap()
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .diagnostics()
         .iter()
         .map(|diagnostic| format!("{:?}", diagnostic.kind))
@@ -158,11 +158,16 @@ fn iterable_requires_a_real_iterator_with_the_same_item() {
 fn builtin_arrays_type_check_without_installed_library_declarations() {
     let mut sources = SourceDatabase::default();
     let file = sources.set("arrays-only.kgr", "fn first<T>(values: [T]) -> T { values[0] } fn main() -> i32 { val empty: [u8] = []; var data: [i32] = [1, 2]; val alias = data; alias[0] = 42; data = [9]; first(alias) }".into(), SourceLayer::Base).unwrap();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let snapshot = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let errors = snapshot.file(file).unwrap().result().diagnostics();
+    let errors = snapshot
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(errors.is_empty(), "{errors:#?}");
     snapshot.check_program(file, &Default::default()).unwrap();
 }

@@ -2,7 +2,7 @@ use std::{fs, path::Path, sync::Arc};
 
 use crate::{
     AnalysisResult, AnalyzedModule,
-    analysis::{AnalysisDatabase, AnalysisSnapshot, FileAnalysis},
+    db::{ModuleView, ProjectView, SemanticDb},
     tests::{
         ui_diagnostics::{project_records, read_expectations},
         with_standard_sources,
@@ -24,7 +24,7 @@ pub(super) enum Environment {
 
 pub(super) struct Fixture {
     captured: SourceSnapshot,
-    snapshot: AnalysisSnapshot,
+    snapshot: ProjectView,
     root: FileId,
 }
 
@@ -37,7 +37,7 @@ impl Fixture {
             Environment::Bare => captured,
             Environment::Standard => with_standard_sources(captured),
         };
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(captured.clone(), &Default::default())
             .expect("UI analysis preparation must succeed, not become a source diagnostic");
         let fixture = Self {
@@ -49,12 +49,12 @@ impl Fixture {
         fixture
     }
 
-    pub(super) fn file(&self) -> &FileAnalysis {
-        self.snapshot.file(self.root).expect("captured UI file")
+    pub(super) fn file(&self) -> ModuleView<'_> {
+        self.snapshot.module(self.root).expect("captured UI file")
     }
 
     pub(super) fn result(&self) -> &AnalysisResult<AnalyzedModule> {
-        self.file().result()
+        self.file().analyze(&Default::default()).unwrap()
     }
 
     pub(super) fn records(&self) -> Result<Vec<DiagnosticRecord>, String> {

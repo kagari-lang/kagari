@@ -4,8 +4,8 @@ use crate::tests::imports::{analyze, insert};
 
 use crate::tests::analyze_with_standard;
 use crate::{
-    declarations::DeclarationId, declare_analysis, resolver::resolved::ResolvedName,
-    typed_imports::types::TypeCatalog,
+    db::declarations::declare_analysis, declarations::DeclarationId,
+    resolver::resolved::ResolvedName, typed_imports::types::TypeCatalog,
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_hir::{hir::ty::TypeKind, imports::ModuleGraph, lower::lower_module_controlled};
@@ -113,13 +113,19 @@ fn type_alias_review_imported_supertraits_and_alias_arguments_converge() {
     let snapshot = analyze(&sources);
     assert!(
         snapshot
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty(),
         "{:?}",
-        snapshot.file(root).unwrap().result().diagnostics()
+        snapshot
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
 }
 
@@ -283,12 +289,12 @@ fn type_alias_rejects_native_only_attributes() {
             .clone();
         let declared = declare_analysis(lowered, imports, graph.catalog.clone(), &cancel).unwrap();
         let types = TypeCatalog::new([&declared])
-            .bindings(&declared.record.names.facts, &cancel)
+            .bindings(&declared.names.facts, &cancel)
             .unwrap();
         let prepared = declared
-            .check_signatures(types, &mut Default::default(), &cancel)
+            .check_signatures(types, &mut Default::default(), None, &cancel)
             .unwrap();
-        assert!(prepared.record.signatures.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidTypeAlias { reason, .. } if reason.contains("attribute"))), "{attribute}: {:?}", prepared.record.signatures.diagnostics());
+        assert!(prepared.signatures.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidTypeAlias { reason, .. } if reason.contains("attribute"))), "{attribute}: {:?}", prepared.signatures.diagnostics());
     }
 }
 
@@ -472,7 +478,12 @@ fn type_alias_module_cycles_are_diagnosed_without_signature_recursion() {
     );
     let snapshot = analyze(&sources);
     for file in [left, right] {
-        let diagnostics = snapshot.file(file).unwrap().result().diagnostics();
+        let diagnostics = snapshot
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics();
         assert!(diagnostics.iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidTypeAlias { reason, .. } if reason.contains("cyclic"))), "{diagnostics:?}");
     }
 }
@@ -500,9 +511,10 @@ fn type_alias_visibility_cannot_publish_private_targets_or_import_private_aliase
     let snapshot = analyze(&sources);
     assert!(
         !snapshot
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );

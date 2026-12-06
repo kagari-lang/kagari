@@ -195,9 +195,10 @@ fn module_rebinding_changes_analysis_and_artifacts_without_changing_text() {
     let current_again = engine.analyze(current_source, &token).unwrap();
     assert_eq!(
         current_again
-            .file(id)
+            .module(id)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .lowered
             .source
@@ -329,11 +330,11 @@ fn compilation_and_tools_share_overlay_revision_and_profile() {
     let old = engine.analyze(original.clone(), &token).unwrap();
     assert!(old.revision() < current.revision());
     assert_eq!(
-        old.file(id).unwrap().source().text(),
+        old.module(id).unwrap().source().text(),
         "fn main() -> i32 { 1 }"
     );
     assert_eq!(
-        current.file(id).unwrap().source().text(),
+        current.module(id).unwrap().source().text(),
         "fn main() -> i32 { 2 }"
     );
 
@@ -446,9 +447,10 @@ fn parser_budget_reports_revision_owned_limits_before_codegen() {
     let facts = engine.analyze(source, &Default::default()).unwrap();
     assert!(
         facts
-            .file(id)
+            .module(id)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .declarations
             .iter()
@@ -522,9 +524,10 @@ fn deep_iterative_source_is_rejected_with_queryable_prefix() {
         let analysis = engine.analyze(source.clone(), &Default::default()).unwrap();
         assert!(
             analysis
-                .file(id)
+                .module(id)
                 .unwrap()
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .facts()
                 .declarations
                 .iter()
@@ -598,15 +601,20 @@ fn default_parser_limits_retain_queryable_facts_across_recursive_syntax() {
             .unwrap();
         let source = engine.source_snapshot();
         let analysis = engine.analyze(source.clone(), &Default::default()).unwrap();
-        let file = analysis.file(id).unwrap();
+        let file = analysis.module(id).unwrap();
         assert_eq!(
-            file.queries()
+            analysis
+                .queries()
+                .module(id, &Default::default())
+                .unwrap()
+                .unwrap()
                 .type_at("fn good(value: i32) -> i32 { ".len()),
             Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32)),
             "case {index}: preceding function body remains typed",
         );
         assert!(
-            file.result()
+            file.analyze(&Default::default())
+                .unwrap()
                 .facts()
                 .declarations
                 .iter()
@@ -614,7 +622,8 @@ fn default_parser_limits_retain_queryable_facts_across_recursive_syntax() {
             "case {index}"
         );
         assert!(
-            file.result()
+            file.analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .any(|d| matches!(d.kind, DiagnosticKind::CompileLimitExceeded { .. })),
@@ -652,9 +661,10 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
     let complete = engine.analyze(source.clone(), &Default::default()).unwrap();
     assert!(complete.check_program(id, &Default::default()).is_ok());
     let declaration = complete
-        .file(id)
+        .module(id)
         .unwrap()
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .declarations
         .iter()
@@ -663,8 +673,10 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
     let kagari_sema::declarations::DeclarationId::Definition(owner) = &declaration.id else {
         panic!("function definition")
     };
-    let old_body = engine
-        .body(source.clone(), owner, &Default::default())
+    let old_body = complete
+        .module(id)
+        .unwrap()
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(old_body.diagnostics().is_empty());
@@ -673,8 +685,10 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
         max_depth: 1,
     });
     let limited = engine.analyze(source.clone(), &Default::default()).unwrap();
-    let new_body = engine
-        .body(source.clone(), owner, &Default::default())
+    let new_body = limited
+        .module(id)
+        .unwrap()
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(old_body.diagnostics().is_empty());
@@ -684,7 +698,12 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::CompileLimitExceeded { .. }))
     );
-    let diagnostics = limited.file(id).unwrap().result().diagnostics();
+    let diagnostics = limited
+        .module(id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert_eq!(
         diagnostics
             .iter()
@@ -700,9 +719,10 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
     );
     assert!(
         limited
-            .file(id)
+            .module(id)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .typed
             .const_values()
@@ -762,16 +782,26 @@ fn const_budget_counts_short_circuit_work_and_rejects_deep_dependencies() {
     let analysis = engine
         .analyze(engine.source_snapshot(), &Default::default())
         .unwrap();
-    let file = analysis.file(id).unwrap();
-    assert!(file.result().diagnostics().iter().any(|d| matches!(
-        d.kind,
-        DiagnosticKind::CompileLimitExceeded {
-            resource: "const depth",
-            limit: 64
-        }
-    )));
+    let file = analysis.module(id).unwrap();
+    assert!(
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .iter()
+            .any(|d| matches!(
+                d.kind,
+                DiagnosticKind::CompileLimitExceeded {
+                    resource: "const depth",
+                    limit: 64
+                }
+            ))
+    );
     assert_eq!(
-        file.queries()
+        analysis
+            .queries()
+            .module(id, &Default::default())
+            .unwrap()
+            .unwrap()
             .type_at("fn good(value: i32) -> i32 { ".len()),
         Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
     );
@@ -833,8 +863,8 @@ fn invalid_const_types_cannot_bypass_validation_budget() {
         let analysis = engine
             .analyze(engine.source_snapshot(), &Default::default())
             .unwrap();
-        let file = analysis.file(id).unwrap();
-        let diagnostics = file.result().diagnostics();
+        let file = analysis.module(id).unwrap();
+        let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
         assert_eq!(
             diagnostics
                 .iter()
@@ -859,7 +889,11 @@ fn invalid_const_types_cannot_bypass_validation_budget() {
         assert_eq!(&text[span.start..span.end], "[1]");
         assert!(span.start > text.find(&format!("const C{max_steps}:")).unwrap());
         assert_eq!(
-            file.queries()
+            analysis
+                .queries()
+                .module(id, &Default::default())
+                .unwrap()
+                .unwrap()
                 .type_at("fn good(value: i32) -> i32 { ".len()),
             Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
         );

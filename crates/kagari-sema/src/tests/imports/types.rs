@@ -1,4 +1,4 @@
-use crate::analysis::AnalysisDatabase;
+use crate::db::SemanticDb;
 use crate::declarations::DeclarationId;
 use crate::tests::imports::{analyze, insert};
 use kagari_source::{
@@ -41,9 +41,9 @@ fn module_facade_bindings_share_source_type_call_and_navigation_targets() {
     assert_ne!(type_target.id, value_target.id);
     let file = snapshot.file(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default()).unwrap().diagnostics().is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     snapshot.check_program(root, &Default::default()).unwrap();
     for spelling in ["lib::Data", "lib::answer()"] {
@@ -78,15 +78,16 @@ fn unchanged_signature_imports_observe_transitive_type_visibility_edits() {
     insert(&mut db, "facade", "pub use pkg::types::Data;");
     let text = "use pkg::facade::Data; fn pass(x: Data) -> Data { x } fn good() -> i32 { 42 }";
     let root = insert(&mut db, "root", text);
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let old = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
-    let old_file = old.file(root).unwrap();
+    let old_file = old.module(root).unwrap();
     let data = old
-        .file(provider)
+        .module(provider)
         .unwrap()
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .declarations
         .iter()
@@ -102,35 +103,54 @@ fn unchanged_signature_imports_observe_transitive_type_visibility_edits() {
     let changed = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
-    let file = changed.file(root).unwrap();
+    let file = changed.module(root).unwrap();
     assert_eq!(file.source().revision(), old_file.source().revision());
     let fresh = analyze(&db);
-    file.signatures().as_ref().facts().assert_same_source_facts(
-        fresh.file(root).unwrap().signatures().as_ref().facts(),
-        file.result().facts().lowered.module.nodes.arena(),
-        fresh
-            .file(root)
-            .unwrap()
-            .result()
-            .facts()
-            .lowered
-            .module
-            .nodes
-            .arena(),
-    );
+    file.signatures(&Default::default())
+        .unwrap()
+        .assert_same_source_facts(
+            fresh
+                .module(root)
+                .unwrap()
+                .signatures(&Default::default())
+                .unwrap(),
+            file.analyze(&Default::default())
+                .unwrap()
+                .facts()
+                .lowered
+                .module
+                .nodes
+                .arena(),
+            fresh
+                .module(root)
+                .unwrap()
+                .analyze(&Default::default())
+                .unwrap()
+                .facts()
+                .lowered
+                .module
+                .nodes
+                .arena(),
+        );
     assert_eq!(
-        file.result().diagnostics(),
-        fresh.file(root).unwrap().result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics(),
+        fresh
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
     assert!(
-        file.signatures()
+        file.signatures(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::UnknownType { .. }))
     );
     let pass = old_file
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|function| function.name == "pass")
@@ -139,5 +159,11 @@ fn unchanged_signature_imports_observe_transitive_type_visibility_edits() {
         panic!("the retained signature must still resolve Data");
     };
     assert_eq!(data.id, DeclarationId::Definition(ty.declaration.clone()));
-    assert!(old_file.result().diagnostics().is_empty());
+    assert!(
+        old_file
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
 }

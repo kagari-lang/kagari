@@ -1,0 +1,17 @@
+struct Pair {
+    val x: i32,
+    val x: i32
+}
+
+enum Choice {
+    Some {
+        x: i32,
+        x: i32
+    }
+}
+
+fn bad(value: Missing) {}
+
+fn wrong() -> i32 {
+    false
+}

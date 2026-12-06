@@ -1,5 +1,5 @@
-use crate::AnalyzerQueries;
-use kagari_sema::analysis::AnalysisDatabase;
+use crate::file::FileQueries;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::*;
 use kagari_types::{
     scalar::*,
@@ -29,11 +29,11 @@ fn branch_and_array_merges_recover_complementary_member_facts() {
         let root = sources
             .set("merge.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
-        let file = snapshot.file(root).unwrap();
+        let file = snapshot.module(root).unwrap();
         let pair = Ty::tuple(vec![
             Ty::builtin(BuiltinType::I32),
             Ty::builtin(BuiltinType::Bool),
@@ -44,17 +44,23 @@ fn branch_and_array_merges_recover_complementary_member_facts() {
             pair
         };
         assert_eq!(
-            file.queries().type_at(text.rfind("combined").unwrap()),
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .type_at(text.rfind("combined").unwrap()),
             Some(expected),
             "{expression}"
         );
         assert_eq!(
-            file.result().diagnostics().iter().any(|d| matches!(
-                d.kind,
-                DiagnosticKind::ArrayElementTypeMismatch { .. }
-                    | DiagnosticKind::IfBranchTypeMismatch { .. }
-                    | DiagnosticKind::MatchArmTypeMismatch { .. }
-            )),
+            file.analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .iter()
+                .any(|d| matches!(
+                    d.kind,
+                    DiagnosticKind::ArrayElementTypeMismatch { .. }
+                        | DiagnosticKind::IfBranchTypeMismatch { .. }
+                        | DiagnosticKind::MatchArmTypeMismatch { .. }
+                )),
             conflict,
             "{expression}"
         );
@@ -69,26 +75,30 @@ fn generic_type_parameters_navigate_and_rebase_without_losing_their_owner() {
     let id = sources
         .set("generic.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let old_file = old.file(id).unwrap();
+    let old_file = old.module(id).unwrap();
     assert!(
-        old_file.result().diagnostics().is_empty(),
+        old_file
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        old_file.result().diagnostics()
+        old_file.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let parameter = old_file
-        .queries()
+    let parameter = FileQueries::new(old_file, &Default::default())
+        .unwrap()
         .definition_at(text.find("value: T").unwrap() + 7)
         .unwrap();
     assert_eq!(
         parameter.source_location().unwrap().range.start,
         text.find("Cell<T").unwrap() + 5
     );
-    let payload = old_file
-        .queries()
+    let payload = FileQueries::new(old_file, &Default::default())
+        .unwrap()
         .definition_at(text.find("Data(T").unwrap() + 5)
         .unwrap();
     assert_ne!(payload.id, parameter.id);
@@ -99,9 +109,9 @@ fn generic_type_parameters_navigate_and_rebase_without_losing_their_owner() {
     let changed = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let file = changed.file(id).unwrap();
-    let new_parameter = file
-        .queries()
+    let file = changed.module(id).unwrap();
+    let new_parameter = FileQueries::new(file, &Default::default())
+        .unwrap()
         .definition_at(edit.find("value: T").unwrap() + 7)
         .unwrap();
     assert_eq!(new_parameter.id, parameter.id);
@@ -110,9 +120,11 @@ fn generic_type_parameters_navigate_and_rebase_without_losing_their_owner() {
         edit.find("Cell<T").unwrap() + 5
     );
     assert!(matches!(
-        (file.queries().type_at(edit.rfind("value").unwrap()))
-            .as_ref()
-            .map(|ty| ty.kind()),
+        (FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(edit.rfind("value").unwrap()))
+        .as_ref()
+        .map(|ty| ty.kind()),
         Some(TyKind::Builtin(BuiltinType::I32))
     ));
 }

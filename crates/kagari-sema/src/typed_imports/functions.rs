@@ -1,7 +1,7 @@
 //! Imported call contracts are projections of independently checked signatures.
 
 use crate::{
-    PreparedSignatures, aggregates::AggregateCatalog, declarations::Declaration,
+    aggregates::AggregateCatalog, db::signatures::SignedModule, declarations::Declaration,
     resolver::resolved::ResolvedName, semantic::signatures::TypedFunction,
 };
 use kagari_hir::{
@@ -56,11 +56,11 @@ impl ImportedFunctions {
 
 /// Borrowed prepared modules used to project checked signatures into importer environments.
 pub(crate) struct FunctionCatalog<'a> {
-    modules: HashMap<FileId, &'a PreparedSignatures>,
+    modules: HashMap<FileId, &'a SignedModule>,
 }
 
 impl<'a> FunctionCatalog<'a> {
-    pub(crate) fn new(modules: impl IntoIterator<Item = &'a PreparedSignatures>) -> Self {
+    pub(crate) fn new(modules: impl IntoIterator<Item = &'a SignedModule>) -> Self {
         Self {
             modules: modules
                 .into_iter()
@@ -101,12 +101,11 @@ impl<'a> FunctionCatalog<'a> {
         };
         if !target
             .unit
-            .matches(&module.lowered, &module.record.names.facts.catalog)
+            .matches(&module.lowered, &module.names.facts.catalog)
         {
             return Ok(None);
         }
         let Some(signature) = module
-            .record
             .signatures
             .facts
             .functions
@@ -116,7 +115,6 @@ impl<'a> FunctionCatalog<'a> {
             return Ok(None);
         };
         let Some(declaration) = module
-            .record
             .declarations
             .definition(ResolvedName::Function(function))
         else {
@@ -126,7 +124,6 @@ impl<'a> FunctionCatalog<'a> {
             id: *target,
             declaration: declaration.clone(),
             site: module
-                .record
                 .declarations
                 .target(ResolvedName::Function(function))
                 .expect("function declaration")

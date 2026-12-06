@@ -1,12 +1,13 @@
 use crate::aggregates::{AggregateCatalog, EnumSignature, VariantSignature};
-use crate::analysis::*;
+use crate::db::ProjectView;
+use crate::db::SemanticDb;
 use crate::tests::with_standard_sources;
 use kagari_base::identity::ModuleIdentity;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
 use std::collections::BTreeMap;
 
-fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn analyze(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(
         with_standard_sources(sources.snapshot()),
         &Default::default(),
@@ -21,9 +22,14 @@ fn body_edits_rebase_payload_references_and_match_fresh_facts() {
     let file = sources
         .set("edit.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
-    let authoring_old_facts = old.file(file).unwrap().to_unverified();
+    let authoring_old_facts = old
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let old_facts = authoring_old_facts.facts();
     let old_ty = old_facts.lowered.module.headers.enums[0].variants[0].payload[0];
     sources
@@ -34,8 +40,8 @@ fn body_edits_rebase_payload_references_and_match_fresh_facts() {
         )
         .unwrap();
     let new = analyze(&mut db, &sources);
-    let new_file = new.file(file).unwrap();
-    let authoring_new_facts = new_file.to_unverified();
+    let new_file = new.module(file).unwrap();
+    let authoring_new_facts = new_file.analyze(&Default::default()).unwrap().clone();
     let new_facts = authoring_new_facts.facts();
     assert!(new_facts.typed.type_table.type_ref(old_ty).is_none());
     let original_enum = old_facts
@@ -59,10 +65,13 @@ fn body_edits_rebase_payload_references_and_match_fresh_facts() {
 
     // Independent adoption/lowering must agree semantically without sharing native
     // graph provenance. Compare canonical IDs without equating source addresses or HIR maps.
-    let mut independent_db = AnalysisDatabase::default();
+    let mut independent_db = SemanticDb::default();
     let independent = analyze(&mut independent_db, &sources);
-    let independent_file = independent.file(file).unwrap();
-    let authoring_independent = independent_file.to_unverified();
+    let independent_file = independent.module(file).unwrap();
+    let authoring_independent = independent_file
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let independent_facts = authoring_independent.facts();
     assert_ne!(
         new_facts.lowered.module.nodes.arena(),
@@ -156,15 +165,19 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
             ModuleIdentity::new("independent", ["unrelated"]).unwrap(),
         )
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
-    let old_root = old.file(root).unwrap();
+    let old_root = old.module(root).unwrap();
     assert!(
-        old_root.result().diagnostics().is_empty(),
+        old_root
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        old_root.result().diagnostics()
+        old_root.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let authoring_catalog = old_root.to_unverified();
+    let authoring_catalog = old_root.analyze(&Default::default()).unwrap().clone();
     let catalog = &authoring_catalog.facts().aggregates;
     assert_eq!(
         catalog
@@ -176,14 +189,24 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
     for name in [binding::option_declaration(), binding::result_declaration()] {
         assert!(catalog.enumeration(&name).is_some(), "{name:?}");
     }
-    let authoring_a = old.file(left).unwrap().to_unverified();
+    let authoring_a = old
+        .module(left)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let a = authoring_a
         .facts()
         .aggregates
         .enumerations()
         .find(|item| *item.id.module() == ModuleIdentity::new("pkg", ["left"]).unwrap())
         .unwrap();
-    let authoring_b = old.file(right).unwrap().to_unverified();
+    let authoring_b = old
+        .module(right)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let b = authoring_b
         .facts()
         .aggregates
@@ -199,7 +222,12 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
         catalog.enumeration(&b.id).unwrap().variants[0].payload,
         b.variants[0].payload
     );
-    let authoring_hidden = old.file(unrelated).unwrap().to_unverified();
+    let authoring_hidden = old
+        .module(unrelated)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let hidden = authoring_hidden
         .facts()
         .aggregates
@@ -217,8 +245,8 @@ fn imported_payload_changes_invalidate_consumers_and_keep_nominal_owners() {
         )
         .unwrap();
     let new = analyze(&mut db, &sources);
-    let new_root = new.file(root).unwrap();
-    let authoring_new = new_root.to_unverified();
+    let new_root = new.module(root).unwrap();
+    let authoring_new = new_root.analyze(&Default::default()).unwrap().clone();
     let new_catalog = &authoring_new.facts().aggregates;
     assert_eq!(
         catalog.enumeration(&a.id).unwrap().variants[0].payload[1],

@@ -22,8 +22,8 @@ use kagari_exec::declarations::{
 };
 use kagari_mir::codec::{decode_program, encode_program};
 use kagari_sema::{
-    analysis::AnalysisDatabase,
     compile_input::{native::checked_native_signature, program::SourceInputError},
+    db::SemanticDb,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
@@ -44,8 +44,8 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut database = AnalysisDatabase::default();
-    let signatures = database.signatures(sources.snapshot(), &cancel).unwrap();
+    let mut database = SemanticDb::default();
+    let signatures = database.snapshot(sources.snapshot(), &cancel).unwrap();
     let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let api = checked
@@ -53,7 +53,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
         .iter()
         .find(|module| module.lowered.source.module_identity().path_eq(&["api"]))
         .unwrap();
-    let file = signatures.file(api.lowered.source.id()).unwrap();
+    let file = signatures.module(api.lowered.source.id()).unwrap();
     let identity = file.source().module_identity();
     let root = DefinitionId::root(identity.clone()).unwrap();
     let child = |parent: &DefinitionId, kind, name: &str, occurrence| {

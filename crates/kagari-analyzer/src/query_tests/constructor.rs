@@ -1,8 +1,10 @@
+use crate::file::FileQueries;
 use crate::query_tests::{with_foundation, with_standard_sources};
 use crate::{AnalyzerQueries, query_tests::common::assert_source_spelling};
 use kagari_base::identity::ModuleIdentity;
 use kagari_hir::hir::expr::ExprKind;
-use kagari_sema::analysis::*;
+use kagari_sema::db::ProjectView;
+use kagari_sema::db::SemanticDb;
 use kagari_sema::declarations::DeclarationId;
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -14,7 +16,7 @@ use kagari_types::{
     ty::{NominalTy, Ty, TyKind},
 };
 
-fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn analyze(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(with_foundation(sources.snapshot()), &Default::default())
         .unwrap()
 }
@@ -26,19 +28,23 @@ fn core_and_local_variants_share_checked_constructor_and_pattern_facts() {
     let file = sources
         .set("variants.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
-    let analysis = snapshot.file(file).unwrap();
+    let analysis = snapshot.module(file).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let facts = analysis.result().facts();
+    let facts = analysis.analyze(&Default::default()).unwrap().facts();
     let mut checked = 0;
     for (id, expression) in facts.lowered.module.nodes.expressions() {
         let ExprKind::Call { callee, .. } = &expression.kind else {
@@ -94,11 +100,17 @@ fn core_and_local_variants_share_checked_constructor_and_pattern_facts() {
     }
     let core = snapshot
         .queries()
-        .definition_at(file, text.find("Some(value)").unwrap())
+        .definition_at(file, text.find("Some(value)").unwrap(), &Default::default())
+        .unwrap()
         .unwrap();
     let script = snapshot
         .queries()
-        .definition_at(file, text.find("LocalSome(value)").unwrap())
+        .definition_at(
+            file,
+            text.find("LocalSome(value)").unwrap(),
+            &Default::default(),
+        )
+        .unwrap()
         .unwrap();
     assert_ne!(core.id, script.id);
     assert_source_spelling(&snapshot, core, "kagari-core:///core/option.kgr", "Some");
@@ -112,19 +124,23 @@ fn explicit_variant_imports_shadow_prelude_in_calls_patterns_and_navigation() {
     let file = sources
         .set("shadowed-variants.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
-    let analysis = snapshot.file(file).unwrap();
+    let analysis = snapshot.module(file).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let facts = analysis.result().facts();
+    let facts = analysis.analyze(&Default::default()).unwrap().facts();
     for (needle, spelling, core) in [
         ("Some(value)", "Some", false),
         ("None =>", "None", false),
@@ -135,7 +151,8 @@ fn explicit_variant_imports_shadow_prelude_in_calls_patterns_and_navigation() {
     ] {
         let declaration = snapshot
             .queries()
-            .definition_at(file, text.find(needle).unwrap())
+            .definition_at(file, text.find(needle).unwrap(), &Default::default())
+            .unwrap()
             .unwrap();
         let uri = if core {
             "kagari-core:///core/option.kgr"
@@ -185,7 +202,7 @@ fn explicit_enum_navigation_separates_owner_arguments_and_variant_after_errors()
     let file = sources
         .set("explicit-navigation.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
     assert!(old.check_program(file, &Default::default()).is_err());
     let changed = text.replace("Data(false)", "Data(1)");
@@ -199,9 +216,10 @@ fn explicit_enum_navigation_separates_owner_arguments_and_variant_after_errors()
     let new = analyze(&mut db, &sources);
     assert!(new.check_program(file, &Default::default()).is_err());
     for (snapshot, text) in [(&old, text), (&new, changed.as_str())] {
-        let analysis = snapshot.file(file).unwrap();
+        let analysis = snapshot.module(file).unwrap();
         let enumeration = analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .aggregates
             .enumerations()
@@ -215,44 +233,63 @@ fn explicit_enum_navigation_separates_owner_arguments_and_variant_after_errors()
         for argument in ["bool", "i32", "Missing"] {
             let start = text.find(&format!("Event<{argument}>")).unwrap();
             assert_eq!(
-                analysis.queries().definition_at(start).cloned(),
+                FileQueries::new(analysis, &Default::default())
+                    .unwrap()
+                    .definition_at(start)
+                    .cloned(),
                 Some(enumeration.declaration.clone())
             );
             let variant = start + format!("Event<{argument}>::").len();
             assert_eq!(
-                analysis.queries().definition_at(variant).cloned(),
+                FileQueries::new(analysis, &Default::default())
+                    .unwrap()
+                    .definition_at(variant)
+                    .cloned(),
                 Some(enumeration.variants[1].declaration.clone())
             );
-            let Some(TyKind::Enum(ty)) = (analysis.queries().type_at(variant)).map(Ty::into_kind)
-            else {
+            let Some(TyKind::Enum(ty)) = (FileQueries::new(analysis, &Default::default())
+                .unwrap()
+                .type_at(variant))
+            .map(Ty::into_kind) else {
                 panic!("variant type fact");
             };
             assert_eq!(ty.declaration, enumeration.id);
             assert_eq!(ty.arguments.len(), 1);
         }
         assert!(
-            analysis
-                .queries()
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
                 .definition_at(text.find("Missing").unwrap())
                 .is_none()
         );
         assert_eq!(
-            analysis.queries().type_at(text.find("bool>").unwrap()),
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
+                .type_at(text.find("bool>").unwrap()),
             Some(Ty::builtin(BuiltinType::Bool))
         );
         assert_eq!(
-            analysis.queries().type_at(text.find("i32>").unwrap()),
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
+                .type_at(text.find("i32>").unwrap()),
             Some(Ty::builtin(BuiltinType::I32))
         );
-        assert!(!analysis.result().diagnostics().is_empty());
+        assert!(
+            !analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty()
+        );
     }
 
     for (snapshot, has_mismatch) in [(&old, true), (&new, false)] {
         assert_eq!(
             snapshot
-                .file(file)
+                .module(file)
                 .unwrap()
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .any(|diagnostic| matches!(
@@ -271,9 +308,9 @@ fn constructors_retain_nominal_targets_through_argument_errors() {
     let file = sources
         .set("constructors.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
-    let facts = analysis.result().facts();
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
+    let facts = analysis.analyze(&Default::default()).unwrap().facts();
     let enumeration = facts
         .aggregates
         .enumerations()
@@ -287,7 +324,9 @@ fn constructors_retain_nominal_targets_through_argument_errors() {
     let good = text.find("Event::Data").unwrap();
     let wrong = text.rfind("Event::Data").unwrap();
     assert_eq!(
-        analysis.queries().type_at(good),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(good),
         Some(Ty::enumeration(NominalTy {
             associated_types: Default::default(),
             declaration: enumeration.id.clone(),
@@ -295,47 +334,59 @@ fn constructors_retain_nominal_targets_through_argument_errors() {
         }))
     );
     assert_eq!(
-        analysis.queries().type_at(wrong),
-        analysis.queries().type_at(good)
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(wrong),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(good)
     );
     for owner in [good, wrong, text.find("Event::Absent").unwrap()] {
         assert_eq!(
-            analysis.queries().definition_at(owner).cloned(),
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
+                .definition_at(owner)
+                .cloned(),
             Some(enumeration.declaration.clone())
         );
         assert!(
-            analysis
-                .queries()
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
                 .definition_at(owner + "Event".len())
                 .is_none()
         );
     }
     assert_eq!(
-        analysis.queries().definition_at(good + "Event::".len()),
-        analysis.queries().definition_at(wrong + "Event::".len())
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .definition_at(good + "Event::".len()),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .definition_at(wrong + "Event::".len())
     );
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(good + "Event::".len())
             .cloned(),
         Some(enumeration.variants[1].declaration.clone())
     );
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("Event::Empty").unwrap() + "Event::".len())
             .cloned(),
         Some(enumeration.variants[0].declaration.clone())
     );
     assert!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("missing").unwrap())
             .is_none()
     );
     let codes = analysis
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .diagnostics()
         .iter()
         .map(|d| d.kind.code())
@@ -373,7 +424,14 @@ fn constructors_retain_nominal_targets_through_argument_errors() {
             .count(),
         1
     );
-    assert!(analysis.result().clone().into_codegen().is_err());
+    assert!(
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_err()
+    );
 }
 
 #[test]
@@ -391,19 +449,19 @@ fn source_facades_and_value_parameters_preserve_constructor_owners() {
     insert("facade", "pub use pkg::left::Event;");
     let text = "use pkg::facade; use pkg::right; use pkg::left::Event; fn a() -> Event { facade::Event::Data(1) } fn b() -> right::Event { right::Event::Data(\"ok\") } fn same_name(Event: i32) -> Event { Event::Data(1) }";
     let root = insert("root", text);
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(root).unwrap();
-    let a = analysis
-        .queries()
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(root).unwrap();
+    let a = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("facade::Event::Data").unwrap() + "facade::Event::".len())
         .unwrap();
-    let b = analysis
-        .queries()
+    let b = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("right::Event::Data").unwrap() + "right::Event::".len())
         .unwrap();
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("facade::Event::Data").unwrap() + "facade::".len())
             .unwrap()
             .name,
@@ -413,21 +471,28 @@ fn source_facades_and_value_parameters_preserve_constructor_owners() {
     assert_eq!(b.source_location().unwrap().file, right);
     assert_ne!(a.id, b.id);
     let same_name = text.rfind("Event::Data").unwrap();
-    let owner = analysis.queries().definition_at(same_name).unwrap();
+    let owner = FileQueries::new(analysis, &Default::default())
+        .unwrap()
+        .definition_at(same_name)
+        .unwrap();
     assert_eq!(owner.name, "Event");
     assert_eq!(owner.source_location().unwrap().file, left);
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(same_name + "Event::".len())
             .unwrap()
             .id,
         a.id
     );
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
 }
 
@@ -439,14 +504,18 @@ fn struct_update_base_reads_are_resolved_and_captured() {
     let file = sources
         .set("update-capture.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let facts = analysis.result().facts();
+    let facts = analysis.analyze(&Default::default()).unwrap().facts();
     let closure = facts
         .lowered
         .module
@@ -458,15 +527,16 @@ fn struct_update_base_reads_are_resolved_and_captured() {
     assert_eq!(facts.names.closure_captures(closure).len(), 1);
 
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("..base").unwrap() + 2)
             .unwrap()
             .name,
         "base"
     );
     analysis
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .clone()
         .into_codegen()
         .expect("captured update base");
@@ -480,9 +550,14 @@ fn selected_body_queries_keep_constructor_targets_and_detect_payload_changes() {
     let file = sources
         .set("cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
-    let old_facts = old.file(file).unwrap().result().facts();
+    let old_facts = old
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     let DeclarationId::Definition(owner) = &old_facts
         .declarations
         .iter()
@@ -492,12 +567,13 @@ fn selected_body_queries_keep_constructor_targets_and_detect_payload_changes() {
     else {
         panic!("function")
     };
-    let body = db
-        .body(
-            with_foundation(sources.snapshot()),
-            owner,
-            &Default::default(),
-        )
+    let body_project = db
+        .snapshot(with_foundation(sources.snapshot()), &Default::default())
+        .unwrap();
+    let body = body_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(body.diagnostics().is_empty());
@@ -516,12 +592,13 @@ fn selected_body_queries_keep_constructor_targets_and_detect_payload_changes() {
     sources
         .set("cache.kgr", changed.clone(), SourceLayer::Overlay)
         .unwrap();
-    let current = db
-        .body(
-            with_foundation(sources.snapshot()),
-            owner,
-            &Default::default(),
-        )
+    let current_project = db
+        .snapshot(with_foundation(sources.snapshot()), &Default::default())
+        .unwrap();
+    let current = current_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(current.diagnostics().is_empty());
@@ -545,12 +622,13 @@ fn selected_body_queries_keep_constructor_targets_and_detect_payload_changes() {
             SourceLayer::Overlay,
         )
         .unwrap();
-    let mismatched = db
-        .body(
-            with_foundation(sources.snapshot()),
-            owner,
-            &Default::default(),
-        )
+    let mismatched_project = db
+        .snapshot(with_foundation(sources.snapshot()), &Default::default())
+        .unwrap();
+    let mismatched = mismatched_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(
@@ -561,7 +639,9 @@ fn selected_body_queries_keep_constructor_targets_and_detect_payload_changes() {
     );
     assert!(body.diagnostics().is_empty());
     assert_eq!(
-        body.queries().type_at(text.find("(7)").unwrap() + 1),
+        body_project
+            .queries()
+            .body_type_at(&body, text.find("(7)").unwrap() + 1),
         Some(Ty::builtin(BuiltinType::I32))
     );
 }

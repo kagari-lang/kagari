@@ -1,4 +1,4 @@
-use crate::{analysis::AnalysisDatabase, tests::with_foundation_sources};
+use crate::{db::SemanticDb, tests::with_foundation_sources};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
@@ -56,7 +56,7 @@ fn selected_source_prelude_tracks_late_exports_and_stays_weak() {
         ]
     };
     let mut database = SourceDatabase::default();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let cancel = CancellationToken::default();
     let packages = |selected: bool| {
         let target = prelude().module;
@@ -86,7 +86,7 @@ fn selected_source_prelude_tracks_late_exports_and_stays_weak() {
     // Check the retained, unselected capture after the selected one on the same analysis DB.
     for (enabled, snapshot) in [(true, selected), (false, unselected)] {
         let declared = analysis
-            .declarations(with_foundation_sources(snapshot), &cancel)
+            .snapshot(with_foundation_sources(snapshot), &cancel)
             .unwrap();
         let graph = declared.module_graph();
         let catalog = &graph.catalog;
@@ -210,9 +210,7 @@ fn selected_prelude_does_not_activate_unreferenced_rootless_dependencies() {
             &cancel,
         )
         .unwrap();
-    let declared = AnalysisDatabase::default()
-        .declarations(snapshot, &cancel)
-        .unwrap();
+    let declared = SemanticDb::default().snapshot(snapshot, &cancel).unwrap();
     let graph = declared.module_graph();
     let catalog = &graph.catalog;
     let module = |package: &str, path: &[&str]| ModuleIdentity::new(package, path).unwrap();
@@ -336,9 +334,7 @@ fn selected_prelude_checks_module_access_and_imports_only_public_members() {
     let snapshot = SourceDatabase::default()
         .replace_captured(vec![app, owner], packages, &cancel)
         .unwrap();
-    let declared = AnalysisDatabase::default()
-        .declarations(snapshot, &cancel)
-        .unwrap();
+    let declared = SemanticDb::default().snapshot(snapshot, &cancel).unwrap();
     let graph = declared.module_graph();
     let app_imports = &graph.node(&app_identity).unwrap().imports;
     assert!(!app_imports.dependencies.contains(&target));

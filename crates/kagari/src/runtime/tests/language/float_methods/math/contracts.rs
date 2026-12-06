@@ -1,6 +1,6 @@
 use crate::runtime::tests::language::float_methods::{FLOATS, Float, engine};
 use kagari_core_source::add_foundation;
-use kagari_sema::{analysis::AnalysisDatabase, program::ProgramCheckError};
+use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
 use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
 };
@@ -11,7 +11,7 @@ use std::sync::Arc;
 #[test]
 fn float_math_requires_lexical_scope_for_concrete_receivers() {
     let cancel = Default::default();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let prelude = LIBRARY.offered_preludes().next().unwrap().unwrap();
     let aliases = LIBRARY.aliases();
     // The unrelated std import activates the package. The qualified bound

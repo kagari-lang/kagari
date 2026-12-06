@@ -24,6 +24,7 @@ use crate::typeck::diagnostics::{AnchoredDiagnostic, ItemAnchor};
 use crate::{
     AnalysisResult,
     aggregates::AggregateCatalog,
+    db::semantic_cache::BodyReuse,
     declarations::Declarations,
     semantic::signatures::{BodySignatures, TypedFunction, TypedFunctionBuffer},
     typeck::{
@@ -137,6 +138,8 @@ pub(crate) struct BodyInputs<'a> {
     pub constants: Option<&'a CheckedConstants>,
     /// Visible nominal, trait and implementation contracts.
     pub aggregates: &'a AggregateCatalog,
+    /// Optional detached body cache for the proven semantic environment.
+    pub body_reuse: Option<BodyReuse<'a>>,
 }
 
 /// Mutable per-body types and generic assumptions used while checking expressions and bindings.

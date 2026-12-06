@@ -1,10 +1,10 @@
-use crate::analysis::*;
+use crate::db::{ProjectView, SemanticDb};
 use crate::resolver::resolved::ResolvedName;
 use kagari_hir::hir::{ids::HirOwner, nodes::HirNodes, stmt::StmtKind};
 use kagari_hir::test_support::local_id;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
-fn analyze(db: &mut AnalysisDatabase, source: &SourceDatabase) -> AnalysisSnapshot {
+fn analyze(db: &mut SemanticDb, source: &SourceDatabase) -> ProjectView {
     db.snapshot(source.snapshot(), &Default::default()).unwrap()
 }
 
@@ -18,9 +18,21 @@ fn identical_local_slots_from_different_lowerings_cannot_resolve() {
     let right_id = sources
         .set("right.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let left = snapshot.file(left_id).unwrap().result().facts();
-    let right = snapshot.file(right_id).unwrap().result().facts();
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let right_module = snapshot.module(right_id).unwrap();
+    let cancel = Default::default();
+    let left = snapshot
+        .module(left_id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
+    let right = snapshot
+        .module(right_id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     assert_ne!(
         left.lowered.module.nodes.arena(),
         right.lowered.module.nodes.arena()
@@ -46,7 +58,29 @@ fn identical_local_slots_from_different_lowerings_cannot_resolve() {
             .target(ResolvedName::Param(a.params[0].id))
             .is_none()
     );
+    let body_owner = ResolvedName::Function(b.id);
+    let definition = right.declarations.definition(body_owner).unwrap();
+    let body = right_module.body(definition, &cancel).unwrap().unwrap();
+    let retained = right
+        .lowered
+        .module
+        .nodes
+        .expressions()
+        .find(|(id, _)| body.expr(*id).is_some())
+        .unwrap()
+        .0;
+    assert_eq!(
+        body.expr_span(retained),
+        Some(right.lowered.module.expr_span(retained))
+    );
+    assert_eq!(
+        body.expr_type(retained).cloned(),
+        right.typed.type_table.expr_type(retained)
+    );
     for (expr, _) in left.lowered.module.nodes.expressions() {
+        assert!(body.expr(expr).is_none());
+        assert!(body.expr_span(expr).is_none());
+        assert!(body.expr_type(expr).is_none());
         assert!(right.typed.type_table.expr_type(expr).is_none());
         assert!(right.names.expr_resolution(expr).is_none());
     }
@@ -124,9 +158,14 @@ fn edited_lowerings_reject_old_local_ids_without_changing_retained_facts() {
     let id = sources
         .set("edit.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
-    let old_facts = old.file(id).unwrap().result().facts();
+    let old_facts = old
+        .module(id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     let old_expr = old_facts
         .lowered
         .module
@@ -139,7 +178,12 @@ fn edited_lowerings_reject_old_local_ids_without_changing_retained_facts() {
         .set("edit.kgr", format!("\n\n{text}"), SourceLayer::Overlay)
         .unwrap();
     let edited = analyze(&mut db, &sources);
-    let new = edited.file(id).unwrap().result().facts();
+    let new = edited
+        .module(id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     assert_ne!(old_expr.arena(), new.lowered.module.nodes.arena());
     assert!(new.typed.type_table.expr_type(old_expr).is_none());
     assert!(old_facts.typed.type_table.expr_type(old_expr).is_some());
@@ -175,19 +219,20 @@ fn edited_lowerings_reject_old_local_ids_without_changing_retained_facts() {
 }
 
 #[test]
-fn interleaved_query_revisions_rebase_even_identical_source_revisions() {
+fn interleaved_queries_reuse_exact_lowering_but_not_source_units() {
     let mut sources = SourceDatabase::default();
     let text = "fn value(x: i32) -> i32 { val y: i32 = x; y }";
     let id = sources
         .set("stages.kgr", text.into(), SourceLayer::Base)
         .unwrap();
     let old_source = sources.snapshot();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
     let old_arena = old
-        .file(id)
+        .module(id)
         .unwrap()
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .lowered
         .module
@@ -201,68 +246,115 @@ fn interleaved_query_revisions_rebase_even_identical_source_revisions() {
         )
         .unwrap();
     let newest_declarations = db
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    // An explicit request for old source must still own a fresh lowering.
+    // An exact retained source may share HIR, but the catalog is request-owned.
     let reconstructed = db.snapshot(old_source, &Default::default()).unwrap();
-    let file = reconstructed.file(id).unwrap();
-    let arena = file.result().facts().lowered.module.nodes.arena();
-    assert_ne!(old_arena, arena);
+    let file = reconstructed.module(id).unwrap();
+    let arena = file
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .lowered
+        .module
+        .nodes
+        .arena();
+    assert_eq!(old_arena, arena);
+    let old_catalog = &old.module_graph().catalog;
+    let current_catalog = &reconstructed.module_graph().catalog;
+    let old_unit = old_catalog.source_unit(file.identity()).unwrap();
+    let current_unit = current_catalog.source_unit(file.identity()).unwrap();
+    assert!(old_unit.matches(file.lowered(), old_catalog));
+    assert!(current_unit.matches(file.lowered(), current_catalog));
+    assert!(!old_unit.matches(file.lowered(), current_catalog));
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let signatures = reconstructed.signature_snapshot().file(id).unwrap();
-    assert!(Arc::ptr_eq(file.signatures(), signatures.signatures()));
-    let signature = &file.signatures().facts().functions()[0];
+    let signatures = reconstructed.module(id).unwrap();
+    assert!(std::ptr::eq(
+        file.signatures(&Default::default()).unwrap(),
+        signatures.signatures(&Default::default()).unwrap()
+    ));
+    let signature = &file.signatures(&Default::default()).unwrap().functions()[0];
     assert_eq!(signature.params[0].id.arena(), arena);
-    let ty = file.result().facts().lowered.module.headers.functions[0].params[0].ty;
+    let ty = file
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .lowered
+        .module
+        .headers
+        .functions[0]
+        .params[0]
+        .ty;
     assert!(
-        file.signatures()
-            .facts()
+        file.signatures(&Default::default())
+            .unwrap()
             .signature_facts()
             .type_ref(ty)
             .is_some()
     );
-    let fresh = analyze(&mut AnalysisDatabase::default(), &sources);
+    let fresh = analyze(&mut SemanticDb::default(), &sources);
     let latest = analyze(&mut db, &sources);
     latest
-        .file(id)
+        .module(id)
         .unwrap()
-        .signatures()
-        .as_ref()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .assert_same_source_facts(
-            fresh.file(id).unwrap().signatures().as_ref().facts(),
-            latest
-                .file(id)
+            fresh
+                .module(id)
                 .unwrap()
-                .result()
+                .signatures(&Default::default())
+                .unwrap(),
+            latest
+                .module(id)
+                .unwrap()
+                .analyze(&Default::default())
+                .unwrap()
                 .facts()
                 .lowered
                 .module
                 .nodes
                 .arena(),
             fresh
-                .file(id)
+                .module(id)
                 .unwrap()
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .facts()
                 .lowered
                 .module
                 .nodes
                 .arena(),
         );
-    let header = newest_declarations.file(id).unwrap();
-    let latest_header = latest.declaration_snapshot().file(id).unwrap();
+    let header = newest_declarations.module(id).unwrap();
+    let latest_header = latest.module(id).unwrap();
+    assert_ne!(latest_header.lowered().module.nodes.arena(), arena);
     assert_eq!(
         header.source().revision(),
         latest_header.source().revision()
     );
-    assert_eq!(header.diagnostics(), latest_header.diagnostics());
+    assert_eq!(
+        header.signature_diagnostics(&Default::default()).unwrap(),
+        latest_header
+            .signature_diagnostics(&Default::default())
+            .unwrap()
+    );
     assert!(std::ptr::eq(
         latest_header.lowered(),
-        latest.file(id).unwrap().result().facts().lowered.as_ref()
+        latest
+            .module(id)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .lowered
+            .as_ref()
     ));
 }

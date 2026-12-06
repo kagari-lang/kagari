@@ -15,7 +15,7 @@ use kagari_mir::{
     program as mir_program,
     verify::{MirVerificationError, MirVerificationErrorKind},
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     language::Protocol,
@@ -44,7 +44,7 @@ fn erased_iterator_identity_uses_only_next_from_the_cursor_vtable() {
             SourceLayer::Base,
         )
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(capture(sources.snapshot()), &cancel)
         .unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
@@ -394,7 +394,7 @@ fn source_interface_coercion_links_an_imported_implementation_table() {
             root = Some(revision);
         }
     }
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
     let checked = snapshot

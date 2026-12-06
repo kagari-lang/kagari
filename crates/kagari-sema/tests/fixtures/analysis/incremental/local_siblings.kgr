@@ -1,0 +1,13 @@
+fn outer() -> i32 {
+    fn helper() -> i32 {
+        1
+    }
+    fn read() -> i32 {
+        helper()
+    }
+    read()
+}
+
+fn keeper() -> i32 {
+    7
+}

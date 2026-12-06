@@ -1,8 +1,9 @@
-use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use crate::query_tests::with_standard_sources;
 use kagari_base::{identity::DefinitionKind, span::Span};
 use kagari_hir::hir::item::Item;
-use kagari_sema::analysis::*;
+use kagari_sema::db::ProjectView;
+use kagari_sema::db::SemanticDb;
 use kagari_sema::{declarations::DeclarationId, resolver::resolved::ResolvedName};
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -10,7 +11,7 @@ use kagari_source::{
 };
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 
-fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn snapshot(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(sources.snapshot(), &Default::default())
         .unwrap()
 }
@@ -22,8 +23,8 @@ fn named_declarations_point_to_identifier_tokens() {
     let id = sources
         .set("declaration-names.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let analyzed = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let file = analyzed.file(id).unwrap();
+    let analyzed = snapshot(&mut SemanticDb::default(), &sources);
+    let file = analyzed.module(id).unwrap();
     for (name, source, name_offset) in [
         ("C", "const C", 6),
         ("S", "struct S", 7),
@@ -33,7 +34,8 @@ fn named_declarations_point_to_identifier_tokens() {
         ("run", "fn run()", 3),
     ] {
         let declaration = file
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .declarations
             .iter()
@@ -42,10 +44,16 @@ fn named_declarations_point_to_identifier_tokens() {
         let range = declaration.source_location().unwrap().range;
         assert_eq!(&text[range.start..range.end], name);
         assert_eq!(range.start, text.find(source).unwrap() + name_offset);
-        assert_eq!(file.queries().definition_at(range.start), Some(declaration));
+        assert_eq!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .definition_at(range.start),
+            Some(declaration)
+        );
     }
     let function = file
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .lowered
         .module
@@ -55,7 +63,8 @@ fn named_declarations_point_to_identifier_tokens() {
         .find(|function| function.name == "run")
         .unwrap();
     let item = file
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .lowered
         .module
@@ -73,8 +82,8 @@ fn declaration_site_navigation_excludes_synthetic_module_span() {
     let id = sources
         .set("declaration-sites.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let file = snapshot.file(id).unwrap();
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let file = snapshot.module(id).unwrap();
     for (name, source, name_offset) in [
         ("top", "const top", 6),
         ("run", "fn run", 3),
@@ -83,13 +92,31 @@ fn declaration_site_navigation_excludes_synthetic_module_span() {
         ("local", "val local", 4),
     ] {
         let offset = text.find(source).unwrap() + name_offset;
-        assert_eq!(file.queries().definition_at(offset).unwrap().name, name);
+        assert_eq!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .definition_at(offset)
+                .unwrap()
+                .name,
+            name
+        );
     }
     let keyword = text.find("fn run").unwrap();
-    assert!(file.queries().definition_at(keyword).is_none());
-    assert!(file.queries().definition_at(keyword + 1).is_none());
     assert!(
-        file.queries()
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .definition_at(keyword)
+            .is_none()
+    );
+    assert!(
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .definition_at(keyword + 1)
+            .is_none()
+    );
+    assert!(
+        FileQueries::new(file, &Default::default())
+            .unwrap()
             .definition_at(text.find("{ val local").unwrap())
             .is_none()
     );
@@ -102,15 +129,22 @@ fn scope_queries_and_navigation_share_resolver_shadowing_and_match_bindings() {
     let file = sources
         .set("scope.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
     let initializer = text.find("n + 1").unwrap();
-    let outer = analysis.queries().definition_at(initializer).unwrap();
+    let outer = FileQueries::new(analysis, &Default::default())
+        .unwrap()
+        .definition_at(initializer)
+        .unwrap();
     assert_eq!(
         &text[outer.source_location().unwrap().range.start
             ..outer.source_location().unwrap().range.end],
@@ -120,7 +154,9 @@ fn scope_queries_and_navigation_share_resolver_shadowing_and_match_bindings() {
         outer.source_location().unwrap().range.start,
         text.find("var n").unwrap() + 4
     );
-    let visible = analysis.queries().visible_bindings(initializer);
+    let visible = FileQueries::new(analysis, &Default::default())
+        .unwrap()
+        .visible_bindings(initializer);
     assert_eq!(
         visible
             .iter()
@@ -130,13 +166,18 @@ fn scope_queries_and_navigation_share_resolver_shadowing_and_match_bindings() {
         *outer
     );
     let bound = text.find("bound + n").unwrap();
-    let pattern = analysis.queries().definition_at(bound).unwrap();
+    let pattern = FileQueries::new(analysis, &Default::default())
+        .unwrap()
+        .definition_at(bound)
+        .unwrap();
     assert_eq!(
         &text[pattern.source_location().unwrap().range.start
             ..pattern.source_location().unwrap().range.end],
         "bound"
     );
-    let visible = analysis.queries().visible_bindings(bound);
+    let visible = FileQueries::new(analysis, &Default::default())
+        .unwrap()
+        .visible_bindings(bound);
     assert_eq!(
         visible
             .iter()
@@ -145,23 +186,29 @@ fn scope_queries_and_navigation_share_resolver_shadowing_and_match_bindings() {
         ["bound", "n", "value"]
     );
     assert_eq!(visible[0].declaration, *pattern);
-    let inner = analysis
-        .queries()
+    let inner = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(bound + "bound + ".len())
         .unwrap();
     assert_ne!(outer.id, inner.id);
     assert_eq!(visible[1].declaration, *inner);
     let sibling = text.find("_ => n").unwrap() + "_ => ".len();
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .visible_bindings(sibling)
             .iter()
             .map(|b| b.declaration.name.as_str())
             .collect::<Vec<_>>(),
         ["n", "value"]
     );
-    assert_eq!(analysis.queries().definition_at(sibling).unwrap(), inner);
+    assert_eq!(
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .definition_at(sibling)
+            .unwrap(),
+        inner
+    );
     assert_eq!(pattern.source_location().unwrap().file, file);
     assert_eq!(
         pattern.source_location().unwrap().revision,
@@ -176,19 +223,19 @@ fn structural_scopes_preserve_binder_regions_and_noncapturing_shadow_blockers() 
     let id = sources
         .set("scopes.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
-    let file = snapshot.file(id).unwrap();
-    let diagnostics = file.result().diagnostics();
+    let file = snapshot.module(id).unwrap();
+    let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert!(
         matches!(&diagnostics[0].kind, DiagnosticKind::UnknownName { name } if name == "helper")
     );
-    let facts = file.result().facts();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let index = crate::scope::ScopeIndex::new(&facts.lowered, &facts.names);
     // Every selected lexical expression must agree with the structural projection,
     // including the for iterable, match guard, closure and hoisted local call.
@@ -246,7 +293,10 @@ fn structural_scopes_preserve_binder_regions_and_noncapturing_shadow_blockers() 
         "unused_loop",
     ] {
         let site = text.find(&format!("val {name} =")).unwrap() + 4;
-        let declaration = file.queries().definition_at(site).unwrap();
+        let declaration = FileQueries::new(file, &Default::default())
+            .unwrap()
+            .definition_at(site)
+            .unwrap();
         assert_eq!(declaration.name, name);
         assert_eq!(declaration.source_location().unwrap().range.start, site);
     }
@@ -259,26 +309,32 @@ fn assignment_navigation_resolves_the_retained_target_and_broken_neighbors_survi
     let file = sources
         .set("target.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
-    assert!(!analysis.result().diagnostics().is_empty());
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
     assert!(
-        analysis
-            .queries()
+        !analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    assert!(
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("missing()").unwrap())
             .is_none()
     );
-    let assignment = analysis
-        .queries()
+    let assignment = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("n +=").unwrap())
         .unwrap();
-    let read = analysis
-        .queries()
+    let read = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.rfind("n }").unwrap())
         .unwrap();
     assert_eq!(assignment, read);
-    let value = analysis
-        .queries()
+    let value = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.rfind("value;").unwrap())
         .unwrap();
     assert_eq!(
@@ -299,36 +355,59 @@ fn r04_recovery_keeps_semantic_targets_but_rejects_codegen() {
     let id = sources
         .set("r04-acceptance.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let file = snapshot.file(id).unwrap();
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let file = snapshot.module(id).unwrap();
     let incomplete = text.find("p.;").unwrap() + 2;
     let good_receiver = text.rfind("p.x").unwrap();
     let good_member = good_receiver + 2;
     assert!(matches!(
-        (file.queries().member_receiver_type(incomplete))
-            .as_ref()
-            .map(|ty| ty.kind()),
+        (FileQueries::new(file, &Default::default())
+            .unwrap()
+            .member_receiver_type(incomplete))
+        .as_ref()
+        .map(|ty| ty.kind()),
         Some(TyKind::Struct(_))
     ));
-    let broken_binding = file.queries().definition_at(incomplete - 2).unwrap();
-    let good_binding = file.queries().definition_at(good_receiver).unwrap();
+    let broken_binding = FileQueries::new(file, &Default::default())
+        .unwrap()
+        .definition_at(incomplete - 2)
+        .unwrap();
+    let good_binding = FileQueries::new(file, &Default::default())
+        .unwrap()
+        .definition_at(good_receiver)
+        .unwrap();
     assert_ne!(broken_binding.id, good_binding.id);
     assert_eq!(good_binding.name, "p");
-    assert_eq!(file.queries().definition_at(good_member).unwrap().name, "x");
+    assert_eq!(
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .definition_at(good_member)
+            .unwrap()
+            .name,
+        "x"
+    );
     assert!(
-        file.queries()
+        FileQueries::new(file, &Default::default())
+            .unwrap()
             .definition_at(text.find("missing").unwrap())
             .is_none()
     );
     assert_eq!(
-        file.queries()
+        FileQueries::new(file, &Default::default())
+            .unwrap()
             .visible_bindings(good_receiver)
             .iter()
             .map(|binding| binding.declaration.name.as_str())
             .collect::<Vec<_>>(),
         ["p"]
     );
-    assert!(file.result().clone().into_codegen().is_err());
+    assert!(
+        file.analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_err()
+    );
 }
 
 #[test]
@@ -339,22 +418,24 @@ fn function_scopes_do_not_inherit_module_declarations_as_local_bindings() {
     let file = sources
         .set("init-scope.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
     assert!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .visible_bindings(text.find("field:").unwrap())
             .is_empty()
     );
     assert!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .visible_bindings(text.find("good(").unwrap())
             .is_empty()
     );
     let offset = text.rfind("value }").unwrap();
-    let bindings = analysis.queries().visible_bindings(offset);
+    let bindings = FileQueries::new(analysis, &Default::default())
+        .unwrap()
+        .visible_bindings(offset);
     assert_eq!(
         bindings
             .iter()
@@ -371,11 +452,17 @@ fn trait_call_navigation_consumes_checked_method_target_even_with_bad_arguments(
     let file = sources
         .set("method.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
-    assert!(!analysis.result().diagnostics().is_empty());
-    let method = analysis
-        .queries()
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
+    assert!(
+        !analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    let method = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("show(true)").unwrap())
         .unwrap();
     assert_eq!(method.name, "show");
@@ -383,14 +470,14 @@ fn trait_call_navigation_consumes_checked_method_target_even_with_bad_arguments(
         method.source_location().unwrap().range.start,
         text.find("show(self").unwrap()
     );
-    let receiver = analysis
-        .queries()
+    let receiver = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("value.show").unwrap())
         .unwrap();
     assert_eq!(receiver.name, "value");
     assert!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("true)").unwrap())
             .is_none()
     );
@@ -403,19 +490,25 @@ fn field_navigation_distinguishes_owners_and_retains_rejected_write_targets() {
     let file = sources
         .set("fields.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
-    assert!(!analysis.result().diagnostics().is_empty());
-    let readonly = analysis
-        .queries()
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
+    assert!(
+        !analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    let readonly = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("a.x =").unwrap() + 2)
         .unwrap();
-    let writable = analysis
-        .queries()
+    let writable = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("b.x +=").unwrap() + 2)
         .unwrap();
-    let read = analysis
-        .queries()
+    let read = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.rfind("b.x }").unwrap() + 2)
         .unwrap();
     assert_ne!(readonly.id, writable.id);
@@ -440,8 +533,8 @@ fn field_navigation_distinguishes_owners_and_retains_rejected_write_targets() {
     assert_eq!(segments[0].name, "B");
     assert_eq!(segments[1].kind, DefinitionKind::Field);
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.rfind("b.x }").unwrap())
             .unwrap()
             .name,
@@ -456,22 +549,37 @@ fn erroneous_field_type_keeps_its_identity_without_unknown_member_cascades() {
     let file = sources
         .set("field-type.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
     assert_eq!(
-        analysis.result().diagnostics().len(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .len(),
         1,
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
     let offset = text.find("p.broken").unwrap() + 2;
     assert_eq!(
-        analysis.queries().definition_at(offset).unwrap().name,
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .definition_at(offset)
+            .unwrap()
+            .name,
         "broken"
     );
-    assert_eq!(analysis.queries().type_at(offset), Some(Ty::error()));
     assert_eq!(
-        analysis.queries().type_at(text.find("p.good").unwrap() + 2),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(offset),
+        Some(Ty::error())
+    );
+    assert_eq!(
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(text.find("p.good").unwrap() + 2),
         Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
     );
 }
@@ -487,18 +595,14 @@ fn named_field_identity_survives_slot_reordering_and_remains_module_owned() {
     let b = sources
         .set("field-b.kgr", first_text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let first = snapshot(&mut db, &sources);
-    let x = first
-        .file(a)
+    let x = FileQueries::new(first.module(a).unwrap(), &Default::default())
         .unwrap()
-        .queries()
         .definition_at(first_text.find("p.x").unwrap() + 2)
         .unwrap();
-    let other = first
-        .file(b)
+    let other = FileQueries::new(first.module(b).unwrap(), &Default::default())
         .unwrap()
-        .queries()
         .definition_at(first_text.find("p.x").unwrap() + 2)
         .unwrap();
     assert_ne!(x.id, other.id);
@@ -525,20 +629,41 @@ fn type_navigation_retains_later_tuple_members_and_local_annotations() {
     let file = sources
         .set("types.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
-    assert!(!analysis.result().diagnostics().is_empty());
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
+    assert!(
+        !analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     let missing = text.find("Missing").unwrap();
-    assert_eq!(analysis.queries().type_at(missing), Some(Ty::error()));
-    assert!(analysis.queries().definition_at(missing).is_none());
+    assert_eq!(
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(missing),
+        Some(Ty::error())
+    );
+    assert!(
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .definition_at(missing)
+            .is_none()
+    );
     let later = text.find(", P)").unwrap() + 2;
-    let declaration = analysis.queries().definition_at(later).unwrap();
+    let declaration = FileQueries::new(analysis, &Default::default())
+        .unwrap()
+        .definition_at(later)
+        .unwrap();
     assert_eq!(declaration.name, "P");
     let DeclarationId::Definition(id) = &declaration.id else {
         panic!("nominal declaration");
     };
     assert_eq!(
-        analysis.queries().type_at(later),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(later),
         Some(Ty::structure(NominalTy {
             associated_types: Default::default(),
             declaration: id.clone(),
@@ -547,11 +672,15 @@ fn type_navigation_retains_later_tuple_members_and_local_annotations() {
     );
     let annotation = text.find("result: P").unwrap() + "result: ".len();
     assert_eq!(
-        analysis.queries().definition_at(annotation),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .definition_at(annotation),
         Some(declaration)
     );
     assert_eq!(
-        analysis.queries().type_at(annotation),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(annotation),
         Some(Ty::structure(NominalTy {
             associated_types: Default::default(),
             declaration: id.clone(),
@@ -567,20 +696,24 @@ fn generic_parameter_identity_is_owner_and_position_based() {
     let file = sources
         .set("generic.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let first = snapshot(&mut db, &sources);
-    let analysis = first.file(file).unwrap();
+    let analysis = first.module(file).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let parameter = analysis
-        .queries()
+    let parameter = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("value: T").unwrap() + 7)
         .unwrap();
-    let other = analysis
-        .queries()
+    let other = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.rfind("value: T").unwrap() + 7)
         .unwrap();
     assert_ne!(parameter.id, other.id);
@@ -589,8 +722,8 @@ fn generic_parameter_identity_is_owner_and_position_based() {
         text.find("<T>").unwrap() + 1
     );
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("copy: T").unwrap() + 6),
         Some(parameter)
     );
@@ -619,15 +752,19 @@ fn bound_navigation_retains_valid_references_beside_unknown_constraints() {
     let file = sources
         .set("bounds.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
     assert_eq!(
-        analysis.result().diagnostics().len(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .len(),
         1,
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let diagnostic = &analysis.result().diagnostics()[0];
+    let diagnostic = &analysis.analyze(&Default::default()).unwrap().diagnostics()[0];
     assert_eq!(diagnostic.kind.code(), "KG_TYPE_UNKNOWN_TRAIT");
     assert_eq!(
         diagnostic.span,
@@ -637,19 +774,21 @@ fn bound_navigation_retains_valid_references_beside_unknown_constraints() {
         ))
     );
     assert_eq!(
-        analysis.queries().type_at(text.find("Missing").unwrap()),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(text.find("Missing").unwrap()),
         Some(Ty::error())
     );
-    let inline = analysis
-        .queries()
+    let inline = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("+ Show").unwrap() + 2)
         .unwrap();
-    let predicate = analysis
-        .queries()
+    let predicate = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("where T").unwrap() + 6)
         .unwrap();
-    let constraint = analysis
-        .queries()
+    let constraint = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.rfind("T: Show").unwrap() + 3)
         .unwrap();
     assert_eq!(inline.id, constraint.id);
@@ -659,15 +798,17 @@ fn bound_navigation_retains_valid_references_beside_unknown_constraints() {
         text.find("<T").unwrap() + 1
     );
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("value.show").unwrap() + 6)
             .unwrap()
             .name,
         "show"
     );
     assert_eq!(
-        analysis.queries().type_at(text.find("7 }").unwrap()),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(text.find("7 }").unwrap()),
         Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
     );
 }
@@ -682,23 +823,36 @@ fn same_spelled_nominal_types_in_different_modules_are_distinct() {
     let right = sources
         .set("right.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let left = snapshot.file(left).unwrap();
-    let right = snapshot.file(right).unwrap();
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let left = snapshot.module(left).unwrap();
+    let right = snapshot.module(right).unwrap();
     assert!(
-        left.result().diagnostics().is_empty(),
+        left.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        left.result().diagnostics()
+        left.analyze(&Default::default()).unwrap().diagnostics()
     );
     assert!(
-        right.result().diagnostics().is_empty(),
+        right
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        right.result().diagnostics()
+        right.analyze(&Default::default()).unwrap().diagnostics()
     );
     for annotation in ["p: P", "e: E", "s: Show"] {
         let offset = text.find(annotation).unwrap() + 3;
-        let a = left.queries().type_at(offset).unwrap();
-        let b = right.queries().type_at(offset).unwrap();
+        let a = FileQueries::new(left, &Default::default())
+            .unwrap()
+            .type_at(offset)
+            .unwrap();
+        let b = FileQueries::new(right, &Default::default())
+            .unwrap()
+            .type_at(offset)
+            .unwrap();
         assert_eq!(a.display_name(), b.display_name());
         assert_ne!(a, b);
         let definition = match a.kind() {
@@ -706,7 +860,11 @@ fn same_spelled_nominal_types_in_different_modules_are_distinct() {
             _ => panic!("nominal type"),
         };
         assert_eq!(
-            left.queries().definition_at(offset).unwrap().id,
+            FileQueries::new(left, &Default::default())
+                .unwrap()
+                .definition_at(offset)
+                .unwrap()
+                .id,
             DeclarationId::Definition(definition.clone())
         );
     }
@@ -725,15 +883,15 @@ fn generic_type_equality_and_hash_use_owner_and_position() {
     let file = sources
         .set("generic-types.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let original = snapshot(&mut database, &sources);
-    let analysis = original.file(file).unwrap();
-    let first = analysis
-        .queries()
+    let analysis = original.module(file).unwrap();
+    let first = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .type_at(text.find("value: T").unwrap() + 7)
         .unwrap();
-    let second = analysis
-        .queries()
+    let second = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .type_at(text.rfind("value: T").unwrap() + 7)
         .unwrap();
     assert_ne!(first, second);
@@ -742,23 +900,27 @@ fn generic_type_equality_and_hash_use_owner_and_position() {
         .set("generic-types.kgr", renamed.clone(), SourceLayer::Overlay)
         .unwrap();
     let edited = snapshot(&mut database, &sources);
-    let updated = edited
-        .file(file)
+    let updated = FileQueries::new(edited.module(file).unwrap(), &Default::default())
         .unwrap()
-        .queries()
         .type_at(renamed.find("value: U").unwrap() + 7)
         .unwrap();
     assert_eq!(first, updated);
     assert_eq!(hash(&first), hash(&updated));
     assert_eq!(
-        analysis.result().facts().declarations.display_type(&first),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .display_type(&first),
         "T"
     );
     assert_eq!(
         edited
-            .file(file)
+            .module(file)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .declarations
             .display_type(&updated),
@@ -773,14 +935,23 @@ fn implicit_self_types_belong_to_their_trait() {
     let file = sources
         .set("self-types.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let module = &analysis.result().facts().lowered.module;
+    let module = &analysis
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .lowered
+        .module;
     let a = &module.headers.traits[0].methods[0];
     let b = &module.headers.traits[1].methods[0];
     assert_eq!((a.id.slot(), b.id.slot()), (0, 0));
@@ -788,12 +959,12 @@ fn implicit_self_types_belong_to_their_trait() {
     assert_eq!(module.trait_method(a.id).function, a.function);
     assert_eq!(module.trait_method(b.id).function, b.function);
     assert_ne!(a.function, b.function);
-    let first = analysis
-        .queries()
+    let first = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .type_at(text.find("-> Self").unwrap() + 3)
         .unwrap();
-    let second = analysis
-        .queries()
+    let second = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .type_at(
             text.find("trait B").unwrap()
                 + text[text.find("trait B").unwrap()..]
@@ -802,8 +973,8 @@ fn implicit_self_types_belong_to_their_trait() {
                 + 3,
         )
         .unwrap();
-    let generic = analysis
-        .queries()
+    let generic = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .type_at(text.find("value: T").unwrap() + 7)
         .unwrap();
     assert!(matches!((first).kind(), TyKind::SelfType(_)));
@@ -829,14 +1000,23 @@ fn inherited_generic_parameters_keep_the_trait_or_impl_owner() {
     let file = sources
         .set("owners.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let module = &analysis.result().facts().lowered.module;
+    let module = &analysis
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .lowered
+        .module;
     let contract = &module.headers.traits[0];
     let method = &module.headers.functions[contract.methods[0].function.index()];
     assert_eq!(method.generic_params[0], contract.generic_params[0]);
@@ -854,20 +1034,20 @@ fn inherited_generic_parameters_keep_the_trait_or_impl_owner() {
             .name,
         "U"
     );
-    let inherited = analysis
-        .queries()
+    let inherited = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("value: T").unwrap() + 7)
         .unwrap();
-    let method = analysis
-        .queries()
+    let method = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("other: U").unwrap() + 7)
         .unwrap();
-    let implementation = analysis
-        .queries()
+    let implementation = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.rfind("value: T").unwrap() + 7)
         .unwrap();
-    let own = analysis
-        .queries()
+    let own = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.rfind("other: U").unwrap() + 7)
         .unwrap();
     for (declaration, kind, position) in [
@@ -896,19 +1076,23 @@ fn implicit_receiver_keeps_impl_type_context_when_method_shadows_a_generic() {
     let file = sources
         .set("impl-context.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let target = analysis
-        .queries()
+    let target = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("[T]").unwrap() + 1)
         .unwrap();
-    let argument = analysis
-        .queries()
+    let argument = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.find("value: T").unwrap() + 7)
         .unwrap();
     assert_ne!(target.id, argument.id);

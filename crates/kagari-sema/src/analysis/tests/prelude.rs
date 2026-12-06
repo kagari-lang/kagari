@@ -1,4 +1,4 @@
-use crate::analysis::*;
+use crate::db::SemanticDb;
 use crate::tests::{authored_sources, with_standard_sources};
 use crate::{declarations::DeclarationId, typeck::table::CallTarget};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity};
@@ -16,15 +16,15 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
     let file = sources
         .set("cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let headers = db
-        .declarations(
+        .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
     let DeclarationId::Definition(owner) = &headers
-        .file(file)
+        .module(file)
         .unwrap()
         .declarations()
         .iter()
@@ -34,12 +34,16 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
     else {
         panic!("function");
     };
-    let old = db
-        .body(
+    let old_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            owner,
             &Default::default(),
         )
+        .unwrap();
+    let old = old_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(old.diagnostics().is_empty());
@@ -55,35 +59,43 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
     sources
         .set("cache.kgr", edited.clone(), SourceLayer::Overlay)
         .unwrap();
-    let current = db
-        .body(
+    let current_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            owner,
             &Default::default(),
         )
+        .unwrap();
+    let current = current_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(current.type_table().call_resolution(old_call).is_none());
     let owner_path = owner.clone();
-    let mut fresh_database = AnalysisDatabase::default();
+    let mut fresh_database = SemanticDb::default();
     let fresh_headers = fresh_database
-        .declarations(
+        .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
     let fresh_owner = fresh_headers
-        .file(file)
+        .module(file)
         .unwrap()
         .declarations()
         .canonical_source_name(&owner_path)
         .unwrap();
-    let fresh = fresh_database
-        .body(
+    let fresh_project = fresh_database
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            fresh_owner,
             &Default::default(),
         )
+        .unwrap();
+    let fresh = fresh_project
+        .module_by_identity((fresh_owner).module())
+        .expect("selected module")
+        .body(fresh_owner, &Default::default())
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(
@@ -98,12 +110,16 @@ fn selected_ordinary_calls_follow_edited_source_and_signatures() {
             SourceLayer::Overlay,
         )
         .unwrap();
-    let changed = db
-        .body(
+    let changed_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            owner,
             &Default::default(),
         )
+        .unwrap();
+    let changed = changed_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(matches!(changed.diagnostics(), [diagnostic] if matches!(
@@ -140,7 +156,7 @@ fn range_projection_helpers_are_private_to_the_core_ops_owner() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
 
     let snapshot = db
         .snapshot(
@@ -148,7 +164,12 @@ fn range_projection_helpers_are_private_to_the_core_ops_owner() {
             &Default::default(),
         )
         .unwrap();
-    let diagnostics = snapshot.file(file).unwrap().result().diagnostics();
+    let diagnostics = snapshot
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(
         matches!(diagnostics, [diagnostic] if matches!(&diagnostic.kind,
             DiagnosticKind::ImportNotPublic { path } if path == "core::ops::range_bound")),
@@ -186,16 +207,19 @@ fn imported_native_function_with_a_former_helper_name_keeps_its_declaration() {
         .unwrap()
         .module_identity()
         .clone();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources, &Default::default())
         .unwrap();
-    let file = snapshot.file(file).unwrap();
+    let file = snapshot.module(file).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let facts = file.result().facts();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let definitions = file.declarations();
     let expected = definitions
         .member(
@@ -266,15 +290,15 @@ fn selected_standard_variants_and_propagation_match_fresh_facts_after_an_edit() 
     let file = sources
         .set("cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let headers = db
-        .declarations(
+        .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
     let DeclarationId::Definition(owner) = &headers
-        .file(file)
+        .module(file)
         .unwrap()
         .declarations()
         .iter()
@@ -284,12 +308,16 @@ fn selected_standard_variants_and_propagation_match_fresh_facts_after_an_edit() 
     else {
         panic!("function");
     };
-    let old = db
-        .body(
+    let old_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            owner,
             &Default::default(),
         )
+        .unwrap();
+    let old = old_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(old.diagnostics().is_empty(), "{:?}", old.diagnostics());
@@ -300,34 +328,42 @@ fn selected_standard_variants_and_propagation_match_fresh_facts_after_an_edit() 
             SourceLayer::Overlay,
         )
         .unwrap();
-    let current = db
-        .body(
+    let current_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            owner,
             &Default::default(),
         )
+        .unwrap();
+    let current = current_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     let owner_path = owner.clone();
-    let mut fresh_database = AnalysisDatabase::default();
+    let mut fresh_database = SemanticDb::default();
     let fresh_headers = fresh_database
-        .declarations(
+        .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
     let fresh_owner = fresh_headers
-        .file(file)
+        .module(file)
         .unwrap()
         .declarations()
         .canonical_source_name(&owner_path)
         .unwrap();
-    let fresh = fresh_database
-        .body(
+    let fresh_project = fresh_database
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            fresh_owner,
             &Default::default(),
         )
+        .unwrap();
+    let fresh = fresh_project
+        .module_by_identity((fresh_owner).module())
+        .expect("selected module")
+        .body(fresh_owner, &Default::default())
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(

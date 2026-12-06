@@ -14,7 +14,7 @@ use {
 };
 
 use {
-    crate::{CheckedAnalysis, analysis::AnalysisSnapshot},
+    crate::{CheckedAnalysis, analysis::error::AnalysisError, db::ProjectView},
     kagari_base::cancellation::CancellationToken,
     kagari_hir::imports::{ModuleOrderError, SourceDeclRef, SourceUnit},
     std::ptr,
@@ -40,6 +40,8 @@ pub enum ProgramCheckError {
     Graph(ModuleOrderError),
     /// Reachable file analyses contain error-severity diagnostics.
     Diagnostics(Vec<ProgramDiagnostic>),
+    /// Semantic preparation failed before a checked closure could be built.
+    Preparation(AnalysisError),
     /// Cooperative cancellation interrupted closure validation.
     Cancelled,
     /// Checked module facts do not belong to the graph source unit.
@@ -59,7 +61,7 @@ pub enum ProgramCheckError {
 /// SourceDeclRef --file + complete SourceUnit check--> module -> TypedFunction
 /// ```
 ///
-/// Built by [`AnalysisSnapshot::check_program`]. Module ordering is deterministic,
+/// Built by [`ProjectView::check_program`]. Module ordering is deterministic,
 /// not a topological execution order; cycles and diamonds contain each member once.
 /// Members cannot be replaced with facts from another snapshot after checking.
 /// The next compiler stage consumes checked HIR; this value is not executable code.
@@ -103,12 +105,7 @@ impl CheckedProgram {
         id: &SourceDeclRef,
     ) -> Option<(&CheckedAnalysis, &TypedFunction)> {
         let module = self.source_module(id.unit)?;
-        let function = module
-            .typed
-            .signatures
-            .functions()
-            .iter()
-            .find(|function| Some(function.id) == id.function())?;
+        let function = module.typed.signatures().function(id.function()?)?;
         Some((module, function))
     }
 
@@ -146,10 +143,10 @@ impl CheckedProgram {
     }
 }
 
-impl AnalysisSnapshot {
+impl ProjectView {
     /// Validates and captures the root's reachable source dependency closure.
     ///
-    /// Reads already prepared file analysis; it neither executes scripts nor verifies MIR.
+    /// Prepares signatures and checks reachable bodies if needed. It neither executes scripts nor verifies MIR.
     /// Every returned member is error-free and retains this snapshot's checked facts.
     ///
     /// # Errors
@@ -162,7 +159,7 @@ impl AnalysisSnapshot {
     /// ```
     /// use kagari_base::identity::ModuleIdentity;
     /// use kagari_hir::imports::ResolvedTarget;
-    /// use kagari_sema::analysis::AnalysisDatabase;
+    /// use kagari_sema::db::SemanticDb;
     /// use kagari_source::source_database::{SourceDatabase, SourceLayer};
     ///
     /// let mut sources = SourceDatabase::default();
@@ -175,10 +172,10 @@ impl AnalysisSnapshot {
     /// let app = sources.set("app.kgr",
     ///     "use pkg::api::sum as add; fn main() -> i32 { add(41) }".into(),
     ///     SourceLayer::Base).unwrap();
-    /// let mut database = AnalysisDatabase::default();
+    /// let mut database = SemanticDb::default();
     /// let snapshot = database.snapshot(sources.snapshot(), &Default::default()).unwrap();
-    /// let analysis = snapshot.file(app).unwrap();
-    /// let target = analysis.result().facts().names.imports.directives[0]
+    /// let analysis = snapshot.module(app).unwrap();
+    /// let target = analysis.names().imports.directives[0]
     ///     .resolution.target().unwrap();
     /// let ResolvedTarget::Source(target) = target else { panic!("expected a source function") };
     /// assert_eq!(target.unit.file, math);
@@ -194,7 +191,7 @@ impl AnalysisSnapshot {
     ) -> Result<CheckedProgram, ProgramCheckError> {
         cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
         let root_source = self
-            .file(root)
+            .module(root)
             .ok_or(ProgramCheckError::MissingFile(root))?;
         let order = self
             .module_graph()
@@ -203,6 +200,16 @@ impl AnalysisSnapshot {
                 ModuleOrderError::Cancelled => ProgramCheckError::Cancelled,
                 error => ProgramCheckError::Graph(error),
             })?;
+        self.analyze_modules(
+            order.iter().map(|id| {
+                self.module_graph()
+                    .node(id)
+                    .expect("ordered graph node")
+                    .file
+            }),
+            cancel,
+        )
+        .map_err(preparation_error)?;
         let mut modules = Vec::with_capacity(order.len());
         let mut by_file = HashMap::default();
         let mut dependencies = HashMap::default();
@@ -215,9 +222,10 @@ impl AnalysisSnapshot {
                 .node(&identity)
                 .expect("ordered graph node");
             let file = self
-                .file(node.file)
+                .module(node.file)
                 .ok_or(ProgramCheckError::MissingFile(node.file))?;
-            let facts = file.result().facts();
+            let result = file.analyze(cancel).map_err(preparation_error)?;
+            let facts = result.facts();
             let unit = facts.names.items.source_unit();
             if file.source().revision() != node.revision
                 || unit.is_none_or(|unit| {
@@ -241,7 +249,7 @@ impl AnalysisSnapshot {
                     });
                 }
             }
-            for diagnostic in file.semantic_diagnostics() {
+            for diagnostic in file.semantic_diagnostics(result) {
                 cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
                 if diagnostic.severity == Severity::Error {
                     diagnostics.push(ProgramDiagnostic {
@@ -258,8 +266,7 @@ impl AnalysisSnapshot {
             if !source_diagnostics
                 .iter()
                 .any(|d| d.severity == Severity::Error)
-                && !file
-                    .result()
+                && !result
                     .diagnostics()
                     .iter()
                     .any(|diagnostic| diagnostic.severity == Severity::Error)
@@ -283,5 +290,12 @@ impl AnalysisSnapshot {
         };
         program.exports = ProgramExports::collect(&program, cancel)?;
         Ok(program)
+    }
+}
+
+fn preparation_error(error: AnalysisError) -> ProgramCheckError {
+    match error {
+        AnalysisError::Cancelled => ProgramCheckError::Cancelled,
+        error => ProgramCheckError::Preparation(error),
     }
 }

@@ -21,7 +21,7 @@ use kagari_compiler::{
     },
 };
 use kagari_exec::ids::FunctionRef;
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 #[test]
@@ -31,7 +31,7 @@ fn selected_fault_origin_survives_stripped_source_free_execution() {
     let root = sources
         .set("selected-origin.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();

@@ -4,6 +4,7 @@ use crate::tests::common::definition;
 use kagari_base::identity::DefinitionKind;
 use kagari_hir::hir::expr::ExprKind;
 use kagari_source::diagnostic::DiagnosticKind;
+use kagari_source::source::SourceFile;
 use kagari_types::ty::{Ty, TyKind};
 
 #[test]
@@ -127,12 +128,12 @@ fn composite_annotations_retain_structure_without_authorizing_codegen() {
             let root = sources
                 .set("annotations.kgr", text.clone(), SourceLayer::Base)
                 .unwrap();
-            let mut db = AnalysisDatabase::default();
+            let mut db = SemanticDb::default();
             let snapshot = db
                 .snapshot(sources.snapshot(), &Default::default())
                 .unwrap();
             let file = snapshot.file(root).unwrap();
-            assert!(!file.result().diagnostics().is_empty(), "{declaration}");
+            assert!(!file.analyze(&Default::default()).unwrap().diagnostics().is_empty(), "{declaration}");
             let ty = file.type_at(text.find(annotation).unwrap()).unwrap();
             assert!(ty.is_unresolved(), "{declaration}: {ty:?}");
             assert!(

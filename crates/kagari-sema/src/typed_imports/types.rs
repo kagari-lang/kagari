@@ -1,7 +1,7 @@
 //! Nominal type imports are built from declarations, before signature checking.
 
 use crate::{
-    DeclaredAnalysis,
+    db::declarations::DeclaredModule,
     declarations::{Declaration, DeclarationId},
     language::types::TypeConstructor,
     resolver::resolved::ResolvedName,
@@ -66,13 +66,20 @@ pub struct ImportedTypes {
 
 /// Borrowed declaration-stage modules and a lazily prepared shared nominal surface cache.
 pub(crate) struct TypeCatalog<'a> {
-    modules: HashMap<FileId, &'a DeclaredAnalysis>,
+    modules: HashMap<FileId, &'a DeclaredModule>,
     surfaces: RefCell<Option<HashMap<DefinitionId, ImportedType>>>,
     aliases: RefCell<HashMap<DefinitionId, aliases::CanonicalAlias>>,
 }
 
+/// Refined import data independent of declaration/navigation records.
+#[derive(Debug, Default)]
+pub(crate) struct PureTypeSurfaces {
+    aliases: HashMap<DefinitionId, aliases::CanonicalAlias>,
+    supertraits: HashMap<DefinitionId, Vec<NominalTy>>,
+}
+
 impl<'a> TypeCatalog<'a> {
-    pub(crate) fn new(modules: impl IntoIterator<Item = &'a DeclaredAnalysis>) -> Self {
+    pub(crate) fn new(modules: impl IntoIterator<Item = &'a DeclaredModule>) -> Self {
         Self {
             surfaces: Default::default(),
             aliases: Default::default(),
@@ -105,8 +112,8 @@ impl<'a> TypeCatalog<'a> {
                 && let Some(module) = self.modules.get(&source.unit.file)
                 && source
                     .unit
-                    .matches(&module.lowered, &module.record.names.facts.catalog)
-                && let Some(declaration) = module.record.declarations.variant(variant)
+                    .matches(&module.lowered, &module.names.facts.catalog)
+                && let Some(declaration) = module.declarations.variant(variant)
                 && let DeclarationId::Definition(id) = &declaration.id
             {
                 result.variants.insert(id.clone(), declaration.clone());
@@ -162,7 +169,7 @@ impl<'a> TypeCatalog<'a> {
         };
         if !target
             .unit
-            .matches(&module.lowered, &module.record.names.facts.catalog)
+            .matches(&module.lowered, &module.names.facts.catalog)
         {
             return Ok(None);
         }
@@ -170,13 +177,11 @@ impl<'a> TypeCatalog<'a> {
         let source = *target;
         if let SourceItem::TypeAlias(id) = item {
             let declaration = module
-                .record
                 .declarations
                 .target(ResolvedName::TypeAlias(id))
                 .cloned();
             return Ok(declaration.map(|declaration| {
                 let identity = module
-                    .record
                     .declarations
                     .definition(ResolvedName::TypeAlias(id))
                     .expect("alias declaration");
@@ -204,7 +209,7 @@ impl<'a> TypeCatalog<'a> {
             .borrow()
             .as_ref()
             .and_then(|cache| {
-                cache.get(module.record.declarations.definition(match item {
+                cache.get(module.declarations.definition(match item {
                     SourceItem::Struct(id) => ResolvedName::Struct(id),
                     SourceItem::Enum(id) => ResolvedName::Enum(id),
                     SourceItem::Trait(id) => ResolvedName::Trait(id),
@@ -215,7 +220,7 @@ impl<'a> TypeCatalog<'a> {
         Ok(Some(imported.unwrap_or(surface)))
     }
 
-    fn surface(module: &DeclaredAnalysis, source: SourceDeclRef) -> Option<ImportedType> {
+    fn surface(module: &DeclaredModule, source: SourceDeclRef) -> Option<ImportedType> {
         let item = source.item;
         let resolved = match item {
             SourceItem::NativeType(id) => ResolvedName::NativeType(id),
@@ -224,19 +229,18 @@ impl<'a> TypeCatalog<'a> {
             SourceItem::Trait(id) => ResolvedName::Trait(id),
             _ => return None,
         };
-        let declaration = module.record.declarations.target(resolved)?;
+        let declaration = module.declarations.target(resolved)?;
         let DeclarationId::Definition(identity) = &declaration.id else {
             return None;
         };
         let native_type = match item {
-            SourceItem::NativeType(id) => module.record.declarations.native_type(id),
+            SourceItem::NativeType(id) => module.declarations.native_type(id),
             _ => None,
         };
         let nominal = NominalTy {
             associated_types: Default::default(),
             declaration: identity.clone(),
             arguments: module
-                .record
                 .declarations
                 .parameters_of(identity)
                 .into_iter()
@@ -299,7 +303,6 @@ impl<'a> TypeCatalog<'a> {
                         Some(ImportedTraitMethod {
                             name: method.name.clone(),
                             declaration: module
-                                .record
                                 .declarations
                                 .definition(ResolvedName::Function(method.function))?
                                 .clone(),
@@ -311,14 +314,14 @@ impl<'a> TypeCatalog<'a> {
         })
     }
 
-    fn prepare_surfaces(&self, cancel: &CancellationToken) -> Result<(), Cancelled> {
-        if self.surfaces.borrow().is_some() {
-            return Ok(());
-        }
+    fn initial_surfaces(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<HashMap<DefinitionId, ImportedType>, Cancelled> {
         let mut initial = HashMap::default();
         for module in self.modules.values() {
             cancel.check()?;
-            let Some(unit) = module.record.declarations.source_unit(&module.lowered) else {
+            let Some(unit) = module.declarations.source_unit(&module.lowered) else {
                 continue;
             };
             for item in &module.lowered.module.headers.traits {
@@ -335,7 +338,76 @@ impl<'a> TypeCatalog<'a> {
                 }
             }
         }
-        *self.surfaces.borrow_mut() = Some(initial);
+        Ok(initial)
+    }
+
+    pub(crate) fn restore_surfaces(
+        &self,
+        pure: &PureTypeSurfaces,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        let mut surfaces = self.initial_surfaces(cancel)?;
+        if surfaces.len() != pure.supertraits.len() {
+            return Ok(false);
+        }
+        for (id, surface) in &mut surfaces {
+            cancel.check()?;
+            let Some(parents) = pure.supertraits.get(id) else {
+                return Ok(false);
+            };
+            surface.supertraits.clone_from(parents);
+        }
+        let mut aliases = 0;
+        for module in self.modules.values() {
+            for alias in &module.lowered.module.headers.type_aliases {
+                cancel.check()?;
+                let Some(id) = module
+                    .declarations
+                    .definition(ResolvedName::TypeAlias(alias.id))
+                else {
+                    return Ok(false);
+                };
+                if !pure.aliases.contains_key(id) {
+                    return Ok(false);
+                }
+                aliases += 1;
+            }
+        }
+        if aliases != pure.aliases.len() {
+            return Ok(false);
+        }
+        *self.aliases.borrow_mut() = pure.aliases.clone();
+        *self.surfaces.borrow_mut() = Some(surfaces);
+        Ok(true)
+    }
+
+    pub(crate) fn pure_surfaces(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<PureTypeSurfaces, Cancelled> {
+        self.prepare_surfaces(cancel)?;
+        let supertraits = self
+            .surfaces
+            .borrow()
+            .as_ref()
+            .expect("prepared surfaces")
+            .iter()
+            .map(|(id, surface)| {
+                cancel.check()?;
+                Ok((id.clone(), surface.supertraits.clone()))
+            })
+            .collect::<Result<_, Cancelled>>()?;
+        Ok(PureTypeSurfaces {
+            aliases: self.aliases.borrow().clone(),
+            supertraits,
+        })
+    }
+
+    fn prepare_surfaces(&self, cancel: &CancellationToken) -> Result<(), Cancelled> {
+        if self.surfaces.borrow().is_some() {
+            return Ok(());
+        }
+        *self.surfaces.borrow_mut() = Some(self.initial_surfaces(cancel)?);
         self.prepare_aliases(cancel)?;
         // Alias targets can project inherited members, while parent arguments
         // can contain aliases. Refine both against the preceding surface rather
@@ -346,8 +418,8 @@ impl<'a> TypeCatalog<'a> {
             let mut next = previous.clone();
             for module in self.modules.values() {
                 cancel.check()?;
-                let mut declarations = module.record.declarations.clone();
-                declarations.imported_types = self.bindings(module.record.names.facts(), cancel)?;
+                let mut declarations = module.declarations.clone();
+                declarations.imported_types = self.bindings(module.names.facts(), cancel)?;
                 for item in &module.lowered.module.headers.traits {
                     let Some(id) = declarations.definition(ResolvedName::Trait(item.id)) else {
                         continue;

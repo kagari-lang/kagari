@@ -1,11 +1,10 @@
-use crate::analysis::{AnalysisDatabase, FileAnalysis};
+use crate::{AnalysisResult, AnalyzedModule, db::SemanticDb};
 use kagari_hir::hir::ids::BodyOwner;
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     source_database::{SourceDatabase, SourceLayer},
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::sync::Arc;
 
 const POINT: &str = "struct Point { val x: i32, val y: i32 }";
 const NESTED: &str = "
@@ -13,19 +12,24 @@ struct Inner<T> { val value: T, val spare: bool }
 struct Outer<T> { val value: Inner<T>, val spare: i32 }
 ";
 
-fn analyze_source(source: &str) -> Arc<FileAnalysis> {
+fn analyze_source(source: &str) -> AnalysisResult<AnalyzedModule> {
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("patterns.kgr", source.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    snapshot.file(root).unwrap().clone()
+    snapshot
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone()
 }
 
 fn check_source(source: &str) -> Vec<Diagnostic> {
-    analyze_source(source).result().diagnostics().to_vec()
+    analyze_source(source).diagnostics().to_vec()
 }
 
 fn assert_pattern_diagnostics(source: &str, expected: &[&str]) {
@@ -319,7 +323,7 @@ fn declaration_pattern_diverging_variant_retains_payload_type_and_checks_shape()
             "{header} fn f() -> i32 {{ val {pattern} = {{ return 42; }} else {{ return 1; }}; x }}"
         );
         let file = analyze_source(&source);
-        let analysis = file.result();
+        let analysis = file;
         assert!(
             analysis.diagnostics().is_empty(),
             "{source}: {:?}",
@@ -409,8 +413,8 @@ fn declaration_pattern_refutable_forms_remain_rejected() {
 fn declaration_pattern_host_values_bind_without_decomposing() {
     let source = include_str!("../../tests/fixtures/native/host_patterns.kgr");
     let file = analyze_source(source);
-    let facts = file.result().facts();
-    let diagnostics = file.result().diagnostics();
+    let facts = file.facts();
+    let diagnostics = file.diagnostics();
     assert!(
         matches!(diagnostics, [d] if matches!(&d.kind, DiagnosticKind::PatternTypeMismatch { expected, found } if expected == "Item" && found == "struct pattern `Item`")),
         "{diagnostics:?}"
@@ -470,7 +474,7 @@ fn declaration_pattern_noncompletion_retains_static_validation_and_required_init
         "fn bad() { val (left, right) = ; }",
     ] {
         let file = analyze_source(source);
-        assert!(!file.result().diagnostics().is_empty(), "{source}");
-        assert!(file.result().clone().into_codegen().is_err(), "{source}");
+        assert!(!file.diagnostics().is_empty(), "{source}");
+        assert!(file.clone().into_codegen().is_err(), "{source}");
     }
 }

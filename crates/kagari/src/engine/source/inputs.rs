@@ -17,7 +17,7 @@ use kagari_bytecode::artifact::KAGARI_COMPILER_FINGERPRINT;
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
 use kagari_exec::source::MAX_SOURCE_BYTES;
 use kagari_mir::passes::PassOptions;
-use kagari_sema::analysis::{AnalysisSnapshot, inputs::AnalysisInputs};
+use kagari_sema::{analysis::inputs::AnalysisInputs, db::ProjectView};
 use kagari_source::{
     identity::FileId,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
@@ -67,13 +67,13 @@ struct DocumentInput<'a> {
 
 impl CheckedInputs {
     pub(super) fn capture(
-        snapshot: &AnalysisSnapshot,
+        snapshot: &ProjectView,
         root: FileId,
         provenance: Option<PackageBuildInput>,
         source_providers: Option<ProviderSelection>,
     ) -> CompileResult<Arc<Self>> {
         let root = snapshot
-            .file(root)
+            .module(root)
             .ok_or_else(|| source_error("file is absent from this source snapshot"))?;
         Ok(Arc::new(Self {
             sources: snapshot.physical_sources().clone(),
@@ -282,8 +282,7 @@ impl CheckedInputs {
             .snapshot(self.sources.clone(), cancel)
             .map_err(analysis_error)?;
         let root = snapshot
-            .declaration_snapshot()
-            .files()
+            .modules()
             .find(|file| file.source().module_identity() == &self.root)
             .ok_or_else(|| source_error(format!("captured root is absent: {}", self.root)))?
             .source()

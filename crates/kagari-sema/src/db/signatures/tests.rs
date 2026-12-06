@@ -1,4 +1,6 @@
 use super::*;
+use crate::db::ProjectView;
+use crate::db::SemanticDb;
 use crate::{
     declarations::DeclarationId,
     tests::{authored_sources, with_foundation_sources},
@@ -15,8 +17,8 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
-fn query(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> SignatureSnapshot {
-    db.signatures(
+fn query(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
+    db.snapshot(
         with_foundation_sources(sources.snapshot()),
         &Default::default(),
     )
@@ -36,15 +38,20 @@ fn provider_projection_rejects_nested_recovery_in_a_signature_snapshot() {
         )
         .unwrap();
     let cancel = CancellationToken::default();
-    let snapshot = AnalysisDatabase::default()
-        .signatures(sources.snapshot(), &cancel)
+    let snapshot = SemanticDb::default()
+        .snapshot(sources.snapshot(), &cancel)
         .unwrap();
     project_provider_modules(&snapshot, [id], &cancel).expect("valid generic Native contract");
     for recovery in [Ty::infer(23), Ty::unknown(), Ty::error()] {
-        let mut forged = snapshot.clone();
-        let file = Arc::make_mut(Arc::make_mut(&mut forged.files).get_mut(&id).unwrap());
-        let record = Arc::make_mut(&mut file.prepared.record);
-        let signatures = &mut Arc::make_mut(&mut record.signatures).facts;
+        let mut forged = SemanticDb::default()
+            .snapshot(sources.snapshot(), &cancel)
+            .unwrap();
+        let file = forged
+            .test_signature_facts_mut(&cancel)
+            .files
+            .get_mut(&id)
+            .unwrap();
+        let signatures = &mut Arc::make_mut(&mut file.signatures).facts;
         let function = signatures
             .functions
             .iter_mut()
@@ -91,17 +98,20 @@ fn implementation_overlap_reports_every_reachable_pair_at_its_defining_ranges() 
             ("beta", "common", "common"),
         ],
     );
-    let signatures = AnalysisDatabase::default()
-        .signatures(with_foundation_sources(sources), &Default::default())
+    let signatures = SemanticDb::default()
+        .snapshot(with_foundation_sources(sources), &Default::default())
         .unwrap();
     let diagnostics = |package, module| {
         let identity = ModuleIdentity::new(package, [module]).unwrap();
         let file = signatures
-            .declaration_snapshot()
-            .files()
+            .modules()
             .find(|file| file.source().module_identity() == &identity)
             .unwrap();
-        signatures.file(file.source().id()).unwrap().diagnostics()
+        signatures
+            .module(file.source().id())
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
     };
     let impl_range = |text: &str| Span::new(text.find("impl").unwrap(), text.trim_end().len());
     let location = |module, Span { start, end }| format!("{module} (bytes {start}..{end})");
@@ -146,13 +156,27 @@ fn applied_bounds_are_signature_diagnostics_and_rebase_without_body_analysis() {
     let id = sources
         .set("applications.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let original = query(&mut db, &sources);
-    let file = original.file(id).unwrap();
-    assert_eq!(file.diagnostics().len(), 4, "{:?}", file.diagnostics());
-    assert_eq!(file.signatures().diagnostics().len(), 4);
+    let file = original.module(id).unwrap();
     assert_eq!(
-        file.diagnostics()
+        file.signature_diagnostics(&Default::default())
+            .unwrap()
+            .len(),
+        4,
+        "{:?}",
+        file.signature_diagnostics(&Default::default()).unwrap()
+    );
+    assert_eq!(
+        file.signatures(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .len(),
+        4
+    );
+    assert_eq!(
+        file.signature_diagnostics(&Default::default())
+            .unwrap()
             .iter()
             .filter(|d| d.kind.code() == "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED")
             .count(),
@@ -163,15 +187,32 @@ fn applied_bounds_are_signature_diagnostics_and_rebase_without_body_analysis() {
         .set("applications.kgr", edit.clone(), SourceLayer::Overlay)
         .unwrap();
     let changed = query(&mut db, &sources);
-    let fresh = query(&mut AnalysisDatabase::default(), &sources);
+    let fresh = query(&mut SemanticDb::default(), &sources);
     assert_eq!(
-        changed.file(id).unwrap().diagnostics(),
-        fresh.file(id).unwrap().diagnostics()
+        changed
+            .module(id)
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap(),
+        fresh
+            .module(id)
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
     );
-    let changed_diagnostics = changed.file(id).unwrap().diagnostics();
+    let changed_diagnostics = changed
+        .module(id)
+        .unwrap()
+        .signature_diagnostics(&Default::default())
+        .unwrap();
     assert_eq!(changed_diagnostics.len(), 4);
     let shift = edit.len() - text.len();
-    for (old, current) in file.diagnostics().iter().zip(changed_diagnostics) {
+    for (old, current) in file
+        .signature_diagnostics(&Default::default())
+        .unwrap()
+        .iter()
+        .zip(changed_diagnostics)
+    {
         assert_eq!(old.kind, current.kind);
         let old_span = old.span.unwrap();
         let current_span = current.span.unwrap();
@@ -190,9 +231,20 @@ fn applied_bounds_are_signature_diagnostics_and_rebase_without_body_analysis() {
             &Default::default(),
         )
         .unwrap();
-    assert_eq!(full.file(id).unwrap().result().diagnostics().len(), 4);
     assert_eq!(
-        full.signature_snapshot().file(id).unwrap().diagnostics(),
+        full.module(id)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .len(),
+        4
+    );
+    assert_eq!(
+        full.module(id)
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap(),
         changed_diagnostics
     );
     sources
@@ -205,12 +257,18 @@ fn applied_bounds_are_signature_diagnostics_and_rebase_without_body_analysis() {
         .unwrap();
     assert!(
         query(&mut db, &sources)
-            .file(id)
+            .module(id)
             .unwrap()
-            .diagnostics()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
             .is_empty()
     );
-    assert_eq!(file.diagnostics().len(), 4);
+    assert_eq!(
+        file.signature_diagnostics(&Default::default())
+            .unwrap()
+            .len(),
+        4
+    );
 }
 
 #[test]
@@ -245,9 +303,16 @@ fn imported_applied_bound_changes_invalidate_signature_diagnostics() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let original = query(&mut db, &sources);
-    assert!(original.file(id).unwrap().diagnostics().is_empty());
+    assert!(
+        original
+            .module(id)
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
+            .is_empty()
+    );
 
     sources
         .set(
@@ -257,17 +322,46 @@ fn imported_applied_bound_changes_invalidate_signature_diagnostics() {
         )
         .unwrap();
     let changed = query(&mut db, &sources);
-    assert_eq!(changed.file(id).unwrap().diagnostics().len(), 1);
+    assert_eq!(
+        changed
+            .module(id)
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
+            .len(),
+        1
+    );
 
     assert_eq!(
-        changed.file(id).unwrap().diagnostics()[0].kind.code(),
+        changed
+            .module(id)
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap()[0]
+            .kind
+            .code(),
         "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED"
     );
-    assert!(original.file(id).unwrap().diagnostics().is_empty());
-    let fresh = query(&mut AnalysisDatabase::default(), &sources);
+    assert!(
+        original
+            .module(id)
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
+            .is_empty()
+    );
+    let fresh = query(&mut SemanticDb::default(), &sources);
     assert_eq!(
-        changed.file(id).unwrap().diagnostics(),
-        fresh.file(id).unwrap().diagnostics()
+        changed
+            .module(id)
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap(),
+        fresh
+            .module(id)
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
     );
     sources
         .set(
@@ -278,9 +372,10 @@ fn imported_applied_bound_changes_invalidate_signature_diagnostics() {
         .unwrap();
     assert!(
         query(&mut db, &sources)
-            .file(id)
+            .module(id)
             .unwrap()
-            .diagnostics()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
             .is_empty()
     );
 }
@@ -297,7 +392,7 @@ fn signatures_own_constraints_for_shadowed_parameters_before_body_analysis() {
         );
         let mut sources = SourceDatabase::default();
         let id = sources.set("bounds.kgr", text, SourceLayer::Base).unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let snapshot = query(&mut db, &sources);
         let file = snapshot.file(id).unwrap();
         assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
@@ -331,13 +426,13 @@ fn signatures_own_constraints_for_shadowed_parameters_before_body_analysis() {
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
         let analysis = full.file(id).unwrap();
-        assert_eq!(analysis.result().diagnostics().len(), 1);
+        assert_eq!(analysis.analyze(&Default::default()).unwrap().diagnostics().len(), 1);
         assert_eq!(
-            analysis.result().diagnostics()[0].kind.code(),
+            analysis.analyze(&Default::default()).unwrap().diagnostics()[0].kind.code(),
             "KG_RESOLVE_UNKNOWN_NAME"
         );
         let checked = analysis
-            .result()
+            .analyze(&Default::default()).unwrap()
             .facts()
             .typed
             .signatures
@@ -357,13 +452,13 @@ fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
     let id = sources
         .set("bound-edit.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = query(&mut db, &sources);
     let original = old
-        .file(id)
+        .module(id)
         .unwrap()
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|f| f.name == "pass")
@@ -377,10 +472,10 @@ fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
         .unwrap();
     let edited = query(&mut db, &sources);
     let unchanged = edited
-        .file(id)
+        .module(id)
         .unwrap()
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|f| f.name == "pass")
@@ -392,7 +487,14 @@ fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
             &Default::default(),
         )
         .unwrap();
-    assert!(good.file(id).unwrap().result().diagnostics().is_empty());
+    assert!(
+        good.module(id)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     sources
         .set(
             "bound-edit.kgr",
@@ -402,10 +504,10 @@ fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
         .unwrap();
     let changed = query(&mut db, &sources);
     let current = changed
-        .file(id)
+        .module(id)
         .unwrap()
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|f| f.name == "pass")
@@ -417,39 +519,29 @@ fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
             &Default::default(),
         )
         .unwrap();
-    let analysis = bad.file(id).unwrap();
+    let analysis = bad.module(id).unwrap();
     assert!(
         analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| d.kind.code() == "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED")
     );
-    let fresh = query(&mut AnalysisDatabase::default(), &sources);
+    let fresh = query(&mut SemanticDb::default(), &sources);
     changed
-        .file(id)
+        .module(id)
         .unwrap()
-        .signatures()
-        .as_ref()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .assert_same_source_facts(
-            fresh.file(id).unwrap().signatures().as_ref().facts(),
-            changed
-                .file(id)
-                .unwrap()
-                .prepared
-                .lowered
-                .module
-                .nodes
-                .arena(),
             fresh
-                .file(id)
+                .module(id)
                 .unwrap()
-                .prepared
-                .lowered
-                .module
-                .nodes
-                .arena(),
+                .signatures(&Default::default())
+                .unwrap(),
+            changed.module(id).unwrap().lowered().module.nodes.arena(),
+            fresh.module(id).unwrap().lowered().module.nodes.arena(),
         );
 }
 
@@ -460,25 +552,31 @@ fn independent_signature_query_preserves_errors_without_body_analysis() {
     let id = sources
         .set("signatures.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let signatures = query(&mut db, &sources);
-    let file = signatures.file(id).unwrap();
-    let declarations = signatures.declaration_snapshot().file(id).unwrap();
+    let file = signatures.module(id).unwrap();
+    let declarations = signatures.module(id).unwrap();
     assert!(std::ptr::eq(file.lowered(), declarations.lowered()));
     assert!(
         file.declarations()
             .iter()
             .all(|d| !matches!(d.id, DeclarationId::Binding(_)))
     );
-    assert_eq!(file.diagnostics().len(), 2);
+    assert_eq!(
+        file.signature_diagnostics(&Default::default())
+            .unwrap()
+            .len(),
+        2
+    );
     assert!(
-        file.diagnostics()
+        file.signature_diagnostics(&Default::default())
+            .unwrap()
             .iter()
             .all(|d| matches!(d.kind, DiagnosticKind::UnknownType { .. }))
     );
     let good = file
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|f| f.name == "good")
@@ -489,18 +587,38 @@ fn independent_signature_query_preserves_errors_without_body_analysis() {
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     assert_eq!(
-        file.diagnostics(),
-        full.signature_snapshot().file(id).unwrap().diagnostics()
+        file.signature_diagnostics(&Default::default()).unwrap(),
+        full.module(id)
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
     );
-    assert!(Arc::ptr_eq(
-        full.signature_snapshot().file(id).unwrap().signatures(),
-        full.file(id).unwrap().signatures()
+    assert!(std::ptr::eq(
+        full.module(id)
+            .unwrap()
+            .signatures(&Default::default())
+            .unwrap(),
+        full.module(id)
+            .unwrap()
+            .signatures(&Default::default())
+            .unwrap()
     ));
     assert!(std::ptr::eq(
-        full.declaration_snapshot().file(id).unwrap().lowered(),
-        full.file(id).unwrap().result().facts().lowered.as_ref(),
+        full.module(id).unwrap().lowered(),
+        full.module(id)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .lowered
+            .as_ref(),
     ));
-    let diagnostics = full.file(id).unwrap().result().diagnostics();
+    let diagnostics = full
+        .module(id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(
         diagnostics
             .iter()
@@ -520,22 +638,35 @@ fn constant_annotation_keeps_impl_self_type_in_signatures_and_initializers() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let cancel = CancellationToken::default();
-    let signatures = db.signatures(sources.snapshot(), &cancel).unwrap();
-    let file = signatures.file(id).unwrap();
+    let signatures = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    let file = signatures.module(id).unwrap();
     let member = &file.lowered().module.headers.impls[0].associated_consts[0];
     let initializer = member.initializer.unwrap();
-    let facts = file.signatures().facts().signature_facts();
+    let facts = file
+        .signatures(&Default::default())
+        .unwrap()
+        .signature_facts();
     let expected = Ty::builtin(BuiltinType::I32);
     assert_eq!(
         facts.type_ref(member.ty).map(|fact| &fact.ty),
         Some(&expected)
     );
-    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+    assert!(
+        file.signature_diagnostics(&Default::default())
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        file.signature_diagnostics(&Default::default()).unwrap()
+    );
 
     let snapshot = db.snapshot(sources.snapshot(), &cancel).unwrap();
-    let result = snapshot.file(id).unwrap().result();
+    let result = snapshot
+        .module(id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",
@@ -562,10 +693,14 @@ fn constant_missing_initializer_diagnostic_stays_with_its_owner() {
             SourceLayer::Base,
         )
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let result = snapshot.file(id).unwrap().result();
+    let result = snapshot
+        .module(id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
     let facts = result.facts();
     let module = &facts.lowered.module;
     let [good, bad] = module.headers.consts.as_slice() else {
@@ -619,15 +754,22 @@ fn selected_environment_prepares_local_and_visible_constant_owners() {
         &[],
     );
     let cancel = CancellationToken::default();
-    let mut db = AnalysisDatabase::default();
-    let signatures = db.signatures(sources, &cancel).unwrap();
+    let mut db = SemanticDb::default();
+    let signatures = db.snapshot(sources, &cancel).unwrap();
     let file_id = |name| {
         let identity = ModuleIdentity::new("pkg", [name]).unwrap();
         signatures.module_graph().node(&identity).unwrap().file
     };
     let [client, values, members, hidden] = ["client", "values", "members", "hidden"].map(file_id);
+    let graph = signatures.module_graph();
+    let signatures = signatures.signature_facts(&cancel).unwrap();
     let selected = signatures
-        .body_environments(Some(client), Default::default(), &cancel)
+        .body_environments(
+            &[client].into_iter().collect(),
+            graph,
+            Default::default(),
+            &cancel,
+        )
         .unwrap();
     assert_eq!(selected.len(), 1);
     let environment = &selected[&client];
@@ -658,7 +800,12 @@ fn selected_environment_prepares_local_and_visible_constant_owners() {
     }
 
     let full = signatures
-        .body_environments(None, Default::default(), &cancel)
+        .body_environments(
+            &signatures.files.keys().copied().collect(),
+            graph,
+            Default::default(),
+            &cancel,
+        )
         .unwrap();
     assert_eq!(full.len(), signatures.files.len());
     for (environment, name) in [(environment, "LOCAL"), (&full[&hidden], "BAD")] {
@@ -688,26 +835,34 @@ fn signatures_add_imported_type_facts_without_changing_declarations() {
         ids.push(sources.set(&path, text.into(), SourceLayer::Base).unwrap());
     }
     let [provider, user]: [FileId; 2] = ids.try_into().unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let checked = query(&mut db, &sources);
-    let declarations = checked.declaration_snapshot();
-    let headers = declarations.file(user).unwrap();
-    let file = checked.file(user).unwrap();
-    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+    let declarations = &checked;
+    let headers = declarations.module(user).unwrap();
+    let file = checked.module(user).unwrap();
+    assert!(
+        file.signature_diagnostics(&Default::default())
+            .unwrap()
+            .is_empty(),
+        "{:?}",
+        file.signature_diagnostics(&Default::default()).unwrap()
+    );
     assert_ne!(
-        file.declarations().imported_types(),
+        file.signature_declarations(&Default::default())
+            .unwrap()
+            .imported_types(),
         headers.declarations().imported_types()
     );
     let data = declarations
-        .file(provider)
+        .module(provider)
         .unwrap()
         .declarations()
         .iter()
         .find(|declaration| declaration.name == "Data")
         .unwrap();
     let pass = file
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|f| f.name == "pass")
@@ -733,7 +888,7 @@ fn older_or_cancelled_signature_requests_preserve_each_revisions_facts() {
         )
         .unwrap();
     let old_source = sources.snapshot();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let original = query(&mut db, &sources);
     sources
         .set(
@@ -746,10 +901,10 @@ fn older_or_cancelled_signature_requests_preserve_each_revisions_facts() {
     let token = CancellationToken::default();
     token.cancel();
     assert!(matches!(
-        db.signatures(old_source.clone(), &token),
+        db.snapshot(old_source.clone(), &token),
         Err(AnalysisError::Cancelled)
     ));
-    let stale = db.signatures(old_source, &Default::default()).unwrap();
+    let stale = db.snapshot(old_source, &Default::default()).unwrap();
     let again = query(&mut db, &sources);
     assert_eq!(stale.revision(), original.revision());
     assert_eq!(again.revision(), latest.revision());
@@ -759,7 +914,12 @@ fn older_or_cancelled_signature_requests_preserve_each_revisions_facts() {
         (&latest, BuiltinType::Bool),
         (&again, BuiltinType::Bool),
     ] {
-        let signature = &snapshot.file(id).unwrap().signatures().facts().functions()[0];
+        let signature = &snapshot
+            .module(id)
+            .unwrap()
+            .signatures(&Default::default())
+            .unwrap()
+            .functions()[0];
         assert_eq!(signature.return_type, Ty::builtin(expected));
     }
 }

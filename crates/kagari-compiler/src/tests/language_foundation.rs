@@ -14,7 +14,7 @@ fn compile_success(#[case] text: &str) {
     let root = sources
         .set("foundation.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let snapshot = analysis
         .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();

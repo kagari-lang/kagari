@@ -14,8 +14,8 @@ use kagari_hir::{
     },
 };
 use kagari_sema::{
-    AnalyzedModule, analysis::FileAnalysis, resolver::resolved::project_name,
-    typeck::table::ResolvedTypeTarget,
+    AnalyzedModule, analysis::error::AnalysisError, db::ModuleView,
+    resolver::resolved::project_name, typeck::table::ResolvedTypeTarget,
 };
 use kagari_types::names::NameNamespace;
 
@@ -228,18 +228,18 @@ impl From<&LookupHit> for NavigationTarget {
 /// Path navigation derived only on demand from one exact settled semantic owner.
 #[derive(Debug)]
 pub struct NavigationIndex<'a> {
-    analysis: &'a FileAnalysis,
+    analysis: ModuleView<'a>,
     hits: Vec<(Span, LookupHit)>,
 }
 
 impl<'a> NavigationIndex<'a> {
     /// Builds navigation from settled checked targets; cancellation publishes no index.
     pub fn build(
-        analysis: &'a FileAnalysis,
+        analysis: ModuleView<'a>,
         cancel: &CancellationToken,
-    ) -> Result<Self, Cancelled> {
+    ) -> Result<Self, AnalysisError> {
         cancel.check()?;
-        let facts = analysis.result().facts();
+        let facts = analysis.analyze(cancel)?.facts();
         let sites = SourceSites::build(&facts.lowered, &analysis.syntax(), cancel)?;
         let mut hits = type_hits(facts, &sites, cancel)?;
         expression_hits(facts, &sites, &mut hits, cancel)?;
@@ -249,7 +249,7 @@ impl<'a> NavigationIndex<'a> {
     }
 
     /// The exact semantic result that owns the indexed nodes and definition IDs.
-    pub fn analysis(&self) -> &'a FileAnalysis {
+    pub fn analysis(&self) -> ModuleView<'a> {
         self.analysis
     }
 

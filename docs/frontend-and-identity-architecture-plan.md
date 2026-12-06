@@ -1,8 +1,9 @@
 # Frontend, Identity and Shared-Crate Architecture Plan
 
-Status: FA01–FA04 implementation and scoped local acceptance complete; CI
-acceptance pending. FA05–FA06 remain queued. The FA03b checkpoint records a
-pre-existing Runtime test failure.
+Status: FA01–FA06 implementation and scoped local acceptance complete. Full
+workspace and exhaustive feature/backend/platform acceptance remain pending CI.
+Retain this ledger until full acceptance; the roadmap owns deferred work and
+existing test failures are recorded at their checkpoints.
 Source findings: [review.md](review.md#hir-crate-boundaries-and-data-model-review),
 [hir-model-review.md](hir-model-review.md).
 Target audience: implementing agents executing **one phase per PR/branch**.
@@ -1546,7 +1547,9 @@ subranges when their source geometry changes.
 Flatten the 15+ nested stage wrappers into one ergonomic read-only view API
 (`SemanticDb` → `ProjectView` → `ModuleView` → `BodyView`), add lightweight
 3-tier incremental caching (without Salsa), collapse `kagari-analyzer`'s 6
-query adapters into 1, and close remaining surviving items in [review.md](review.md).
+query adapters into 1, and close remaining surviving items in [review.md](review.md),
+executed in **three buildable checkpoints (`FA06a` → `FA06b` → `FA06c`)** so
+API-migration regressions are cleanly separated from caching regressions.
 
 ### Target Public API (`crates/kagari-sema/src/db.rs`)
 
@@ -1560,12 +1563,17 @@ pub struct SemanticDb {
 }
 
 struct SharedCache {
-    /// Tier 1a: physical parse cache keyed by `(FileId, Revision, ParseLimits)` (independent of logical module binding).
-    parsed: FxHashMap<(FileId, Revision, ParseLimits), Arc<Parse>>,
-    /// Tier 1b: logical lowered module cache keyed by `(FileId, Revision, ModuleIdentity, ParseLimits)`.
-    /// Including `ModuleIdentity` ensures `SourceSnapshot::project_modules` rebinding the same
-    /// physical `(FileId, Revision)` from `pkg_a::m` to `pkg_b::m` never returns the wrong module owner.
-    lowered: FxHashMap<(FileId, Revision, ModuleIdentity, ParseLimits), Arc<LoweredModule>>,
+    /// Tier 1a: physical parse cache. `Parse::source()` retains the original `SourceFile`
+    /// (carrying `module_identity`, `inline_range`, and `add_copy` mappings). True cross-binding
+    /// parse sharing applies ONLY to source-free parse payloads; whenever caching a source-bearing
+    /// `Arc<Parse>`, `ParseCacheKey` MUST match the complete source view:
+    /// `(FileId, Revision, ModuleIdentity, inline_extent_key, copy_mapping_key, ParseLimits)`.
+    parsed: FxHashMap<ParseCacheKey, Arc<Parse>>,
+    /// Tier 1b: logical lowered module cache keyed by `(FileId, Revision, ModuleIdentity,
+    /// inline_extent_key, copy_mapping_key, ParseLimits)`. Never reuses a cached
+    /// `LoweredModule` across different `ModuleIdentity` bindings, `inline_range` extents,
+    /// or `add_copy` source mappings.
+    lowered: FxHashMap<LoweredCacheKey, Arc<LoweredModule>>,
     /// Tier 2a: workspace semantic import relations & pure semantic signature values cache.
     /// Keyed by `(all_(ModuleIdentity, items_fingerprint, participation_fingerprint), package_env_fingerprint, max_semantic_diagnostics)`.
     /// Reuses pure semantic values ONLY; records that still carry lowering-local IDs or
@@ -1574,33 +1582,67 @@ struct SharedCache {
     /// `SourceMap` projections) are rebuilt for / bound to the active lowering. Never serves
     /// stale `Revision`s, stale `SourceDeclRef`s, or stale byte `Span`s.
     workspace_sigs: Option<CachedWorkspaceSignatures>,
-    /// Tier 2b: checked scalar constants cache, SEPARATE from Tier 2a!
-    /// Keyed by `(tier_2a_fingerprint, required_const_body_content_hashes, const_limits)` so
-    /// changing `const LIMIT: i32 = 10` to `20` ALWAYS invalidates constants and dependent bodies.
-    constants: Option<CachedConstants>,
+    /// Tier 2b: per-owner-module pure semantic constant results, SEPARATE from Tier 2a!
+    /// NEVER caches `CheckedConstants` directly (which embeds `ConstId`, `TypeTable`, and
+    /// byte-span `DiagnosticBuffer`).
+    /// `ConstOwnerCacheKey = (owner: ModuleIdentity, tier_2a_fingerprint,
+    /// ordered_owner_const_ids_and_body_hashes, ConstLimits)` — explicitly including
+    /// `ConstLimits` so lowering `max_steps` invalidates cached constant values even when
+    /// source and signatures are unchanged.
+    /// Stores per-owner `(DefinitionId -> (Ty, ScalarValue))` plus `has_const_errors: bool`
+    /// so an error in ANY constant of a providing module (even an unreferenced one) blocks
+    /// importing values such as `LIMIT` from that module. Lowering-local facts and diagnostics
+    /// bind to the active lowering.
+    constants: FxHashMap<ConstOwnerCacheKey, Arc<CachedOwnerConstants>>,
     /// Tier 3: bounded per-body typecheck cache keyed by stable
-    /// `(tier_2a_fingerprint, tier_2b_fingerprint, DefinitionId, effective_body_content_hash, const_limits, max_semantic_diagnostics)`.
-    /// For named local functions, `effective_body_content_hash` uses the enclosing top-level
-    /// body's `body_content_hash` (which includes all nested local function signatures and bodies)
-    /// so editing a sibling local function's signature (e.g. `fn helper() -> i64`) invalidates
-    /// sibling local functions (`fn read() -> i32 { helper() }`) without a local dep graph.
+    /// `(tier_2a_fingerprint, required_const_owner_results, DefinitionId, effective_body_content_hash, const_limits)`.
+    /// References the constant-owner entries (values + validity) that the body depends on without
+    /// a per-constant dependency graph. For named local functions, `effective_body_content_hash`
+    /// uses the enclosing top-level body's `body_content_hash` so editing a sibling local function's
+    /// signature invalidates sibling local functions without a local dep graph.
     /// Prefer conservative recomputation over ever serving stale values or stale diagnostic spans.
     bodies: FxHashMap<BodyCacheKey, Arc<BodyCheckResult>>,
 }
 
 impl SemanticDb {
-    pub fn snapshot(&mut self, sources: SourceSnapshot) -> ProjectView;
+    /// Unified view entry — prepares ONLY up to the Declaration layer (parse + lower +
+    /// import solve + declaration identities/sites), with ZERO signature checking, ZERO
+    /// constant evaluation, and ZERO body checking. Deepens lazily to signatures ->
+    /// constants -> bodies on demand, so declaration-only and signature-only callers use
+    /// the same `ProjectView` without extra stage wrappers or eager whole-project work.
+    /// Preserves all `AnalysisError` variants (`InvalidSourceRange`, `ModuleIdentity`,
+    /// `Cancelled`, `Imports`, `Identity`, `NativeApi`); never collapses errors into
+    /// `None` or empty diagnostics.
+    pub fn snapshot(
+        &mut self,
+        sources: SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<ProjectView, AnalysisError>;
+
+    /// Recoverable diagnostic-only entry for unrepresentable inline submodule identities
+    /// (`recovery.rs`): reports diagnostics and continues, but NEVER yields a compilable
+    /// `ProjectView` or feeds `check_program`.
+    pub fn recover_diagnostics(
+        &mut self,
+        sources: SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<DiagnosticView, AnalysisError>;
 }
 
 /// Owned, `Send + Sync` immutable analysis snapshot.
-/// Per-snapshot lazy results live in `OnceLock` slots on the snapshot (so cache eviction
-/// in `SemanticDb` never affects an already-retained `ProjectView`); Tier-3 misses publish
-/// their `Arc<BodyCheckResult>` back to `SharedCache` in a short, non-nested critical section
-/// (never holding the mutex while running type checking or invoking callbacks; no `RefCell`).
+/// Lazy publication contract:
+/// - Only COMPLETE, non-cancelled results are published into per-snapshot `OnceLock` slots
+///   and `SharedCache`. A `Cancelled` outcome MUST NEVER be cached or poison later queries.
+/// - Concurrent requests with independent `CancellationToken`s MUST NOT block inside a
+///   single `OnceLock::get_or_init` waiting for another request that ignores their token
+///   (compute outside locks, publish complete results atomically; no `RefCell`).
+/// - Retained old snapshots remain completely immune to `SharedCache` eviction.
 impl ProjectView {
     pub fn module(&self, file: FileId) -> Option<ModuleView<'_>>;
     pub fn package_modules(&self, pkg: &PackageId) -> impl Iterator<Item = ModuleView<'_>>;
-    pub fn diagnostics(&self, file: FileId, cancel: &CancellationToken) -> Result<Vec<Diagnostic>, Cancelled>;
+    /// Applies `max_semantic_diagnostics` truncation at the existing module/analysis-result
+    /// level (never per body) while keeping `is_valid` independent of post-truncation lists.
+    pub fn diagnostics(&self, file: FileId, cancel: &CancellationToken) -> Result<Vec<Diagnostic>, AnalysisError>;
     pub fn check_program(&self, root: FileId, cancel: &CancellationToken) -> Result<CheckedProgram, ProgramCheckError>;
 }
 
@@ -1608,8 +1650,8 @@ impl ModuleView<'_> {
     pub fn identity(&self) -> &ModuleIdentity;
     pub fn source(&self) -> &SourceFile;
     pub fn items(&self) -> &ModuleItems;
-    pub fn signatures(&self, cancel: &CancellationToken) -> Result<&ModuleSignatures, Cancelled>;
-    pub fn body(&self, owner: &DefinitionId, cancel: &CancellationToken) -> Result<Option<BodyView<'_>>, Cancelled>;
+    pub fn signatures(&self, cancel: &CancellationToken) -> Result<&ModuleSignatures, AnalysisError>;
+    pub fn body(&self, owner: &DefinitionId, cancel: &CancellationToken) -> Result<Option<BodyView<'_>>, AnalysisError>;
 }
 
 /// Public body handle: accepts FA04's existing qualified IDs (`ExprId`, `PlaceId`, `PatternId`,
@@ -1631,53 +1673,90 @@ impl BodyView<'_> {
 }
 ```
 
+Caller migration map (one unified `ProjectView` API, preserving query depth):
+- **Declaration-only callers (`KagariEngine::declarations`, Analyzer
+  documentation/outline queries):** call `SemanticDb::snapshot(...)` and read
+  declarations directly from `ProjectView`/`ModuleView`, stopping before
+  signature checking or constant evaluation.
+- **Signature-only callers (SDK Native bindings `kagari/src/engine/source_bindings.rs`,
+  `source.rs`):** call `SemanticDb::snapshot(...)` and request signatures on
+  `ProjectView`/`ModuleView`, stopping before any function-body checking.
+- **`kagari-analyzer`:** collapse the 6 `AnalyzerQueries` implementations into
+  1 unified query adapter over `ProjectView`/`ModuleView`/`BodyView`, using
+  `recover_diagnostics` when an unrepresentable inline submodule identity is
+  encountered.
+- **`kagari-lint`:** iterate `project.package_modules(root_pkg)` directly via
+  `ProjectView`.
+
 ### Target Analysis Flow (End-to-End)
 
 ```text
 SourceSnapshot
-  └─► Stage 0 (Tier-1a on FileId+Revision+ParseLimits -> Arc<Parse>;
-               Tier-1b on FileId+Revision+ModuleIdentity+ParseLimits -> Arc<LoweredModule>)
-        └─► Stage 1 & 2a (Tier-2a on (ModuleIdentity, items_fingerprint, participation_fingerprint) + PackageEnvironment + Limits):
-              span-free/revision-free import relations + DefMap (DefinitionId)
-              -> DefinitionId-reusable signature contracts + lowering-bound ModuleSignatures (member-level ItemAnchor)
-              -> current-snapshot Arc<AggregateCatalog> shared across modules + protocol/orphan checks + shared pairwise impl-overlap cache
-              └─► Stage 2b (Tier-2b on Tier-2a + required const Body::content_hash + ConstLimits):
-                    on-demand per-owner CheckedConstants
-                    └─► Stage 3 (Tier-3 cache on Tier-2a + Tier-2b + DefinitionId + effective_body_content_hash, via SemaQueries):
-                          Per-body lexical resolve + typecheck -> Arc<BodyCheckResult> (lowering-free values + BodyAnchor diagnostics)
-                            ├──► Editor/LSP: ProjectView / ModuleView / BodyView (FA04 qualified IDs; active snapshot SourceMaps)
-                            ├──► Lint:       ProjectView::package_modules(root_pkg)
-                            └──► Compiler:   ProjectView::check_program(root) -> CheckedProgram
-                                               └─► kagari-compiler::admission (+ kagari-exec + executable keys)
-                                                     -> elaborate -> instances/layouts -> mir_lower -> kagari-mir
+  └─► Stage 0 (Tier-1a: source-free parse data OR full-view ParseCacheKey(FileId, Revision, ModuleIdentity, inline_extent, copy_mapping, ParseLimits);
+               Tier-1b: LoweredCacheKey(FileId, Revision, ModuleIdentity, inline_extent, copy_mapping, ParseLimits) -> Arc<LoweredModule>)
+        └─► Stage 1 (Declaration depth — eager boundary of SemanticDb::snapshot() -> ProjectView):
+              import solve + DefMap (DefinitionId) + declaration sites
+              ├──► Declaration-only callers (KagariEngine::declarations, doc queries): stop here (zero signature/const/body work)
+              └─► Stage 2a (Lazy on signatures(); Tier-2a on (ModuleIdentity, items_fingerprint, participation_fingerprint) + PackageEnvironment + Limits):
+                    DefinitionId-reusable pure semantic signatures + lowering-bound ModuleSignatures (member-level ItemAnchor)
+                    + current-snapshot Arc<AggregateCatalog> shared across modules + protocol/orphan checks + shared pairwise impl-overlap cache
+                    ├──► Signature-only callers (SDK Native bindings): stop here (zero body checking)
+                    └─► Stage 2b (Lazy on body/const; Tier-2b keyed by (owner, tier_2a, ordered_owner_const_hashes, ConstLimits)):
+                          per-owner pure (DefinitionId -> (Ty, ScalarValue)) + owner validity flag; lowering-local facts/diagnostics rebuilt for active lowering
+                          └─► Stage 3 (Lazy on body(); Tier-3 cache on Tier-2a + required const-owner entries + DefinitionId + effective_body_content_hash, via SemaQueries):
+                                Per-body lexical resolve + typecheck -> Arc<BodyCheckResult> (lowering-free values + BodyAnchor diagnostics)
+                                  ├──► Editor/LSP: ProjectView / ModuleView / BodyView (FA04 qualified IDs; active snapshot SourceMaps)
+                                  ├──► Lint:       ProjectView::package_modules(root_pkg)
+                                  └──► Compiler:   ProjectView::check_program(root) -> CheckedProgram
+                                                     └─► kagari-compiler::admission (+ kagari-exec + executable keys)
+                                                           -> elaborate -> instances/layouts -> mir_lower -> kagari-mir
 ```
 
-### Execution Logic
+### Execution Logic (Three Buildable Checkpoints)
 
-1. Implement `SemanticDb`, `ProjectView`, `ModuleView`, `BodyView` (reusing
-   FA04's qualified IDs and `OnceLock` per-snapshot lazy slots + bounded
-   `Arc<Mutex<SharedCache>>` write-back, keeping `ProjectView: Send + Sync`
-   with zero `RefCell`s and bounded eviction so retained old snapshots stay
-   valid without unbounded cache growth). Split physical parse reuse from
-   logical `ModuleIdentity`-keyed lowering; keep Tier-2a strictly free of stale
-   `SourceFile` revisions, byte spans, and cross-revision positional slots;
-   explicitly include `items_fingerprint`, body-derived module participation
-   facts, `PackageEnvironment` (aliases + prelude), `AnalysisLimits`, and
-   required `const` body hashes in their owning cache keys; bind positional
-   tables and project `ItemAnchor`/`BodyAnchor` diagnostics through the active
-   snapshot's `ModuleSourceMap`/`BodySourceMap` on presentation.
+#### FA06a — Unified API Migration (No Cache Yet, Behavior-Equivalent)
+
+1. Implement `SemanticDb`, `ProjectView`, `DiagnosticView`, `ModuleView`, and
+   `BodyView` (where `snapshot()` stops at the Declaration layer and lazily
+   deepens to signatures → constants → bodies; reusing FA04's qualified IDs and
+   preserving all `AnalysisError` variants, declaration-only and signature-only
+   depth boundaries, non-compilable diagnostic recovery, and module-level
+   diagnostic truncation + independent `is_valid`), backed by fresh uncached
+   execution so behavior matches FA05 exactly.
 2. Remove superseded wrappers (`DeclaredAnalysis`, `DeclarationRecord`,
    `FileDeclarations`, `DeclarationSnapshot`, `PreparedSignatures`,
    `SignatureRecord`, `FileSignatures`, `SignatureSnapshot`, `FileAnalysis`,
-   `FunctionAnalysis`, `AnalysisSnapshot`) and move all remaining orchestration
-   out of `lib.rs` into `db/`.
-3. Collapse `kagari-analyzer`'s 6 `AnalyzerQueries` implementations into 1
-   unified query adapter over `ProjectView`/`ModuleView`/`BodyView`.
-4. Simplify `kagari-lint` to iterate `project.package_modules(root_pkg)` directly.
-5. Close surviving small review items if still applicable (`P2: Protocol
+   `FunctionAnalysis`, `AnalysisSnapshot`) and move remaining orchestration out
+   of `lib.rs` into `db/`.
+3. Migrate callers: collapse `kagari-analyzer`'s 6 `AnalyzerQueries`
+   implementations into 1 unified adapter, simplify `kagari-lint` to iterate
+   `project.package_modules(root_pkg)`, and migrate `KagariEngine::declarations`
+   and SDK Native bindings onto `ProjectView` while preserving their respective
+   declaration-only and signature-only depth limits.
+4. Close surviving small review items if still applicable (`P2: Protocol
    adaptation escapes search context` in `review.md`, `P3: test-only bridges`,
    `CheckedProgram::source_function` O(1) lookup).
-6. Update [docs/architecture/hir.md](architecture/hir.md),
+
+#### FA06b — Tier-1 Parse & Lowering Cache (Complete Source-View Safety)
+
+5. Add bounded Tier-1a / Tier-1b caching in `SemanticDb`: either separate
+   source-free parse payloads from source-bound views, or key source-bearing
+   `Arc<Parse>` and `Arc<LoweredModule>` by the complete source view
+   (`FileId`, `Revision`, `ModuleIdentity`, `inline_range`, `add_copy` mapping,
+   `ParseLimits`). Reuse the existing `generated.kgr` / `authored.kgr`
+   copy-mapping test through one `SemanticDb` across consecutive queries.
+
+#### FA06c — Tier-2a / Tier-2b / Tier-3 Semantic Caching, Verification & Docs Cleanup
+
+6. Add bounded Tier-2a (pure semantic signature/import values only; lowering-
+   bound records rebuilt for the active lowering), Tier-2b (per-owner-module
+   pure semantic constant values + whole-module validity flag, keeping
+   `CheckedConstants` facts/diagnostics bound to the active lowering), and
+   Tier-3 (per-body `Arc<BodyCheckResult>` keyed by required const-owner
+   entries and `effective_body_content_hash`), with non-blocking cancellation
+   isolation and safe intra-anchor diagnostic projection (finer token/node
+   anchor or skip subrange reuse when intra-anchor geometry changes).
+7. Update [docs/architecture/hir.md](architecture/hir.md),
    [docs/architecture/hir-flow.md](architecture/hir-flow.md),
    [docs/architecture.md](architecture.md), and remove completed entries from
    [docs/review.md](review.md) and [docs/hir-model-review.md](hir-model-review.md);
@@ -1685,14 +1764,30 @@ SourceSnapshot
 
 ### Validation (`FA06`)
 
-- Unit tests verifying cache invalidation soundness, projection safety, thread
-  safety (`ProjectView: Send + Sync`), and Early Cutoff invariants:
+- **FA06a gate (API equivalence without cache):** all existing `kagari-sema`,
+  `kagari-analyzer`, `kagari-lint`, `kagari-compiler`, and SDK declaration-only
+  (stopping before signature/const evaluation), signature-only (stopping before
+  body checking), recovery, and `AnalysisError` tests pass identically before
+  any caching is enabled.
+- **FA06b gate (Tier-1 soundness):**
+  - Existing `syntax_diagnostics_use_the_supplied_copy_mapping_even_for_the_same_revision`
+    run through **one `SemanticDb`** consecutively reports `generated.kgr` on
+    the first query and `authored.kgr` on the second.
   - **Same physical `(FileId, Revision)` rebound from `pkg_a::m` to `pkg_b::m`**
-    via `SourceSnapshot::project_modules` reuses physical parse safely while
-    producing distinct logical `LoweredModule`, `ModuleIdentity`, `DefinitionId`
-    and import resolution (never leaking `pkg_a::m` into `pkg_b::m`).
+    via `SourceSnapshot::project_modules` (or with a changed `inline_range`)
+    verifies BOTH the parsed view's `source().module_identity()` AND the lowered
+    module's owner/imports match `pkg_b::m` (never leaking `pkg_a::m` or stale
+    inline extents through `Parse::source()` or `LoweredModule`).
+- **FA06c gate (semantic cache soundness, cancellation, diagnostics & perf):**
   - Passing a qualified `ExprId` from `a()` into `b_view` is rejected (`None`),
     never silently reading `b()`'s slot 0.
+  - **Cancellation isolation (mid-flight):** a cancelled query does not poison
+    the next uncancelled query on the same snapshot or `SemanticDb`. For
+    concurrent requests, start request 2 with an **uncancelled** token so it
+    enters the query while request 1 is in flight, then cancel request 2's
+    token mid-flight and assert request 2 returns `Cancelled` without waiting
+    for request 1 to finish (catching implementations that only check
+    cancellation at entry before blocking inside `OnceLock::get_or_init`).
   - Editing inside a non-`const` function body **without changing module
     participation** hits Tier 2a & 2b and recomputes only the edited
     `DefinitionId`; conversely, adding an `async` block or new cross-module
@@ -1705,35 +1800,124 @@ SourceSnapshot
     `fn helper() -> i32 { 1 }` to `-> i64` inside `outer`) invalidates sibling
     local functions (`fn read() -> i32 { helper() }`) along with `outer`'s
     top-level body so `read()` re-checks and reports the type mismatch.
-  - Editing `const LIMIT: i32 = 10` to `20` hits Tier 2a (`WorkspaceSignatures`),
-    invalidates Tier 2b (`CheckedConstants`), and recomputes dependent bodies
-    with the new value.
+  - **Constant owner validity & budget invalidation:** editing
+    `const LIMIT: i32 = 10` to `20` hits Tier 2a, invalidates Tier 2b, and
+    recomputes dependent bodies with `20`; breaking an **unreferenced** sibling
+    constant in the same providing module marks that owner invalid and stops
+    `a()` from reusing the previously cached `LIMIT` import; lowering
+    `ConstLimits::max_steps` to `0` with unchanged source and signatures
+    invalidates Tier 2b, re-checks the owner with budget exhaustion, and stops
+    importers from reusing `10`.
   - Changing `PackageEnvironment` (alias/prelude) or `AnalysisLimits`
     invalidates the affected cache tiers.
-  - Adding a blank line at the top of a file preserves `Body::content_hash`,
-    hits Tier 2a/2b/3, and projects BOTH signature (`ItemAnchor`, including
-    field/variant spans) and body (`BodyAnchor`) diagnostics to the active
-    snapshot's shifted spans (never reusing old `BodySourceMap` via
-    `Arc::ptr_eq(&body)`).
+  - **Diagnostic projection & truncation:**
+    - Adding a blank line at file top preserves `Body::content_hash`, hits
+      Tier 2a/2b/3, and projects BOTH signature (`ItemAnchor`, including
+      field/variant spans) and body (`BodyAnchor`) diagnostics to shifted spans.
+    - **Inserting comments or whitespace *inside* a diagnostic's anchor** still
+      projects relative byte subranges accurately (either via finer anchor or
+      recomputation when intra-anchor geometry changes).
+    - Module-level `max_semantic_diagnostics` truncation stays at the
+      existing level (not per body), and a truncated diagnostic list with no
+      visible error still preserves `is_valid == false`.
   - **Swapping two sibling functions' declaration order** invalidates Tier 2a
     and projects signature diagnostics (`ItemAnchor`) onto the moved function's
     actual span rather than the previous function's slot.
   - Adding a new identifier in function A does not change function B's hermetic
-    `Body` or `Body::content_hash`.
-  - Inserting an unrelated function at the top of a file preserves existing
-    sibling functions' `DefinitionId`, `Body` equality, and `Body::content_hash`
-    (v1 intentionally allows coarse Tier-3 recomputation when workspace
-    declarations change, since new declarations can legitimately affect name
-    resolution).
-  - Editing a signature invalidates Tier 2a/2b and affected bodies while old
-    retained snapshots remain valid and unaffected by cache eviction.
-- **End-to-end performance & memory comparison** on the same multi-module
-  project workload measuring: (a) cold full analysis wall time, (b) single-function
-  body edit query time, and (c) retained memory with an old snapshot kept alive
-  (cache-hit counters alone do not substitute for wall-time/memory measurements).
-- Local gates (`check_structure`, `fmt`, workspace `clippy`, `git diff --check`).
-- Focused tests across `kagari-hir`, `kagari-sema`, `kagari-analyzer`,
-  `kagari-lint`, `kagari-compiler`, `kagari` SDK.
+    `Body` or `Body::content_hash`; editing a signature invalidates Tier 2a/2b
+    and affected bodies while old retained snapshots remain valid and immune to
+    cache eviction.
+  - **End-to-end performance & memory comparison** on the same multi-module
+    project workload measuring: (a) cold full analysis wall time, (b) single-function
+    body edit query time, and (c) retained memory with an old snapshot kept alive
+    (cache-hit counters alone do not substitute for wall-time/memory measurements).
+- Local gates (`check_structure`, `fmt`, workspace `clippy`, `git diff --check`),
+  `scripts/check_features.py --boundaries-only` & `--mixed-only`, and focused
+  tests across `kagari-hir`, `kagari-sema`, `kagari-analyzer`,
+  `kagari-lint`, `kagari-compiler`, and `kagari` SDK.
+
+### FA06 completion — fallible views and bounded semantic reuse
+
+The [analysis handoff](architecture/hir-flow.md) and [HIR guide](architecture/hir.md)
+now own the standing API. The [roadmap](implementation-roadmap.md#post-fa06-on-disk-red-green-cache)
+owns the deferred disk-cache work.
+
+- **FA06a:** [`SemanticDb`](../crates/kagari-sema/src/db.rs) opens a project through
+  declarations only. Later `ProjectView`/`ModuleView` queries prepare signatures,
+  required constants and selected bodies. Compiler checking keeps a reachable
+  closure and propagates preparation failure separately from cancellation and
+  script diagnostics. The diagnostics-only recovery route cannot create that
+  closure. Analyzer uses one adapter and Lint walks package modules. Exact
+  source-unit validation still precedes indexed `source_function` lookup.
+- **FA06b:** The [source cache](../crates/kagari-sema/src/db/source_cache.rs)
+  retains the exact supplied view and parser limits, and matches the syntax
+  location and logical file for lowering. Equivalent but independently
+  allocated source views may miss, including rebinding and copy changes. Same
+  view hits share HIR, not namespace catalog identity. A regression checks that
+  an old `SourceUnit` is rejected even when the `LoweringId` was reused.
+- **FA06c:** The [semantic cache](../crates/kagari-sema/src/db/semantic_cache.rs)
+  hashes ordered structural inputs, not cached process-local identifier hashes.
+  It reuses supported pure signature facts, complete per-owner constant
+  contracts/validity, and detached function checking results. It does not reuse
+  exact addresses or analysis eligibility. Current views rebuild source-bearing
+  records and lexical bindings; unsupported signature forms, runtime static
+  initializers, and unsafe diagnostic-geometry projections are checked afresh.
+  Cache eviction drops only cache ownership. Work runs outside publication
+  locks; a cancelled request cannot poison independent queries. The bounded
+  Iterator-to-Iterable search also now shares its caller's budget and token
+  without allowing fallback to override an explicit Iterable mismatch.
+
+The query ownership choice follows the body-only inference input in
+[rust-analyzer `3b57c001`](https://github.com/rust-lang/rust-analyzer/blob/3b57c001518aeb42511e177221f98ecf42104016/crates/hir-ty/src/infer.rs#L88-L100)
+and rustc [`TypeckResults` scoped to `'tcx`](https://github.com/rust-lang/rust/blob/5f4effd57950/compiler/rustc_middle/src/queries.rs#L1252-L1255)
+only in separating body facts from navigation. Kagari retains old views instead
+of cancelling them on edits; source-unit identity and active source maps stay
+with the view while only cacheable facts cross revisions.
+
+**Scoped local evidence.** HIR, Sema, Analyzer and Lint library tests: 696 passed,
+one existing ignore. Four HIR/Sema doctests, 11 focused Compiler tests, and 23
+SDK tests (source snapshots, registration, and iteration) passed. The structure,
+Rust formatting, workspace all-target Clippy, and diff gates passed. New ordinary
+fixtures passed `kg fmt --check`. Dependency boundary and standalone mixed
+source-free checks passed. `generate_standard_image --check` matched both
+bundles and maps without regeneration; wire and ABI identifiers are unchanged.
+
+**Baseline limits.** Broader API-cutover probes reproduced the FA05 failures:
+65 in the SDK library run (including the four documented source-module cases),
+12 in the Stdlib `library_collections` sample, and the existing Compiler Native
+enum provider diagnostic assertion. Archived `52500e4c0` produced the same
+failing tests in those scopes. No unrelated assertions were weakened. The
+complete suite and backend/feature/platform matrices are CI-only and unrun.
+
+**Matched workload.** `kagari-analyzer`'s `hir_baseline` and `hir_memory`,
+`--workload dependency_edit --size 96`, five logical user modules and 40 checked
+modules. The input hashes and semantic verification matched FA05 `52500e4c0`.
+On Windows 11 x64, Intel family 6 model 151 (24 logical CPUs), rustc 1.100.0
+(`0ef1bc386`), workspace optimized bench profile and default Cargo parallelism,
+run `cargo bench --locked -p kagari-analyzer --bench hir_baseline` with
+`-- --workload dependency_edit --size 96`, and repeat with `hir_memory` on both
+revisions.
+Timing rows are medians of three interleaved fresh-process runs per revision,
+excluding Cargo builds. Both full-analysis rows materialize every module; the
+unchanged selected-body row reuses the original `ProjectView` in FA06, not just
+its source text. Memory comes from a fresh separate run per revision and is
+allocation-window growth with both snapshots and checked products retained.
+
+| Metric | FA05 | FA06 |
+| --- | ---: | ---: |
+| Cold full analysis | 552.414 ms | 571.856 ms |
+| Full analysis after a single function-body edit | 541.899 ms | 58.400 ms |
+| Unchanged selected-body query | 45.650 ms | 1.895 ms |
+| Bytes retained with both checked snapshots | 65,842,894 | 62,414,484 |
+
+Cold analysis still pays for preparing all modules and now builds reusable
+products; this measurement does not isolate individual costs or establish a
+cold speedup. Warm edit wins reflect reuse, not faster checking of a changed
+body. After releasing both FA06 views the session still retained about 2.3 MB
+more than FA05 until the database was dropped. After releasing the database,
+both runs returned to the same measured live bytes. The cache has entry limits,
+not a per-byte admission policy. No on-disk cache was implemented. Full CI
+remains pending.
 
 ---
 

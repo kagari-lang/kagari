@@ -45,3 +45,17 @@ rule = "reexport-whitelist"
 declaration = "pub use kagari_runtime::context::{ExecutionContext, JitPolicy};"
 reason = "The SDK facade shares invocation policy with standalone Runtime consumers."
 evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari-sema/src/db.rs"
+rule = "reexport-whitelist"
+declaration = "pub use body::BodyView;"
+reason = "The semantic database facade exposes its one lowering-qualified body view; Sema checking stays in db/body.rs."
+evidence = "docs/architecture/hir.md"
+
+[[exceptions]]
+path = "crates/kagari-sema/src/db.rs"
+rule = "reexport-whitelist"
+declaration = "pub use views::{DiagnosticView, ModuleView, ProjectView};"
+reason = "The semantic database facade exposes the canonical project, module and diagnostics-only views to callers without exposing their storage module."
+evidence = "docs/architecture/hir.md"

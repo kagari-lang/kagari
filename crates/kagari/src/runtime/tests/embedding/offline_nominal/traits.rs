@@ -88,8 +88,12 @@ fn source_trait_dependency_aliases_remain_scoped_to_the_provider() {
         &engine,
         "use rules::scope::Visible; use pkg::scope::Marker;",
     );
-    let signatures = engine.signatures(snapshot, &Default::default()).unwrap();
-    let diagnostics = signatures.file(ordinary).unwrap().diagnostics();
+    let signatures = engine.declarations(snapshot, &Default::default()).unwrap();
+    let diagnostics = signatures
+        .module(ordinary)
+        .unwrap()
+        .signature_diagnostics(&Default::default())
+        .unwrap();
     assert!(
         diagnostics
             .iter()
@@ -519,15 +523,16 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
         );
     }
     let signatures = analyzer
-        .signatures(
+        .declarations(
             analyzer.source_snapshot().with_packages(packages.clone()),
             &cancel,
         )
         .unwrap();
     let diagnostics = signatures
-        .file(provider_file.unwrap())
+        .module(provider_file.unwrap())
         .unwrap()
-        .diagnostics();
+        .signature_diagnostics(&cancel)
+        .unwrap();
     for bound in ["Eq", "Hash"] {
         assert!(diagnostics.iter().any(|d| matches!(&d.kind, DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. } if trait_name == bound)), "{diagnostics:?}");
     }
@@ -739,9 +744,13 @@ fn host_trait_bound_calls_use_bound_methods_across_execution_routes() {
     .unwrap();
     let (foreign, snapshot) = trait_client(&private_engine, "use pkg::host_trait::Readable;");
     let signatures = private_engine
-        .signatures(snapshot, &Default::default())
+        .declarations(snapshot, &Default::default())
         .unwrap();
-    let diagnostics = signatures.file(foreign).unwrap().diagnostics();
+    let diagnostics = signatures
+        .module(foreign)
+        .unwrap()
+        .signature_diagnostics(&Default::default())
+        .unwrap();
     assert!(
         matches!(diagnostics, [d] if matches!(&d.kind, DiagnosticKind::ImportNotPublic { path } if path == "pkg::host_trait::Readable")),
         "{diagnostics:?}"

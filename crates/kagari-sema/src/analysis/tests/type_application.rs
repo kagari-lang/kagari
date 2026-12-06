@@ -1,10 +1,11 @@
-use crate::analysis::*;
+use crate::db::ProjectView;
+use crate::db::SemanticDb;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
 
-fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn snapshot(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(sources.snapshot(), &Default::default())
         .unwrap()
 }
@@ -17,12 +18,12 @@ fn native_collection_constructors_infer_items_through_source_aliases() {
     let id = sources
         .set("conversion-aliases.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = snapshot(&mut AnalysisDatabase::default(), &sources);
+    let snapshot = snapshot(&mut SemanticDb::default(), &sources);
     let file = snapshot.file(id).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default()).unwrap().diagnostics().is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     let authoring_facts = file.to_unverified();
     let facts = authoring_facts.facts();
@@ -75,7 +76,7 @@ fn explicit_empty_applications_are_not_erased_to_bare_types() {
         let file = sources
             .set("empty.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let analysis = snapshot(&mut AnalysisDatabase::default(), &sources);
+        let analysis = snapshot(&mut SemanticDb::default(), &sources);
         let file = analysis.file(file).unwrap();
         let authoring_facts = file.to_unverified();
         let facts = authoring_facts.facts();
@@ -101,7 +102,7 @@ fn explicit_empty_applications_are_not_erased_to_bare_types() {
             Some(Ty::Builtin(BuiltinType::I32))
         );
         assert!(
-            file.result()
+            file.analyze(&Default::default()).unwrap()
                 .diagnostics()
                 .iter()
                 .any(|d| d.kind.code() == "KG_TYPE_UNKNOWN_TYPE")
@@ -174,7 +175,7 @@ fn type_bindings_shadow_standard_constructors_independently_of_value_bindings() 
         let id = sources
             .set("binder.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let analysis = snapshot(&mut AnalysisDatabase::default(), &sources);
+        let analysis = snapshot(&mut SemanticDb::default(), &sources);
         let file = analysis.file(id).unwrap();
         let application = text.find("x: ").unwrap() + 3;
         assert_eq!(file.type_at(application), Some(Ty::Error));
@@ -197,33 +198,44 @@ fn signature_applications_keep_recovery_facts_until_repaired() {
     let id = sources
         .set("edit.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = snapshot(&mut db, &sources);
     let edit = text.replace("fn before() {}", "fn before() { val n = 1; }");
     sources
         .set("edit.kgr", edit.clone(), SourceLayer::Overlay)
         .unwrap();
     let changed = snapshot(&mut db, &sources);
-    let file = changed.file(id).unwrap();
+    let file = changed.module(id).unwrap();
 
-    let fresh = snapshot(&mut AnalysisDatabase::default(), &sources);
-    file.to_unverified()
+    let fresh = snapshot(&mut SemanticDb::default(), &sources);
+    file.analyze(&Default::default())
+        .unwrap()
+        .clone()
         .facts()
         .typed
         .type_table
         .assert_same_source_facts(
             &fresh
-                .file(id)
+                .module(id)
                 .unwrap()
-                .to_unverified()
+                .analyze(&Default::default())
+                .unwrap()
+                .clone()
                 .facts()
                 .typed
                 .type_table,
-            file.result().facts().lowered.module.nodes.arena(),
-            fresh
-                .file(id)
+            file.analyze(&Default::default())
                 .unwrap()
-                .result()
+                .facts()
+                .lowered
+                .module
+                .nodes
+                .arena(),
+            fresh
+                .module(id)
+                .unwrap()
+                .analyze(&Default::default())
+                .unwrap()
                 .facts()
                 .lowered
                 .module
@@ -234,13 +246,21 @@ fn signature_applications_keep_recovery_facts_until_repaired() {
         .set("edit.kgr", edit.replace("T<>", "T"), SourceLayer::Overlay)
         .unwrap();
     let fixed = snapshot(&mut db, &sources);
-    assert!(fixed.file(id).unwrap().result().diagnostics().is_empty());
+    assert!(
+        fixed
+            .module(id)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     for (snapshot, source) in [(&old, text), (&changed, edit.as_str())] {
-        let file = snapshot.file(id).unwrap();
-        let [diagnostic] = file.signatures().diagnostics() else {
+        let file = snapshot.module(id).unwrap();
+        let [diagnostic] = file.signature_diagnostics(&Default::default()).unwrap() else {
             panic!(
                 "expected a signature error: {:?}",
-                file.signatures().diagnostics()
+                file.signature_diagnostics(&Default::default()).unwrap()
             );
         };
         assert!(matches!(

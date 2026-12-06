@@ -25,7 +25,7 @@ lifetime safety remain required.
 - [Engineering a Compiler review](#engineering-a-compiler-chapter-review): chapter-led
   assessment at `5b57c9a8`, reconciled with current storage/optimization boundaries.
 - [HIR architecture and module organization](#hir-architecture-and-module-organization):
-  staged validation, search context and remaining responsibility/API boundaries.
+  remaining semantic helper, trait-resolution and test ownership questions.
 - [HIR crate boundaries and data model review](#hir-crate-boundaries-and-data-model-review):
   historical audit at `50e284f22`, reconciled with the FA05 type and fact-storage changes.
 - [Shared crates boundary and consolidation review](#shared-crates-boundary-and-consolidation-review):
@@ -36,11 +36,10 @@ lifetime safety remain required.
   historical rationale for the shared declaration ID (implemented in FA01).
   The [post-implementation review](#fa01-post-implementation-review) records remaining
   correctness and duplicated-work findings. FA02 implemented [typed executable keys](architecture.md#executable-identity).
-- [Target frontend data model, analysis flow and API consolidation](#target-frontend-data-model-analysis-flow-and-api-consolidation):
-  remaining stage ownership, API and reuse findings after FA05; FA06 owns the proposed
-  `SemanticDb`/`ProjectView` and cross-request caches.
-- [Syntax and HIR follow-ups](#syntax-and-hir-follow-ups): historical-snapshot
-  retention and remaining ambiguous-prefix lookahead costs to evaluate.
+- [Remaining frontend preparation costs](#remaining-frontend-preparation-costs):
+  snapshot-local graph and environment preparation that still runs on cache hits.
+- [Syntax and HIR follow-ups](#syntax-and-hir-follow-ups): remaining
+  ambiguous-prefix lookahead costs to evaluate.
 - [Source line-index costs](#source-line-index-costs): measure construction and
   UTF-16 conversion before changing byte scanning or source-update ownership.
 - [Copied-source mapping cleanup](#copied-source-mapping-cleanup): verify whether
@@ -128,56 +127,14 @@ illustrative; findings below concern actual responsibilities and consumers.
 The two earlier selected-body-context and terminating-guard defects are repaired
 and are not repeated here. This review activates no implementation migration.
 
-### P2: Protocol adaptation escapes the caller's search context
-
-[Implementation counting](../crates/kagari-sema/src/aggregates/implementations.rs)
-creates one `SearchBudget`, charges direct candidates, then calls
-`language::semantics::intrinsic_applies` when there is no direct match. That
-[protocol helper](../crates/kagari-sema/src/language/semantics.rs) can perform more
-catalog searches through `iteration_outputs` or conversion/ordering requirements.
-Those paths create fresh limits of 4096 or 100000 checks and depth 64, use a new
-`CancellationToken::default()`, and collapse search errors into `false` or `None`.
-[Native implementation selection](../crates/kagari-sema/src/aggregates/native.rs)
-has the same context loss. These are live paths used by checking and instance
-planning, not unused convenience functions.
-
-A public-API characterization at the reviewed baseline used the installed
-standard catalog and this source:
-
-```text
-struct Cursor {}
-impl Iterator for Cursor {
-    type Item = i32;
-    fn next(self) -> Option<i32> { None }
-}
-fn main() {}
-```
-
-After analysis, obtain `Cursor`'s receiver from its source implementation, request
-`Protocol::Iterable.nominal(definitions)`, and call
-`AggregateCatalog::implementation_count_bounded` with empty assumptions and
-`max_depth: 64`. Let `N = catalog.implementations().count()`. The baseline catalog
-had `N = 224`: `max_checks: N - 1` returns `Err(LimitExceeded)`, while
-`max_checks: N` returns `Ok(1)`. The direct scan consumes all N candidate checks;
-the Iterator-to-Iterable adaptation then succeeds through newly budgeted searches.
-The N-relative construction, rather than the incidental catalog size, defines the
-reproduction. The existing direct-search limit works; nested work escapes it.
-
-This violates the documented candidate budget including recursive requirements.
-Separately, the call chain folds inner exhaustion into absence of an implementation;
-the probe did not exhaust those inner fixed budgets. The disconnected cancellation
-token is confirmed by the call chain; no cancellation latency was measured. The outer final cancellation check remains and can reject publication,
-so this is not evidence of successful publication after cancellation.
-
-Repair boundary: keep pure intrinsic shape rules in `language`; discharge
-catalog-dependent adaptation requirements through the existing caller-owned search
-budget/context and return distinct search errors. Preserve engine provenance,
-assumptions, candidate charging and ambiguity rules. Do not add another solver or
-cache. Extend the existing bounded-search owner in
-[implementation search tests](../crates/kagari-sema/src/aggregates/implementations/tests/search.rs)
-with the source Iterator scenario already covered by
-[native selection tests](../crates/kagari-sema/src/aggregates/native/tests.rs).
-
+The bounded implementation-count path now charges derived protocol work to the
+caller's budget and propagates typed search errors; the
+[bounded-search regression](../crates/kagari-sema/src/aggregates/implementations/tests/search.rs)
+checks the additional Iterator-to-Iterable candidate/depth cost. This is not a
+change to [native selection](../crates/kagari-sema/src/aggregates/native.rs) or a
+general unification of proof and normalization. Sema's
+[trait-resolution review](hir-model-review.md#generic-substitution-and-trait-resolution)
+owns those remaining context and applicability questions.
 
 ### P3: Shared semantic utilities are owned by fact storage and checking files
 
@@ -208,44 +165,13 @@ consume these same functions. Preserve limits and recovery distinctions; do not
 merge inference matching, which has different partial-information semantics, or
 move unrelated helpers into `common`.
 
-### P3: Two public bridges lack production consumers
+### Remaining test ownership work
 
-`TypeTable::implementation_method` is still public, with no current production
-callers; production planning calls the catalog method. This is an API ownership
-finding, not evidence of a second production solver.
-`CheckedAnalysis::to_unverified` likewise has admission-negative-test consumers,
-not current production compiler callers. These surfaces expose read-only or
-unverified records; no checked-input forgery was demonstrated.
-
-Review the test-only bridges against concrete consumers:
-move equivalent selection assertions to the production catalog API before removing
-an unused bridge, and retain private support needed for admission-negative tests.
-Preserve independent identity, cancellation, budget and old-snapshot coverage.
-Do not introduce forwarding aliases or widen another module to compensate.
-
-### Remaining file and test ownership work
-
-The original design's concern about facade responsibilities remains partly open.
-`kagari-sema/src/lib.rs` still owns internal `PreparedSignatures`/`DeclaredAnalysis`, cross-module
-signature validation, signature reuse decisions, declaration preparation and full-body
-orchestration. Signature queries call back into these root implementations. Moving
-attribute-name validation to declaration diagnostics does not settle this broader
-ownership question; file size alone is not another bug.
-
-HR04–HR08 moved position queries, calls, methods, namespaces and documentation to the
-analyzer library, and usage/attribute projections to lint. Sema's `analysis.rs` owns database
-inputs and snapshot publication, not cursor projections. Remaining stage orchestration
-needs a finite responsibility-led review: stage policy to its producer, request/reuse/publication
-to analysis, and the facade to entrypoints. Current ownership is in the
-[HIR guide](architecture/hir.md#module-responsibilities).
-
-Private tests largely use ordinary owner-local modules. Two concrete exceptions
-are [function completion](../crates/kagari-sema/src/analysis/tests/completion.rs) and
-[generic completion](../crates/kagari-sema/src/analysis/tests/generic_type/completion.rs):
-they exercise language acceptance through `analyze_source`, not cache/revision
-internals, and belong with existing crate-level typechecking contracts. Do not move
-all generic-type tests: neighboring cases genuinely test queries and reuse. No
-sufficient evidence was found to delete these cases as duplicate coverage.
+[Function completion](../crates/kagari-sema/src/analysis/tests/completion.rs) and
+[generic completion](../crates/kagari-sema/src/analysis/tests/generic_type/completion.rs)
+exercise language acceptance, not cache/revision internals. Sema's crate-level
+typechecking contracts are the proposed owner. Do not move neighboring tests that
+exercise queries or reuse, or delete completion cases without an equivalent oracle.
 
 ### Verified boundaries and review limits
 
@@ -288,9 +214,8 @@ The finite repairs above reuse existing mechanisms and make no speed claim.
 
 The original review used temporary public-API probes for attribute queries and
 bounded search at `75a8b7ee`. Those observations describe the review baseline,
-not validation of later changes. Physical body arenas, R8,
-general solver changes, the existing cache-retention follow-up and SA11 remain
-separate. Duplicate initializer token preparation was observed across update
+not validation of later changes. General solver changes and SA11 remain separate.
+Duplicate initializer token preparation was observed across update
 provenance and anonymous-instance identity, but its separate lifetime/use cases
 and unmeasured cost do not justify a new cache or a performance finding here.
 
@@ -300,9 +225,8 @@ Source-level architectural review of `kagari-hir` at `50e284f22` (~47k non-test
 raw lines across 21 top-level modules), compared against pinned Rust (`5f4effd5795`,
 both `rustc` and `rust-analyzer`). This records observed structural findings and
 prioritized follow-ups; it activates no implementation migration and makes no
-measured performance claim. Already-tracked ownership/wrapper overlap,
-`lib.rs` orchestration and the writable `DefinitionContext` handoff remain owned
-by [hir-model-review.md](hir-model-review.md#crate-wide-ownership-and-sharing-review).
+measured performance claim. The active frontend plan records the subsequent
+[identity, storage and query cutovers](frontend-and-identity-architecture-plan.md).
 
 ### Intact foundations
 
@@ -367,7 +291,7 @@ by [hir-model-review.md](hir-model-review.md#crate-wide-ownership-and-sharing-re
      [`InferenceResult`](https://github.com/rust-lang/rust/blob/5f4effd5795/src/tools/rust-analyzer/crates/hir-ty/src/infer.rs)
      in dense `ArenaMap` vectors rather than hash maps. Kagari does not adopt
      Salsa, but per-body ownership and compact relative IDs directly match its
-     existing `AnalysisDatabase::body(owner)` query boundary.
+     selected-body query boundary (now `ModuleView::body`).
 7. **Monolithic signature/body storage (superseded by FA05).**
    [Sema's `TypeTable`](../crates/kagari-sema/src/typeck/table.rs) is a query
    projection over shared `SignatureFacts` and per-owner `BodyCheckResult`.
@@ -377,17 +301,11 @@ by [hir-model-review.md](hir-model-review.md#crate-wide-ownership-and-sharing-re
    [aggregate catalog](../crates/kagari-sema/src/aggregates.rs) builds its own
    lookup records from checked signatures. Neither the table split nor sharing
    aggregate storage eliminates that projection.
-8. **Legacy single-variant origin enums and stage-wrapper duplication.**
-   At the review baseline, `NodeOrigin::Source(Span)` and
-   `DeclarationOrigin::Source(FileSpan)` were single-variant wrappers whose
-   accessors always returned `Some(...)` after non-source frontend registration
-   was retired. See [HIR storage and IDs](architecture/hir.md#storage-and-ids)
-   for the current source-map model.
-   Wrapper overlap across `FileAnalysis`, `FileSignatures`, `Declarations` and
-   `ResolvedNames` (duplicate `Arc<SourceFile>`, `Arc<LoweredModule>`,
-   `Arc<NameTable>` and `Arc<NamespaceCatalog>` retention paths) is already
-   scoped under [crate-wide ownership and sharing review](hir-model-review.md#crate-wide-ownership-and-sharing-review)
-   and [analysis flow and naming review](hir-model-review.md#analysis-flow-and-naming-review).
+8. **Legacy single-variant origin enums (baseline).**
+   `NodeOrigin::Source(Span)` and `DeclarationOrigin::Source(FileSpan)` were
+   single-variant wrappers after non-source frontend registration was retired.
+   See [HIR storage and IDs](architecture/hir.md#storage-and-ids) for the current
+   source-map model.
 9. **String-concatenated paths and uninterned node identifiers.**
    The baseline [hir/expr.rs](https://github.com/kagari-lang/kagari/blob/50e284f22c3377e954a9a0a52ffc6cecbaea4d64/crates/kagari-hir/src/hir/expr.rs) represented `m::run` as
    `ExprKind::Name { name: "m::run", explicit_type: None }` and split
@@ -476,15 +394,14 @@ Incremental extraction order if activated:
 ### Original prioritized follow-up sequence
 
 This sequence records the baseline proposal. Do not treat it as a second queue:
-use the active plan for completed changes and FA06 scope.
+use the active plan for implementation and acceptance evidence.
 
 - **P0 — Boundary and manifest cleanup:** remove dead `bincode` and move `serde`
   to `[dev-dependencies]`; relocate provider admission (`compile_input` /
   `source_registration` and its `kagari-contract` import), `update_source` and
   `source_inspection` into `kagari-compiler`; complete the immutable
   `DefinitionTable` compiler handoff; remove single-variant
-  `NodeOrigin`/`DeclarationOrigin` shells and consolidate stage
-  wrapper/orchestration ownership tracked in `hir-model-review.md`.
+  `NodeOrigin`/`DeclarationOrigin` shells and consolidate stage ownership.
 - **P1 — Core semantic data models and DAG cut:** move semantic import
   projections out of `imports/` and `ImportedTypes` out of `Declarations`;
   split `TypeTable` into signature/contract and per-body tables; replace
@@ -848,124 +765,23 @@ remove redundant preparation. Preserve `SourceUnit` and `BodyKey` ownership,
 installation and generation isolation, exact Host bindings, and the distinction
 between wire structure and declaration membership. They establish different facts.
 
-## Target frontend data model, analysis flow and API consolidation
+## Remaining frontend preparation costs
 
-Follow-up audit at `d4f43d292` inspecting analysis orchestration, HIR memory
-layout, downstream handoff structures and public API ergonomics across
-`kagari-hir`, `kagari-analyzer`, `kagari-lint` and `kagari-compiler`. This
-records the original observations and distinguishes FA05 changes from open
-work. The [active plan](frontend-and-identity-architecture-plan.md) owns sequencing
-and acceptance; FA06 has not been implemented.
+FA06 reuses bounded source and semantic products without sharing positional
+records across lowerings. It does not eliminate all preparation on warm queries:
 
-### Additional flow, layout and ergonomics findings
+- [Sema declaration preparation](../crates/kagari-sema/src/db/declarations.rs)
+  still builds the module graph and current declaration records for each project
+  view. The [signature stage](../crates/kagari-sema/src/db/signatures.rs) binds
+  signature products to that view's declarations and source sites.
+- [Sema body environment preparation](../crates/kagari-sema/src/db/signatures/body_environment.rs)
+  still builds imported bindings and resolver inputs for selected modules. A
+  body-fact hit is not a hit for the full source-bound environment.
 
-1. **Inline `SmallVec<[24B_ID; 4]>` bloats simple HIR nodes to ~160–200 bytes.**
-   At the baseline, `TypeBuffer` in `hir/ty.rs` and `ExprBuffer` in `hir/expr.rs`
-   inlined four 24-byte qualified IDs (`4 × 24B + 8B = 104B`).
-   Combined with `String`/`Vec` fields on `TypeKind::Generic` or `ExprKind::Call`,
-   even trivial nodes such as `i32` (`TypeKind::Named`) or literal `1`
-   (`ExprKind::Literal`) pay ~160–200 bytes per row in `HirNodes` (plus 8 bytes
-   of repeated `HirOwner`). `TypeMember::Named(String)` adds a third
-   single-variant shell alongside `NodeOrigin` and `DeclarationOrigin`.
-2. **Repeated preparation and lookup.**
-   - FA05 [shares aggregate indexes](../crates/kagari-sema/src/aggregates.rs)
-     across reachability-filtered views, reuses constant resolution and checked
-     facts within the request, and limits selected-body constant preparation to
-     eligible owners. Full snapshots still prepare each module's body environment;
-     the [body entrypoints](../crates/kagari-sema/src/lib.rs) still complete lexical
-     resolution and produce binding declarations for the final result.
-   - [Signature completion](../crates/kagari-sema/src/analysis/signatures.rs)
-     still attaches diagnostics to per-module results. It shares signature facts
-     rather than copying a monolithic table and reuses
-     [cross-module overlap comparisons](../crates/kagari-sema/src/aggregates/implementations/overlap.rs)
-     within the request. The old `DefinitionMetadata` identity walks are not
-     current code; checked admission still validates membership.
-   - [`AnalysisDatabase`](../crates/kagari-sema/src/analysis.rs) stores no
-     cross-request source-analysis cache. A fresh `body(fn_a)` query still
-     prepares structure and signatures across the supplied snapshot, even though
-     it no longer prepares every unrelated module's constants.
-   - `AnalysisSnapshot::declaration` still scans files, and
-     [`CheckedProgram::source_function`](../crates/kagari-sema/src/program.rs)
-     checks the exact source unit before searching its function records.
-3. **Downstream wrapper proliferation and deep call chains.**
-   - [kagari-analyzer/src/lib.rs](../crates/kagari-analyzer/src/lib.rs) must
-     implement `AnalyzerQueries` six separate times (`FileAnalysis`,
-     `AnalysisSnapshot`, `FileDeclarations`, `DeclarationSnapshot`,
-     `FileSignatures`, `FunctionAnalysis`) because each stage publishes an
-     incompatible wrapper type.
-   - [kagari-lint/src/lib.rs](../crates/kagari-lint/src/lib.rs) requires
-     6-step chains such as
-     `snapshot.module_graph().catalog.definitions().module_identity(*identity)`
-     just to inspect a module's package; callers face 6+ synonymous signature
-     types and 8+ declaration types, plus inconsistent error/panic conventions
-     (`HirNodes::expr` panics, `BodySignatures::parameter` returns `Option`,
-     `DefinitionTable::resolve` returns `Result`, plain IDs skip arena checks).
-
-### Storage direction and current status
-
-1. **Compact per-body HIR (original FA04 design):**
-   - 4-byte `Copy` body/module-local IDs (`ExprId(u32)`, `StmtId(u32)`,
-     `PatId(u32)`, `TypeRefId(u32)`, `LocalId(u32)`, `Symbol(u32)`).
-   - 8-byte `IdRange<T> { start: u32, len: u32 }` indexing flat pools on `Body`
-     (replacing `SmallVec<[24B_ID; 4]>`), with compile-time `size_of` assertions
-     keeping `Expr` and `TypeRef` at `<= 40` bytes.
-   - Structured `PathSegment { name: Symbol, args: IdRange<TypeRefId>, bindings: IdRange<AssocBinding> }`
-     replacing `"::"`-joined strings and split `explicit_type`.
-   - Split `LoweredModule` into `items: ModuleItems` (headers + `sig_types`,
-     zero `DefinitionId`/`Ty`), `bodies: Vec<Arc<Body>>` and parallel
-     `body_sources: Vec<Arc<BodySourceMap>>` (so whitespace/comment edits keep
-     semantic `Body` equal, and body-only edits keep `ModuleItems` unchanged).
-2. **Unified semantic type (FA05):** [`Ty`](../crates/kagari-types/src/ty.rs)
-   is an `Arc` handle with a cached structural hash and `TypeFlags`, not an
-   interned session ID. Semantic facts and executable inputs use the same type
-   representation, with separate validity checks at their boundaries.
-3. **Separated semantic storage (FA05):** `ModuleSignatures` uses shared
-   `SignatureFacts`; `BodyCheckResult` stores relative-slot facts per body.
-   The catalog shares its underlying indexes across module visibility views.
-   The retained `TypeTable` API, multiple coexisting operations at a site, and
-   lowering-local navigation records are not erased by the storage split.
-
-### Target analysis flow and unified API (unactivated)
-
-This is the original design sketch, not an implemented schedule. In particular,
-FA05 does not add cross-request caches or a workspace-wide topological constant
-pass. See the active plan for the FA06 contract.
-
-```text
-Stage 0  Parse & Lower        cached per (FileId, Revision, ParseLimits) -> Arc<LoweredModule>
-                              (if ModuleItems fingerprint is unchanged, Stage 1 & 2 stay cached)
-Stage 1  Name Resolution      workspace ModuleItems + PackageEnvironment -> ModuleGraph + DefMap (8B DefinitionId)
-Stage 2  Signatures/Globals   ModuleSignatures + single shared Arc<AggregateCatalog>
-                              + single-pass global checks (protocols, orphan rules, overlapping impls)
-                              + topological const_eval -> CheckedConstants
-Stage 3  Per-Body Checking    independent & cached per BodyId -> Arc<BodyCheckResult> (lock-free, parallelizable)
-Stage 4  CheckedProgram       sole read-only HIR/Sema -> compiler handoff (error-free closure, zero kagari-exec)
-Stage 5  kagari-compiler      admission (CheckedProgram + ExecutableModule/FoundationNative + ExecutableItem)
-                              + optional provenance -> elaborate -> instances/layouts -> mir_lower
-```
-
-Consolidate the 15+ public stage wrappers into one layered read-only query API:
-`SemanticDb` (owning lightweight 3-tier caches for `LoweredModule`,
-`WorkspaceSignatures` and `BodyCheckResult`) → `ProjectView` (`module`,
-`package_modules`, `diagnostics`, `check_program`) → `ModuleView<'_>`
-(`identity`, `items`, `signatures`, `body`) → `BodyView<'_>` (`expr`,
-`expr_span`, `expr_type`, `selection`, `resolution`). `kagari-analyzer`
-implements one query layer over `ProjectView`, `kagari-lint` iterates
-`package_modules` directly, and `kagari-compiler` consumes `CheckedProgram`
-with per-body `(&Body, &BodyCheckResult)` pairs.
-
-### Original 5-wave execution sequence
-
-The waves below are historical design context. Active phases and acceptance
-belong to the frontend plan.
-
-| Wave | Scope | Independent payoff |
-| --- | --- | --- |
-| **Wave 1 — Cleanup & boundary stop-bleed** | Remove ghost HIR fields (`NativeContract`, `TraitDef.conversion_adapter`) and `lower/identity.rs`; move `compile_input`, `typeck/native_contracts`, `update_source` and `source_inspection` into `kagari-compiler`; drop dead `bincode`/bench-only `serde` and `kagari-contract` from `kagari-hir`; introduce `ExecutableItem` and revoke `definition_context()`; fix per-module `overlapping_implementations` and double `DefinitionMetadata::checked`. | Clean compiler/HIR boundary (`kagari-hir` free of `kagari-contract`), no redundant global overlap or metadata checks. |
-| **Wave 2 — Shared crates & context-free `DefinitionId`** | Consolidate shared crates under Option A (`kagari-base` / `kagari-types` / `kagari-exec`, absorbing `kagari-abi` and unifying `decode_limits`); migrate `DefinitionId` to 8-byte persistent `Arc<DefinitionNode>` and retire `DefinitionContext`, `DefinitionTable`, `DefinitionMetadata`, `DefinitionPath`, `ModuleHandle` and all 41 `mapping.rs` / 64 `RemapDefinitions` modules. | Eliminates thousands of lines of remapping boilerplate and `&DefinitionTable` threading. |
-| **Wave 3 — Compact per-body HIR** | Split `LoweredModule` into `ModuleItems` + per-body `Body`/`BodySourceMap`; move to 4-byte IDs, 8-byte `IdRange`, `Symbol(u32)` and structured `PathSegment` with compile-time node-size assertions. | ~4–5x smaller HIR nodes and body-level edit isolation. |
-| **Wave 4 — Unified `Ty`, split tables & `kagari-sema` extraction** | Superseded by FA05's shared `Ty`, split signature/per-body fact storage, shared aggregate indexes and semantic crate extraction. | Removes the mirror type and monolithic fact storage, not the staged query wrappers. |
-| **Wave 5 — Unified `SemanticDb`/`ProjectView` API & 3-tier cache** | Replace stage wrapper proliferation with `SemanticDb`/`ProjectView`/`ModuleView`/`BodyView` and lightweight 3-tier caching; collapse `kagari-analyzer`'s 6 query adapters into 1. | Fast single-body incremental LSP/editor queries and flat downstream APIs. |
+Measure these costs on a representative warm editor workload before changing
+scheduling, key granularity or cache capacities. Preserve checked admission and
+retained snapshot behavior. Persistent reuse is a separate
+[roadmap follow-up](implementation-roadmap.md#post-fa06-on-disk-red-green-cache).
 
 ## Syntax and HIR follow-ups
 
@@ -973,18 +789,6 @@ These follow-ups remain outside the completed local contract repairs from the
 2026-11-06 reviews. Current grammar and optional-fact contracts live in the
 [syntax](architecture/syntax.md) and [HIR](architecture/hir.md) architecture.
 The original review baseline was `76ef0798767920649152dbbe235a0ea70bf8e21c`.
-
-
-### Cache retention policy follow-up
-
-The historical whole-`FunctionAnalysis` body-cache retention finding was superseded
-by a design that weakly referenced graph/query contexts. That is not the current
-query policy: see [request-local work and retained results](architecture/hir.md#query-work-reuse-and-publication).
-
-Any future bounded strong-retention proposal should specify a concrete warm-query
-workload, retained unit, eviction/invalidation and database-clone behavior; measure
-reuse value and retained bytes. Preserve fact/context separation and scoped-ID
-checks. The HR04–HR08 review did not establish a memory or latency improvement.
 
 ### Ambiguous comma-separated comparison lookahead
 
@@ -1153,7 +957,7 @@ into the current analysis view. This supports text copied into generated source,
 not arbitrary rewritten source maps or edit history.
 
 The read side is wired into
-[declaration source lookup](../crates/kagari-sema/src/analysis/declarations.rs),
+[project source lookup](../crates/kagari-sema/src/db/views.rs),
 [documentation queries](../crates/kagari-analyzer/src/documentation.rs)
 and [source collection](../crates/kagari-compiler/src/source/provenance.rs).
 However, the inspected production paths do not populate the mapping. Ordinary
@@ -1239,7 +1043,7 @@ not activate implementation or change the outstanding BO04/IP12 performance gate
 | **1. Overview of Compilation**, §§1.1-1.3, pp. 5-8, 14-15; §1.4, p. 21 | Keep distinct semantic, transformation and target owners. Evaluate compilation/preparation plus repeated execution, retained memory and lifecycle costs; fewer bytecode instructions alone are not an economic result. |
 | **2. Scanners**, §§2.5.3-2.5.4, pp. 69-73 | Token spans and retained source suit tooling. Inline modules now share their physical parse; that ownership change required no new scanner generator. Identifier/escape classification also has local temporary allocations, discussed below; no scanner rewrite is required. |
 | **3. Parsers**, §3.2.4, pp. 92-95; §§3.3.1-3.3.2, pp. 108-110 | Recursive descent, precedence handling and a lossless tree are appropriate. Inline-module subtrees now lower under their own contexts, preserving recovery and physical source offsets. The book does not make LR tables a prerequisite for a fast frontend. |
-| **4. Context-Sensitive Analysis**, pp. 161-167, 186-187, 194-201 | Preserve separate declaration/signature/body queries and stored checked answers. R8 should distinguish semantic dependencies from navigation freshness; never weaken revision/arena validation globally. Generic interface construction consumes checked bound evidence; performance work must preserve its proof boundary. |
+| **4. Context-Sensitive Analysis**, pp. 161-167, 186-187, 194-201 | Preserve separate declaration/signature/body queries and stored checked answers. Keep semantic reuse independent of navigation freshness without weakening revision/arena validation. Generic interface construction consumes checked bound evidence; performance work must preserve its proof boundary. |
 | **5. Intermediate Representations**, §§5.1-5.4, selected pp. 221-251; §5.5, selected pp. 253-263 | Typed block MIR plus side metadata is a viable hybrid IR. `TempId` is not an SSA definition. Context-owned module handles separate local identity from portable paths; SA11 is an interface/storage tradeoff, not a required migration. Any SSA proposal must justify its consumers and own merge edges, destruction and origins. |
 | **6. The Procedure Abstraction**, §§6.1-6.2, pp. 269-273; §6.4, pp. 297-298, 300-301; §6.5, pp. 308-311; §§6.6.2-6.7, pp. 317-322 | Keep call admission, parameter/result transfer, roots and retirement under runtime ownership. Optimize stable prepared facts and data movement, not away the call contract (SA21). R13's remaining type/code retention is distinct from the implemented transition-owned parking proof; neither it nor the accounting/discovery contracts justifies changing GC families. Managed native calls need the existing ABI/root gates. |
 | **7. Code Shape**, §§7.1-7.3.1, pp. 331-345; §7.4, pp. 350-356 | BO02/BO03 already implement direct destinations, control-only predicates and bounded constant operands. Keep checked commit and source observations. Arithmetic reassociation and expression reordering from examples do not override Kagari trap/evaluation order. |
@@ -1272,15 +1076,11 @@ execution. Those differences constrain every proposed transformation.
   valid non-SSA code. A global value-numbering pass must use reaching definitions
   and dominance, or explicitly construct SSA, rather than assume one definition
   from the name `TempId`. A new permanent IR is not required for that decision.
-- **Frontend reuse needs sharper dependencies, not weaker identity.** R8
-  remains the owner of finer dependency invalidation. In particular, an imported function-body edit
-  can change source revision/arena without changing its callable contract; semantic
-  reuse must refresh navigation while preserving old snapshot validity. SA11's
-  redundant self IDs are not established as a performance bottleneck. Modules with
-  named local functions conservatively reject changed-revision signature/body
-  reuse so edits inside enclosing bodies cannot preserve stale local signatures.
-  Exact-revision caching remains available; finer local-declaration invalidation
-  belongs to R8 and must retain source/navigation ownership.
+- **Semantic reuse does not relax source identity.** FA06 can reuse pure facts
+  after a signature-preserving edit while binding navigation to the current view.
+  Named local functions include their enclosing body's structural fingerprint so
+  sibling signature edits invalidate the affected local facts. SA11's redundant
+  self IDs are not established as a performance bottleneck.
 - **Calls and GC already have necessary boundaries.**
   [Frame admission](../crates/kagari-runtime/src/frame/admission.rs) validates inputs,
   prepares storage with rollback and publishes the frame only on success. Caller
@@ -1676,7 +1476,6 @@ remain; no whole-module rebuild fallback or product cache hides source regenerat
 record work counts, noisy test-profile timings and whole-harness RSS, not universal
 complexity or runtime-speed claims. Full CI remains pending. Rust's mono collector
 informs root/use ownership, not removal of diagnostics or source-free witnesses.
-R8 remains conservative invalidation, not evidence of incorrect reuse.
 
 **Artifact reachability:** [add_implicit](../crates/kagari-hir/src/imports/resolve.rs)
 adds registered native APIs to nonnative dependency sets;
@@ -1985,36 +1784,17 @@ programs or diagnostics; add coverage only for distinct missing rules.
 
 ## Architecture findings
 
-R7-R8 originated in the 2026-10-03 review of
+R7–R8 originated in the 2026-10-03 review of
 `9581f5ad2a754911d1edb92eb35e957a18d7b5df`. R7 is implemented and locally accepted;
 its [architecture](architecture.md#program-owned-instance-scheduling) and
-and [measurements](performance-baseline.md#program-owned-instance-scheduling-2026-10-26)
-own the result. R8 was confirmed at `88acbdb5` against the former cross-request
-reuse path. Its invalidation criterion remains relevant to FA06; the current
-request-local pipeline does not use that equality to reuse old body results.
-Resolved findings and superseded implementation details are not retained as tasks.
+[measurements](performance-baseline.md#program-owned-instance-scheduling-2026-10-26)
+own the result. FA06 retires R8's original navigation-sensitive body-cache
+finding: the [semantic cache](../crates/kagari-sema/src/db/semantic_cache.rs)
+uses structural inputs and the current view owns source/navigation records. This
+is not finer-grained dependency tracking for every edit. Remaining frontend
+costs are tracked under [preparation](#remaining-frontend-preparation-costs).
 R13/R14 remain in the runtime review; R19 remains in the
-[chapter review](#engineering-a-compiler-chapter-review). R11/R12/R15-R18 are resolved
-and are not current queue entries.
-Each entry records its own evidence level and validation limits.
-
-| ID | Current finding | Focused follow-up and acceptance |
-| --- | --- | --- |
-
-| R8 / P2 | The former body cache compared imported functions and inherent methods including their source/navigation sites. Signature-preserving edits could therefore prevent reuse. FA05's shared catalogs are request-local; records carrying navigation sites are not reusable by identity alone. | For FA06, separate semantic contracts from navigation identities. Validate signature-preserving versus contract-changing dependency edits without dropping source revision/arena validation. The original observation was conservative invalidation, not a stale result. |
-
-Evidence owners:
-
-
-- R8 baseline: [body reuse](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-hir/src/analysis/body_queries.rs),
-  [imported functions](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-hir/src/imports/functions.rs),
-  [source identities](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-hir/src/imports/mod.rs) and
-  [aggregate equality](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-hir/src/aggregates/mod.rs).
-  Current [function projections](../crates/kagari-sema/src/typed_imports/functions.rs)
-  and [aggregate records](../crates/kagari-sema/src/aggregates.rs) still carry source context.
-
-These findings remain review items, not automatically activated tasks or new
-prerequisites for unrelated work.
+[chapter review](#engineering-a-compiler-chapter-review).
 
 ## Shared-body admission follow-ups
 
@@ -2084,9 +1864,9 @@ Hash fails identically but is unnecessary to reproduce it. This differs from pas
 a tuple through a checked shared construction requirement, which is covered by the
 [closed-table layout/budget contract](../crates/kagari-compiler/src/source/program/scheduler/tests.rs).
 
-Reproduction method for both: use `AnalysisDatabase` with the stdlib catalog and
-bound module paths, check the root program, then call the compiler MIR/bytecode
-entrypoints above with default options. For retained demands reuse the
+Reproduction method for both: snapshot the project with `SemanticDb` using the
+stdlib source inputs and bound module paths, check the root program, then call
+the compiler MIR/bytecode entrypoints above with default options. For retained demands reuse the
 [existing update-history helper](../crates/kagari-compiler/src/tests/source_programs/update_demands.rs).
 The comparison used detached baseline source and identical temporary test inputs;
 no ignored logs or probe files are required to reconstruct these cases. Follow-up

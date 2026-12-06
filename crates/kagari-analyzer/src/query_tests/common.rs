@@ -1,8 +1,8 @@
-use kagari_sema::{analysis::AnalysisSnapshot, declarations::Declaration};
+use kagari_sema::{db::ProjectView, declarations::Declaration};
 
 #[track_caller]
 pub(super) fn assert_source_spelling(
-    snapshot: &AnalysisSnapshot,
+    snapshot: &ProjectView,
     declaration: &Declaration,
     uri: &str,
     spelling: &str,

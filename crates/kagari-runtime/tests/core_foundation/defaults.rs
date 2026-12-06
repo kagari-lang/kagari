@@ -7,7 +7,7 @@ use kagari_core_image as core_image;
 use kagari_core_source::include_foundation;
 use kagari_exec::{declarations::callable::CallableImplementation, exec_types::PublicItem};
 use kagari_runtime::native::catalog::DeclarationCatalog;
-use kagari_sema::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
+use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
 use kagari_types::{
     callable::CallableKind,
     language::binding::option_declaration,
@@ -37,9 +37,7 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
             .unwrap()
             .id()
     });
-    let signatures = AnalysisDatabase::default()
-        .signatures(input, &cancel)
-        .unwrap();
+    let signatures = SemanticDb::default().snapshot(input, &cancel).unwrap();
     let providers = project_provider_modules(&signatures, files, &cancel).unwrap();
     let path = default_declaration();
     let mut inventory = BTreeSet::new();

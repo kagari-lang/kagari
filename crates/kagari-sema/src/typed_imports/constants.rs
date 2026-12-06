@@ -1,20 +1,18 @@
 //! Canonical imported constant facts, never initializer syntax or alias-based identities.
 
-use std::sync::Arc;
-
 use crate::{
-    PreparedSignatures,
     aggregates::AggregateCatalog,
+    db::signatures::SignedModule,
     declarations::{Declaration, DeclarationId},
     resolver::resolved::ResolvedName,
-    typeck::{constant_facts::CheckedConstants, scalar::ScalarValue},
+    typeck::{constant_facts::OwnerConstants, scalar::ScalarValue},
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
 };
 use kagari_hir::{collections::HashMap, imports::SourceItem, imports::scope::DeclarationNames};
-use kagari_source::{diagnostic::Severity, identity::FileId};
+use kagari_source::identity::FileId;
 
 /// A checked scalar and its original declaration, shared by every import alias.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,8 +36,8 @@ impl ImportedConstants {
     }
 
     pub(crate) fn bindings(
-        modules: &HashMap<FileId, &PreparedSignatures>,
-        checked: &HashMap<FileId, Arc<CheckedConstants>>,
+        modules: &HashMap<FileId, &SignedModule>,
+        checked: &HashMap<FileId, OwnerConstants>,
         names: &DeclarationNames,
         aggregates: &AggregateCatalog,
         cancel: &CancellationToken,
@@ -68,32 +66,21 @@ impl ImportedConstants {
             };
             if !source
                 .unit
-                .matches(&module.lowered, &module.record.names.facts.catalog)
+                .matches(&module.lowered, &module.names.facts.catalog)
             {
                 continue;
             }
             let Some(facts) = checked.get(&source.unit.file) else {
                 continue;
             };
-            if facts
-                .diagnostics
-                .iter()
-                .any(|d| d.severity == Severity::Error)
-            {
-                continue;
-            }
-            let Some(value) = facts.values.get(&id) else {
-                continue;
-            };
-            // Evaluation can retain recovery facts. Only matching, const-safe
-            // declared/inferred types may cross the import boundary.
-            if facts.types.get(&id) != Some(&value.ty()) {
-                continue;
-            }
-            let Some(site) = module.record.declarations.target(ResolvedName::Const(id)) else {
+
+            let Some(site) = module.declarations.target(ResolvedName::Const(id)) else {
                 continue;
             };
             let DeclarationId::Definition(definition) = &site.id else {
+                continue;
+            };
+            let Some(value) = facts.value(id, definition) else {
                 continue;
             };
             result.constants.insert(

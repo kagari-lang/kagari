@@ -23,7 +23,7 @@ use kagari_compiler::{
 };
 use kagari_exec::{abi::representation::ValueType, exec_types::PublicItem};
 use kagari_gc::{access::Scope, error::GcError, object::Gc};
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty};
 use std::sync::Arc;
@@ -33,7 +33,7 @@ fn load_source(source: &str) -> (Runtime, InstalledProgram, ExecutableModule) {
     let root = sources
         .set("interfaces.kgr", source.into(), SourceLayer::Base)
         .unwrap();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let snapshot = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();

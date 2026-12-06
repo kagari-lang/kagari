@@ -31,8 +31,8 @@ use kagari_runtime::{
     },
 };
 use kagari_sema::{
-    analysis::{AnalysisDatabase, signatures::SignatureSnapshot},
     compile_input::provider::project_provider_modules,
+    db::{ProjectView, SemanticDb},
 };
 use kagari_source::{
     identity::FileId,
@@ -55,7 +55,7 @@ impl RustReadable for Counter {
 }
 
 fn prepare_provider(
-    signatures: &SignatureSnapshot,
+    signatures: &ProjectView,
     file: FileId,
     cancel: &CancellationToken,
 ) -> Result<(NativeInstallation, TypeRef), Box<dyn Error>> {
@@ -168,8 +168,8 @@ fn compile_example(
     )?;
     let root = input.module(&client).expect("captured client").id();
     let provider = input.module(demo).expect("captured provider").id();
-    let mut analysis = AnalysisDatabase::default();
-    let signatures = analysis.signatures(input.clone(), &cancel)?;
+    let mut analysis = SemanticDb::default();
+    let signatures = analysis.snapshot(input.clone(), &cancel)?;
     let (installation, counter) = prepare_provider(&signatures, provider, &cancel)?;
     let snapshot = analysis.snapshot(input, &cancel)?;
     let checked = snapshot

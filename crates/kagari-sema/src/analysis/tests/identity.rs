@@ -1,4 +1,6 @@
-use crate::analysis::*;
+use crate::AnalysisError;
+use crate::db::ProjectView;
+use crate::db::SemanticDb;
 use crate::{declarations::DeclarationId, tests::analyze_with_foundation};
 use kagari_base::{
     identity::{
@@ -9,13 +11,14 @@ use kagari_base::{
 };
 use kagari_core_source::packaged_modules;
 use kagari_hir::{collections::HashSet, hir::path::PathNames};
+use kagari_source::source::SourceFile;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
 };
 use kagari_types::language::binding;
 
-fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn snapshot(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(sources.snapshot(), &Default::default())
         .unwrap()
 }
@@ -140,13 +143,27 @@ fn semantic_diagnostic_budget_invalidates_cached_results_without_changing_old_sn
     let id = sources
         .set("diagnostic-budget.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let original = snapshot(&mut db, &sources);
-    assert!(original.file(id).unwrap().result().diagnostics().len() >= 2);
+    assert!(
+        original
+            .module(id)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .len()
+            >= 2
+    );
 
     db.set_max_semantic_diagnostics(1);
     let limited = snapshot(&mut db, &sources);
-    let diagnostics = limited.file(id).unwrap().result().diagnostics();
+    let diagnostics = limited
+        .module(id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert_eq!(diagnostics.len(), 2);
     assert!(matches!(
         diagnostics[1].kind,
@@ -158,20 +175,35 @@ fn semantic_diagnostic_budget_invalidates_cached_results_without_changing_old_sn
     assert!(limited.check_program(id, &Default::default()).is_err());
     assert!(
         limited
-            .file(id)
+            .module(id)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .declarations
             .iter()
             .any(|declaration| declaration.name == "good")
     );
-    assert!(original.file(id).unwrap().result().diagnostics().len() >= 2);
+    assert!(
+        original
+            .module(id)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .len()
+            >= 2
+    );
 
     db.set_max_semantic_diagnostics(0);
     let zero = snapshot(&mut db, &sources);
     assert!(matches!(
-        zero.file(id).unwrap().result().diagnostics()[0].kind,
+        zero.module(id)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()[0]
+            .kind,
         DiagnosticKind::CompileLimitExceeded {
             resource: "semantic diagnostics",
             limit: 0

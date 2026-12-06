@@ -1,14 +1,10 @@
 //! Node-keyed types and selected semantic operations, shared by tooling and compiler lowering.
 
 use crate::{
-    aggregates::{
-        AggregateCatalog,
-        implementations::{ImplementationSearchContext, ImplementationSearchError},
-    },
     callable::AppliedCallSignature,
     declarations::Declarations,
     language::semantics as traits,
-    resolver::resolved::{ResolvedName, ResolvedNames, body::BodyNameFacts},
+    resolver::resolved::ResolvedName,
     semantic::body_slots::{BodyNode, BodySlot, Dense},
     typeck::{
         diagnostics::{AnchoredDiagnostic, BodyAnchor, anchor_body},
@@ -189,7 +185,6 @@ pub struct SignatureFacts {
 /// Distinct operations may coexist at the same slot (e.g. a protocol call and receiver).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BodyCheckResult {
-    names: Option<Arc<BodyNameFacts>>,
     diagnostics: SmallVec<[AnchoredDiagnostic<BodyAnchor>; 4]>,
     valid: bool,
     iterations: HashMap<BodySlot<ExprId>, ResolvedIteration>,
@@ -222,7 +217,7 @@ pub struct BodyCheckResult {
 #[derive(Debug, Clone, PartialEq, Default)]
 struct BodyResults {
     arena: Option<LoweringId>,
-    owners: HashMap<BodyOwner, BodyCheckResult>,
+    owners: HashMap<BodyOwner, Arc<BodyCheckResult>>,
 }
 
 impl BodyCheckResult {
@@ -240,12 +235,12 @@ impl BodyCheckResult {
 impl BodyResults {
     fn for_owner_mut(&mut self, arena: LoweringId, owner: BodyOwner) -> &mut BodyCheckResult {
         assert_eq!(*self.arena.get_or_insert(arena), arena);
-        self.owners.entry(owner).or_default()
+        Arc::make_mut(self.owners.entry(owner).or_default())
     }
 
     fn get(&self, id: impl BodyNode) -> Option<&BodyCheckResult> {
         (self.arena == Some(id.arena())).then_some(())?;
-        self.owners.get(&id.body()?)
+        self.owners.get(&id.body()?).map(Arc::as_ref)
     }
 
     fn get_mut(&mut self, id: impl BodyNode) -> &mut BodyCheckResult {
@@ -331,7 +326,7 @@ impl TypeTable {
         self.bodies.for_owner_mut(arena, owner).valid = valid;
     }
 
-    pub(super) fn restore_body(&mut self, owner: BodyOwner, fact: Option<BodyCheckResult>) {
+    pub(super) fn restore_body(&mut self, owner: BodyOwner, fact: Option<Arc<BodyCheckResult>>) {
         if let Some(fact) = fact {
             self.bodies.owners.insert(owner, fact);
         } else {
@@ -341,26 +336,45 @@ impl TypeTable {
 
     /// Borrows the result for a checked owner slot in the matching module.
     pub fn body(&self, owner: BodyOwner) -> Option<&BodyCheckResult> {
-        self.bodies.owners.get(&owner)
+        self.bodies.owners.get(&owner).map(Arc::as_ref)
     }
 
-    pub(super) fn attach_names(
+    pub(crate) fn detached_body(&self, owner: BodyOwner) -> Option<Arc<BodyCheckResult>> {
+        self.bodies.owners.get(&owner).cloned()
+    }
+
+    /// Installs detached slots under a current arena after verifying projected local calls.
+    pub(crate) fn bind_body(
         &mut self,
-        names: &ResolvedNames,
+        arena: LoweringId,
+        owner: BodyOwner,
+        fact: &Arc<BodyCheckResult>,
         cancel: &CancellationToken,
-    ) -> Result<(), Cancelled> {
-        if let Some(arena) = self.bodies.arena {
-            for (&owner, body) in &mut self.bodies.owners {
-                cancel.check()?;
-                body.names = names.body_facts(arena, owner);
+    ) -> Result<bool, Cancelled> {
+        for call in fact.calls.values().chain(
+            fact.propagations
+                .values()
+                .flat_map(|p| [&p.branch, &p.from_residual]),
+        ) {
+            cancel.check()?;
+            if let CallTarget::Function(id) = &call.target
+                && !self.signature.function_slots.contains_key(id)
+            {
+                return Ok(false);
             }
         }
-        Ok(())
+        assert_eq!(*self.bodies.arena.get_or_insert(arena), arena);
+        self.bodies.owners.insert(owner, fact.clone());
+        Ok(true)
     }
 
     /// Borrows facts owned by this lowering's signature stage.
     pub fn signature_facts(&self) -> &SignatureFacts {
         &self.signature
+    }
+
+    pub(super) fn shared_signatures(&self) -> Arc<SignatureFacts> {
+        self.signature.clone()
     }
 
     pub(crate) fn signature_mut(&mut self) -> &mut SignatureFacts {
@@ -535,38 +549,6 @@ impl SignatureFacts {
                     &implementation.methods,
                 )
             })
-    }
-
-    /// Maps a uniquely selected catalog implementation to its recorded local method.
-    /// Returns `None` for no unique implementation or no local method record.
-    ///
-    /// # Errors
-    ///
-    /// Propagates caller cancellation and candidate/depth exhaustion from catalog search.
-    pub fn implementation_method(
-        &self,
-        catalog: &AggregateCatalog,
-        method: &DefinitionId,
-        trait_type: &NominalTy,
-        ty: &Ty,
-        context: ImplementationSearchContext<'_>,
-    ) -> Result<Option<(FunctionId, Vec<Ty>)>, ImplementationSearchError> {
-        let Some((declaration, arguments)) = catalog.concrete_interface_implementation(
-            trait_type,
-            ty,
-            context.assumptions,
-            context.limits,
-            context.cancel,
-        )?
-        else {
-            return Ok(None);
-        };
-        Ok(self
-            .implementations
-            .values()
-            .find(|implementation| implementation.declaration == declaration)
-            .and_then(|implementation| implementation.methods.get(method).copied())
-            .map(|function| (function, arguments)))
     }
 }
 
@@ -1072,7 +1054,11 @@ impl TypeTable {
 
     /// Returns the recorded expression semantic type, or `None` when no such fact was recorded.
     pub fn expr_type(&self, id: ExprId) -> Option<Ty> {
-        self.bodies.get(id)?.exprs.get(id.index()).cloned()
+        self.expr_type_ref(id).cloned()
+    }
+
+    pub(crate) fn expr_type_ref(&self, id: ExprId) -> Option<&Ty> {
+        self.bodies.get(id)?.exprs.get(id.index())
     }
 
     /// Returns the recorded callable source type and destination interface, or `None` when no such fact was recorded.
@@ -1092,7 +1078,11 @@ impl TypeTable {
 
     /// Returns the recorded assignment-place type, or `None` when no such fact was recorded.
     pub fn place_type(&self, id: PlaceId) -> Option<Ty> {
-        self.bodies.get(id)?.places.get(id.index()).cloned()
+        self.place_type_ref(id).cloned()
+    }
+
+    pub(crate) fn place_type_ref(&self, id: PlaceId) -> Option<&Ty> {
+        self.bodies.get(id)?.places.get(id.index())
     }
 
     /// Returns the recorded selected callable and applied signature, or `None` when no such fact was recorded.

@@ -1,5 +1,5 @@
 use crate::{
-    analysis::{AnalysisDatabase, AnalysisSnapshot},
+    db::{ProjectView, SemanticDb},
     tests::{
         authored_sources, import_test_identity as identity, insert_import_test_source as insert,
         with_foundation_sources,
@@ -23,8 +23,8 @@ use kagari_source::{
 use kagari_types::names::NameNamespace;
 use std::{collections::BTreeMap, slice};
 
-pub(super) fn analyze(db: &SourceDatabase) -> AnalysisSnapshot {
-    AnalysisDatabase::default()
+pub(super) fn analyze(db: &SourceDatabase) -> ProjectView {
+    SemanticDb::default()
         .snapshot(db.snapshot(), &Default::default())
         .unwrap()
 }
@@ -64,18 +64,20 @@ fn wildcard_imports_detect_conflicts_and_reject_nonmodule_targets() {
     let snapshot = analyze(&db);
     assert!(
         snapshot
-            .file(conflict)
+            .module(conflict)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::DuplicateImport { .. }))
     );
     assert!(
         snapshot
-            .file(invalid)
+            .module(invalid)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::InvalidGlobTarget { .. }))
@@ -98,9 +100,10 @@ fn private_inline_children_are_not_importable_from_other_modules() {
     let snapshot = analyze(&db);
     assert!(
         snapshot
-            .file(outsider)
+            .module(outsider)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::ImportNotPublic { .. }))
@@ -128,23 +131,35 @@ fn scoped_visibility_allows_parent_tree_and_rejects_outsiders() {
     let snapshot = analyze(&db);
     assert!(
         snapshot
-            .file(parent)
+            .module(parent)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty(),
         "{:?}",
-        snapshot.file(parent).unwrap().result().diagnostics()
+        snapshot
+            .module(parent)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
     assert!(
         snapshot
-            .file(sibling)
+            .module(sibling)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty(),
         "{:?}",
-        snapshot.file(sibling).unwrap().result().diagnostics()
+        snapshot
+            .module(sibling)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
     snapshot.check_program(parent, &Default::default()).unwrap();
     snapshot
@@ -158,9 +173,10 @@ fn scoped_visibility_allows_parent_tree_and_rejects_outsiders() {
     let snapshot = analyze(&db);
     assert!(
         snapshot
-            .file(outsider)
+            .module(outsider)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .filter(|d| matches!(d.kind, DiagnosticKind::ImportNotPublic { .. }))
@@ -184,9 +200,10 @@ fn reexports_cannot_widen_private_items_or_modules() {
     );
     let snapshot = analyze(&db);
     let errors = snapshot
-        .file(facade)
+        .module(facade)
         .unwrap()
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .diagnostics()
         .iter()
         .filter(|d| matches!(d.kind, DiagnosticKind::ImportNotPublic { .. }))
@@ -195,17 +212,28 @@ fn reexports_cannot_widen_private_items_or_modules() {
         errors,
         2,
         "{:?}",
-        snapshot.file(facade).unwrap().result().diagnostics()
+        snapshot
+            .module(facade)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
     assert!(
         snapshot
-            .file(outsider)
+            .module(outsider)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty(),
         "{:?}",
-        snapshot.file(outsider).unwrap().result().diagnostics()
+        snapshot
+            .module(outsider)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
 }
 
@@ -225,13 +253,19 @@ fn package_visibility_covers_siblings_but_not_other_packages_or_public_reexports
     let snapshot = analyze(&db);
     assert!(
         snapshot
-            .file(sibling)
+            .module(sibling)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty(),
         "{:?}",
-        snapshot.file(sibling).unwrap().result().diagnostics()
+        snapshot
+            .module(sibling)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
     snapshot
         .check_program(sibling, &Default::default())
@@ -278,11 +312,15 @@ fn package_visibility_covers_siblings_but_not_other_packages_or_public_reexports
     let source = db
         .replace_captured(captured, packages, &Default::default())
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(source, &Default::default())
         .unwrap();
     for (file, expected) in [(foreign, 2), (leak, 1)] {
-        let result = snapshot.file(file).unwrap().result();
+        let result = snapshot
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap();
         assert_eq!(
             result
                 .diagnostics()
@@ -323,7 +361,7 @@ fn wildcard_import_expands_authored_native_module_declarations() {
         .find(|file| file.module_identity() == &identity("root"))
         .unwrap()
         .id();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(inputs, &Default::default())
         .unwrap();
     let imports = &snapshot
@@ -343,13 +381,19 @@ fn wildcard_import_expands_authored_native_module_declarations() {
     ));
     assert!(
         snapshot
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty(),
         "{:?}",
-        snapshot.file(root).unwrap().result().diagnostics()
+        snapshot
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
 }
 
@@ -371,7 +415,7 @@ fn diamond_has_deterministic_reachable_order() {
             SourceLayer::Base,
         )
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(with_foundation_sources(db.snapshot()), &Default::default())
         .unwrap();
     let graph = snapshot.module_graph();
@@ -383,13 +427,18 @@ fn diamond_has_deterministic_reachable_order() {
     // Foundation sources are indexed, but this file's self import reaches none of them.
     let foundation = packaged_modules()[0].module_identity();
     assert!(graph.node(foundation).is_some());
-    let unrelated = snapshot.file(unrelated).unwrap().source().module_identity();
+    let unrelated = snapshot
+        .module(unrelated)
+        .unwrap()
+        .source()
+        .module_identity();
     assert_eq!(reachable(unrelated), slice::from_ref(unrelated));
     assert!(
         snapshot
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
@@ -402,37 +451,39 @@ fn inline_and_physical_child_module_collision_is_ambiguous() {
     insert(&mut db, "api", "pub fn child() -> i32 { 1 }");
     insert(&mut db, "api::child", "");
     let root = insert(&mut db, "root", "use pkg::api; use pkg::api::child;");
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     // Distinct type/value namespace spellings are valid in the original snapshot.
     let snapshot = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
     assert!(
         snapshot
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
     db.set("mem://api", "pub mod child {}".into(), SourceLayer::Overlay)
         .unwrap();
     let ambiguous = analysis
-        .declarations(db.snapshot(), &Default::default())
+        .snapshot(db.snapshot(), &Default::default())
         .unwrap();
     assert!(
-        ambiguous.file(root).unwrap().diagnostics().iter().any(|d| {
+        ambiguous.module(root).unwrap().signature_diagnostics(&Default::default()).unwrap().iter().any(|d| {
             matches!(&d.kind, DiagnosticKind::AmbiguousImport { path } if path == "pkg::api::child")
         }),
         "{:?}",
-        ambiguous.file(root).unwrap().diagnostics()
+        ambiguous.module(root).unwrap().signature_diagnostics(&Default::default()).unwrap()
     );
     // The overlay cannot change the retained successful import graph.
     assert!(
         snapshot
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
@@ -603,12 +654,12 @@ fn explicit_package_alias_selects_calls_in_imports_and_qualified_paths() {
         .find(|file| file.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(inputs, &Default::default())
         .unwrap();
     snapshot.check_program(root, &Default::default()).unwrap();
-    let file = snapshot.file(root).unwrap();
-    let facts = file.result().facts();
+    let file = snapshot.module(root).unwrap();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let calls = facts
         .lowered
         .module
@@ -641,13 +692,19 @@ fn cycles_are_reachable_without_invalidating_dependents() {
     );
     assert!(
         snapshot
-            .file(caller)
+            .module(caller)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
-    let diagnostics = snapshot.file(a).unwrap().result().diagnostics();
+    let diagnostics = snapshot
+        .module(a)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(diagnostics.is_empty());
 
     let mut seeded = SourceDatabase::default();
@@ -680,7 +737,12 @@ fn cycles_are_reachable_without_invalidating_dependents() {
             .check_program(dual_caller, &Default::default())
             .is_ok(),
         "{:?}",
-        solved.file(dual_caller).unwrap().result().diagnostics()
+        solved
+            .module(dual_caller)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
     let input = seeded.snapshot();
     let lowered = input

@@ -68,7 +68,7 @@ pub struct LoweredModule {
 /// # Panics
 ///
 /// Panics if a manually supplied inline source extent does not identify a module
-/// in its text. AnalysisDatabase validates this association with a recoverable error.
+/// in its text. SemanticDb validates this association with a recoverable error.
 pub fn lower_module(source: &SourceFile) -> LoweredModule {
     let parsed = parse(source, ParseOptions::default(), &Default::default())
         .expect("fresh cancellation token");

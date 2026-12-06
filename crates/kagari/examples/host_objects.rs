@@ -11,7 +11,7 @@ use kagari_compiler::{
 use kagari_core_source::include_foundation;
 use kagari_runtime::native::{interfaces::Interface, objects::Object};
 use kagari_runtime::reload::ReloadValidationError;
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::{
     future::{Future, poll_fn},
@@ -80,9 +80,7 @@ fn prepare(hp: i32) -> Program {
         .unwrap();
     let cancel = Default::default();
     let source = include_foundation(sources.snapshot(), &cancel).unwrap();
-    let snapshot = AnalysisDatabase::default()
-        .snapshot(source, &cancel)
-        .unwrap();
+    let snapshot = SemanticDb::default().snapshot(source, &cancel).unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
     let mir = lower_program_to_mir(
         &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),

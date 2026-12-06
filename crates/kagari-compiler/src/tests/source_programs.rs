@@ -34,7 +34,7 @@ use kagari_mir::{
 };
 use kagari_runtime::module::{VerifiedProgram, entry::ProgramEntry};
 use kagari_sema::{
-    analysis::{AnalysisDatabase, AnalysisSnapshot},
+    db::{ProjectView, SemanticDb},
     program::{CheckedProgram, ProgramCheckError},
     resolver::resolved::ResolvedName,
 };
@@ -54,7 +54,7 @@ fn insert(db: &mut SourceDatabase, name: &str, text: &str) -> FileId {
 }
 
 fn checked(db: &SourceDatabase, root: FileId) -> CheckedProgram {
-    AnalysisDatabase::default()
+    SemanticDb::default()
         .snapshot(capture(db.snapshot()), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
@@ -81,10 +81,10 @@ fn source_products_ignore_prior_declaration_query_order() {
     );
     let input = capture(sources.snapshot());
     let products = [None, Some(root), Some(generic)].map(|seed| {
-        let mut analysis = AnalysisDatabase::default();
+        let mut analysis = SemanticDb::default();
         if let Some(seed) = seed {
             analysis
-                .declarations(
+                .snapshot(
                     SourceSnapshot::single_file(input.file(seed).unwrap().clone()),
                     &Default::default(),
                 )
@@ -456,7 +456,7 @@ fn generic_layouts_keep_arguments_across_facades_and_share_program_limits() {
         "root",
         "use pkg::facade::Cell; use pkg::facade::Packet; fn main() -> Packet<i32> { val a = Cell { value: 7 }; val b = Cell { value: true }; Packet::Data(a.value) }",
     );
-    let checked = AnalysisDatabase::default()
+    let checked = SemanticDb::default()
         .snapshot(db.snapshot(), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
@@ -749,18 +749,27 @@ fn program_limits_are_shared_across_modules() {
 #[test]
 fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() {
     let mut db = SourceDatabase::default();
-    let dependency = insert(&mut db, "dependency", "pub fn value() -> i32 { 1 }");
+    let dependency = insert(
+        &mut db,
+        "dependency",
+        "fn before() {} pub fn value() -> i32 { 1 }",
+    );
     let root = insert(
         &mut db,
         "root",
         "use pkg::dependency::value; fn main() -> i32 { value() }",
     );
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let old = analysis
         .snapshot(capture(db.snapshot()), &Default::default())
         .unwrap();
-    let resolved = |snapshot: &AnalysisSnapshot| {
-        let facts = snapshot.file(root).unwrap().result().facts();
+    let resolved = |snapshot: &ProjectView| {
+        let facts = snapshot
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts();
         facts
             .lowered
             .module
@@ -779,7 +788,7 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
     assert!(old_program.source_function(&target).is_some());
     db.set(
         "mem://dependency",
-        "fn inserted() {} pub fn value() -> i32 { 2 }".into(),
+        "fn before() { fn inserted(x: i32) -> i32 { x } } pub fn value() -> i32 { 1 }".into(),
         SourceLayer::Overlay,
     )
     .unwrap();
@@ -789,8 +798,8 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
     let (new_name, new_target, new_origin) = resolved(&newer);
     assert_eq!(name, new_name);
     assert_ne!(target.function(), new_target.function());
-    let retained = old.file(dependency).unwrap().source();
-    let updated = newer.file(dependency).unwrap().source();
+    let retained = old.module(dependency).unwrap().source();
+    let updated = newer.module(dependency).unwrap().source();
     for (source, site) in [(retained, origin), (updated, new_origin)] {
         assert_eq!(site.file, dependency);
         assert_eq!(site.revision, source.revision());
@@ -806,6 +815,8 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
     let identity = supplier.source().module_identity();
     assert!(newer_input.module(identity).is_some());
     assert!(newer_input.source_module(target.unit).is_none());
+    assert!(newer_input.source_module(new_target.unit).is_some());
+    lower_program_to_mir(&newer_input, &Default::default()).unwrap();
     db.set(
         "mem://dependency",
         "pub fn value() -> i32 { 2 } fn broken() -> i32 { false }".into(),
@@ -817,9 +828,10 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
         .unwrap();
     assert!(
         current
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
@@ -830,7 +842,7 @@ fn dependency_diagnostics_and_function_targets_belong_to_the_checked_snapshot() 
         panic!("expected dependency error")
     };
     assert!(records.iter().all(|record| record.file == dependency
-        && record.revision == current.file(dependency).unwrap().source().revision()));
+        && record.revision == current.module(dependency).unwrap().source().revision()));
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert!(matches!(

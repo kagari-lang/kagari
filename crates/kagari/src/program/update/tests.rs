@@ -18,7 +18,7 @@ use kagari_runtime::{
     native::function_handle::Function,
     source::{SourceDeclaration, SourceQuery},
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{
     identity::FileId,
     source::SourceFile,
@@ -39,7 +39,7 @@ fn engine() -> KagariEngine {
 fn check(sources: SourceSnapshot, root: FileId) -> CheckedModule {
     // Explicit source snapshots exercise detached compilation independently of the
     // default engine's installed providers, covered by the foundation test below.
-    let mut analysis = AnalysisDatabase::new("/source-updates").unwrap();
+    let mut analysis = SemanticDb::new("/source-updates").unwrap();
     let cancel = CancellationToken::default();
     let snapshot = analysis.snapshot(sources, &cancel).unwrap();
     SourceAnalysis::new(snapshot, root, None)

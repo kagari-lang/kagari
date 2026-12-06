@@ -19,7 +19,7 @@ use kagari_runtime::{
     module::{VerifiedProgram, retention::RetentionOrigin},
     value::carriers::RootedValue,
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use rstest::rstest;
 use std::{sync::Arc, thread};
@@ -28,7 +28,7 @@ fn mir(source: &str) -> VerifiedMirProgram {
     let cancel = Default::default();
     let source = Arc::new(SourceFile::new("native.kgr", source));
     let root = source.id();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(SourceSnapshot::single_file(source), &cancel)
         .unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();

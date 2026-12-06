@@ -15,9 +15,7 @@ use kagari_exec::{
     },
 };
 use kagari_mir::instruction::Constant;
-use kagari_sema::{
-    aggregates::traits::MethodDefault, analysis::AnalysisDatabase, typeck::scalar::ScalarValue,
-};
+use kagari_sema::{aggregates::traits::MethodDefault, db::SemanticDb, typeck::scalar::ScalarValue};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     language::{Protocol, binding, constructors::NativeTypeConstructor, schema::CoreEnum},
@@ -102,7 +100,7 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
     sources
         .set("native-abi.kgr", "fn main() {}".into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
 
@@ -129,19 +127,23 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
     let mut seen_result = false;
     let mut seen_spawn_error = false;
     let mut seen_char_error = false;
-    for declared in snapshot.declaration_snapshot().files() {
+    for declared in snapshot.modules() {
         if !matches!(
             declared.source().module_identity().package().as_str(),
             "kagari-core" | "kagari-alloc" | "kagari-std"
         ) {
             continue;
         }
-        let analyzed = snapshot.file(declared.source().id()).unwrap();
+        let analyzed = snapshot.module(declared.source().id()).unwrap();
         assert!(
-            analyzed.result().diagnostics().is_empty(),
+            analyzed
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{}: {:?}",
             declared.source().name(),
-            analyzed.result().diagnostics()
+            analyzed.analyze(&Default::default()).unwrap().diagnostics()
         );
         let program = snapshot
             .check_program(declared.source().id(), &Default::default())
@@ -189,9 +191,10 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
                     .unwrap();
                 assert!(
                     snapshot
-                        .file(declared.source().id())
+                        .module(declared.source().id())
                         .unwrap()
-                        .result()
+                        .analyze(&Default::default())
+                        .unwrap()
                         .facts()
                         .aggregates
                         .native_type(&native)
@@ -260,21 +263,30 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
     let root = sources
         .set("trait-abi.kgr", "fn main() {}".into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
-    let root = snapshot.file(root).unwrap().to_unverified();
+    let root = snapshot
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let mut contracts = BTreeMap::new();
-    for declared in snapshot.declaration_snapshot().files() {
+    for declared in snapshot.modules() {
         if declared.source().module_identity().package().as_str() != "kagari-core" {
             continue;
         }
-        let analyzed = snapshot.file(declared.source().id()).unwrap();
+        let analyzed = snapshot.module(declared.source().id()).unwrap();
         assert!(
-            analyzed.result().diagnostics().is_empty(),
+            analyzed
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{}: {:?}",
             declared.source().name(),
-            analyzed.result().diagnostics()
+            analyzed.analyze(&Default::default()).unwrap().diagnostics()
         );
         let program = snapshot
             .check_program(declared.source().id(), &Default::default())
@@ -417,10 +429,10 @@ fn every_installed_callable_and_public_contract_passes_portable_validation() {
             SourceLayer::Base,
         )
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap();
-    for declared in snapshot.declaration_snapshot().files() {
+    for declared in snapshot.modules() {
         let program = snapshot
             .check_program(declared.source().id(), &Default::default())
             .unwrap();

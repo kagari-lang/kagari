@@ -9,7 +9,6 @@ use kagari_hir::{
     lower::LoweredModule,
 };
 use kagari_sema::{
-    analysis::declarations::{DeclarationSnapshot, FileDeclarations},
     declarations::{Declaration, Declarations},
     resolver::resolved::ResolvedName,
 };
@@ -264,37 +263,5 @@ impl<'a> DeclarationQueries<'a> {
             .filter(|site| site.range.start <= offset && offset < site.range.end)
             .min_by_key(|site| site.range.end - site.range.start)
             .map(|site| site.declaration)
-    }
-}
-
-/// Editor queries that stop before signature and body checking.
-#[derive(Debug, Clone, Copy)]
-pub struct DeclarationFileQueries<'a> {
-    pub(crate) analysis: &'a FileDeclarations,
-}
-
-impl<'a> DeclarationFileQueries<'a> {
-    /// Borrows one declaration-stage semantic owner.
-    pub fn new(analysis: &'a FileDeclarations) -> Self {
-        Self { analysis }
-    }
-
-    /// Finds a declared member name without checking signatures or bodies.
-    pub fn member_at(&self, offset: usize) -> Option<&'a Declaration> {
-        DeclarationQueries::new(self.analysis.lowered(), self.analysis.declarations())
-            .member_at(offset)
-    }
-}
-
-/// Documentation queries over retained declaration results, without body checking.
-#[derive(Debug, Clone, Copy)]
-pub struct DeclarationSnapshotQueries<'a> {
-    pub(crate) analysis: &'a DeclarationSnapshot,
-}
-
-impl<'a> DeclarationSnapshotQueries<'a> {
-    /// Borrows the exact declaration snapshot that owns source identities.
-    pub fn new(analysis: &'a DeclarationSnapshot) -> Self {
-        Self { analysis }
     }
 }

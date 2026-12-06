@@ -8,7 +8,7 @@ use kagari_base::{identity::ModuleIdentity, span::Span};
 use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
 use kagari_core_source::include_foundation;
 use kagari_exec::{source::ExecutableOrigin, updates::BodyClassification};
-use kagari_sema::{analysis::AnalysisDatabase, program::CheckedProgram};
+use kagari_sema::{db::SemanticDb, program::CheckedProgram};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
@@ -21,7 +21,7 @@ fn checked(text: &str) -> CheckedProgram {
         .unwrap();
     let cancel = CancellationToken::default();
     let source = include_foundation(sources.snapshot(), &cancel).unwrap();
-    AnalysisDatabase::default()
+    SemanticDb::default()
         .snapshot(source, &cancel)
         .unwrap()
         .check_program(root, &cancel)
@@ -182,7 +182,7 @@ fn equal_display_and_text_keep_distinct_module_origins_and_inline_coordinates() 
         )
         .unwrap();
     let file = snapshot.module(&root).unwrap().id();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let checked = analysis
         .snapshot(snapshot, &cancel)
         .unwrap()
@@ -432,7 +432,7 @@ fn foreign_defaults_and_materialized_generic_applications_keep_authored_owner() 
         "root",
         "use pkg::model::{Read, identity}; struct Holder { val value: i32 } impl Read for Holder { fn read(self) -> i32 { self.value } } fn main() -> i32 { val x: Read = Holder { value: 7 }; identity(x.again()) }",
     );
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let checked = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap()

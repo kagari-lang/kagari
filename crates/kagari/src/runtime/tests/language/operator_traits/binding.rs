@@ -69,10 +69,9 @@ fn arithmetic_stays_direct_and_indexing_uses_its_checked_native_binding() {
     let CallTarget::Native(index) = calls[0] else {
         panic!("native Index binding")
     };
-    let snapshot = analysis.snapshot().signature_snapshot();
+    let snapshot = analysis.snapshot();
     let file = snapshot
-        .declaration_snapshot()
-        .files()
+        .modules()
         .find(|file| {
             *file.source().module_identity() == namespaces::module("core", "array").unwrap()
         })

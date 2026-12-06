@@ -8,7 +8,7 @@ use kagari_compiler::{
 use kagari_core_source::include_foundation;
 use kagari_exec::declarations::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
 use kagari_runtime::native::module::NativeModule;
-use kagari_sema::{analysis::AnalysisDatabase, program::CheckedProgram};
+use kagari_sema::{db::SemanticDb, program::CheckedProgram};
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
@@ -136,7 +136,7 @@ fn compile_in(
 ) -> VerifiedBytecodeProgram {
     let cancel = Default::default();
     let (input, root) = input(sources, name, text, providers);
-    let checked = AnalysisDatabase::default()
+    let checked = SemanticDb::default()
         .snapshot(input, &cancel)
         .unwrap()
         .check_program(root, &cancel)

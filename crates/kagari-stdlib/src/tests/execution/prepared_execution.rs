@@ -33,7 +33,7 @@ use kagari_exec::{
     native::{ExecutableFunctionArtifact, NativeCompilationProduct},
 };
 
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use rstest::rstest;
 use std::sync::Arc;
@@ -43,7 +43,7 @@ fn compile(source: &str, optimize: bool) -> BytecodeProgram {
     let root = sources
         .set("test.kgr", source.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();

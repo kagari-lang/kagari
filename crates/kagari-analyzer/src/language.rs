@@ -32,16 +32,19 @@ pub(crate) fn definition(
         return Ok(None);
     };
     let contexts = workspace.analyze_files([file], &CancellationToken::default())?;
-    let location = ContextAnalysis::common_definition(&contexts, file, offset).and_then(|target| {
-        // Bundled core can be a target even though it is not an editable document.
-        let source = contexts
-            .iter()
-            .find_map(|ctx| ctx.snapshot.source(target.file))?;
-        Some(Location::new(
-            source_uri(source.name())?,
-            range(source, source.local_range(target)?)?,
-        ))
-    });
+    let location =
+        ContextAnalysis::common_definition(&contexts, file, offset, &CancellationToken::default())
+            .map_err(|error| error.to_string())?
+            .and_then(|target| {
+                // Bundled core can be a target even though it is not an editable document.
+                let source = contexts
+                    .iter()
+                    .find_map(|ctx| ctx.snapshot.source(target.file))?;
+                Some(Location::new(
+                    source_uri(source.name())?,
+                    range(source, source.local_range(target)?)?,
+                ))
+            });
     Ok(location)
 }
 

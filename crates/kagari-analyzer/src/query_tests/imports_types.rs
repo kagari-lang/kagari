@@ -1,10 +1,11 @@
 use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
 use kagari_hir::imports::{
     NamespaceId, ResolvedTarget,
     catalog::{LookupContext, NamespaceResult},
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -27,21 +28,25 @@ fn imported_annotations_preserve_nominal_identity_and_definition_locations() {
     let snapshot = analyze(&db);
     assert!(
         snapshot
-            .file(types)
+            .module(types)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
-    let file = snapshot.file(root).unwrap();
+    let file = snapshot.module(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     let signature = file
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|f| f.name == "pass")
@@ -64,7 +69,11 @@ fn imported_annotations_preserve_nominal_identity_and_definition_locations() {
                 "lib::Data {" | "lib::Data =" => "lib::".len(),
                 _ => 0,
             };
-        let declaration = snapshot.queries().definition_at(root, offset).unwrap();
+        let declaration = snapshot
+            .queries()
+            .definition_at(root, offset, &Default::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(declaration.source_location().unwrap().file, types);
         assert!(
             db.snapshot()
@@ -86,18 +95,23 @@ fn exported_signatures_use_imported_types_before_callers_are_checked() {
     let root = insert(&mut db, "root", text);
     let snapshot = analyze(&db);
     for (_, node) in snapshot.module_graph().modules() {
-        let diagnostics = snapshot.file(node.file).unwrap().result().diagnostics();
+        let diagnostics = snapshot
+            .module(node.file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics();
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
-    let file = snapshot.file(root).unwrap();
-    let imported = file
-        .queries()
+    let file = snapshot.module(root).unwrap();
+    let imported = FileQueries::new(file, &Default::default())
+        .unwrap()
         .source_function_at(text.find("pass(x)").unwrap())
         .unwrap();
     assert_eq!(imported.id.unit.file, api);
     let local = file
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|f| f.name == "forward")
@@ -113,12 +127,13 @@ fn shared_facade_resolution_rejects_stale_targets_and_terminates_cycles() {
     let text = "use pkg::types::Data;";
     let root = insert(&mut db, "root", text);
     let offset = text.find("types::").unwrap();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let cancel = Default::default();
     let first = analysis.snapshot(db.snapshot(), &cancel).unwrap();
     let target = first
         .queries()
-        .source_target_at(root, offset)
+        .source_target_at(root, offset, &Default::default())
+        .unwrap()
         .unwrap()
         .target;
     let ResolvedTarget::Namespace(namespace @ NamespaceId::Module(unit)) = target else {
@@ -128,7 +143,7 @@ fn shared_facade_resolution_rejects_stale_targets_and_terminates_cycles() {
     let importer = first
         .module_graph()
         .catalog
-        .source_unit(first.file(root).unwrap().source().module_identity())
+        .source_unit(first.module(root).unwrap().source().module_identity())
         .unwrap();
     let ctx = LookupContext::new(&importer);
     let first_catalog = &first.module_graph().catalog;
@@ -145,12 +160,13 @@ fn shared_facade_resolution_rejects_stale_targets_and_terminates_cycles() {
     let second = analysis.snapshot(db.snapshot(), &cancel).unwrap();
     let second_catalog = &second.module_graph().catalog;
     let current_importer = second_catalog
-        .source_unit(second.file(root).unwrap().source().module_identity())
+        .source_unit(second.module(root).unwrap().source().module_identity())
         .unwrap();
     let current_ctx = LookupContext::new(&current_importer);
     let current = second
         .queries()
-        .source_target_at(root, offset)
+        .source_target_at(root, offset, &Default::default())
+        .unwrap()
         .unwrap()
         .target;
     let ResolvedTarget::Namespace(current_namespace @ NamespaceId::Module(current_unit)) = current
@@ -186,21 +202,24 @@ fn shared_facade_resolution_rejects_stale_targets_and_terminates_cycles() {
     let cycle = analysis.snapshot(db.snapshot(), &cancel).unwrap();
     let queries = cycle.queries();
     let prefix = queries
-        .source_target_at(a, text.find("b::").unwrap())
+        .source_target_at(a, text.find("b::").unwrap(), &Default::default())
+        .unwrap()
         .unwrap();
     assert!(
         matches!(prefix.target, ResolvedTarget::Namespace(NamespaceId::Module(unit)) if unit.file == b)
     );
     assert!(
         queries
-            .source_targets_at(a, text.find("Alias").unwrap())
+            .source_targets_at(a, text.find("Alias").unwrap(), &Default::default())
+            .unwrap()
             .is_empty()
     );
     assert!(
         cycle
-            .file(a)
+            .module(a)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| {
@@ -224,21 +243,29 @@ fn type_facades_resolve_before_signatures_including_module_aliases() {
     let text = "use pkg::facade::Renamed as D; use pkg::facade::models as m; fn pass(x: D) -> m::Data { x }";
     let root = insert(&mut db, "root", text);
     let snapshot = analyze(&db);
-    let file = snapshot.file(root).unwrap();
+    let file = snapshot.module(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     let declaration = snapshot
         .queries()
-        .definition_at(root, text.find("m::Data").unwrap() + "m::".len())
+        .definition_at(
+            root,
+            text.find("m::Data").unwrap() + "m::".len(),
+            &Default::default(),
+        )
+        .unwrap()
         .unwrap();
     assert_eq!(declaration.source_location().unwrap().file, types);
     assert_eq!(declaration.name, "Data");
     let signature = file
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|f| f.name == "pass")
@@ -253,14 +280,15 @@ fn transitive_type_visibility_changes_remove_current_targets_but_keep_old_ones()
     let facade = insert(&mut db, "facade", "pub use pkg::types::Data;");
     let text = "use pkg::facade::Data; fn pass(x: Data) -> Data { x } fn good() -> i32 { 42 }";
     let root = insert(&mut db, "root", text);
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let first = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
     let location = text.find("Data)").unwrap();
     let old = first
         .queries()
-        .definition_at(root, location)
+        .definition_at(root, location, &Default::default())
+        .unwrap()
         .unwrap()
         .clone();
     db.set(
@@ -273,20 +301,35 @@ fn transitive_type_visibility_changes_remove_current_targets_but_keep_old_ones()
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
     assert_eq!(
-        first.file(facade).unwrap().source().revision(),
-        second.file(facade).unwrap().source().revision()
+        first.module(facade).unwrap().source().revision(),
+        second.module(facade).unwrap().source().revision()
     );
-    assert!(second.queries().definition_at(root, location).is_none());
-    assert_eq!(first.queries().definition_at(root, location), Some(&old));
-    let file = second.file(root).unwrap();
     assert!(
-        file.result()
+        second
+            .queries()
+            .definition_at(root, location, &Default::default())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        first
+            .queries()
+            .definition_at(root, location, &Default::default())
+            .unwrap(),
+        Some(&old)
+    );
+    let file = second.module(root).unwrap();
+    assert!(
+        file.analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::UnknownType { .. }))
     );
     assert_eq!(
-        file.queries().type_at(text.find("42").unwrap()),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(text.find("42").unwrap()),
         Some(Ty::builtin(BuiltinType::I32))
     );
 }
@@ -298,20 +341,25 @@ fn generic_parameters_shadow_type_imports_and_missing_annotations_keep_other_fac
     let text = "use pkg::types::Data as T; fn keep<T>(x: T) -> T { x } fn number() -> i32 { keep(42) } fn broken(x: Absent, y: T) -> T { y }";
     let root = insert(&mut db, "root", text);
     let snapshot = analyze(&db);
-    let file = snapshot.file(root).unwrap();
+    let file = snapshot.module(root).unwrap();
     assert_eq!(
-        file.result().diagnostics().len(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .len(),
         1,
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     assert_eq!(
-        file.queries().type_at(text.find("keep(42)").unwrap()),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(text.find("keep(42)").unwrap()),
         Some(Ty::builtin(BuiltinType::I32))
     );
     let broken = file
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|f| f.name == "broken")

@@ -1,5 +1,5 @@
 use crate::{
-    analysis::AnalysisDatabase,
+    db::SemanticDb,
     declarations::DeclarationId,
     program::ProgramCheckError,
     resolver::resolved::ResolvedName,
@@ -36,14 +36,19 @@ fn core_only_client_imports_the_authored_traits_selected_by_language_roles() {
         include_str!("../../../tests/fixtures/analysis/external/core_traits.kgr"),
     ));
     let cancel = Default::default();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             with_foundation_sources(SourceSnapshot::single_file(client.clone())),
             &cancel,
         )
         .unwrap();
     snapshot.check_program(client.id(), &cancel).unwrap();
-    let root = snapshot.file(client.id()).unwrap().result().facts();
+    let root = snapshot
+        .module(client.id())
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     let mut imported = BTreeMap::new();
     for import in &root.names.imports.directives {
         let [_, module, name] = import.segments.as_slice() else {
@@ -55,7 +60,12 @@ fn core_only_client_imports_the_authored_traits_selected_by_language_roles() {
         let SourceItem::Trait(id) = target.item else {
             panic!("{name} must be a trait");
         };
-        let owner = snapshot.file(target.unit.file).unwrap().result().facts();
+        let owner = snapshot
+            .module(target.unit.file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts();
         assert_eq!(
             owner.lowered.source.name(),
             format!("kagari-core:///core/{module}.kgr")
@@ -85,20 +95,20 @@ fn core_only_async_and_explicit_future_share_the_authored_declaration() {
     ));
     let root = client.id();
     let cancel = Default::default();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             with_foundation_sources(SourceSnapshot::single_file(client)),
             &cancel,
         )
         .unwrap();
     snapshot.check_program(root, &cancel).unwrap();
-    let file = snapshot.file(root).unwrap();
-    let facts = file.result().facts();
+    let file = snapshot.module(root).unwrap();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let future = file
         .declarations()
         .canonical_source_name(&binding::future_declaration())
         .unwrap();
-    let signatures = file.signatures().facts();
+    let signatures = file.signatures(&Default::default()).unwrap();
     let signature = |name| {
         signatures
             .functions()
@@ -198,7 +208,7 @@ fn core_only_propagation_selects_the_custom_carrier_and_residual() {
 
 #[test]
 fn packaged_core_checks_point_and_navigates_to_authored_trait() {
-    let mut db = AnalysisDatabase::new("/client").unwrap();
+    let mut db = SemanticDb::new("/client").unwrap();
     let cancel = Default::default();
     let core = db
         .snapshot(with_foundation_sources(SourceSnapshot::default()), &cancel)
@@ -206,8 +216,8 @@ fn packaged_core_checks_point_and_navigates_to_authored_trait() {
     let cmp = core.physical_sources().module(&identity("cmp")).unwrap();
     let checked = core.check_program(cmp.id(), &cancel).unwrap();
 
-    assert_eq!(core.files().count(), packaged_modules().len());
-    let graph = core.declaration_snapshot().module_graph();
+    assert_eq!(core.modules().count(), packaged_modules().len());
+    let graph = core.module_graph();
     let future = graph.node(&identity("future")).unwrap();
     assert!(!future.dependencies().contains(&identity("string")));
     let fmt = graph.node(&identity("fmt")).unwrap();
@@ -240,7 +250,7 @@ fn packaged_core_checks_point_and_navigates_to_authored_trait() {
             .find(|m| m.lowered.source.module_identity() == &owner)
             .unwrap();
         let id = member.lowered.source.id();
-        let replayed = snapshot.file(id).unwrap();
+        let replayed = snapshot.module(id).unwrap();
         assert_eq!(replayed.source().module_identity(), &owner);
         let dir = owner.package().as_str().strip_prefix("kagari-").unwrap();
         assert_eq!(
@@ -255,8 +265,8 @@ fn packaged_core_checks_point_and_navigates_to_authored_trait() {
         assert_eq!(replayed.source().text(), packaged.text());
     }
 
-    let file = snapshot.file(point.id()).unwrap();
-    let facts = file.result().facts();
+    let file = snapshot.module(point.id()).unwrap();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let module = &facts.lowered.module;
     let same = module
         .headers
@@ -281,7 +291,7 @@ fn packaged_core_checks_point_and_navigates_to_authored_trait() {
         "PartialEq"
     );
     assert!(source.text()[..location.range.start].ends_with("pub trait "));
-    let syntax = snapshot.file(location.file).unwrap().syntax();
+    let syntax = snapshot.module(location.file).unwrap().syntax();
     assert_eq!(
         syntax.module_documentation(),
         "Equality and ordering for values of the same type."
@@ -308,31 +318,48 @@ fn packaged_core_edit_invalidates_the_client_but_not_its_retained_snapshot() {
     let root = client.id();
     let sources = with_foundation_sources(SourceSnapshot::single_file(client));
     let cancel = Default::default();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let key = db.environment_fingerprint(&cancel).unwrap();
     let old = db.snapshot(sources.clone(), &cancel).unwrap();
-    let facts = old.file(root).unwrap().result().facts();
+    let facts = old
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     let size = definition(
         &facts.declarations,
         &facts.lowered,
         DefinitionKind::Function,
         "size",
     );
-    let warm = db.body(sources.clone(), &size, &cancel).unwrap().unwrap();
+    let warm_project = db.snapshot(sources.clone(), &cancel).unwrap();
+    let warm = warm_project
+        .module_by_identity((size).module())
+        .expect("selected module")
+        .body(&size, &cancel)
+        .unwrap()
+        .unwrap();
     assert!(warm.diagnostics().is_empty());
 
     let iter = sources.module(&identity("iter")).unwrap();
     let (edited, replacement) = edit_source(&sources, iter, |text| {
         text.replace("fn count(self)", "fn remaining(self)")
     });
-    let body = db.body(edited.clone(), &size, &cancel).unwrap().unwrap();
+    let body_project = db.snapshot(edited.clone(), &cancel).unwrap();
+    let body = body_project
+        .module_by_identity((size).module())
+        .expect("selected module")
+        .body(&size, &cancel)
+        .unwrap()
+        .unwrap();
     let missing_count = |kind: &DiagnosticKind| matches!(kind, DiagnosticKind::UnknownName { name } if name == "count");
     assert!(body.diagnostics().iter().any(|d| missing_count(&d.kind)));
     let current = db.snapshot(edited, &cancel).unwrap();
     assert_eq!(db.environment_fingerprint(&cancel).unwrap(), key);
-    assert!(current.file(iter.id()).is_none());
+    assert!(current.module(iter.id()).is_none());
     assert_eq!(
-        current.file(replacement.id()).unwrap().source().text(),
+        current.module(replacement.id()).unwrap().source().text(),
         replacement.text()
     );
     let Err(ProgramCheckError::Diagnostics(errors)) = current.check_program(root, &cancel) else {

@@ -3,6 +3,8 @@
 //! prerequisites, then checks or restores selected functions into a new type table.
 
 use crate::semantic::selection::BodySelection;
+#[cfg(test)]
+use crate::tests::cancellation::body_compute_checkpoint;
 use crate::{
     AnalysisResult,
     aggregates::{AggregateCatalog, traits::MethodSignature},
@@ -20,6 +22,8 @@ use crate::{
         aliases, applications, associated, associated_consts, asynchronous,
         body::BodyChecker,
         check::{
+            body_memo::{BodyMemo, project_diagnostics},
+            callable_contracts::CallableContracts,
             constants::{ConstValidationInputs, validate_const_initializers},
             initializer_diagnostics::record_initializer_diagnostics,
             trait_surface::validate_trait_surface,
@@ -58,8 +62,10 @@ use kagari_types::{
     ty::{NominalTy, Ty, TyKind},
 };
 use smallvec::SmallVec;
-use std::sync::Arc;
+use std::{ptr, sync::Arc};
 
+mod body_memo;
+pub(crate) mod callable_contracts;
 mod constants;
 mod initializer_diagnostics;
 mod statics;
@@ -71,6 +77,7 @@ mod trait_surface;
 pub(crate) fn check_signatures(
     lowered: &LoweredModule,
     declarations: &Declarations,
+    contracts: Option<&CallableContracts>,
     cancel: &CancellationToken,
 ) -> Result<AnalysisResult<ModuleSignatures>, Cancelled> {
     cancel.check()?;
@@ -310,7 +317,8 @@ pub(crate) fn check_signatures(
             function.name.clone()
         };
 
-        for param in &function.params {
+        let contract = contracts.and_then(|contracts| contracts.get(function, declarations));
+        for (ordinal, param) in function.params.iter().enumerate() {
             let param_name = if param.name.is_empty() {
                 "<missing>".to_string()
             } else {
@@ -325,6 +333,13 @@ pub(crate) fn check_signatures(
                     .type_ref(param.ty)
                     .map(|resolved| resolved.ty.clone())
                     .unwrap_or(Ty::error())
+            } else if let Some(fact) = callable_contracts::replay(
+                &lowered.module,
+                param.ty,
+                contract.and_then(|contract| contract.parameter(ordinal)),
+                &mut type_table,
+            ) {
+                fact.ty.clone()
             } else {
                 resolve_type_in(&lowered.module, param.ty, context, &mut type_table, cancel)
             };
@@ -349,8 +364,16 @@ pub(crate) fn check_signatures(
 
         let return_type = match &function.return_type {
             Some(ty_ref) => {
-                let ty =
-                    resolve_type_in(&lowered.module, *ty_ref, context, &mut type_table, cancel);
+                let ty = if let Some(fact) = callable_contracts::replay(
+                    &lowered.module,
+                    *ty_ref,
+                    contract.and_then(|contract| contract.result()),
+                    &mut type_table,
+                ) {
+                    fact.ty.clone()
+                } else {
+                    resolve_type_in(&lowered.module, *ty_ref, context, &mut type_table, cancel)
+                };
                 if ty.is_unresolved() {
                     diagnostics.push(
                         Diagnostic::error(DiagnosticKind::UnknownType {
@@ -519,6 +542,7 @@ pub(crate) fn check_bodies_controlled(
         imported_constants,
         constants,
         aggregates,
+        body_reuse,
     } = inputs;
     let mut diagnostics = if matches!(selection, BodySelection::All) {
         signatures.diagnostics.clone()
@@ -721,7 +745,7 @@ pub(crate) fn check_bodies_controlled(
                     consts: top_level_index.consts,
 
                     const_values,
-                    type_table: type_table.into_body_facts(names, cancel)?,
+                    type_table: type_table.into_facts(),
                 },
                 diagnostics,
             });
@@ -776,6 +800,8 @@ pub(crate) fn check_bodies_controlled(
         let shared_valid = !diagnostics
             .iter()
             .any(|diagnostic| diagnostic.severity == Severity::Error);
+        let mut memo = BodyMemo::new(body_reuse);
+        let arena = lowered.module.nodes.arena();
         for function in &lowered.module.headers.functions {
             cancel.check()?;
             let Some(body) = lowered.module.function_body(function.id) else {
@@ -800,9 +826,27 @@ pub(crate) fn check_bodies_controlled(
             {
                 continue;
             }
+            let owner = BodyOwner::Function(function.id);
+            let key = memo.key(lowered, declarations, function.id, cancel)?;
+            if let Some(cached) = key.and_then(|key| memo.get(key, lowered, owner))
+                && type_table.bind_body(arena, owner, &cached.facts, cancel)?
+            {
+                project_diagnostics(&cached, lowered, owner, &mut diagnostics, cancel)?;
+                if !shared_valid && cached.facts.is_valid() {
+                    type_table.set_body_validity(arena, owner, false);
+                }
+                cancel.check()?;
+                #[cfg(test)]
+                memo.count_hit();
+                continue;
+            }
+            #[cfg(test)]
+            body_compute_checkpoint();
+            cancel.check()?;
             let diagnostic_start = diagnostics.len();
             let mut env = BodyTypeEnv::default();
             if let Some(typed_function) = body_signatures.function(function.id) {
+                let before = key.map(|_| type_table.shared_signatures());
                 env.generics = function.generic_params.clone();
                 let context = function_type_context(&lowered.module, function, declarations);
                 env.self_type = if let Some(owner) = context.self_type {
@@ -932,18 +976,25 @@ pub(crate) fn check_bodies_controlled(
                 {
                     valid_static_initializers.remove(&owner);
                 }
-                let owner = BodyOwner::Function(function.id);
                 type_table.record_body_diagnostics(
                     &lowered.module,
                     owner,
                     &mut diagnostics[diagnostic_start..],
                     cancel,
                 )?;
-                let valid = shared_valid
-                    && !diagnostics[diagnostic_start..]
-                        .iter()
-                        .any(|diagnostic| diagnostic.severity == Severity::Error);
-                type_table.set_body_validity(lowered.module.nodes.arena(), owner, valid);
+                let body_diagnostics = &diagnostics[diagnostic_start..];
+                let local_valid = !body_diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.severity == Severity::Error);
+                type_table.set_body_validity(arena, owner, local_valid);
+                if let Some((key, before)) = key.zip(before)
+                    && ptr::eq(before.as_ref(), type_table.signature_facts())
+                {
+                    memo.record(key, lowered, owner, &type_table, body_diagnostics);
+                }
+                if !shared_valid && local_valid {
+                    type_table.set_body_validity(arena, owner, false);
+                }
             }
         }
 
@@ -951,6 +1002,7 @@ pub(crate) fn check_bodies_controlled(
             cancel.check()?;
             type_table.set_body_validity(lowered.module.nodes.arena(), BodyOwner::Static(id), true);
         }
+        memo.publish(cancel)?;
         cancel.check()?;
         Ok(AnalysisResult {
             facts: ModuleFacts {
@@ -958,7 +1010,7 @@ pub(crate) fn check_bodies_controlled(
                 consts: top_level_index.consts,
 
                 const_values,
-                type_table: type_table.into_body_facts(names, cancel)?,
+                type_table: type_table.into_facts(),
             },
             diagnostics,
         })

@@ -1,8 +1,10 @@
 use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use crate::query_tests::{with_foundation, with_standard_sources};
 use kagari_base::identity::ModuleIdentity;
 use kagari_hir::hir::{ids::HirOwner, ty::TypeKind};
-use kagari_sema::analysis::*;
+use kagari_sema::db::ProjectView;
+use kagari_sema::db::SemanticDb;
 use kagari_sema::{resolver::resolved::ResolvedName, typeck::table::ResolvedTypeTarget};
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -13,7 +15,7 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
-fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn analyze(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(with_foundation(sources.snapshot()), &Default::default())
         .unwrap()
 }
@@ -25,32 +27,36 @@ fn impl_headers_keep_trait_targets_arguments_and_exact_source_positions() {
     let file = sources
         .set("impl.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let signatures = db
-        .signatures(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let header = signatures.file(file).unwrap();
+    let header = signatures.module(file).unwrap();
     assert!(matches!(
-        (header
-            .queries()
+        (FileQueries::new(header, &Default::default())
+            .unwrap()
             .type_at(text.find("impl View for").unwrap() + 5))
         .as_ref()
         .map(|ty| ty.kind()),
         Some(TyKind::Trait(_))
     ));
     assert_eq!(
-        header.queries().type_at(text.find("Missing").unwrap()),
+        FileQueries::new(header, &Default::default())
+            .unwrap()
+            .type_at(text.find("Missing").unwrap()),
         Some(Ty::error())
     );
     assert!(matches!(
-        (header.queries().type_at(text.find(", Point>").unwrap() + 2))
-            .as_ref()
-            .map(|ty| ty.kind()),
+        (FileQueries::new(header, &Default::default())
+            .unwrap()
+            .type_at(text.find(", Point>").unwrap() + 2))
+        .as_ref()
+        .map(|ty| ty.kind()),
         Some(TyKind::Struct(_))
     ));
     let snapshot = analyze(&mut db, &sources);
-    let analysis = snapshot.file(file).unwrap();
-    let facts = analysis.result().facts();
+    let analysis = snapshot.module(file).unwrap();
+    let facts = analysis.analyze(&Default::default()).unwrap().facts();
     let valid = facts.lowered.module.headers.impls[0]
         .trait_ref
         .as_ref()
@@ -92,23 +98,35 @@ fn impl_headers_keep_trait_targets_arguments_and_exact_source_positions() {
     let span = facts.lowered.module.type_ref_span(applied.ty);
     assert_eq!(&text[span.start..span.end], "View<Missing, Point>");
     let error = analysis
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .diagnostics()
         .iter()
         .find(|d| d.kind.code() == "KG_TYPE_INVALID_TRAIT_REFERENCE")
         .unwrap();
     assert_eq!(error.span, Some(span));
     assert_eq!(
-        analysis.queries().definition_at(span.start),
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .definition_at(span.start),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(facts.lowered.module.type_ref_span(valid.ty).start)
     );
     assert_eq!(
-        analysis.queries().type_at(text.rfind(" x }").unwrap() + 1),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(text.rfind(" x }").unwrap() + 1),
         Some(Ty::builtin(BuiltinType::I32))
     );
-    assert!(analysis.result().clone().into_codegen().is_err());
+    assert!(
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_err()
+    );
 }
 
 #[test]
@@ -135,17 +153,28 @@ fn imported_generic_traits_require_arguments_and_keep_their_navigation_target() 
         let file = sources
             .set("root", text.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-        let analysis = snapshot.file(file).unwrap();
+        let snapshot = analyze(&mut SemanticDb::default(), &sources);
+        let analysis = snapshot.module(file).unwrap();
         let bad = text.find("T: Protocol>").unwrap() + 3;
         let good = text.find("T: Protocol<i32>").unwrap() + 3;
         assert_eq!(
-            snapshot.queries().definition_at(file, bad).unwrap().id,
-            snapshot.queries().definition_at(file, good).unwrap().id
+            snapshot
+                .queries()
+                .definition_at(file, bad, &Default::default())
+                .unwrap()
+                .unwrap()
+                .id,
+            snapshot
+                .queries()
+                .definition_at(file, good, &Default::default())
+                .unwrap()
+                .unwrap()
+                .id
         );
         assert!(
             analysis
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .any(|diagnostic| matches!(
@@ -154,7 +183,7 @@ fn imported_generic_traits_require_arguments_and_keep_their_navigation_target() 
                         if *reason == "generic trait references require concrete type arguments"
                 ))
         );
-        let facts = analysis.result().facts();
+        let facts = analysis.analyze(&Default::default()).unwrap().facts();
         for function in &facts.lowered.module.headers.functions {
             let bound = facts
                 .lowered
@@ -185,28 +214,34 @@ fn imported_trait_headers_keep_distinct_executable_identities() {
     insert("facade", "pub use pkg::left::View;");
     let text = "use pkg::facade::View as L; use pkg::right as r; struct Point {} impl L for Point {} impl r::View for Point {} fn bound<T: L>(x: T) {} fn good(x: i32) -> i32 { x }";
     let root = insert("root", text);
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let signatures = db
-        .signatures(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let header = signatures.file(root).unwrap();
+    let header = signatures.module(root).unwrap();
     let first = text.find("impl L").unwrap() + 5;
     let second = text.find("impl r::View").unwrap() + "impl r::".len();
     assert!(matches!(
-        (header.queries().type_at(first))
-            .as_ref()
-            .map(|ty| ty.kind()),
+        (FileQueries::new(header, &Default::default())
+            .unwrap()
+            .type_at(first))
+        .as_ref()
+        .map(|ty| ty.kind()),
         Some(TyKind::Trait(_))
     ));
     assert_ne!(
-        header.queries().type_at(first),
-        header.queries().type_at(second)
+        FileQueries::new(header, &Default::default())
+            .unwrap()
+            .type_at(first),
+        FileQueries::new(header, &Default::default())
+            .unwrap()
+            .type_at(second)
     );
     let snapshot = analyze(&mut db, &sources);
-    let analysis = snapshot.file(root).unwrap();
+    let analysis = snapshot.module(root).unwrap();
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(first)
             .unwrap()
             .source_location()
@@ -215,8 +250,8 @@ fn imported_trait_headers_keep_distinct_executable_identities() {
         left
     );
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(second)
             .unwrap()
             .source_location()
@@ -225,8 +260,8 @@ fn imported_trait_headers_keep_distinct_executable_identities() {
         right
     );
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("T: L").unwrap() + 3)
             .unwrap()
             .source_location()
@@ -236,12 +271,20 @@ fn imported_trait_headers_keep_distinct_executable_identities() {
     );
     assert!(
         !analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| d.kind.code() == "KG_TYPE_UNKNOWN_TRAIT")
     );
-    assert!(analysis.result().clone().into_codegen().is_ok());
+    assert!(
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_ok()
+    );
 }
 
 #[test]
@@ -257,16 +300,27 @@ fn untouched()->i32 {1}
     let file = sources
         .set("callables.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = db
         .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
-    assert!(old.file(file).unwrap().result().diagnostics().is_empty());
+    assert!(
+        old.module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     let bound = text.find("Fn(i32)").unwrap();
-    let definition = old.queries().documentation_at(file, bound).unwrap();
+    let definition = old
+        .queries()
+        .documentation_at(file, bound, &Default::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(definition.declaration.name, "Fn");
     sources
         .set(
@@ -281,13 +335,18 @@ fn untouched()->i32 {1}
             &Default::default(),
         )
         .unwrap();
-    let current = updated.queries().documentation_at(file, bound).unwrap();
+    let current = updated
+        .queries()
+        .documentation_at(file, bound, &Default::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(current.declaration, definition.declaration);
     assert!(
         updated
-            .file(file)
+            .module(file)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );

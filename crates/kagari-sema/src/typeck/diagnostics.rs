@@ -121,13 +121,17 @@ pub enum BodyAnchor {
 impl AnchoredDiagnostic<BodyAnchor> {
     /// Projects against an active body with the same checked source structure.
     pub fn project(&self, module: &Module, owner: BodyOwner) -> Diagnostic {
-        self.at(match self.anchor {
+        self.at(self.body_site(module, owner))
+    }
+
+    pub(super) fn body_site(&self, module: &Module, owner: BodyOwner) -> Option<Span> {
+        match self.anchor {
             BodyAnchor::Node { kind, slot } => {
                 module.nodes.body_source_span(owner, kind, slot as usize)
             }
             BodyAnchor::BodyRoot => body_root(module, owner),
             BodyAnchor::OwnerHeader => Some(module.item_site(owner_item(owner)).full),
-        })
+        }
     }
 }
 

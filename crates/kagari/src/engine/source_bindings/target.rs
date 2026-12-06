@@ -6,7 +6,7 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_hir::hir::{ids::FunctionId, item::Item};
-use kagari_sema::{analysis::signatures::FileSignatures, resolver::resolved::ResolvedName};
+use kagari_sema::{db::ModuleView, resolver::resolved::ResolvedName};
 use kagari_syntax::{
     ast::{borrow::Ast, item::ImplBlock, views::ItemView, visit::NodeRef},
     lexer::lex,
@@ -59,12 +59,12 @@ impl OwnedTarget {
 
     pub(super) fn select(
         &self,
-        file: &FileSignatures,
+        file: ModuleView<'_>,
         cancel: &CancellationToken,
     ) -> Result<SelectedTarget, BindingError> {
         let module = &file.lowered().module;
         let owner = file.source().module_identity();
-        let declarations = file.declarations();
+        let declarations = file.signature_declarations(cancel)?;
         let invalid = || self.invalid_signature(owner);
         match self {
             Self::Function(name) => {

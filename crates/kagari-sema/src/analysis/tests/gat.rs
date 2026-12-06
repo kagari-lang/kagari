@@ -1,6 +1,6 @@
-use crate::analysis::*;
 use crate::tests::analyze_with_standard;
 use kagari_source::diagnostic::{DiagnosticKind, TypePosition};
+use kagari_source::source::SourceFile;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},

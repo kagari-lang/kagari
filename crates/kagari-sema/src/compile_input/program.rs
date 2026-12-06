@@ -2,6 +2,7 @@
 
 use crate::{
     CheckedAnalysis,
+    analysis::error::AnalysisError,
     compile_input::{
         body::{BodyKey, CheckedBodyInput},
         declarations::ImplementationInput,
@@ -34,8 +35,19 @@ pub enum SourceInputError {
     Cancelled,
     /// The checked envelope lacks a required module or signature invariant.
     InvalidModule(&'static str),
+    /// A source signature query failed to prepare its semantic environment.
+    Preparation(AnalysisError),
     /// A source body lacks matching ownership or positive completion evidence.
     InvalidBody { key: BodyKey, reason: &'static str },
+}
+
+impl From<AnalysisError> for SourceInputError {
+    fn from(error: AnalysisError) -> Self {
+        match error {
+            AnalysisError::Cancelled => Self::Cancelled,
+            error => Self::Preparation(error),
+        }
+    }
 }
 
 impl SourceInputError {
@@ -78,7 +90,7 @@ fn require_definition(
 /// ```
 /// use kagari_base::cancellation::CancellationToken;
 /// use kagari_hir::hir::ids::BodyOwner;
-/// use kagari_sema::{analysis::AnalysisDatabase, compile_input::{body::BodyRoot, program::CheckedSourceModule}};
+/// use kagari_sema::{db::SemanticDb, compile_input::{body::BodyRoot, program::CheckedSourceModule}};
 /// use kagari_source::source_database::{SourceDatabase, SourceLayer};
 /// use kagari_types::{scalar::BuiltinType, ty::Ty};
 ///
@@ -89,7 +101,7 @@ fn require_definition(
 ///     SourceLayer::Base,
 /// ).unwrap();
 /// let cancel = CancellationToken::default();
-/// let mut database = AnalysisDatabase::default();
+/// let mut database = SemanticDb::default();
 /// let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
 /// let program = snapshot.check_program(file, &cancel).unwrap();
 /// let modules = CheckedSourceModule::for_program(&program, &cancel).unwrap();

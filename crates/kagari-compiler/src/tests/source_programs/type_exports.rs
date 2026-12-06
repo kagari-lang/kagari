@@ -11,7 +11,7 @@ use crate::{
 };
 use kagari_exec::{declarations::TypeDefKind, exports::TypeExport};
 use kagari_mir::codec::{decode_program, encode_program};
-use kagari_sema::{analysis::AnalysisDatabase, program::ProgramCheckError};
+use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use kagari_types::{
     scalar::BuiltinType,
@@ -34,7 +34,7 @@ fn public_generic_layouts_keep_private_argument_contracts(
 ) {
     let mut sources = SourceDatabase::default();
     let root = insert(&mut sources, "root", source);
-    let checked = AnalysisDatabase::default()
+    let checked = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
@@ -102,7 +102,7 @@ fn private_nested_argument_bounds_are_checked_before_export_lowering() {
         "root",
         &BOUNDED_PRIVATE_APPLICATION.replace("value: 1", "value: true"),
     );
-    let error = AnalysisDatabase::default()
+    let error = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
@@ -190,7 +190,7 @@ fn unused_closed_exports_demand_owner_layouts_and_transitive_private_fields() {
         "root",
         include_str!("../../../tests/fixtures/type_exports/nested-root.kgr"),
     );
-    let checked = AnalysisDatabase::default()
+    let checked = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())

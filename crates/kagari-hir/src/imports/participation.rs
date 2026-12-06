@@ -13,6 +13,7 @@ use crate::{
     },
     lower::LoweredModule,
 };
+use blake3::Hasher;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, PackageId, definition::DefinitionId},
@@ -42,6 +43,8 @@ pub(super) fn add_references(
         paths,
         constructs_future,
     } = collect_references(module, cancel)?;
+    let mut hash = Hasher::new_derive_key("kagari hir import participation v1");
+    hash.update(&[u8::from(constructs_future)]);
     // Async introduces a nominal return type without a written path. Require an
     // actual source unit, not a retained identity or a namespace prefix.
     if constructs_future
@@ -54,6 +57,7 @@ pub(super) fn add_references(
     }
     for path in paths {
         cancel.check()?;
+        path.fingerprint(&mut hash);
         if let Some(hit) = path.lookup(catalog, &facts.scope, cancel)? {
             for origin in hit.via {
                 if let BindingOrigin::Package(package) = origin
@@ -65,6 +69,7 @@ pub(super) fn add_references(
         }
     }
 
+    facts.participation_fingerprint = *hash.finalize().as_bytes();
     Ok(())
 }
 
@@ -114,6 +119,20 @@ enum PathLookup {
 struct ReferencePath<'a>(PathNames<'a>, PathLookup);
 
 impl ReferencePath<'_> {
+    fn fingerprint(self, hash: &mut Hasher) {
+        let Self(path, lookup) = self;
+        hash.update(&[match lookup {
+            PathLookup::Name(NameNamespace::Type) => 0,
+            PathLookup::Name(NameNamespace::Value) => 1,
+            PathLookup::NamedFields => 2,
+        }]);
+        hash.update(&(path.len() as u64).to_le_bytes());
+        for name in path.iter() {
+            hash.update(&(name.len() as u64).to_le_bytes());
+            hash.update(name.as_bytes());
+        }
+    }
+
     fn lookup(
         self,
         catalog: &NamespaceCatalog,

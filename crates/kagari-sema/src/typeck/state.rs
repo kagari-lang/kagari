@@ -1,16 +1,15 @@
 //! Mutable type-resolution workspace, separate from retained semantic facts.
 
-use crate::{
-    resolver::resolved::ResolvedNames,
-    typeck::table::{BodyCheckResult, TypeTable},
-};
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use crate::typeck::table::{BodyCheckResult, TypeTable};
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::ids::{BodyOwner, TypeRefId},
 };
 use kagari_types::ty::Ty;
-use std::ops::{Deref, DerefMut};
+use std::{
+    ops::{Deref, DerefMut},
+    sync::Arc,
+};
 
 /// Owns the facts being built and the temporary state needed to resolve types.
 ///
@@ -31,7 +30,7 @@ pub(super) struct TypeCheckState {
 }
 
 pub(super) struct BodyCheckpoint {
-    facts: Option<BodyCheckResult>,
+    facts: Option<Arc<BodyCheckResult>>,
     inference_holes: HashMap<TypeRefId, Ty>,
 }
 
@@ -40,7 +39,7 @@ impl TypeCheckState {
     pub(super) fn checkpoint_body(&self, owner: BodyOwner) -> BodyCheckpoint {
         debug_assert!(self.resolving_types.is_empty());
         BodyCheckpoint {
-            facts: self.facts.body(owner).cloned(),
+            facts: self.facts.detached_body(owner),
             inference_holes: self.inference_holes.clone(),
         }
     }
@@ -57,15 +56,6 @@ impl TypeCheckState {
             facts,
             ..Self::default()
         }
-    }
-
-    pub(super) fn into_body_facts(
-        mut self,
-        names: &ResolvedNames,
-        cancel: &CancellationToken,
-    ) -> Result<TypeTable, Cancelled> {
-        self.facts.attach_names(names, cancel)?;
-        Ok(self.facts)
     }
 
     /// Extracts recoverable facts and drops all type-resolution work state.

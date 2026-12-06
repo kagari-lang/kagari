@@ -3,7 +3,7 @@
 use kagari_analyzer::AnalyzerQueries;
 use kagari_hir::hir::expr::{ExprKind, literal::LiteralKind};
 use kagari_sema::{
-    analysis::{AnalysisDatabase, AnalysisSnapshot},
+    db::{ProjectView, SemanticDb},
     typeck::scalar::ScalarValue,
 };
 use kagari_source::{
@@ -37,7 +37,7 @@ pub struct State {
     sources: SourceDatabase,
     pub captured: SourceSnapshot,
     pub ids: Vec<FileId>,
-    pub db: AnalysisDatabase,
+    pub db: SemanticDb,
 }
 
 impl State {
@@ -47,7 +47,7 @@ impl State {
             captured: sources.snapshot(),
             sources,
             ids,
-            db: AnalysisDatabase::new(ROOT).unwrap(),
+            db: SemanticDb::new(ROOT).unwrap(),
         }
     }
 
@@ -60,11 +60,23 @@ impl State {
         self.select_standard(setup);
     }
 
-    pub fn snapshot(&mut self) -> AnalysisSnapshot {
-        self.db
+    pub fn snapshot(&mut self) -> ProjectView {
+        let project = self
+            .db
             .snapshot(self.captured.clone(), &Default::default())
-            .unwrap()
+            .unwrap();
+        check_all_modules(&project);
+        project
     }
+}
+
+pub fn check_all_modules(project: &ProjectView) {
+    project
+        .analyze_modules(
+            project.modules().map(|module| module.source().id()),
+            &Default::default(),
+        )
+        .unwrap();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -86,7 +98,7 @@ pub fn expected_type(signature: bool) -> Ty {
 }
 
 pub fn verify_snapshot(
-    snapshot: &AnalysisSnapshot,
+    snapshot: &ProjectView,
     workload: &Workload,
     ids: &[FileId],
     signature: bool,
@@ -99,14 +111,14 @@ pub fn verify_snapshot(
         provider_modules: 0,
         representative_type: if signature { "i64" } else { "i32" },
     };
-    for declaration in snapshot.declaration_snapshot().files() {
-        let file = snapshot.file(declaration.source().id()).unwrap();
+    for file in snapshot.modules() {
+        let result = file.analyze(&Default::default()).unwrap();
         assert!(
-            file.result().diagnostics().is_empty(),
+            result.diagnostics().is_empty(),
             "{:?}",
-            file.result().diagnostics()
+            result.diagnostics()
         );
-        let count = file.result().facts().lowered.module.headers.functions.len();
+        let count = file.items().functions.len();
         if ids.contains(&file.source().id()) {
             summary.user_functions += count;
             summary.logical_user_modules += 1;
@@ -119,23 +131,35 @@ pub fn verify_snapshot(
     assert_eq!(summary.logical_user_modules, workload.inputs.len());
     assert!(summary.provider_functions > 0);
     assert!(summary.provider_modules > 0);
-    let file = snapshot.file(ids[workload.query_index]).unwrap();
     assert_eq!(
-        file.queries().type_at(workload.query_offset),
+        snapshot
+            .queries()
+            .module(ids[workload.query_index], &Default::default())
+            .unwrap()
+            .unwrap()
+            .type_at(workload.query_offset),
         Some(expected_type(signature))
     );
     if workload.name == "dependency_edit" {
         // Both consumers must see the changed contract; the independent module stays i32.
-        let other = snapshot.file(ids[3]).unwrap();
         let offset = workload.inputs[3].text.find("saved;").unwrap();
         assert_eq!(
-            other.queries().type_at(offset),
+            snapshot
+                .queries()
+                .module(ids[3], &Default::default())
+                .unwrap()
+                .unwrap()
+                .type_at(offset),
             Some(expected_type(signature))
         );
-        let independent = snapshot.file(ids[4]).unwrap();
         let offset = workload.inputs[4].text.find("x + 0").unwrap();
         assert_eq!(
-            independent.queries().type_at(offset),
+            snapshot
+                .queries()
+                .module(ids[4], &Default::default())
+                .unwrap()
+                .unwrap()
+                .type_at(offset),
             Some(expected_type(false))
         );
     }
@@ -143,15 +167,15 @@ pub fn verify_snapshot(
 }
 
 pub fn verify_edit(
-    old: &AnalysisSnapshot,
-    new: &AnalysisSnapshot,
+    old: &ProjectView,
+    new: &ProjectView,
     workload: &Workload,
     ids: &[FileId],
     signature: bool,
 ) {
     let id = ids[workload.edit_index];
-    let before = old.file(id).unwrap().source();
-    let after = new.file(id).unwrap().source();
+    let before = old.module(id).unwrap().source();
+    let after = new.module(id).unwrap().source();
     assert_eq!(before.text(), workload.inputs[workload.edit_index].text);
     assert_eq!(after.text(), workload.replacement(signature));
     assert_ne!(before.text(), after.text());
@@ -176,7 +200,12 @@ pub fn verify_edit(
         for (snapshot, expected_literal, expected_value) in
             [(old, old_literal, old_value), (new, "9", 9)]
         {
-            let facts = snapshot.file(id).unwrap().result().facts();
+            let facts = snapshot
+                .module(id)
+                .unwrap()
+                .analyze(&Default::default())
+                .unwrap()
+                .facts();
             let (expr_id, expr) = facts
                 .lowered
                 .module

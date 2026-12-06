@@ -1,6 +1,10 @@
 use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use crate::query_tests::{native::insert_bindings, project_packages, with_foundation};
 use kagari_base::identity::ModuleIdentity;
+use kagari_sema::db::ProjectView;
+use kagari_sema::db::SemanticDb;
+use kagari_sema::resolver::resolved::*;
 use kagari_sema::{
     aggregates::{
         implementations::{ImplementationSearchContext, ImplementationSearchLimits},
@@ -9,7 +13,6 @@ use kagari_sema::{
     declarations::DeclarationId,
     typeck::table::CallTarget,
 };
-use kagari_sema::{analysis::*, resolver::resolved::*};
 use kagari_source::identity::*;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
@@ -24,7 +27,7 @@ fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
     sources.set(name, text.into(), SourceLayer::Base).unwrap()
 }
 
-fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn analyze(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(with_foundation(sources.snapshot()), &Default::default())
         .unwrap()
 }
@@ -38,20 +41,27 @@ fn native_and_script_defaults_keep_source_identity() {
         include_str!("../../tests/fixtures/native-default-catalog.kgr"),
     );
     let provider = insert_bindings(&mut sources);
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             project_packages(sources.snapshot(), &[("pkg", "demo", "demo")]),
             &Default::default(),
         )
         .unwrap();
-    let file = snapshot.file(root).unwrap();
+    let file = snapshot.module(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
 
-    let catalog = &file.result().facts().aggregates;
+    let catalog = &file
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .aggregates;
     let local = catalog
         .traits()
         .find(|item| item.declaration.name == "Local")
@@ -77,14 +87,18 @@ fn native_and_script_defaults_keep_source_identity() {
             .unwrap();
         assert_eq!(source.id(), provider);
         let native = snapshot
-            .file(method.declaration.source_location().unwrap().file)
+            .module(method.declaration.source_location().unwrap().file)
             .unwrap();
         assert!(
-            native.result().diagnostics().is_empty(),
+            native
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{:?}",
-            native.result().diagnostics()
+            native.analyze(&Default::default()).unwrap().diagnostics()
         );
-        let facts = native.result().facts();
+        let facts = native.analyze(&Default::default()).unwrap().facts();
         let Some(ResolvedName::Function(function)) =
             facts.declarations.definition_target(&method.id)
         else {
@@ -110,7 +124,11 @@ fn native_and_script_defaults_keep_source_identity() {
             .find(&format!("default_{name}::<Self>(self)"))
             .unwrap();
         assert_eq!(
-            native.queries().definition_at(call_offset).unwrap().name,
+            FileQueries::new(native, &Default::default())
+                .unwrap()
+                .definition_at(call_offset)
+                .unwrap()
+                .name,
             format!("default_{name}")
         );
         let range = method.declaration.source_location().unwrap().range;
@@ -183,9 +201,9 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
     insert(&mut sources, "facade", "pub use pkg::left::View;");
     let text = "use alloc::string::String; use pkg::facade::View as L; use pkg::right::View as R; fn left(x: L) -> i32 { x.read(7) } fn right(x: R) -> String { x.read(\"ok\") } fn copy(x: L) -> L { x.copy() } fn bad(x: L) -> i32 { x.read(true) }";
     let root = insert(&mut sources, "root", text);
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(root).unwrap();
-    let facts = analysis.result().facts();
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(root).unwrap();
+    let facts = analysis.analyze(&Default::default()).unwrap().facts();
     assert_eq!(
         facts
             .aggregates
@@ -201,20 +219,20 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
             .all(|t| { !t.id.module().path_eq(&["unused"]) })
     );
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .type_at(text.find("x.read(7)").unwrap() + 2),
         Some(Ty::builtin(BuiltinType::I32))
     );
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .type_at(text.find("x.read(\"ok\")").unwrap() + 2),
         Some(Ty::builtin(BuiltinType::String))
     );
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("x.read(7)").unwrap() + 2)
             .unwrap()
             .source_location()
@@ -223,8 +241,8 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
         left
     );
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("x.read(\"ok\")").unwrap() + 2)
             .unwrap()
             .source_location()
@@ -233,16 +251,17 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
         right
     );
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .type_at(text.find("x.copy()").unwrap() + 2),
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .type_at(text.find("copy(x: L").unwrap() + "copy(x: ".len())
     );
     assert_eq!(
         analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .filter(|d| d.kind.code() == "KG_TYPE_ARGUMENT_TYPE_MISMATCH")
@@ -251,7 +270,8 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
     );
     assert!(
         !analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| d.kind.code() == "KG_RESOLVE_UNKNOWN_NAME")
@@ -283,10 +303,11 @@ fn invalid_method_parameter_does_not_discard_later_parameters_or_cascade_errors(
     );
     let text = "use pkg::lib::View; fn bad(x: View) -> i32 { x.read(true, \"wrong\") } fn good(x: i32) -> i32 { x }";
     let root = insert(&mut sources, "root", text);
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let file = snapshot.file(root).unwrap();
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let file = snapshot.module(root).unwrap();
     let method = &file
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .aggregates
         .traits()
@@ -297,7 +318,8 @@ fn invalid_method_parameter_does_not_discard_later_parameters_or_cascade_errors(
     assert_eq!(method.params[1].ty, Ty::error());
     assert_eq!(method.params[2].ty, Ty::builtin(BuiltinType::I32));
     assert_eq!(
-        file.result()
+        file.analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .filter(|d| d.kind.code() == "KG_TYPE_ARGUMENT_TYPE_MISMATCH")
@@ -305,12 +327,15 @@ fn invalid_method_parameter_does_not_discard_later_parameters_or_cascade_errors(
         1
     );
     assert!(
-        file.queries()
+        FileQueries::new(file, &Default::default())
+            .unwrap()
             .definition_at(text.find("x.read").unwrap() + 2)
             .is_some()
     );
     assert_eq!(
-        file.queries().type_at(text.rfind(" x }").unwrap() + 1),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(text.rfind(" x }").unwrap() + 1),
         Some(Ty::builtin(BuiltinType::I32))
     );
 }
@@ -323,25 +348,27 @@ fn ambiguous_methods_have_no_call_target_and_duplicate_bounds_do_not_create_ambi
         );
         let mut sources = SourceDatabase::default();
         let file = insert(&mut sources, "root", &text);
-        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-        let file = snapshot.file(file).unwrap();
+        let snapshot = analyze(&mut SemanticDb::default(), &sources);
+        let file = snapshot.module(file).unwrap();
         assert!(
-            file.result()
+            file.analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .any(|d| d.kind.code() == "KG_TYPE_AMBIGUOUS_METHOD"),
             "{:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
         assert_eq!(
-            file.result()
+            file.analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .filter(|d| d.kind.code() == "KG_RESOLVE_UNKNOWN_NAME")
                 .count(),
             1
         );
-        let facts = file.result().facts();
+        let facts = file.analyze(&Default::default()).unwrap().facts();
         assert!(
             !facts.lowered.module.nodes.expressions().any(|(id, _)| facts
                 .typed
@@ -350,11 +377,18 @@ fn ambiguous_methods_have_no_call_target_and_duplicate_bounds_do_not_create_ambi
                 .is_some())
         );
         assert!(
-            file.queries()
+            FileQueries::new(file, &Default::default())
+                .unwrap()
                 .definition_at(text.find("x.get").unwrap() + 2)
                 .is_none()
         );
-        assert!(file.result().clone().into_codegen().is_err());
+        assert!(
+            file.analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err()
+        );
     }
     let mut sources = SourceDatabase::default();
     let file = insert(
@@ -362,12 +396,13 @@ fn ambiguous_methods_have_no_call_target_and_duplicate_bounds_do_not_create_ambi
         "root",
         "trait Left { fn get(self) -> i32; } fn read<T: Left + Left>(x: T) -> i32 { x.get() }",
     );
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
     assert!(
         snapshot
-            .file(file)
+            .module(file)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
@@ -381,9 +416,14 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
     let text = "use pkg::lib::View; fn read(x: View) -> i32 { x.read() }";
     let root = insert(&mut sources, "root", text);
     let method = text.find("x.read").unwrap() + 2;
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
-    let before = old.file(root).unwrap().result().facts();
+    let before = old
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     let DeclarationId::Definition(owner) = &before
         .declarations
         .iter()
@@ -393,12 +433,13 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
     else {
         panic!("function");
     };
-    let body = db
-        .body(
-            with_foundation(sources.snapshot()),
-            owner,
-            &Default::default(),
-        )
+    let body_project = db
+        .snapshot(with_foundation(sources.snapshot()), &Default::default())
+        .unwrap();
+    let body = body_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(body.diagnostics().is_empty());
@@ -410,17 +451,18 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
             SourceLayer::Overlay,
         )
         .unwrap();
-    let refreshed = db
-        .body(
-            with_foundation(sources.snapshot()),
-            owner,
-            &Default::default(),
-        )
+    let refreshed_project = db
+        .snapshot(with_foundation(sources.snapshot()), &Default::default())
+        .unwrap();
+    let refreshed = refreshed_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(refreshed.diagnostics().is_empty());
     assert_eq!(
-        refreshed.queries().type_at(method),
+        refreshed_project.queries().body_type_at(&refreshed, method),
         Some(Ty::builtin(BuiltinType::I32))
     );
 
@@ -434,12 +476,13 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
             SourceLayer::Overlay,
         )
         .unwrap();
-    let changed = db
-        .body(
-            with_foundation(sources.snapshot()),
-            owner,
-            &Default::default(),
-        )
+    let changed_project = db
+        .snapshot(with_foundation(sources.snapshot()), &Default::default())
+        .unwrap();
+    let changed = changed_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(
@@ -449,11 +492,13 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
             .any(|d| d.kind.code() == "KG_TYPE_RETURN_TYPE_MISMATCH")
     );
     assert_eq!(
-        changed.queries().type_at(method),
+        changed_project.queries().body_type_at(&changed, method),
         Some(Ty::builtin(BuiltinType::String))
     );
     assert_eq!(
-        old.file(root).unwrap().queries().type_at(method),
+        FileQueries::new(old.module(root).unwrap(), &Default::default())
+            .unwrap()
+            .type_at(method),
         Some(Ty::builtin(BuiltinType::I32))
     );
 }

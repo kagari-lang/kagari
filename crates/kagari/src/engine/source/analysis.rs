@@ -4,7 +4,7 @@ use crate::{
     CompileResult,
     engine::{
         packages::PackageBuildInput,
-        source::{CheckedModule, inputs::CheckedInputs},
+        source::{CheckedModule, analysis_error, inputs::CheckedInputs},
         source_providers::ProviderSelection,
     },
     error::EmbeddingError,
@@ -12,14 +12,14 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_hir::imports::ModuleOrderError;
 use kagari_sema::{
-    analysis::{AnalysisSnapshot, FileAnalysis},
+    db::{ModuleView, ProjectView},
     program::ProgramCheckError,
 };
 use kagari_source::{diagnostic::Diagnostic, identity::FileId, presentation::DiagnosticRecord};
 use std::sync::Arc;
 
-fn diagnostic_record(diagnostic: Diagnostic, file: &FileAnalysis) -> DiagnosticRecord {
-    DiagnosticRecord::from_diagnostic(diagnostic, &file.result().facts().lowered.source)
+fn diagnostic_record(diagnostic: Diagnostic, file: ModuleView<'_>) -> DiagnosticRecord {
+    DiagnosticRecord::from_diagnostic(diagnostic, file.source())
 }
 
 /// A recoverable root analysis under the engine's sealed native declarations.
@@ -27,7 +27,7 @@ fn diagnostic_record(diagnostic: Diagnostic, file: &FileAnalysis) -> DiagnosticR
 /// severity does not parse or type-check source again.
 #[derive(Debug)]
 pub struct SourceAnalysis {
-    pub(super) snapshot: AnalysisSnapshot,
+    pub(super) snapshot: ProjectView,
     pub(super) root: FileId,
     pub(super) inputs: Arc<CheckedInputs>,
 }
@@ -35,7 +35,7 @@ pub struct SourceAnalysis {
 impl SourceAnalysis {
     #[cfg(test)]
     pub(crate) fn new(
-        snapshot: AnalysisSnapshot,
+        snapshot: ProjectView,
         root: FileId,
         provenance: Option<PackageBuildInput>,
     ) -> CompileResult<Self> {
@@ -43,7 +43,7 @@ impl SourceAnalysis {
     }
 
     pub(super) fn capture(
-        snapshot: AnalysisSnapshot,
+        snapshot: ProjectView,
         root: FileId,
         provenance: Option<PackageBuildInput>,
         source_providers: Option<ProviderSelection>,
@@ -60,7 +60,7 @@ impl SourceAnalysis {
         &self.inputs
     }
 
-    pub fn snapshot(&self) -> &AnalysisSnapshot {
+    pub fn snapshot(&self) -> &ProjectView {
         &self.snapshot
     }
 
@@ -69,11 +69,11 @@ impl SourceAnalysis {
     }
 
     /// Requires an error-free closure using the existing HIR checked-program gate.
-    /// No parsing, type checking, lowering or executable emission is repeated.
+    /// Uses the project's exact lowering and lazily checks the reachable source bodies.
     pub fn check(&self, cancel: &CancellationToken) -> CompileResult<CheckedModule> {
         let analysis = self
             .snapshot
-            .file(self.root)
+            .module(self.root)
             .ok_or_else(|| EmbeddingError::Source {
                 message: "file is absent from this source snapshot".into(),
             })?;
@@ -84,6 +84,7 @@ impl SourceAnalysis {
             .check_program(self.root, cancel)
             .map_err(|error| match error {
                 ProgramCheckError::Cancelled => EmbeddingError::Cancelled,
+                ProgramCheckError::Preparation(error) => analysis_error(error),
                 ProgramCheckError::Exports(message) => EmbeddingError::Source { message },
 
                 ProgramCheckError::MissingFile(file) => EmbeddingError::Source {
@@ -101,7 +102,7 @@ impl SourceAnalysis {
                         .map(|record| {
                             diagnostic_record(
                                 record.diagnostic,
-                                snapshot.file(record.file).expect("checked module"),
+                                snapshot.module(record.file).expect("checked module"),
                             )
                         })
                         .collect(),
@@ -122,7 +123,7 @@ impl SourceAnalysis {
                             .module_graph()
                             .node(&module)
                             .expect("failed graph node");
-                        let file = snapshot.file(node.file).expect("graph source");
+                        let file = snapshot.module(node.file).expect("graph source");
                         diagnostics.extend(
                             node.imports
                                 .diagnostics

@@ -1,4 +1,7 @@
 use crate::AnalyzerQueries;
+use crate::file::FileQueries;
+use kagari_sema::db::ProjectView;
+use kagari_sema::db::SemanticDb;
 use kagari_types::{
     names::NameNamespace,
     scalar::{BuiltinType, IntegerType},
@@ -13,7 +16,6 @@ use kagari_hir::{
     imports::{DirectiveResolution, bindings::LookupOutcome},
     lower::LoweredModule,
 };
-use kagari_sema::analysis::*;
 use kagari_sema::{
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
@@ -22,7 +24,7 @@ use kagari_sema::{
 use kagari_source::identity::*;
 use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
 
-fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
+fn setup(text: &str) -> (SourceDatabase, SemanticDb, FileId) {
     let mut sources = SourceDatabase::default();
     sources
         .bind_module(
@@ -50,10 +52,10 @@ fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
         fixture_module("demo", &[]),
         include_str!("../../tests/fixtures/native-number.kgr"),
     );
-    (sources, AnalysisDatabase::default(), file)
+    (sources, SemanticDb::default(), file)
 }
 
-fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn snapshot(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(inputs(sources), &Default::default()).unwrap()
 }
 
@@ -74,13 +76,13 @@ fn imported_constant_aliases_publish_checked_values_and_original_identity() {
     ] {
         let (sources, mut db, file) = setup(text);
         let snapshot = snapshot(&mut db, &sources);
-        let analysis = snapshot.file(file).unwrap();
+        let analysis = snapshot.module(file).unwrap();
         assert!(
-            analysis.result().diagnostics().is_empty(),
+            analysis.analyze(&Default::default()).unwrap().diagnostics().is_empty(),
             "{:?}",
-            analysis.result().diagnostics()
+            analysis.analyze(&Default::default()).unwrap().diagnostics()
         );
-        let facts = analysis.result().facts();
+        let facts = analysis.analyze(&Default::default()).unwrap().facts();
         let (id, _) = facts
             .lowered
             .module
@@ -91,12 +93,12 @@ fn imported_constant_aliases_publish_checked_values_and_original_identity() {
         let Some(ResolvedName::Definition(definition)) = facts.names.expr_resolution(id) else {
             panic!("qualified imported identity");
         };
-        let declaration = analysis.queries().definition_at(text.rfind("code").unwrap()).unwrap();
+        let declaration = FileQueries::new(analysis, &Default::default()).unwrap().definition_at(text.rfind("code").unwrap()).unwrap();
         let origin = declaration.source_location().unwrap();
         assert_eq!(origin.file, file);
         assert_eq!(&text[origin.range.start..origin.range.end], "CODE");
         let owner_unit = facts.names.catalog.source_unit(definition.module()).unwrap();
-        let owner = snapshot.file(owner_unit.file).unwrap().result().facts();
+        let owner = snapshot.module(owner_unit.file).unwrap().analyze(&Default::default()).unwrap().facts();
         let Some(ResolvedName::Const(constant)) = owner.declarations.definition_target(&definition) else {
             panic!("constant owner");
         };
@@ -134,13 +136,16 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
         )
         .unwrap();
     let before = snapshot(&mut db, &sources);
-    let old = before.file(file).unwrap();
+    let old = before.module(file).unwrap();
     assert!(
-        old.result().diagnostics().is_empty(),
+        old.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        old.result().diagnostics()
+        old.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let old_facts = old.result().facts();
+    let old_facts = old.analyze(&Default::default()).unwrap().facts();
     let code_id = |lowered: &LoweredModule| {
         lowered
             .module
@@ -150,8 +155,8 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
             .unwrap()
             .0
     };
-    let original = old
-        .queries()
+    let original = FileQueries::new(old, &Default::default())
+        .unwrap()
         .definition_at(text.rfind("code").unwrap())
         .unwrap()
         .id
@@ -162,8 +167,11 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
             old_facts.lowered.module.headers.functions[0].id,
         ))
         .unwrap();
-    let selected_old = db
-        .body(inputs(&sources), owner, &Default::default())
+    let selected_old_project = db.snapshot(inputs(&sources), &Default::default()).unwrap();
+    let selected_old = selected_old_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(
@@ -184,11 +192,14 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
         )
         .unwrap();
     let after = snapshot(&mut db, &sources);
-    let new = after.file(file).unwrap();
+    let new = after.module(file).unwrap();
     assert!(
-        new.result().diagnostics().is_empty(),
+        new.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        new.result().diagnostics()
+        new.analyze(&Default::default()).unwrap().diagnostics()
     );
     assert_eq!(
         old_facts
@@ -197,7 +208,7 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
             .scalar_value(code_id(&old_facts.lowered)),
         Some(&ScalarValue::integer(7, IntegerType::I32).unwrap())
     );
-    let new_facts = new.result().facts();
+    let new_facts = new.analyze(&Default::default()).unwrap().facts();
     assert_eq!(
         new_facts
             .typed
@@ -206,14 +217,18 @@ fn imported_constant_edits_invalidate_value_facts_without_retargeting_aliases() 
         Some(&ScalarValue::integer(9, IntegerType::I32).unwrap())
     );
     assert_eq!(
-        new.queries()
+        FileQueries::new(new, &Default::default())
+            .unwrap()
             .definition_at(text.rfind("code").unwrap())
             .unwrap()
             .id,
         original
     );
-    let selected_new = db
-        .body(inputs(&sources), owner, &Default::default())
+    let selected_new_project = db.snapshot(inputs(&sources), &Default::default()).unwrap();
+    let selected_new = selected_new_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(
@@ -252,8 +267,8 @@ fn qualified_standard_source_and_host_calls_use_type_prefixes() {
         );
         let (sources, mut db, file) = setup(&text);
         let snapshot = snapshot(&mut db, &sources);
-        let analysis = snapshot.file(file).unwrap();
-        let facts = analysis.result().facts();
+        let analysis = snapshot.module(file).unwrap();
+        let facts = analysis.analyze(&Default::default()).unwrap().facts();
         let names = facts
             .lowered
             .module
@@ -281,10 +296,20 @@ fn qualified_standard_source_and_host_calls_use_type_prefixes() {
             "{text}"
         );
         assert_eq!(
-            analysis.queries().type_at(text.find(call).unwrap()),
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
+                .type_at(text.find(call).unwrap()),
             Some(Ty::builtin(BuiltinType::I32))
         );
-        assert!(analysis.result().clone().into_codegen().is_ok(), "{text}");
+        assert!(
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_ok(),
+            "{text}"
+        );
     }
 }
 
@@ -293,28 +318,39 @@ fn qualified_call_navigation_selects_only_the_terminal_name() {
     let text = "// 中文 😀\r\nuse pkg::library as api; fn source() -> i32 { api::number() } fn host() -> i32 { demo::number() }";
     let (sources, mut db, file) = setup(text);
     let snapshot = snapshot(&mut db, &sources);
-    let analysis = snapshot.file(file).unwrap();
+    let analysis = snapshot.module(file).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
 
     let source_call = text.find("api::number()").unwrap();
     for offset in source_call..source_call + "api::".len() {
         assert!(
-            analysis.queries().source_function_at(offset).is_none(),
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
+                .source_function_at(offset)
+                .is_none(),
             "offset {offset}"
         );
         assert!(
-            snapshot.queries().definition_at(file, offset).is_none(),
+            snapshot
+                .queries()
+                .definition_at(file, offset, &Default::default())
+                .unwrap()
+                .is_none(),
             "offset {offset}"
         );
     }
     let source_name = source_call + "api::".len();
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .source_function_at(source_name)
             .unwrap()
             .signature
@@ -324,7 +360,8 @@ fn qualified_call_navigation_selects_only_the_terminal_name() {
     assert_eq!(
         snapshot
             .queries()
-            .definition_at(file, source_name)
+            .definition_at(file, source_name, &Default::default())
+            .unwrap()
             .unwrap()
             .name,
         "number"
@@ -333,14 +370,17 @@ fn qualified_call_navigation_selects_only_the_terminal_name() {
     let host_call = text.find("demo::number()").unwrap();
     for offset in host_call..host_call + "demo::".len() {
         assert!(
-            analysis.queries().source_function_at(offset).is_none(),
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
+                .source_function_at(offset)
+                .is_none(),
             "offset {offset}"
         );
     }
     let host_name = host_call + "demo::".len();
     assert_eq!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .source_function_at(host_name)
             .unwrap()
             .signature
@@ -348,8 +388,8 @@ fn qualified_call_navigation_selects_only_the_terminal_name() {
         "number"
     );
     assert!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .source_function_at(host_name + "number".len())
             .is_none()
     );
@@ -400,8 +440,8 @@ fn absent_imports_leave_names_available_and_ambiguous_names_block_lookup() {
         let text = format!("{imports} fn bad() -> i32 {{ {call} }} fn good() -> i32 {{ 4 }}");
         let (sources, mut db, file) = setup(&text);
         let snapshot = snapshot(&mut db, &sources);
-        let analysis = snapshot.file(file).unwrap();
-        let facts = analysis.result().facts();
+        let analysis = snapshot.module(file).unwrap();
+        let facts = analysis.analyze(&Default::default()).unwrap().facts();
         if let Some(expected) = &expected {
             assert_eq!(
                 facts.names.items.lookup(
@@ -459,10 +499,19 @@ fn absent_imports_leave_names_available_and_ambiguous_names_block_lookup() {
             }
         }
         assert_eq!(
-            analysis.queries().type_at(text.rfind("4 }").unwrap()),
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
+                .type_at(text.rfind("4 }").unwrap()),
             Some(Ty::builtin(BuiltinType::I32))
         );
-        assert!(analysis.result().clone().into_codegen().is_err());
+        assert!(
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err()
+        );
     }
 }
 
@@ -480,8 +529,8 @@ fn duplicate_type_imports_invalidate_all_alias_targets() {
         let text = format!("{imports} fn bad(x: {ty}) {{ val y = {ty} {{}}; }}");
         let (sources, mut db, file) = setup(&text);
         let snapshot = snapshot(&mut db, &sources);
-        let analysis = snapshot.file(file).unwrap();
-        let facts = analysis.result().facts();
+        let analysis = snapshot.module(file).unwrap();
+        let facts = analysis.analyze(&Default::default()).unwrap().facts();
         assert!(
             facts
                 .names
@@ -493,16 +542,25 @@ fn duplicate_type_imports_invalidate_all_alias_targets() {
         );
 
         assert_eq!(
-            analysis.queries().type_at(text.find("x: ").unwrap() + 3),
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
+                .type_at(text.find("x: ").unwrap() + 3),
             Some(Ty::error())
         );
         assert!(
-            analysis
-                .queries()
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
                 .definition_at(text.find("x: ").unwrap() + 3)
                 .is_none()
         );
-        assert!(analysis.result().clone().into_codegen().is_err());
+        assert!(
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err()
+        );
     }
 }
 
@@ -511,8 +569,8 @@ fn local_bindings_can_shadow_ambiguous_module_names() {
     let text = "const clash: i32 = 1; fn clash() -> i32 { 2 } fn good(clash: i32) -> i32 { clash }";
     let (sources, mut db, file) = setup(text);
     let snapshot = snapshot(&mut db, &sources);
-    let analysis = snapshot.file(file).unwrap();
-    let facts = analysis.result().facts();
+    let analysis = snapshot.module(file).unwrap();
+    let facts = analysis.analyze(&Default::default()).unwrap().facts();
     let (id, _) = facts
         .lowered
         .module
@@ -525,7 +583,9 @@ fn local_bindings_can_shadow_ambiguous_module_names() {
         Some(ResolvedName::Param(_))
     ));
     assert_eq!(
-        analysis.queries().type_at(text.rfind("clash }").unwrap()),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(text.rfind("clash }").unwrap()),
         Some(Ty::builtin(BuiltinType::I32))
     );
 }

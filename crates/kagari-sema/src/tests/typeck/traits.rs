@@ -2,7 +2,7 @@ use super::*;
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 use crate::{
-    analysis::AnalysisDatabase,
+    db::SemanticDb,
     tests::{analyze_with_standard, with_foundation_sources},
     typeck::table::{CallTarget, ResolvedInterfaceImplementation},
 };
@@ -429,13 +429,17 @@ fn bare_receiver_cannot_override_standard_formatting() {
     let text = include_str!("../../../tests/fixtures/typeck/traits/bare-display.kgr");
     let source = Arc::new(SourceFile::new_in_module("format-impl.kgr", text, owner).unwrap());
     let id = source.id();
-    let snapshots = AnalysisDatabase::default()
+    let snapshots = SemanticDb::default()
         .snapshot(
             with_foundation_sources(SourceSnapshot::single_file(source)),
             &Default::default(),
         )
         .unwrap();
-    let analysis = snapshots.file(id).unwrap().result();
+    let analysis = snapshots
+        .module(id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
     assert!(analysis.diagnostics().iter().any(|diagnostic| matches!(
         &diagnostic.kind,
         DiagnosticKind::InvalidTraitImpl { reason, .. } if reason.contains("standard protocol implementation cannot have a bare receiver")

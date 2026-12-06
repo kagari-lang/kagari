@@ -2,8 +2,8 @@
 
 use crate::{
     CheckedAnalysis,
-    analysis::signatures::FileSignatures,
     compile_input::program::SourceInputError,
+    db::ModuleView,
     declarations::Declarations,
     resolver::resolved::ResolvedName,
     semantic::signatures::{FunctionImplementation, TypedFunction},
@@ -149,11 +149,12 @@ impl<'a> AuthoredNative<'a> {
 ///
 /// Returns an error for a foreign, non-Native or incomplete declaration, or on cancellation.
 pub fn checked_native_signature(
-    file: &FileSignatures,
+    file: ModuleView<'_>,
     declaration: &DefinitionId,
     cancel: &CancellationToken,
 ) -> Result<FnDecl, SourceInputError> {
     cancel.check().map_err(|_| SourceInputError::Cancelled)?;
+    let file = file.signed(cancel)?;
     if file
         .diagnostics()
         .iter()

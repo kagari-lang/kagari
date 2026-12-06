@@ -226,7 +226,7 @@ mod tests {
         ExportNamespace, ProgramExports,
         path::{PublicPathKind, PublicPathTarget},
     };
-    use kagari_sema::analysis::AnalysisDatabase;
+    use kagari_sema::db::SemanticDb;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
     use rstest::rstest;
     use std::sync::Arc;
@@ -255,7 +255,7 @@ mod tests {
         let root = sources
             .set("paths.kgr", source.into(), SourceLayer::Base)
             .unwrap();
-        let mut analysis = AnalysisDatabase::default();
+        let mut analysis = SemanticDb::default();
         let checked = analysis
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap()

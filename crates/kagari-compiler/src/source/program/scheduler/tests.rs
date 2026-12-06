@@ -24,7 +24,7 @@ use kagari_exec::{
     updates::{BodyApplication, DemandRequests},
 };
 use kagari_mir::instruction::{CallTarget, Instruction};
-use kagari_sema::{analysis::AnalysisDatabase, program::CheckedProgram};
+use kagari_sema::{db::SemanticDb, program::CheckedProgram};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,
@@ -79,7 +79,7 @@ fn shared_tuple_bridge() -> CheckedProgram {
         fn main() { val view = provider::source().bridge(provider::eraser(), Key { value: 7 }); }
         "#,
     );
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let source = include_foundation(sources.snapshot(), &Default::default()).unwrap();
     analysis
         .snapshot(source, &Default::default())

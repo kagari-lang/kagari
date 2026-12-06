@@ -19,7 +19,7 @@ use crate::{
 use blake3::Hasher;
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId, definition::DefinitionId},
+    identity::{ModuleIdentity, PackageId},
 };
 use kagari_bytecode::artifact::{ArtifactBuildOptions, KAGARI_COMPILER_FINGERPRINT};
 use kagari_compiler::source::{
@@ -30,11 +30,7 @@ use kagari_core_source::{add_foundation, foundation_fingerprint, packaged_module
 use kagari_mir::passes::PassOptions;
 use kagari_package::snapshot::ProgramInputs;
 use kagari_sema::{
-    analysis::{
-        AnalysisSnapshot, body::FunctionAnalysis, declarations::DeclarationSnapshot,
-        error::AnalysisError, signatures::SignatureSnapshot,
-    },
-    program::CheckedProgram,
+    analysis::error::AnalysisError, db::ProjectView, program::CheckedProgram,
     typeck::const_budget::ConstLimits,
 };
 use kagari_source::{
@@ -435,7 +431,7 @@ impl KagariEngine {
         source: SourceSnapshot,
         strict: bool,
         cancel: &CancellationToken,
-    ) -> CompileResult<(AnalysisSnapshot, Option<ProviderSelection>)> {
+    ) -> CompileResult<(ProjectView, Option<ProviderSelection>)> {
         let (source, providers) = self.assemble_source(source, strict, cancel)?;
         let snapshot = self
             .analysis
@@ -445,54 +441,28 @@ impl KagariEngine {
         Ok((snapshot, providers))
     }
 
-    /// Analyze an authored input snapshot after assembling foundation and selected providers.
+    /// Analyze all logical modules after assembling foundation and selected providers.
+    /// Use [`Self::declarations`] to open a project and deepen only the queries you need.
     pub fn analyze(
         &self,
         source: SourceSnapshot,
         cancel: &CancellationToken,
-    ) -> CompileResult<AnalysisSnapshot> {
-        self.analyze_inputs(source, false, cancel)
-            .map(|(snapshot, _)| snapshot)
+    ) -> CompileResult<ProjectView> {
+        let project = self.declarations(source, cancel)?;
+        project
+            .analyze_modules(project.modules().map(|module| module.source().id()), cancel)
+            .map_err(analysis_error)?;
+        Ok(project)
     }
 
-    /// Parse and collect module declarations without resolving or checking bodies.
+    /// Parse and collect module declarations without checking signatures or bodies.
     pub fn declarations(
         &self,
         source: SourceSnapshot,
         cancel: &CancellationToken,
-    ) -> CompileResult<DeclarationSnapshot> {
-        let (source, _) = self.assemble_source(source, false, cancel)?;
-        self.analysis
-            .borrow_mut()
-            .declarations(source, cancel)
-            .map_err(analysis_error)
-    }
-
-    /// Check declaration signatures without resolving or checking function bodies.
-    pub fn signatures(
-        &self,
-        source: SourceSnapshot,
-        cancel: &CancellationToken,
-    ) -> CompileResult<SignatureSnapshot> {
-        let (source, _) = self.assemble_source(source, false, cancel)?;
-        self.analysis
-            .borrow_mut()
-            .signatures(source, cancel)
-            .map_err(analysis_error)
-    }
-
-    /// Query one function body and module-constant prerequisites by declaration identity.
-    pub fn body(
-        &self,
-        source: SourceSnapshot,
-        function: &DefinitionId,
-        cancel: &CancellationToken,
-    ) -> CompileResult<Option<Arc<FunctionAnalysis>>> {
-        let (source, _) = self.assemble_source(source, false, cancel)?;
-        self.analysis
-            .borrow_mut()
-            .body(source, function, cancel)
-            .map_err(analysis_error)
+    ) -> CompileResult<ProjectView> {
+        self.analyze_inputs(source, false, cancel)
+            .map(|(project, _)| project)
     }
 
     pub fn compile_snapshot(

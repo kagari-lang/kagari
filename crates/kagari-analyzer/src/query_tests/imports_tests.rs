@@ -1,10 +1,11 @@
+use crate::file::FileQueries;
 use crate::{AnalyzerQueries, query_tests::with_foundation};
 use kagari_base::identity::*;
 use kagari_hir::imports::*;
 use kagari_source::identity::*;
 use kagari_types::{names::NameNamespace, ty::Ty};
 
-use kagari_sema::analysis::{AnalysisDatabase, AnalysisSnapshot};
+use kagari_sema::db::{ProjectView, SemanticDb};
 
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -21,8 +22,8 @@ pub(super) fn insert(db: &mut SourceDatabase, name: &str, text: &str) -> FileId 
     db.set(&path, text.into(), SourceLayer::Base).unwrap()
 }
 
-pub(super) fn analyze(db: &SourceDatabase) -> AnalysisSnapshot {
-    AnalysisDatabase::default()
+pub(super) fn analyze(db: &SourceDatabase) -> ProjectView {
+    SemanticDb::default()
         .snapshot(with_foundation(db.snapshot()), &Default::default())
         .unwrap()
 }
@@ -33,14 +34,18 @@ fn inline_module_queries_use_physical_offsets_and_stable_child_identity() {
     let text = "// 中文😀\r\nmod child {
     use super::*; pub fn value() -> i32 { 42 } pub fn call() -> i32 { value() } }";
     let root = insert(&mut db, "root", text);
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let first = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
     let child = identity("root::child");
     let child_id = first.module_graph().node(&child).unwrap().file;
     let reference = text.rfind("value()").unwrap();
-    let target = first.queries().definition_at(root, reference).unwrap();
+    let target = first
+        .queries()
+        .definition_at(root, reference, &Default::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(target.source_location().unwrap().file, root);
     assert_eq!(
         target.source_location().unwrap().range.start,
@@ -53,11 +58,11 @@ fn inline_module_queries_use_physical_offsets_and_stable_child_identity() {
         .unwrap();
     assert_eq!(second.module_graph().node(&child).unwrap().file, child_id);
     assert_eq!(
-        first.file(child_id).unwrap().source().text().find("42"),
+        first.module(child_id).unwrap().source().text().find("42"),
         text.find("42")
     );
     assert_eq!(
-        second.file(child_id).unwrap().source().text().find("41"),
+        second.module(child_id).unwrap().source().text().find("41"),
         text.find("42")
     );
 }
@@ -78,19 +83,23 @@ fn cycles_are_reachable_without_invalidating_dependents() {
     );
     assert!(
         snapshot
-            .file(caller)
+            .module(caller)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
-    let diagnostics = snapshot.file(a).unwrap().result().diagnostics();
+    let diagnostics = snapshot
+        .module(a)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(diagnostics.is_empty());
     assert_eq!(
-        snapshot
-            .file(a)
+        FileQueries::new(snapshot.module(a).unwrap(), &Default::default())
             .unwrap()
-            .queries()
             .type_at("use pkg::b; fn good() -> i32 { ".len()),
         Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
     );
@@ -122,9 +131,16 @@ fn cycles_are_reachable_without_invalidating_dependents() {
     solved.check_program(caller, &Default::default()).unwrap();
     let queries = solved.queries();
     let offset = "use pkg::dual_a::".len();
-    let hits = queries.source_targets_at(dual_caller, offset);
+    let hits = queries
+        .source_targets_at(dual_caller, offset, &Default::default())
+        .unwrap();
     assert_eq!(hits.len(), 2);
-    assert!(queries.source_target_at(dual_caller, offset).is_none());
+    assert!(
+        queries
+            .source_target_at(dual_caller, offset, &Default::default())
+            .unwrap()
+            .is_none()
+    );
     let types = hits
         .iter()
         .find(|hit| hit.namespace == NameNamespace::Type)
@@ -150,7 +166,12 @@ fn cycles_are_reachable_without_invalidating_dependents() {
             .check_program(dual_caller, &Default::default())
             .is_ok(),
         "{:?}",
-        solved.file(dual_caller).unwrap().result().diagnostics()
+        solved
+            .module(dual_caller)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
 }
 
@@ -165,11 +186,21 @@ fn definition_queries_distinguish_modules_and_follow_source_facades() {
     let snapshot = analyze(&db);
     let a = snapshot
         .queries()
-        .definition_at(root, text.find("l::same()").unwrap() + "l::".len())
+        .definition_at(
+            root,
+            text.find("l::same()").unwrap() + "l::".len(),
+            &Default::default(),
+        )
+        .unwrap()
         .unwrap();
     let b = snapshot
         .queries()
-        .definition_at(root, text.find("r::same()").unwrap() + "r::".len())
+        .definition_at(
+            root,
+            text.find("r::same()").unwrap() + "r::".len(),
+            &Default::default(),
+        )
+        .unwrap()
         .unwrap();
     assert_eq!(a.source_location().unwrap().file, left);
     assert_eq!(b.source_location().unwrap().file, right);
@@ -177,7 +208,8 @@ fn definition_queries_distinguish_modules_and_follow_source_facades() {
     assert_eq!(
         snapshot
             .queries()
-            .definition_at(root, text.rfind("exported()").unwrap())
+            .definition_at(root, text.rfind("exported()").unwrap(), &Default::default())
+            .unwrap()
             .unwrap()
             .id,
         a.id
@@ -185,14 +217,16 @@ fn definition_queries_distinguish_modules_and_follow_source_facades() {
     assert_eq!(
         snapshot
             .queries()
-            .source_target_at(root, text.find("right as r").unwrap())
+            .source_target_at(root, text.find("right as r").unwrap(), &Default::default())
+            .unwrap()
             .unwrap()
             .target,
         ResolvedTarget::Namespace(NamespaceId::Module(
             snapshot
-                .file(right)
+                .module(right)
                 .unwrap()
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .facts()
                 .names
                 .items
@@ -210,11 +244,15 @@ fn dependency_overlay_updates_import_locations_and_preserves_old_snapshot() {
     let text = "use pkg::library::value; fn good() -> i32 { 42 }";
     let offset = text.find("value;").unwrap();
     let root = insert(&mut db, "root", text);
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let first = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
-    let old = first.queries().definition_at(root, offset).unwrap();
+    let old = first
+        .queries()
+        .definition_at(root, offset, &Default::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(old.name, "value");
     let old_site = old.source_location().unwrap();
     assert_eq!(old_site.file, library);
@@ -229,8 +267,18 @@ fn dependency_overlay_updates_import_locations_and_preserves_old_snapshot() {
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
 
-    assert_eq!(first.queries().definition_at(root, offset), Some(old));
-    let new = second.queries().definition_at(root, offset).unwrap();
+    assert_eq!(
+        first
+            .queries()
+            .definition_at(root, offset, &Default::default())
+            .unwrap(),
+        Some(old)
+    );
+    let new = second
+        .queries()
+        .definition_at(root, offset, &Default::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(new.name, "value");
     let new_site = new.source_location().unwrap();
     assert_eq!(new_site.file, library);
@@ -250,9 +298,10 @@ fn dependency_overlay_updates_import_locations_and_preserves_old_snapshot() {
         .unwrap();
     assert!(
         private
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::ImportNotPublic { .. }))
@@ -269,9 +318,10 @@ fn dependency_overlay_updates_import_locations_and_preserves_old_snapshot() {
         .unwrap();
     assert!(
         restored
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
@@ -282,15 +332,16 @@ fn adding_and_removing_an_overlay_module_reanalyzes_unchanged_importers() {
     let mut db = SourceDatabase::default();
     let text = "use pkg::editor::value; fn good() -> i32 { 42 }";
     let root = insert(&mut db, "root", text);
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let missing = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
     assert!(
         !missing
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
@@ -307,9 +358,10 @@ fn adding_and_removing_an_overlay_module_reanalyzes_unchanged_importers() {
         .unwrap();
     assert!(
         supplied
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
@@ -317,7 +369,8 @@ fn adding_and_removing_an_overlay_module_reanalyzes_unchanged_importers() {
     assert_eq!(
         supplied
             .queries()
-            .definition_at(root, offset)
+            .definition_at(root, offset, &Default::default())
+            .unwrap()
             .unwrap()
             .source_location()
             .unwrap()
@@ -325,28 +378,36 @@ fn adding_and_removing_an_overlay_module_reanalyzes_unchanged_importers() {
         editor
     );
     assert_eq!(
-        missing.file(root).unwrap().source().revision(),
-        supplied.file(root).unwrap().source().revision()
+        missing.module(root).unwrap().source().revision(),
+        supplied.module(root).unwrap().source().revision()
     );
 
     db.close_overlay("mem://editor").unwrap();
     let removed = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
-    assert!(removed.file(editor).is_none());
-    assert!(removed.queries().definition_at(root, offset).is_none());
+    assert!(removed.module(editor).is_none());
+    assert!(
+        removed
+            .queries()
+            .definition_at(root, offset, &Default::default())
+            .unwrap()
+            .is_none()
+    );
     assert!(
         !removed
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
     assert_eq!(
         supplied
             .queries()
-            .definition_at(root, offset)
+            .definition_at(root, offset, &Default::default())
+            .unwrap()
             .unwrap()
             .source_location()
             .unwrap()
@@ -374,27 +435,43 @@ fn associated_methods_respect_owner_visibility_and_type_aliases() {
         "use pkg::library::Hidden::make; use pkg::library::Visible::secret;",
     );
     let snapshot = analyze(&sources);
-    let analysis = snapshot.file(valid).unwrap();
+    let analysis = snapshot.module(valid).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
     let offset = analysis.source().text().find("make()").unwrap();
-    let declaration = snapshot.queries().definition_at(valid, offset).unwrap();
+    let declaration = snapshot
+        .queries()
+        .definition_at(valid, offset, &Default::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(declaration.name, "make");
     assert_eq!(declaration.source_location().unwrap().file, library);
-    let analysis = snapshot.file(invalid).unwrap();
+    let analysis = snapshot.module(invalid).unwrap();
     assert_eq!(
         analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .filter(|diagnostic| matches!(diagnostic.kind, DiagnosticKind::ImportNotPublic { .. }))
             .count(),
         2
     );
-    assert!(analysis.result().clone().into_codegen().is_err());
+    assert!(
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_err()
+    );
 }
 
 #[test]
@@ -414,7 +491,12 @@ fn deep_aliases_and_direct_leaves_share_declarations_without_child_bindings() {
     assert!(
         snapshot.check_program(root, &Default::default()).is_ok(),
         "{:?}",
-        snapshot.file(root).unwrap().result().diagnostics()
+        snapshot
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
     let hits = [
         "a::nested::value()",
@@ -425,7 +507,12 @@ fn deep_aliases_and_direct_leaves_share_declarations_without_child_bindings() {
     .map(|path| {
         snapshot
             .queries()
-            .source_target_at(root, text.rfind(path).unwrap() + path.len() - 3)
+            .source_target_at(
+                root,
+                text.rfind(path).unwrap() + path.len() - 3,
+                &Default::default(),
+            )
+            .unwrap()
             .unwrap()
     });
     assert_eq!(hits[0].target, hits[1].target);
@@ -437,8 +524,10 @@ fn deep_aliases_and_direct_leaves_share_declarations_without_child_bindings() {
             .queries()
             .definition_at(
                 root,
-                text.find("a::nested::value()").unwrap() + "a::nested::".len()
+                text.find("a::nested::value()").unwrap() + "a::nested::".len(),
+                &Default::default(),
             )
+            .unwrap()
             .unwrap()
             .source_location()
             .unwrap()
@@ -450,8 +539,10 @@ fn deep_aliases_and_direct_leaves_share_declarations_without_child_bindings() {
             .queries()
             .definition_at(
                 root,
-                text.find("c::nested::value()").unwrap() + "c::nested::".len()
+                text.find("c::nested::value()").unwrap() + "c::nested::".len(),
+                &Default::default(),
             )
+            .unwrap()
             .unwrap()
             .source_location()
             .unwrap()
@@ -460,9 +551,10 @@ fn deep_aliases_and_direct_leaves_share_declarations_without_child_bindings() {
     );
     assert!(
         snapshot
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .names
             .items
@@ -477,9 +569,10 @@ fn deep_aliases_and_direct_leaves_share_declarations_without_child_bindings() {
     let snapshot = analyze(&db);
     assert!(
         snapshot
-            .file(missing)
+            .module(missing)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::UnknownName { .. }))

@@ -2,6 +2,7 @@ use super::{
     ITEM, LEFT, OTHER_ITEM, assert_field_at, inputs, insert_client, insert_left, insert_right,
     item_id, left_method,
 };
+use crate::file::FileQueries;
 use crate::{
     AnalyzerQueries,
     query_tests::{fixture_module, set_fixture},
@@ -9,8 +10,7 @@ use crate::{
 use kagari_base::span::Span;
 use kagari_hir::hir::expr::ExprKind;
 use kagari_sema::{
-    analysis::AnalysisDatabase, declarations::DeclarationId,
-    semantic::signatures::FunctionImplementation,
+    db::SemanticDb, declarations::DeclarationId, semantic::signatures::FunctionImplementation,
 };
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -30,17 +30,23 @@ fn host_methods_keep_checked_receiver_targets_and_offline_documentation() {
         let mut sources = SourceDatabase::default();
         let root = insert_client(&mut sources, "method.kgr", &text);
         let provider = insert_left(&mut sources, PROVIDER);
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let snapshot = db.snapshot(inputs(&sources), &Default::default()).unwrap();
-        let file = snapshot.file(root).unwrap();
+        let file = snapshot.module(root).unwrap();
         assert_eq!(
-            file.result().diagnostics().is_empty(),
+            file.analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             argument == "2",
             "{:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
         let offset = text.find("add(").unwrap();
-        let target = file.queries().source_function_at(offset).unwrap();
+        let target = FileQueries::new(file, &Default::default())
+            .unwrap()
+            .source_function_at(offset)
+            .unwrap();
         assert_eq!(
             target.signature.implementation,
             FunctionImplementation::Native
@@ -57,12 +63,14 @@ fn host_methods_keep_checked_receiver_targets_and_offline_documentation() {
                 .span(Span::new(start, start + "add".len()))
         );
         assert_eq!(
-            file.queries()
+            FileQueries::new(file, &Default::default())
+                .unwrap()
                 .source_function_at(text.find(".add(").unwrap()),
             None
         );
         assert_eq!(
-            file.queries()
+            FileQueries::new(file, &Default::default())
+                .unwrap()
                 .source_function_at(text.find("make()").unwrap())
                 .unwrap()
                 .signature
@@ -70,24 +78,34 @@ fn host_methods_keep_checked_receiver_targets_and_offline_documentation() {
             "make"
         );
         if argument.is_empty() {
-            assert!(file.result().diagnostics().iter().any(|d| matches!(
-                d.kind,
-                DiagnosticKind::CallArityMismatch {
-                    expected: 1,
-                    found: 0,
-                    ..
-                }
-            )));
+            assert!(
+                file.analyze(&Default::default())
+                    .unwrap()
+                    .diagnostics()
+                    .iter()
+                    .any(|d| matches!(
+                        d.kind,
+                        DiagnosticKind::CallArityMismatch {
+                            expected: 1,
+                            found: 0,
+                            ..
+                        }
+                    ))
+            );
         }
         assert_eq!(
             snapshot
                 .queries()
-                .documentation_at(root, offset)
+                .documentation_at(root, offset, &Default::default())
+                .unwrap()
                 .unwrap()
                 .documentation,
             "Add to the host counter"
         );
-        let signature = file.queries().call_signature_at(offset).unwrap();
+        let signature = FileQueries::new(file, &Default::default())
+            .unwrap()
+            .call_signature_at(offset)
+            .unwrap();
         assert_eq!(signature.declaration, DeclarationId::Definition(identity));
         assert_eq!(
             signature.parameters,
@@ -115,14 +133,17 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
     let root = insert_client(&mut sources, "root.kgr", text);
     let provider = insert_left(&mut sources, ITEM);
     insert_right(&mut sources, OTHER_ITEM);
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
 
     let old = db.snapshot(inputs(&sources), &Default::default()).unwrap();
-    let file = old.file(root).unwrap();
+    let file = old.module(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     old.check_program(root, &Default::default()).unwrap();
     let id = item_id("left");
@@ -137,7 +158,9 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
                             "api::Item" => "api::".len(),
                             _ => 0,
                         },
+                    &Default::default(),
                 )
+                .unwrap()
                 .unwrap_or_else(|| panic!("missing declaration for {spelling}"))
                 .id,
             DeclarationId::Definition(id.clone()),
@@ -152,17 +175,22 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
         )
         .unwrap();
     let new = db.snapshot(inputs(&sources), &Default::default()).unwrap();
-    let current = new.file(root).unwrap();
+    let current = new.module(root).unwrap();
     let make = text.find("left::make()").unwrap();
     assert!(
-        current.result().diagnostics().iter().any(|diagnostic| {
-            matches!(
-                diagnostic.kind,
-                DiagnosticKind::AssignmentTypeMismatch { .. }
-            ) && diagnostic.span == Some(Span::new(make, make + "left::make()".len()))
-        }),
+        current
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| {
+                matches!(
+                    diagnostic.kind,
+                    DiagnosticKind::AssignmentTypeMismatch { .. }
+                ) && diagnostic.span == Some(Span::new(make, make + "left::make()".len()))
+            }),
         "{:?}",
-        current.result().diagnostics()
+        current.analyze(&Default::default()).unwrap().diagnostics()
     );
     let offset = text.find("facade::Object").unwrap() + "facade::".len();
     let qualifier = text.find("facade::Object").unwrap();
@@ -177,13 +205,19 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
     let core = text.find("core::future::Future").unwrap();
     let future = core + "core::future::".len();
     for snapshot in [&old, &new] {
-        let file = snapshot.file(root).unwrap();
-        let signature = snapshot.signature_snapshot().file(root).unwrap();
+        let file = snapshot.module(root).unwrap();
+        let signature = snapshot.module(root).unwrap();
         let item = item_id("left");
-        assert_eq!(file.queries().type_at(offset), Some(Ty::host(item.clone())));
-        let Some(TyKind::NativeObject(storage)) =
-            (file.queries().type_at(future)).map(Ty::into_kind)
-        else {
+        assert_eq!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .type_at(offset),
+            Some(Ty::host(item.clone()))
+        );
+        let Some(TyKind::NativeObject(storage)) = (FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(future))
+        .map(Ty::into_kind) else {
             panic!("expected ordinary Native Future storage");
         };
         for (position, expected) in [
@@ -197,38 +231,64 @@ fn host_types_resolve_through_facades_and_keep_revision_owned_query_facts() {
             (offset + "Object".len(), None),
         ] {
             assert_eq!(
-                file.queries().definition_at(position).map(|d| &d.id),
+                FileQueries::new(file, &Default::default())
+                    .unwrap()
+                    .definition_at(position)
+                    .map(|d| &d.id),
                 expected.as_ref()
             );
             assert_eq!(
-                signature.queries().definition_at(position).map(|d| &d.id),
+                FileQueries::new(signature, &Default::default())
+                    .unwrap()
+                    .definition_at(position)
+                    .map(|d| &d.id),
                 expected.as_ref()
             );
         }
     }
     for (snapshot, documentation) in [(&old, ""), (&new, "updated")] {
-        let docs = snapshot.queries().documentation_at(root, offset).unwrap();
+        let docs = snapshot
+            .queries()
+            .documentation_at(root, offset, &Default::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(docs.documentation, documentation);
         assert_eq!(docs.written_signature, "pub host struct Item;");
     }
     assert_eq!(
         old.queries()
-            .documentation_at(root, future)
+            .documentation_at(root, future, &Default::default())
+            .unwrap()
             .unwrap()
             .written_signature,
         "pub native struct Future<T>;"
     );
-    let actual = file.result().facts().aggregates.native_type(&id).unwrap();
+    let actual = file
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .aggregates
+        .native_type(&id)
+        .unwrap();
     assert!(actual.is_host);
     assert_eq!(actual.declaration.id, DeclarationId::Definition(id.clone()));
     assert_eq!(actual.declaration.name, "Item");
     assert_eq!(
-        file.queries().type_at(text.find("value))").unwrap()),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(text.find("value))").unwrap()),
         Some(Ty::host(id.clone()))
     );
-    assert_eq!(file.queries().type_at(make), Some(Ty::host(id)));
     assert_eq!(
-        current.queries().type_at(make),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(make),
+        Some(Ty::host(id))
+    );
+    assert_eq!(
+        FileQueries::new(current, &Default::default())
+            .unwrap()
+            .type_at(make),
         Some(Ty::host(item_id("right")))
     );
 }
@@ -249,26 +309,36 @@ fn erroneous_host_calls_retain_return_types_and_member_facts() {
             &mut sources,
             include_str!("../../../tests/fixtures/host-call-recovery.kgr"),
         );
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let snapshot = db.snapshot(inputs(&sources), &Default::default()).unwrap();
-        let file = snapshot.file(root).unwrap();
-        assert!(file.result().diagnostics().iter().any(|d| matches!(
-            d.kind,
-            DiagnosticKind::CallArityMismatch { expected: 1, .. }
-        )));
+        let file = snapshot.module(root).unwrap();
+        assert!(
+            file.analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .iter()
+                .any(|d| matches!(
+                    d.kind,
+                    DiagnosticKind::CallArityMismatch { expected: 1, .. }
+                ))
+        );
         // The available first argument must still be checked when arity is wrong.
         if call.contains("true") {
             assert!(
-                file.result().diagnostics().iter().any(|d| matches!(
-                    &d.kind,
-                    DiagnosticKind::ArgumentTypeMismatch { parameter_name, .. }
-                        if parameter_name == "amount"
-                )),
+                file.analyze(&Default::default())
+                    .unwrap()
+                    .diagnostics()
+                    .iter()
+                    .any(|d| matches!(
+                        &d.kind,
+                        DiagnosticKind::ArgumentTypeMismatch { parameter_name, .. }
+                            if parameter_name == "amount"
+                    )),
                 "{:?}",
-                file.result().diagnostics()
+                file.analyze(&Default::default()).unwrap().diagnostics()
             );
         }
-        let facts = file.result().facts();
+        let facts = file.analyze(&Default::default()).unwrap().facts();
         let call_type = facts
             .lowered
             .module
@@ -288,11 +358,23 @@ fn erroneous_host_calls_retain_return_types_and_member_facts() {
             false,
             Ty::builtin(BuiltinType::I32),
         );
-        assert_eq!(file.queries().field_at(text.find(call).unwrap()), None);
-        assert_eq!(file.queries().field_at(text.find(".score").unwrap()), None);
+        assert_eq!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .field_at(text.find(call).unwrap()),
+            None
+        );
+        assert_eq!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .field_at(text.find(".score").unwrap()),
+            None
+        );
 
         assert_eq!(
-            file.queries().type_at(text.rfind('7').unwrap()),
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .type_at(text.rfind('7').unwrap()),
             Some(Ty::builtin(BuiltinType::I32))
         );
         assert!(snapshot.check_program(root, &Default::default()).is_err());
@@ -321,29 +403,40 @@ fn host_type_rules_preserve_value_namespaces_and_neighbor_functions() {
         let root = insert_client(&mut sources, "root.kgr", &text);
         insert_left(&mut sources, ITEM);
         insert_right(&mut sources, OTHER_ITEM);
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let snapshot = db.snapshot(inputs(&sources), &Default::default()).unwrap();
-        let file = snapshot.file(root).unwrap();
+        let file = snapshot.module(root).unwrap();
         assert_eq!(
-            file.result().diagnostics().is_empty(),
+            file.analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             valid,
             "{source}: {:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
         if let Some(offset) = text.find("value.") {
             assert_eq!(
-                file.queries().member_receiver_type(offset + "value.".len()),
+                FileQueries::new(file, &Default::default())
+                    .unwrap()
+                    .member_receiver_type(offset + "value.".len()),
                 Some(Ty::host(item_id("left")))
             );
         }
         if let Some(offset) = text.find("Item<i32>") {
             assert_eq!(
-                file.queries().definition_at(offset).unwrap().id,
+                FileQueries::new(file, &Default::default())
+                    .unwrap()
+                    .definition_at(offset)
+                    .unwrap()
+                    .id,
                 DeclarationId::Definition(item_id("left"))
             );
         }
         assert_eq!(
-            file.queries().type_at(text.rfind('7').unwrap()),
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .type_at(text.rfind('7').unwrap()),
             Some(Ty::builtin(BuiltinType::I32))
         );
         assert_eq!(

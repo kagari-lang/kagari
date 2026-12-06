@@ -1,8 +1,5 @@
 //! Semantic eligibility evidence for consumers of recoverable snapshots.
 
-use crate::analysis::FileAnalysis;
-use kagari_hir::hir::ids::{BodyOwner, FunctionId, StaticId};
-
 /// Whether a body's bindings and types completed under a valid shared environment.
 /// This evidence is independent of the retained diagnostic count. It does not
 /// authorize compilation of an erroneous dependency closure.
@@ -12,53 +9,14 @@ pub enum BodyEligibility {
     Complete,
 }
 
-impl FileAnalysis {
-    /// Whether shared parser/declaration/signature inputs are valid for naming queries.
-    pub fn declarations_eligible(&self) -> bool {
-        self.shared_valid
-    }
-
-    /// Queries a runtime initializer from this file's lowering, independently of diagnostic truncation.
-    pub fn static_initializer_eligibility(&self, id: StaticId) -> BodyEligibility {
-        if self.shared_valid
-            && self
-                .result()
-                .facts()
-                .typed
-                .body_is_valid(BodyOwner::Static(id))
-        {
-            BodyEligibility::Complete
-        } else {
-            BodyEligibility::Unavailable
-        }
-    }
-
-    /// Queries a function ID from this file's lowering; absent/bodyless IDs fail.
-    /// Shared declaration/signature or parser failures conservatively invalidate
-    /// all bodies in the snapshot. Local body errors invalidate only their owner.
-    pub fn body_eligibility(&self, function: FunctionId) -> BodyEligibility {
-        if self.shared_valid
-            && self
-                .result()
-                .facts()
-                .typed
-                .body_is_valid(BodyOwner::Function(function))
-        {
-            BodyEligibility::Complete
-        } else {
-            BodyEligibility::Unavailable
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        analysis::AnalysisDatabase,
+        db::SemanticDb,
         typeck::diagnostics::{BodyAnchor, ItemAnchor},
     };
-    use kagari_hir::hir::item::Item;
+    use kagari_hir::hir::{ids::BodyOwner, item::Item};
     use kagari_source::{
         diagnostic::DiagnosticKind,
         source_database::{SourceDatabase, SourceLayer},
@@ -79,12 +37,13 @@ mod tests {
                         SourceLayer::Base,
                     )
                     .unwrap();
-                let mut db = AnalysisDatabase::default();
+                let mut db = SemanticDb::default();
                 db.set_max_semantic_diagnostics(limit);
                 let snapshot = db.snapshot(source.snapshot(), &Default::default()).unwrap();
-                let analysis = snapshot.file(file).unwrap();
+                let analysis = snapshot.module(file).unwrap();
                 let healthy = analysis
-                    .result()
+                    .analyze(&Default::default())
+                    .unwrap()
                     .facts()
                     .lowered
                     .module
@@ -94,10 +53,13 @@ mod tests {
                     .find(|function| function.name == "healthy")
                     .unwrap();
                 assert_eq!(
-                    analysis.body_eligibility(healthy.id) == BodyEligibility::Complete,
+                    analysis
+                        .body_eligibility(healthy.id, &Default::default())
+                        .unwrap()
+                        == BodyEligibility::Complete,
                     healthy_eligible
                 );
-                let facts = analysis.result().facts();
+                let facts = analysis.analyze(&Default::default()).unwrap().facts();
                 let broken_function = &facts.lowered.module.headers.functions[0];
                 if healthy_eligible {
                     let body = facts
@@ -145,7 +107,8 @@ mod tests {
                 assert!(snapshot.check_program(file, &Default::default()).is_err());
                 assert!(
                     analysis
-                        .result()
+                        .analyze(&Default::default())
+                        .unwrap()
                         .diagnostics()
                         .iter()
                         .any(|diagnostic| diagnostic.severity

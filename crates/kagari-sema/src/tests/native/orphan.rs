@@ -1,5 +1,5 @@
 //! The trait's owning package and the order of the input types decide locality.
-use crate::{analysis::AnalysisDatabase, tests::authored_sources};
+use crate::{db::SemanticDb, tests::authored_sources};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 
 #[test]
@@ -59,10 +59,10 @@ fn trait_package_and_ordered_inputs_control_orphans() {
             .unwrap()
             .module_identity()
             .clone();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let snapshot = db.snapshot(inputs, &cancel).unwrap();
-        let file = snapshot.file(root).unwrap();
-        let diagnostics = file.result().diagnostics();
+        let file = snapshot.module(root).unwrap();
+        let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
         if let Some(reason) = rejection {
             assert!(
                 matches!(diagnostics, [d] if matches!(&d.kind, DiagnosticKind::InvalidTraitImpl { reason: actual, .. } if actual.contains(reason))),
@@ -73,7 +73,8 @@ fn trait_package_and_ordered_inputs_control_orphans() {
             assert!(diagnostics.is_empty(), "{scenario}: {diagnostics:?}");
             snapshot.check_program(root, &cancel).unwrap();
             let header = file
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .facts()
                 .aggregates
                 .implementations()

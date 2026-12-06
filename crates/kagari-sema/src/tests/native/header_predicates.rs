@@ -1,4 +1,4 @@
-use crate::analysis::AnalysisDatabase;
+use crate::db::SemanticDb;
 use kagari_base::identity::ModuleIdentity;
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -22,16 +22,25 @@ fn authored_header_predicates_check_the_applied_type_at_the_use_site() {
     let file = sources
         .set("client.kgr", client.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let provider = snapshot.file(api).unwrap();
+    let provider = snapshot.module(api).unwrap();
     assert!(
-        provider.result().diagnostics().is_empty(),
+        provider
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        provider.result().diagnostics()
+        provider.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let diagnostics = snapshot.file(file).unwrap().result().diagnostics();
+    let diagnostics = snapshot
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(
         matches!(diagnostics, [d] if matches!(&d.kind, DiagnosticKind::GenericBoundNotSatisfied { type_name, trait_name } if type_name == "Box<bool>" && trait_name == "Marker")),
         "{diagnostics:?}"

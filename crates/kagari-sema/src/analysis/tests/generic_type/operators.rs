@@ -2,6 +2,7 @@ use super::*;
 use crate::tests::analyze_with_standard;
 use kagari_hir::hir::expr::ExprKind;
 use kagari_source::diagnostic::DiagnosticKind;
+use kagari_source::source::SourceFile;
 use kagari_types::ty::Ty;
 
 #[test]

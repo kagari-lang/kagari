@@ -43,8 +43,8 @@ use kagari_exec::declarations::{
     },
 };
 use kagari_sema::{
-    analysis::{AnalysisDatabase, signatures::FileSignatures},
     compile_input::native::checked_native_signature,
+    db::{ModuleView, SemanticDb},
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
@@ -113,7 +113,7 @@ fn checked_source_rejects_builtin_owners_even_with_verified_origins() {
 type Binding = (NativeDeclaration, PendingBinding);
 
 struct Provider<'a> {
-    file: &'a FileSignatures,
+    file: ModuleView<'a>,
     read: DefinitionId,
     baseline: DefinitionId,
     default: DefinitionId,
@@ -128,7 +128,7 @@ struct Provider<'a> {
 }
 
 impl<'a> Provider<'a> {
-    fn new(file: &'a FileSignatures) -> Self {
+    fn new(file: ModuleView<'a>) -> Self {
         let root = DefinitionId::root(file.source().module_identity().clone())
             .ok()
             .unwrap();
@@ -437,8 +437,8 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
     let root = sources
         .set("provider.kgr", SOURCE.into(), SourceLayer::Base)
         .unwrap();
-    let mut analysis = AnalysisDatabase::default();
-    let signatures = analysis.signatures(sources.snapshot(), &cancel).unwrap();
+    let mut analysis = SemanticDb::default();
+    let signatures = analysis.snapshot(sources.snapshot(), &cancel).unwrap();
     let snapshot = analysis.snapshot(sources.snapshot(), &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let source = &checked
@@ -448,7 +448,7 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
         .unwrap()
         .lowered
         .source;
-    let provider = Provider::new(signatures.file(source.id()).unwrap());
+    let provider = Provider::new(signatures.module(source.id()).unwrap());
     let catalog = provider.catalog();
     let player = catalog
         .checked_named_type(provider.identity(), "Player")

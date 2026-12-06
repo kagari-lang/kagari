@@ -9,7 +9,7 @@ use crate::{
     workspace::{WorkspaceInputs, WorkspaceLimits},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_sema::{analysis::AnalysisDatabase, program::ProgramCheckError};
+use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -112,7 +112,7 @@ fn each_package_resolves_its_own_alias_and_cannot_import_transitive_dependencies
             })
             .unwrap()
             .id();
-        let analysis = AnalysisDatabase::default()
+        let analysis = SemanticDb::default()
             .snapshot(source, &Default::default())
             .unwrap();
         let result = analysis.check_program(root, &Default::default());
@@ -120,7 +120,12 @@ fn each_package_resolves_its_own_alias_and_cannot_import_transitive_dependencies
             result.is_ok(),
             accepted,
             "{:?}",
-            analysis.file(root).unwrap().result().diagnostics()
+            analysis
+                .module(root)
+                .unwrap()
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
         );
     }
 }
@@ -158,16 +163,17 @@ fn acquired_bodies_are_checked_but_only_participating_errors_block_the_program()
             })
             .unwrap()
             .id();
-        let analysis = AnalysisDatabase::default()
+        let analysis = SemanticDb::default()
             .snapshot(source, &Default::default())
             .unwrap();
         let broken = analysis
-            .files()
+            .modules()
             .find(|file| file.source().text().contains("fn broken"))
             .unwrap();
         assert!(
             broken
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .any(|d| matches!(d.kind, DiagnosticKind::ReturnTypeMismatch { .. }))
@@ -212,7 +218,7 @@ fn unnamed_root_paths_and_package_visibility_work_across_external_and_inline_mod
         .find(|file| file.module_identity().is_root())
         .unwrap()
         .id();
-    let analysis = AnalysisDatabase::default()
+    let analysis = SemanticDb::default()
         .snapshot(source, &Default::default())
         .unwrap();
     let errors = analysis
@@ -220,9 +226,10 @@ fn unnamed_root_paths_and_package_visibility_work_across_external_and_inline_mod
         .modules()
         .flat_map(|(_, node)| {
             analysis
-                .file(node.file)
+                .module(node.file)
                 .unwrap()
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .to_vec()
         })
@@ -234,7 +241,7 @@ fn unnamed_root_paths_and_package_visibility_work_across_external_and_inline_mod
 #[test]
 fn retained_snapshots_keep_old_signatures_when_dependency_text_changes_without_root_edits() {
     let mut database = SourceDatabase::default();
-    let mut analysis_database = AnalysisDatabase::default();
+    let mut analysis_database = SemanticDb::default();
     let mut old = None;
     let mut root_revision = None;
     for (body, accepted) in [
@@ -275,7 +282,12 @@ fn retained_snapshots_keep_old_signatures_when_dependency_text_changes_without_r
             snapshot.check_program(root, &Default::default()).is_ok(),
             accepted,
             "{:?}",
-            snapshot.file(root).unwrap().result().diagnostics()
+            snapshot
+                .module(root)
+                .unwrap()
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
         );
         if accepted {
             old = Some((snapshot, root));
@@ -288,7 +300,7 @@ fn retained_snapshots_keep_old_signatures_when_dependency_text_changes_without_r
 #[test]
 fn alias_only_replacement_removes_old_package_inputs_without_mutating_retained_snapshots() {
     let mut database = SourceDatabase::default();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let mut previous = None;
     for (key, body, accepted) in [
         ("integer", "pub fn value() -> i32 { 1 }", true),
@@ -320,7 +332,12 @@ fn alias_only_replacement_removes_old_package_inputs_without_mutating_retained_s
             snapshot.check_program(root, &Default::default()).is_ok(),
             accepted,
             "{:?}",
-            snapshot.file(root).unwrap().result().diagnostics()
+            snapshot
+                .module(root)
+                .unwrap()
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
         );
         if accepted {
             previous = Some((snapshot, root));
@@ -414,7 +431,7 @@ fn referenced_packages_supply_impls_without_importing_their_names() {
             })
             .unwrap()
             .id();
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(source, &Default::default())
             .unwrap();
         match (expected, snapshot.check_program(root, &Default::default())) {
@@ -458,7 +475,7 @@ fn public_export_graph_preserves_aliases_cycles_and_the_separate_private_entry()
         .find(|file| file.module_identity().is_root())
         .unwrap()
         .id();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(source, &Default::default())
         .unwrap();
     let program = snapshot.check_program(root, &Default::default()).unwrap();

@@ -13,7 +13,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::num::NonZeroUsize;
 
@@ -27,7 +27,7 @@ fn direct_calls_use_public_paths_and_require_explicit_private_entry_selection() 
             SourceLayer::Base,
         )
         .unwrap();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let checked = analysis
         .snapshot(source.snapshot(), &Default::default())
         .unwrap()

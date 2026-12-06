@@ -1,4 +1,6 @@
 use super::*;
+use crate::db::ProjectView;
+use crate::db::SemanticDb;
 use crate::{
     declarations::DeclarationId, tests::with_foundation_sources, typeck::table::CallTarget,
 };
@@ -11,17 +13,12 @@ use kagari_source::{
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-fn owner(
-    db: &mut AnalysisDatabase,
-    sources: &SourceDatabase,
-    file: FileId,
-    name: &str,
-) -> DefinitionId {
+fn owner(db: &mut SemanticDb, sources: &SourceDatabase, file: FileId, name: &str) -> DefinitionId {
     let declarations = db
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let declaration = declarations
-        .file(file)
+        .module(file)
         .unwrap()
         .declarations()
         .iter()
@@ -33,13 +30,11 @@ fn owner(
     id.clone()
 }
 
-fn query(
-    db: &mut AnalysisDatabase,
-    sources: &SourceDatabase,
-    owner: &DefinitionId,
-) -> Arc<FunctionAnalysis> {
-    let sources = with_foundation_sources(sources.snapshot());
-    db.body(sources, owner, &Default::default())
+fn query<'a>(project: &'a ProjectView, owner: &DefinitionId) -> BodyView<'a> {
+    project
+        .module_by_identity(owner.module())
+        .unwrap()
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap()
 }
@@ -51,9 +46,15 @@ fn unrelated_applied_bound_errors_stay_in_the_signature_snapshot() {
     let file = sources
         .set("application.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let good = owner(&mut db, &sources, file, "good");
-    let result = query(&mut db, &sources, &good);
+    let result_project = db
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
+    let result = query(&result_project, &good);
     assert_eq!(result.eligibility(), BodyEligibility::Unavailable);
     assert!(
         result.diagnostics().is_empty(),
@@ -61,11 +62,11 @@ fn unrelated_applied_bound_errors_stay_in_the_signature_snapshot() {
         result.diagnostics()
     );
     assert_eq!(
-        result
-            .signature_snapshot()
-            .file(file)
+        result_project
+            .module(file)
             .unwrap()
-            .diagnostics()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
             .len(),
         1
     );
@@ -88,12 +89,18 @@ fn selected_body_eligibility_uses_the_current_shared_signatures() {
         .set("mem://other", valid_other.into(), SourceLayer::Base)
         .unwrap();
     let original_source = sources.snapshot();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let good = owner(&mut db, &sources, root, "good");
-    let original = query(&mut db, &sources, &good);
+    let original_project = db
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
+    let original = query(&original_project, &good);
     assert_eq!(original.eligibility(), BodyEligibility::Complete);
 
-    let mut results = vec![original.clone()];
+    let mut retained = vec![];
     for (text, eligibility) in [
         ("fn helper() -> Missing { 2 }", BodyEligibility::Unavailable),
         (valid_other, BodyEligibility::Complete),
@@ -102,25 +109,36 @@ fn selected_body_eligibility_uses_the_current_shared_signatures() {
         sources
             .set("mem://other", text.into(), SourceLayer::Overlay)
             .unwrap();
-        let updated = query(&mut db, &sources, &good);
-        let fresh = query(&mut AnalysisDatabase::default(), &sources, &good);
+        let updated_project = db
+            .snapshot(
+                with_foundation_sources(sources.snapshot()),
+                &Default::default(),
+            )
+            .unwrap();
+        let updated = query(&updated_project, &good);
+        let fresh_project = SemanticDb::default()
+            .snapshot(
+                with_foundation_sources(sources.snapshot()),
+                &Default::default(),
+            )
+            .unwrap();
+        let fresh = query(&fresh_project, &good);
         assert_eq!(updated.eligibility(), eligibility);
         assert_eq!(updated.eligibility(), fresh.eligibility());
         assert_eq!(updated.diagnostics(), fresh.diagnostics());
 
-        assert_eq!(
-            updated.signature_snapshot().revision(),
-            sources.snapshot().revision()
-        );
-        let updated_other = updated.signature_snapshot().file(other).unwrap();
+        assert_eq!(updated_project.revision(), sources.snapshot().revision());
+        let updated_other = updated_project.module(other).unwrap();
         assert_eq!(updated_other.source().text(), text);
         assert_eq!(
-            updated_other.diagnostics(),
-            fresh
-                .signature_snapshot()
-                .file(other)
+            updated_other
+                .signature_diagnostics(&Default::default())
+                .unwrap(),
+            fresh_project
+                .module(other)
                 .unwrap()
-                .diagnostics()
+                .signature_diagnostics(&Default::default())
+                .unwrap()
         );
         assert!(updated.diagnostics().is_empty());
         updated.type_table().assert_same_source_facts(
@@ -129,43 +147,37 @@ fn selected_body_eligibility_uses_the_current_shared_signatures() {
             fresh.lowered().module.nodes.arena(),
         );
 
-        let old_request = db
-            .body(
-                original_source.clone(),
-                original.owner(),
-                &Default::default(),
-            )
+        let old_request_project = db
+            .snapshot(original_source.clone(), &Default::default())
+            .unwrap();
+        let old_request = old_request_project
+            .module_by_identity((original.owner()).module())
+            .expect("selected module")
+            .body(original.owner(), &Default::default())
             .unwrap()
             .unwrap();
         assert_eq!(old_request.eligibility(), BodyEligibility::Complete);
-        assert_eq!(
-            old_request.signature_snapshot().revision(),
-            original_source.revision()
-        );
-        results.push(updated);
+        assert_eq!(old_request_project.revision(), original_source.revision());
+        retained.push(updated_project);
     }
 
     assert_eq!(original.eligibility(), BodyEligibility::Complete);
     assert_eq!(
-        original
-            .signature_snapshot()
-            .file(other)
-            .unwrap()
-            .source()
-            .text(),
+        original_project.module(other).unwrap().source().text(),
         valid_other
     );
-    assert_eq!(results[1].eligibility(), BodyEligibility::Unavailable);
     assert_eq!(
-        results[1]
-            .signature_snapshot()
-            .file(other)
-            .unwrap()
-            .source()
-            .text(),
+        query(&retained[0], &good).eligibility(),
+        BodyEligibility::Unavailable
+    );
+    assert_eq!(
+        retained[0].module(other).unwrap().source().text(),
         "fn helper() -> Missing { 2 }"
     );
-    assert_eq!(results[2].eligibility(), BodyEligibility::Complete);
+    assert_eq!(
+        query(&retained[1], &good).eligibility(),
+        BodyEligibility::Complete
+    );
 }
 
 #[test]
@@ -175,9 +187,15 @@ fn single_function_query_does_not_check_or_bind_its_neighbors() {
     let id = sources
         .set("single.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let good = owner(&mut db, &sources, id, "good");
-    let result = query(&mut db, &sources, &good);
+    let result_project = db
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
+    let result = query(&result_project, &good);
     assert_eq!(result.eligibility(), BodyEligibility::Complete);
     assert!(
         result.diagnostics().is_empty(),
@@ -197,10 +215,16 @@ fn single_function_query_does_not_check_or_bind_its_neighbors() {
         .find(|d| d.name == "answer")
         .unwrap();
     assert!(matches!(local.id, DeclarationId::Binding(_)));
-    let complete = db
+    // A different import environment need not induce a new source lowering.
+    // Use a fresh source cache to exercise the independent-arena comparison.
+    let complete = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let complete = complete.file(id).unwrap().result();
+    let complete = complete
+        .module(id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
     assert!(complete.diagnostics().iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::UnknownName { name } if name == "missing")));
     let check_constant_binding = |lowered: &LoweredModule, names: &ResolvedNames| {
         let module = &lowered.module;
@@ -251,9 +275,15 @@ fn selected_body_facts_and_bindings_follow_edited_source() {
     let id = sources
         .set("reuse.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let good = owner(&mut db, &sources, id, "good");
-    let first = query(&mut db, &sources, &good);
+    let first_project = db
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
+    let first = query(&first_project, &good);
     let old_local = first
         .declarations()
         .iter()
@@ -262,17 +292,34 @@ fn selected_body_facts_and_bindings_follow_edited_source() {
         .clone();
     let edit = text.replace(
         "{\n    1\n}",
-        "{ val shifted: (i32, [i32]) = (10, [20]); missing }",
+        "{ fn shifted(input: (i32, [i32])) -> i32 { 1 } missing }",
     );
     assert_ne!(edit, text);
     sources
         .set("reuse.kgr", edit.clone(), SourceLayer::Overlay)
         .unwrap();
-    let second = query(&mut db, &sources, &good);
+    let second_project = db
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
+    let before = db.semantic_cache.hits();
+    let second = query(&second_project, &good);
+    let after = db.semantic_cache.hits();
+    assert!(after.signatures > before.signatures);
+    assert_eq!(after.constants - before.constants, 1);
+    assert_eq!(after.bodies - before.bodies, 1);
     assert!(second.diagnostics().is_empty());
     assert!(second.declarations().get(&old_local.id).is_none());
     assert_eq!(first.declarations().get(&old_local.id), Some(&old_local));
-    let fresh = query(&mut AnalysisDatabase::default(), &sources, &good);
+    let fresh_project = SemanticDb::default()
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
+    let fresh = query(&fresh_project, &good);
     second.type_table().assert_same_source_facts(
         fresh.type_table(),
         second.lowered().module.nodes.arena(),
@@ -281,7 +328,28 @@ fn selected_body_facts_and_bindings_follow_edited_source() {
     assert_eq!(second.diagnostics(), fresh.diagnostics());
     let old_parameter = first.lowered().module.headers.functions[1].params[0].id;
     let lowered = second.lowered();
-    let parameter = lowered.module.headers.functions[1].params[0].id;
+    let old_function = &first.lowered().module.headers.functions[1];
+    let function = lowered
+        .module
+        .headers
+        .functions
+        .iter()
+        .find(|f| f.name == "good")
+        .unwrap();
+    assert_ne!(old_function.id, function.id);
+    assert_ne!(
+        old_function.params[0].ty.index(),
+        function.params[0].ty.index()
+    );
+    assert_eq!(
+        first.lowered().module.items_fingerprint(),
+        lowered.module.items_fingerprint()
+    );
+    assert_eq!(
+        first.lowered().module.body_content_hash(first.body_owner()),
+        lowered.module.body_content_hash(second.body_owner())
+    );
+    let parameter = function.params[0].id;
     assert_eq!((old_parameter.index(), parameter.index()), (0, 0));
     assert_ne!(old_parameter, parameter);
     let old_binding = ResolvedName::Param(old_parameter);
@@ -309,7 +377,13 @@ fn selected_body_facts_and_bindings_follow_edited_source() {
             SourceLayer::Overlay,
         )
         .unwrap();
-    let third = query(&mut db, &sources, &good);
+    let third_project = db
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
+    let third = query(&third_project, &good);
     assert!(!third.diagnostics().is_empty());
     assert_eq!(third.eligibility(), BodyEligibility::Unavailable);
 }
@@ -321,9 +395,15 @@ fn selected_body_reports_constant_prerequisite_failures() {
     let id = sources
         .set("member.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let selected = owner(&mut db, &sources, id, "selected");
-    let result = query(&mut db, &sources, &selected);
+    let result_project = db
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
+    let result = query(&result_project, &selected);
 
     assert!(matches!(
         result.diagnostics(),
@@ -353,14 +433,23 @@ fn selected_call_uses_current_imported_signature() {
     let root = sources
         .set("mem://root", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let dep_owner = owner(&mut db, &sources, dependency, "value");
     let root_owner = owner(&mut db, &sources, root, "value");
     assert_ne!(dep_owner, root_owner);
-    let first = query(&mut db, &sources, &root_owner);
-    let check_call = |body: &FunctionAnalysis, return_type| {
+    let first_project = db
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
+    let first = query(&first_project, &root_owner);
+    let check_call = |body: &BodyView<'_>, return_type| {
         let module = &body.lowered().module;
-        let function = &module.headers.functions[body.function().index()];
+        let BodyOwner::Function(id) = body.body_owner() else {
+            panic!("selected function")
+        };
+        let function = &module.headers.functions[id.index()];
         let call = module
             .block(module.function_body(function.id).unwrap())
             .tail_expr()
@@ -382,13 +471,25 @@ fn selected_call_uses_current_imported_signature() {
             SourceLayer::Overlay,
         )
         .unwrap();
-    let second = query(&mut db, &sources, &root_owner);
+    let second_project = db
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
+    let second = query(&second_project, &root_owner);
     check_call(&second, BuiltinType::Bool);
     assert!(matches!(
         second.diagnostics(),
         [diagnostic] if matches!(&diagnostic.kind, DiagnosticKind::ReturnTypeMismatch { expected, found, .. } if expected == "i32" && found == "bool")
     ));
-    let fresh = query(&mut AnalysisDatabase::default(), &sources, &root_owner);
+    let fresh_project = SemanticDb::default()
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
+    let fresh = query(&fresh_project, &root_owner);
     second.type_table().assert_same_source_facts(
         fresh.type_table(),
         second.lowered().module.nodes.arena(),
@@ -406,11 +507,11 @@ fn selected_same_named_impl_bodies_keep_their_own_field_types() {
     let id = sources
         .set("methods.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let declarations = db
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let declarations = declarations.file(id).unwrap().declarations();
+    let declarations = declarations.module(id).unwrap().declarations();
     for (method, ty) in [
         ("show(self) -> i32 { self.n", BuiltinType::I32),
         ("show(self) -> i32 { if self.n", BuiltinType::Bool),
@@ -428,7 +529,13 @@ fn selected_same_named_impl_bodies_keep_their_own_field_types() {
         };
         let path = id.clone();
         assert_eq!(path.segments().first().unwrap().kind, DefinitionKind::Impl);
-        let result = query(&mut db, &sources, &path);
+        let result_project = db
+            .snapshot(
+                with_foundation_sources(sources.snapshot()),
+                &Default::default(),
+            )
+            .unwrap();
+        let result = query(&result_project, &path);
         assert_eq!(result.owner(), id);
         assert!(
             result.diagnostics().is_empty(),
@@ -458,10 +565,16 @@ fn deleted_function_is_only_selectable_in_old_source() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let value = owner(&mut db, &sources, id, "value");
     let old_source = sources.snapshot();
-    let old = query(&mut db, &sources, &value);
+    let old_project = db
+        .snapshot(
+            with_foundation_sources(sources.snapshot()),
+            &Default::default(),
+        )
+        .unwrap();
+    let old = query(&old_project, &value);
     let value = old.owner().clone();
     sources
         .set(
@@ -471,15 +584,29 @@ fn deleted_function_is_only_selectable_in_old_source() {
         )
         .unwrap();
     assert!(
-        db.body(sources.snapshot(), &value, &Default::default())
+        db.snapshot(sources.snapshot(), &Default::default())
+            .unwrap()
+            .module_by_identity((value).module())
+            .expect("selected module")
+            .body(&value, &Default::default())
             .unwrap()
             .is_none()
     );
     let token = CancellationToken::default();
     token.cancel();
-    assert!(db.body(old_source.clone(), &value, &token).is_err());
-    let stale = db
-        .body(old_source, &value, &Default::default())
+    assert!(
+        db.snapshot(old_source.clone(), &Default::default())
+            .unwrap()
+            .module_by_identity((value).module())
+            .expect("selected module")
+            .body(&value, &token)
+            .is_err()
+    );
+    let stale_project = db.snapshot(old_source, &Default::default()).unwrap();
+    let stale = stale_project
+        .module_by_identity((value).module())
+        .expect("selected module")
+        .body(&value, &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(stale.source().revision(), old.source().revision());
@@ -488,7 +615,11 @@ fn deleted_function_is_only_selectable_in_old_source() {
         assert_eq!(body.eligibility(), BodyEligibility::Complete);
     }
     assert!(
-        db.body(sources.snapshot(), &value, &Default::default())
+        db.snapshot(sources.snapshot(), &Default::default())
+            .unwrap()
+            .module_by_identity((value).module())
+            .expect("selected module")
+            .body(&value, &Default::default())
             .unwrap()
             .is_none()
     );

@@ -46,7 +46,7 @@ mod tests {
     use super::*;
     use crate::{tests::common, tests::common::lower_root};
     use kagari_base::span::Span;
-    use kagari_sema::analysis::AnalysisDatabase;
+    use kagari_sema::db::SemanticDb;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
     #[test]
@@ -55,7 +55,7 @@ mod tests {
         let root = sources
             .set("debug.kgr", "fn main() {}\r\n".into(), SourceLayer::Base)
             .unwrap();
-        let checked = AnalysisDatabase::default()
+        let checked = SemanticDb::default()
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap()
             .check_program(root, &Default::default())

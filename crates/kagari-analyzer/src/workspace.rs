@@ -5,7 +5,10 @@ use crate::AnalyzerQueries;
 use kagari_base::cancellation::CancellationToken;
 use kagari_core_source::include_foundation;
 use kagari_package::identity::PackageSelection;
-use kagari_sema::analysis::{AnalysisDatabase, AnalysisSnapshot};
+use kagari_sema::{
+    analysis::error::AnalysisError,
+    db::{ProjectView, SemanticDb},
+};
 use kagari_source::{
     diagnostic::Diagnostic,
     identity::{FileId, FileSpan},
@@ -27,7 +30,7 @@ mod tests;
 /// Analysis uses authored source, including the packaged foundation, not runtime registrations.
 pub struct EditorWorkspace {
     sources: SourceDatabase,
-    analysis: AnalysisDatabase,
+    analysis: SemanticDb,
     disk_project: Option<DiskProject>,
     buffers: BTreeSet<String>,
 }
@@ -38,32 +41,46 @@ pub struct EditorWorkspace {
 pub struct ContextAnalysis {
     pub selection: Option<PackageSelection>,
     pub files: BTreeSet<FileId>,
-    pub snapshot: AnalysisSnapshot,
+    pub snapshot: ProjectView,
 }
 
 impl ContextAnalysis {
     /// Resolve a physical byte position without an importer hint. Return a span
     /// only when all owners of the requested file agree on its physical target.
-    pub fn common_definition(contexts: &[Self], file: FileId, offset: usize) -> Option<FileSpan> {
+    pub fn common_definition(
+        contexts: &[Self],
+        file: FileId,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<FileSpan>, AnalysisError> {
         let mut targets = contexts
             .iter()
             .filter(|context| context.files.contains(&file))
             .map(|context| {
-                context
-                    .snapshot
-                    .queries()
-                    .definition_at(file, offset)?
-                    .source_location()
+                Ok::<_, AnalysisError>(
+                    context
+                        .snapshot
+                        .queries()
+                        .definition_at(file, offset, cancel)?
+                        .and_then(|declaration| declaration.source_location()),
+                )
             });
-        let first = targets.next()??;
-        targets.all(|target| target == Some(first)).then_some(first)
+        let Some(first) = targets.next().transpose()?.flatten() else {
+            return Ok(None);
+        };
+        for target in targets {
+            if target? != Some(first) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(first))
     }
 }
 
 impl EditorWorkspace {
     /// Takes ownership of the project's base documents, module bindings and package environment.
     pub fn new(sources: SourceDatabase) -> Result<Self, SourceDatabaseError> {
-        let analysis = AnalysisDatabase::new(sources.root())?;
+        let analysis = SemanticDb::new(sources.root())?;
         Ok(Self {
             sources,
             analysis,
@@ -194,7 +211,7 @@ impl EditorWorkspace {
     /// Checks the entire workspace only if it has one consistent set of bindings.
     /// Use `analyze_files` for navigation and diagnostics across independent selections.
     /// The returned result retains both across subsequent edits, closes and Host refreshes.
-    pub fn analyze(&mut self, cancel: &CancellationToken) -> Result<AnalysisSnapshot, String> {
+    pub fn analyze(&mut self, cancel: &CancellationToken) -> Result<ProjectView, String> {
         if let Some(project) = &self.disk_project {
             return project.analyze_all(&mut self.analysis, &self.sources, cancel);
         }
@@ -230,7 +247,13 @@ impl EditorWorkspace {
     ) -> Result<BTreeMap<FileId, Vec<Diagnostic>>, String> {
         let mut diagnostics = BTreeMap::<_, Vec<_>>::new();
         self.query_files(files, cancel, |_, files, db, source| {
-            let mut context = db.diagnostics(&source, cancel).map_err(|e| e.to_string())?;
+            let mut records = match db.snapshot(source.clone(), cancel) {
+                Ok(project) => project.diagnostics_for(files.iter().copied(), cancel),
+                Err(AnalysisError::ModuleIdentity(_)) => db.recover_diagnostics(source, cancel),
+                Err(error) => return Err(error.to_string()),
+            }
+            .map_err(|error| error.to_string())?
+            .into_diagnostics();
             for file in files {
                 cancel
                     .check()
@@ -238,7 +261,7 @@ impl EditorWorkspace {
                 diagnostics
                     .entry(file)
                     .or_default()
-                    .extend(context.remove(&file).unwrap_or_default());
+                    .extend(records.remove(&file).unwrap_or_default());
             }
             Ok(())
         })?;
@@ -255,7 +278,7 @@ impl EditorWorkspace {
         mut query: impl FnMut(
             Option<PackageSelection>,
             BTreeSet<FileId>,
-            &mut AnalysisDatabase,
+            &mut SemanticDb,
             SourceSnapshot,
         ) -> Result<T, String>,
     ) -> Result<Vec<T>, String> {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     aggregates::implementations::ImplementationSearchLimits,
-    analysis::AnalysisDatabase,
+    db::SemanticDb,
     tests::{authored_sources, with_foundation_sources},
 };
 use kagari_types::language::binding;
@@ -26,10 +26,8 @@ fn shared_indexes_keep_owner_member_and_impl_queries_reachable() {
         &[],
     ));
     let cancel = CancellationToken::default();
-    let snapshot = AnalysisDatabase::default()
-        .signatures(sources, &cancel)
-        .unwrap();
-    let workspace = snapshot.aggregate_catalog();
+    let snapshot = SemanticDb::default().snapshot(sources, &cancel).unwrap();
+    let workspace = &snapshot.signature_facts(&cancel).unwrap().aggregates;
     let view = |package| {
         workspace
             .for_module(

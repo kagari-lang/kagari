@@ -1,5 +1,6 @@
 //! Physical parse retention and logical inline source preparation.
 
+use super::source_cache::SourceCache;
 use crate::analysis::error::AnalysisError;
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -7,7 +8,7 @@ use kagari_base::{
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
-    lower::{LoweredModule, lower_module_controlled, supplied_module_syntax},
+    lower::{LoweredModule, supplied_module_syntax},
 };
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
@@ -20,7 +21,7 @@ use kagari_syntax::{
         module::{ModuleLocation, ModuleSyntax},
         views::ItemView,
     },
-    parser::{Parse, ParseLimits, ParseOptions, parse},
+    parser::{Parse, ParseLimits},
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -94,33 +95,26 @@ struct LogicalSource {
 /// child aborts unless the diagnostics-only caller retains its declaration error.
 pub(super) fn prepare(
     mut preparer: SourcePreparer<'_>,
+    cache: &mut SourceCache,
     sources: &SourceSnapshot,
     cancel: &CancellationToken,
 ) -> Result<BTreeMap<FileId, PreparedSource>, AnalysisError> {
     let mut files = BTreeMap::new();
     for source in sources.files() {
-        cancel.check()?;
-        let options = ParseOptions {
-            limits: preparer.limits,
-        };
-        let physical = Arc::new(parse(source, options, cancel)?);
-        for logical in discover_modules(source, &physical, &mut preparer, cancel)? {
+        let document = cache.document(source, preparer.limits, cancel)?;
+        // Discovery and diagnostic assignment belong to the active request, including
+        // its choice to reject or report over-limit inline identities.
+        for logical in discover_modules(source, &document.physical, &mut preparer, cancel)? {
             cancel.check()?;
             let file = logical.source.id();
-            let lowered = lower_module_controlled(logical.source, &logical.syntax, cancel);
-            cancel.check()?;
+            let location = logical.syntax.location();
+            let lowered = document.lower(logical.source, &logical.syntax, &location, cancel)?;
             let parsed = ParsedModule {
-                physical: physical.clone(),
-                location: logical.syntax.location(),
+                physical: document.physical.clone(),
+                location,
                 diagnostics: logical.diagnostics.into(),
             };
-            files.insert(
-                file,
-                PreparedSource {
-                    parsed,
-                    lowered: Arc::new(lowered),
-                },
-            );
+            files.insert(file, PreparedSource { parsed, lowered });
         }
     }
     cancel.check()?;

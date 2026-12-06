@@ -20,7 +20,7 @@ use kagari_compiler::{
         program::{lower_program_to_mir, lower_program_to_mir_with_demands},
     },
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 pub(crate) fn source_code(text: &str) -> VerifiedProgram {
@@ -32,7 +32,7 @@ pub(crate) fn bytecode(text: &str, baseline: Option<&ExecutableModule>) -> Bytec
     let root = source
         .set("exports.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let checked = AnalysisDatabase::default()
+    let checked = SemanticDb::default()
         .snapshot(source.snapshot(), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())

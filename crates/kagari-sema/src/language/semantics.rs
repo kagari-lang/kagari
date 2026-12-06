@@ -207,16 +207,34 @@ fn applies(
         return false;
     };
     if kind.iteration() {
-        return iteration_output_types(kind, receiver, catalog, bounds, search).is_some_and(
-            |outputs| {
-                interface.arguments.is_empty()
-                    && interface
-                        .associated_types
-                        .iter()
-                        .all(|(member, ty)| outputs.get(member) == Some(ty))
-            },
-        );
+        return iteration_output_types(kind, receiver, catalog, bounds, search)
+            .is_some_and(|outputs| iteration_outputs_match(interface, &outputs));
     }
+    applied_shape(kind, interface, receiver, catalog, || {
+        intrinsic_holds(kind, receiver, search.then_some(catalog), bounds)
+    })
+}
+
+/// Tests non-iteration intrinsic rules after the caller has searched declarations.
+pub(crate) fn intrinsic_shape_applies(
+    kind: Protocol,
+    interface: &NominalTy,
+    receiver: &Ty,
+    catalog: &AggregateCatalog,
+    bounds: &GenericBounds,
+) -> bool {
+    applied_shape(kind, interface, receiver, catalog, || {
+        intrinsic_shape_holds(kind, receiver, Some(catalog), bounds)
+    })
+}
+
+fn applied_shape(
+    kind: Protocol,
+    interface: &NominalTy,
+    receiver: &Ty,
+    catalog: &AggregateCatalog,
+    holds: impl FnOnce() -> bool,
+) -> bool {
     if kind == Protocol::From {
         return interface.arguments.as_slice() == [receiver.clone()]
             && interface.associated_types.is_empty()
@@ -234,9 +252,7 @@ fn applies(
                 && *ty == output
         })
     } else {
-        interface.arguments.is_empty()
-            && interface.associated_types.is_empty()
-            && intrinsic_holds(kind, receiver, search.then_some(catalog), bounds)
+        interface.arguments.is_empty() && interface.associated_types.is_empty() && holds()
     }
 }
 
@@ -284,10 +300,47 @@ pub fn intrinsic_holds(
         return catalog
             .is_some_and(|catalog| iteration_outputs(protocol, ty, catalog, bounds).is_some());
     }
-    if matches!(
-        protocol,
-        Protocol::From | Protocol::Try | Protocol::FromResidual
-    ) {
+    if protocol.equality_protocol()
+        && let Some(catalog) = catalog
+    {
+        return catalog.standard_protocol_holds(protocol, ty, bounds);
+    }
+    if intrinsic_shape_holds(protocol, ty, catalog, bounds) {
+        return true;
+    }
+    if matches!(protocol, Protocol::PartialOrd | Protocol::Ord)
+        && let Some(catalog) = catalog
+        && let Some(interface) = protocol.nominal(catalog)
+    {
+        return catalog
+            .concrete_interface_implementation(
+                &interface,
+                ty,
+                bounds,
+                ImplementationSearchLimits {
+                    max_checks: 4096,
+                    max_depth: 64,
+                },
+                &Default::default(),
+            )
+            .is_ok_and(|selected| selected.is_some());
+    }
+    false
+}
+
+fn intrinsic_shape_holds(
+    protocol: Protocol,
+    ty: &Ty,
+    catalog: Option<&AggregateCatalog>,
+    bounds: &GenericBounds,
+) -> bool {
+    if LangRole::from_protocol(protocol).is_none()
+        || protocol.iteration()
+        || matches!(
+            protocol,
+            Protocol::From | Protocol::Try | Protocol::FromResidual
+        )
+    {
         return false;
     }
     if protocol.operator() {
@@ -296,34 +349,13 @@ pub fn intrinsic_holds(
             .is_some_and(|interface| intrinsic_output(&interface, ty).is_some());
     }
     if matches!(protocol, Protocol::PartialOrd | Protocol::Ord) {
-        if bounds.get(ty).is_some_and(|constraints| {
+        return bounds.get(ty).is_some_and(|constraints| {
             constraints.iter().any(|n| {
                 Protocol::from_definition(&n.declaration) == Some(protocol)
                     || protocol == Protocol::PartialOrd
                         && Protocol::from_definition(&n.declaration) == Some(Protocol::Ord)
             })
-        }) {
-            return true;
-        }
-        if let Some(catalog) = catalog
-            && let Some(interface) = protocol.nominal(catalog)
-            && matches!(
-                catalog.concrete_interface_implementation(
-                    &interface,
-                    ty,
-                    bounds,
-                    ImplementationSearchLimits {
-                        max_checks: 4096,
-                        max_depth: 64
-                    },
-                    &Default::default()
-                ),
-                Ok(Some(_))
-            )
-        {
-            return true;
-        }
-        return match ty.kind() {
+        }) || match ty.kind() {
             TyKind::Unknown | TyKind::Error => true,
             TyKind::Builtin(BuiltinType::F32 | BuiltinType::F64) => {
                 protocol == Protocol::PartialOrd
@@ -332,11 +364,6 @@ pub fn intrinsic_holds(
             TyKind::Enum(nominal) if nominal.declaration == binding::ordering_declaration() => true,
             _ => false,
         };
-    }
-    if protocol.equality_protocol()
-        && let Some(catalog) = catalog
-    {
-        return catalog.standard_protocol_holds(protocol, ty, bounds);
     }
     let mut pending = vec![(ty.clone(), 0usize)];
     let mut seen = HashSet::default();
@@ -436,41 +463,7 @@ fn iteration_output_types(
         let inherited = catalog
             .interface_closure(interface, receiver, &Default::default())
             .ok()?;
-        if let Some(parent) = inherited
-            .iter()
-            .find(|parent| Protocol::from_definition(&parent.declaration) == Some(kind))
-        {
-            return Some(parent.associated_types.clone());
-        }
-        if kind == Protocol::Iterable
-            && let Some(iterator) = inherited.iter().find(|parent| {
-                Protocol::from_definition(&parent.declaration) == Some(Protocol::Iterator)
-            })
-        {
-            let item = iterator
-                .associated_types
-                .get(
-                    &catalog
-                        .associated_member(&iterator.declaration, "Item")?
-                        .clone(),
-                )?
-                .clone();
-            return Some(BTreeMap::from([
-                (
-                    catalog
-                        .associated_member(&catalog.protocol(kind).cloned()?, "Item")?
-                        .clone(),
-                    item,
-                ),
-                (
-                    catalog
-                        .associated_member(&catalog.protocol(kind).cloned()?, "Iter")?
-                        .clone(),
-                    receiver.clone(),
-                ),
-            ]));
-        }
-        return None;
+        return iteration_view_outputs(kind, receiver, catalog, &inherited);
     }
     if search
         && let Some((implementation, arguments)) = (|| {
@@ -552,18 +545,60 @@ fn iteration_output_types(
                 projection
             }
         });
-    let id = catalog.protocol(kind).cloned()?;
-    Some(
-        [
-            (catalog.associated_member(&id, "Item")?.clone(), item),
-            (
-                catalog.associated_member(&id, "Iter")?.clone(),
-                receiver.clone(),
-            ),
-        ]
-        .into_iter()
-        .collect(),
+    iterable_outputs(catalog, receiver, item)
+}
+
+/// Iteration outputs from an already resolved dynamic interface view.
+pub(crate) fn iteration_view_outputs(
+    kind: Protocol,
+    receiver: &Ty,
+    catalog: &AggregateCatalog,
+    inherited: &[NominalTy],
+) -> Option<BTreeMap<DefinitionId, Ty>> {
+    if let Some(parent) = inherited
+        .iter()
+        .find(|parent| Protocol::from_definition(&parent.declaration) == Some(kind))
+    {
+        return Some(parent.associated_types.clone());
+    }
+    if kind != Protocol::Iterable {
+        return None;
+    }
+    let iterator = inherited.iter().find(|parent| {
+        Protocol::from_definition(&parent.declaration) == Some(Protocol::Iterator)
+    })?;
+    let member = catalog.associated_member(&iterator.declaration, "Item")?;
+    iterable_outputs(
+        catalog,
+        receiver,
+        iterator.associated_types.get(member)?.clone(),
     )
+}
+
+fn iterable_outputs(
+    catalog: &AggregateCatalog,
+    receiver: &Ty,
+    item: Ty,
+) -> Option<BTreeMap<DefinitionId, Ty>> {
+    let id = catalog.protocol(Protocol::Iterable)?;
+    Some(BTreeMap::from([
+        (catalog.associated_member(id, "Item")?.clone(), item),
+        (
+            catalog.associated_member(id, "Iter")?.clone(),
+            receiver.clone(),
+        ),
+    ]))
+}
+
+pub(crate) fn iteration_outputs_match(
+    interface: &NominalTy,
+    outputs: &BTreeMap<DefinitionId, Ty>,
+) -> bool {
+    interface.arguments.is_empty()
+        && interface
+            .associated_types
+            .iter()
+            .all(|(member, ty)| outputs.get(member) == Some(ty))
 }
 
 /// Identity Iterable's proof obligation, for recursive searches using one budget.

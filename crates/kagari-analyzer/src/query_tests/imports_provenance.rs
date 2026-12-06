@@ -8,7 +8,7 @@ use kagari_hir::{
         bindings::LookupOutcome,
     },
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use kagari_types::names::NameNamespace;
 
@@ -29,15 +29,27 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
     let cancel = kagari_base::cancellation::CancellationToken::default();
     cancel.cancel();
     assert!(
-        crate::navigation::NavigationIndex::build(snapshot.file(root).unwrap(), &cancel).is_err()
+        crate::navigation::NavigationIndex::build(snapshot.module(root).unwrap(), &cancel).is_err()
     );
     assert!(
         snapshot.check_program(root, &Default::default()).is_ok(),
         "{:?}",
-        snapshot.file(root).unwrap().result().diagnostics()
+        snapshot
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
     assert!(queries.navigation.borrow().is_empty());
-    let imports = &snapshot.file(root).unwrap().result().facts().names.imports;
+    let imports = &snapshot
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .names
+        .imports;
     assert_eq!(imports.directives.len(), 3);
     let [first, second, third] = imports.directives.as_slice() else {
         unreachable!()
@@ -64,18 +76,23 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
         "m::nested::Choice<i32>::Ready",
     ] {
         let offset = text.rfind(path).unwrap();
-        let root_hit = queries.source_target_at(root, offset).unwrap();
+        let root_hit = queries
+            .source_target_at(root, offset, &Default::default())
+            .unwrap()
+            .unwrap();
         assert!(
             matches!(root_hit.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.module_for_unit(unit).unwrap().path_eq(&["m"]))
         );
         let child = queries
-            .source_target_at(root, offset + "m::".len())
+            .source_target_at(root, offset + "m::".len(), &Default::default())
+            .unwrap()
             .unwrap();
         assert!(
             matches!(child.target, ResolvedTarget::Namespace(NamespaceId::Module(ref unit)) if snapshot.module_graph().catalog.module_for_unit(unit).unwrap().path_eq(&["m", "nested"]))
         );
         let target = queries
-            .source_target_at(root, offset + "m::nested::".len())
+            .source_target_at(root, offset + "m::nested::".len(), &Default::default())
+            .unwrap()
             .unwrap();
         assert!(
             matches!(target.target, ResolvedTarget::Source(ref source) if source.unit.file == leaf)
@@ -86,7 +103,10 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
         ));
     }
     let member = text.find("::Ready(7)").unwrap() + "::".len();
-    let target = queries.source_target_at(root, member).unwrap();
+    let target = queries
+        .source_target_at(root, member, &Default::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(target.namespace, NameNamespace::Value);
     assert!(
         matches!(target.target, ResolvedTarget::Source(ref source) if source.unit.file == leaf)
@@ -95,9 +115,13 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
         target.via.first(),
         Some(BindingOrigin::NamedImport(_))
     ));
-    let analysis = snapshot.file(root).unwrap();
+    let analysis = snapshot.module(root).unwrap();
     let sites = crate::sites::SourceSites::build(
-        &analysis.result().facts().lowered,
+        &analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .lowered,
         &analysis.syntax(),
         &Default::default(),
     )
@@ -114,7 +138,10 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
         assert_eq!(sites.len(), tokens.len());
         for ((_, span), token) in sites.iter().zip(tokens) {
             assert_eq!(&text[span.start..span.end], token);
-            let hit = queries.source_target_at(root, span.start).unwrap();
+            let hit = queries
+                .source_target_at(root, span.start, &Default::default())
+                .unwrap()
+                .unwrap();
             match token {
                 "pkg" => {
                     let ResolvedTarget::Namespace(namespace @ NamespaceId::InstalledPrefix(_)) =
@@ -130,7 +157,12 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
                     assert_eq!(identity.package().as_str(), "pkg");
                     assert!(identity.is_root());
                     assert_eq!(hit.namespace, NameNamespace::Type);
-                    assert!(queries.module_documentation_at(root, span.start).is_none());
+                    assert!(
+                        queries
+                            .module_documentation_at(root, span.start, &Default::default())
+                            .unwrap()
+                            .is_none()
+                    );
                 }
                 "m" | "nested" => assert!(matches!(hit.target,
                     ResolvedTarget::Namespace(NamespaceId::Module(ref unit))
@@ -143,15 +175,16 @@ fn grouped_directives_keep_leaf_root_ranges_and_explicit_aliases() {
     let grouped_root = text.find("pkg::m").unwrap() + "pkg::".len();
     assert!(
         queries
-            .module_documentation_at(root, grouped_root)
+            .module_documentation_at(root, grouped_root, &Default::default())
+            .unwrap()
             .is_some()
     );
     let indexes = queries.navigation.borrow();
     assert_eq!(indexes.len(), 1);
     let index = indexes.get(&root).unwrap();
     assert!(std::ptr::eq(
-        index.analysis(),
-        snapshot.file(root).unwrap().as_ref()
+        index.analysis().lowered(),
+        snapshot.module(root).unwrap().lowered()
     ));
 }
 
@@ -167,7 +200,14 @@ fn repeated_super_prefixes_keep_physical_sites_when_root_underflows() {
     let text = "// 中文😀\r\nuse super::super::{value as v, middle::leaf as current};\r\nuse super::super::super::super::value as missing;\r\nfn main() -> i32 { v() }";
     let file = insert(&mut sources, "tree::middle::leaf", text);
     let snapshot = analyze(&sources);
-    let facts = &snapshot.file(file).unwrap().result().facts().names.imports;
+    let facts = &snapshot
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .names
+        .imports;
     let queries = snapshot.queries();
     assert_eq!(facts.directives.len(), 3);
     assert_eq!(
@@ -181,9 +221,13 @@ fn repeated_super_prefixes_keep_physical_sites_when_root_underflows() {
         }]
     );
     assert!(snapshot.check_program(file, &Default::default()).is_err());
-    let analysis = snapshot.file(file).unwrap();
+    let analysis = snapshot.module(file).unwrap();
     let sites = crate::sites::SourceSites::build(
-        &analysis.result().facts().lowered,
+        &analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .lowered,
         &analysis.syntax(),
         &Default::default(),
     )
@@ -202,12 +246,18 @@ fn repeated_super_prefixes_keep_physical_sites_when_root_underflows() {
             assert_eq!(&text[span.start..span.end], token);
             if slot == 2 && index > 2 {
                 assert!(
-                    queries.source_targets_at(file, span.start).is_empty(),
+                    queries
+                        .source_targets_at(file, span.start, &Default::default())
+                        .unwrap()
+                        .is_empty(),
                     "underflow must not resolve at {span:?}"
                 );
                 continue;
             }
-            let hit = queries.source_target_at(file, span.start).unwrap();
+            let hit = queries
+                .source_target_at(file, span.start, &Default::default())
+                .unwrap()
+                .unwrap();
             if slot == 2 && index == 2 {
                 let ResolvedTarget::Namespace(namespace @ NamespaceId::InstalledPrefix(_)) =
                     hit.target
@@ -238,7 +288,8 @@ fn repeated_super_prefixes_keep_physical_sites_when_root_underflows() {
         }
     }
     let call = queries
-        .source_target_at(file, text.rfind("v()").unwrap())
+        .source_target_at(file, text.rfind("v()").unwrap(), &Default::default())
+        .unwrap()
         .unwrap();
     assert!(matches!(call.target, ResolvedTarget::Source(ref source) if source.unit.file == tree));
     assert!(
@@ -257,8 +308,8 @@ fn recovered_grouped_imports_keep_prefix_sites_without_manufacturing_terminal_hi
     let text = "// 中文😀\r\nuse pkg::tree::{leaf as , missing::};";
     let root = insert(&mut sources, "root", text);
     let snapshot = analyze(&sources);
-    let analysis = snapshot.file(root).unwrap();
-    let diagnostics = analysis.result().diagnostics();
+    let analysis = snapshot.module(root).unwrap();
+    let diagnostics = analysis.analyze(&Default::default()).unwrap().diagnostics();
     assert!(
         diagnostics
             .iter()
@@ -275,7 +326,8 @@ fn recovered_grouped_imports_keep_prefix_sites_without_manufacturing_terminal_hi
     let queries = snapshot.queries();
     for (marker, expected) in [("tree::{", tree), ("leaf as", leaf)] {
         let hit = queries
-            .source_target_at(root, text.find(marker).unwrap())
+            .source_target_at(root, text.find(marker).unwrap(), &Default::default())
+            .unwrap()
             .unwrap();
         assert!(
             matches!(hit.target, ResolvedTarget::Namespace(NamespaceId::Module(unit)) if unit.file == expected)
@@ -283,7 +335,8 @@ fn recovered_grouped_imports_keep_prefix_sites_without_manufacturing_terminal_hi
     }
     assert!(
         queries
-            .source_targets_at(root, text.find("missing::").unwrap())
+            .source_targets_at(root, text.find("missing::").unwrap(), &Default::default())
+            .unwrap()
             .is_empty()
     );
     assert!(snapshot.check_program(root, &Default::default()).is_err());
@@ -297,7 +350,7 @@ fn equal_glob_targets_keep_origins_and_absent_categories_release_fallback() {
     insert(&mut sources, "right", "pub use pkg::library::value;");
     let text = "use pkg::left::*; use pkg::right::*; fn main() -> i32 { value() } fn shadow(value: i32) -> i32 { value }";
     let root = insert(&mut sources, "root", text);
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
@@ -306,7 +359,8 @@ fn equal_glob_targets_keep_origins_and_absent_categories_release_fallback() {
     assert!(snapshot.check_program(root, &Default::default()).is_ok());
     let hit = snapshot
         .queries()
-        .source_target_at(root, text.rfind("value()").unwrap())
+        .source_target_at(root, text.rfind("value()").unwrap(), &Default::default())
+        .unwrap()
         .unwrap();
     assert_eq!(
         hit.via
@@ -318,21 +372,23 @@ fn equal_glob_targets_keep_origins_and_absent_categories_release_fallback() {
     assert!(
         snapshot
             .queries()
-            .source_targets_at(root, text.rfind("value }").unwrap())
+            .source_targets_at(root, text.rfind("value }").unwrap(), &Default::default())
+            .unwrap()
             .is_empty()
     );
     let broken_text = "use pkg::left::missing as value; use pkg::right::*; use missing::Option; fn main() -> i32 { value() }";
     let broken = insert(&mut sources, "broken", broken_text);
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
     let imports = &snapshot
-        .file(broken)
+        .module(broken)
         .unwrap()
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .names
         .imports;
@@ -356,7 +412,12 @@ fn equal_glob_targets_keep_origins_and_absent_categories_release_fallback() {
     assert!(
         snapshot
             .queries()
-            .source_target_at(broken, broken_text.rfind("value()").unwrap())
+            .source_target_at(
+                broken,
+                broken_text.rfind("value()").unwrap(),
+                &Default::default()
+            )
+            .unwrap()
             .is_some()
     );
 }

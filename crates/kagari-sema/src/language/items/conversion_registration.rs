@@ -1,7 +1,5 @@
 //! An ordinary conversion trait retains its own checked result and selected implementation.
-use crate::{
-    analysis::AnalysisDatabase, tests::with_foundation_sources, typeck::table::CallTarget,
-};
+use crate::{db::SemanticDb, tests::with_foundation_sources, typeck::table::CallTarget};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
@@ -24,7 +22,7 @@ fn source_conversion_keeps_the_sibling_impl_and_selected_result() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     sources.bind_module("compat.kgr", module("compat")).unwrap();
     let root = sources
         .set(
@@ -36,11 +34,11 @@ fn source_conversion_keeps_the_sibling_impl_and_selected_result() {
     let snapshot = db
         .snapshot(with_foundation_sources(sources.snapshot()), &cancel)
         .unwrap();
-    let file = snapshot.file(root).unwrap();
-    let diagnostics = file.result().diagnostics();
+    let file = snapshot.module(root).unwrap();
+    let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     snapshot.check_program(root, &cancel).unwrap();
-    let facts = file.result().facts();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let defs = file.declarations();
     let convert = defs
         .member(

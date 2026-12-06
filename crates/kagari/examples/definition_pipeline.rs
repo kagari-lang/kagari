@@ -126,9 +126,10 @@ fn main() {
             .unwrap();
         assert!(
             snapshot
-                .file(file)
+                .module(file)
                 .unwrap()
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .is_empty()
         );

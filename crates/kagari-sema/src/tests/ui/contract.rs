@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
 use crate::{
-    analysis::AnalysisDatabase,
+    db::SemanticDb,
     tests::ui_diagnostics::{project_records, read_expectations},
 };
 use kagari_base::span::Span;
@@ -61,11 +61,11 @@ fn raw_spans_require_captured_source_identity_revision_and_utf8_ranges() {
         .set("mem://diagnostic", text.into(), SourceLayer::Base)
         .unwrap();
     let captured = sources.snapshot();
-    let analysis = AnalysisDatabase::default()
+    let analysis = SemanticDb::default()
         .snapshot(captured.clone(), &Default::default())
         .unwrap();
-    let file = analysis.file(id).unwrap();
-    let diagnostics = file.result().diagnostics();
+    let file = analysis.module(id).unwrap();
+    let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     assert_eq!(diagnostics.len(), 1);
     let records = bind_records(diagnostics, file.source(), &captured).unwrap();
     let span = records[0].span.expect("real diagnostic is located");

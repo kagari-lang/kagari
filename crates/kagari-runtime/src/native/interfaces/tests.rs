@@ -13,7 +13,7 @@ use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::Definiti
 use kagari_bytecode::{artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram};
 use kagari_compiler::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_exec::exec_types::PublicItem;
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{
     scalar::BuiltinType,
@@ -22,7 +22,7 @@ use kagari_types::{
 use std::{iter, slice, sync::Arc};
 
 fn compile_owner(
-    analysis: &mut AnalysisDatabase,
+    analysis: &mut SemanticDb,
     sources: &mut SourceDatabase,
     text: &str,
     providers: &[ProviderSource<'_>],
@@ -41,7 +41,7 @@ fn fixture() -> (Runtime, VerifiedProgram, DefinitionId, DefinitionId) {
     shared.type_parameter("T").unwrap();
     shared.finish().unwrap();
     let provider = provider.finish().unwrap();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let mut sources = SourceDatabase::default();
     sources
         .bind_module("interface-authority.kgr", ModuleIdentity::root("authority"))

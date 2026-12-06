@@ -29,7 +29,7 @@ use kagari_runtime::{
     },
     value::view::ValueView,
 };
-use kagari_sema::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
+use kagari_sema::{compile_input::native::checked_native_signature, db::SemanticDb};
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{
     language::operation::NativeCallableRequirement,
@@ -86,9 +86,9 @@ pub(super) fn readable_sources_with(
         }
     }
     let source = capture(sources.snapshot());
-    let mut database = AnalysisDatabase::default();
-    let signatures = database.signatures(source.clone(), &cancel).unwrap();
-    let file = signatures.file(api).unwrap();
+    let mut database = SemanticDb::default();
+    let signatures = database.snapshot(source.clone(), &cancel).unwrap();
+    let file = signatures.module(api).unwrap();
     let module = DefinitionId::root(owner.clone()).unwrap();
     let child = |parent: &DefinitionId, kind, name: &str, occurrence| {
         parent.child(kind, name, occurrence).unwrap()

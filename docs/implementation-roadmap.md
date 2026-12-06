@@ -659,8 +659,8 @@ HIR aggregate normalization. The performance record retains the sample weights,
 workload growth, memory results and limits of that diagnosis. This is not proof of
 an R7 specialization-round or R16 flow-scheduling cause. Subsequent bounded
 analysis work below resolves R16 without reclassifying this latency goal. Further
-frontend work requires a separately authorized scope. Full incremental compilation,
-permanent engine reuse, R7/R8 changes, global caches, artifact pruning and AOT
+frontend work requires a separately authorized scope. Persistent incremental
+compilation, permanent engine reuse, global caches, artifact pruning and AOT
 expansion remain separate.
 
 ## HIR ownership and compiler handoff
@@ -678,9 +678,9 @@ records workload-specific timing, memory and the single candidate-filter experim
 Focused boundary tests, HIR doctests, strict rustdoc, rendered documentation,
 structure/fmt and workspace all-target Clippy are locally validated. Full workspace
 and complete feature/backend/platform acceptance remain CI-only and unrun here.
-[R8](review.md#architecture-findings) retains finer semantic versus
-navigation invalidation; physical per-body arenas, union-find, general constraint
-work queues and persistent query frameworks are outside this completed migration.
+FA06 separates semantic reuse from navigation refresh (see below).
+Physical per-body arenas were delivered by FA04, not this migration. Union-find,
+general constraint work queues and persistent query frameworks remain separate.
 No runtime, GC, language or backend ownership change is implied.
 
 Integration with main at `4a9446d7` preserves the checked compilation handoff and
@@ -716,7 +716,8 @@ analyzer `.queries()` views and demand-built editor indexes, and private lint pr
 That migration retained module-wide node storage. [FA04](frontend-and-identity-architecture-plan.md#fa04-completion--compact-body-storage-and-scoped-local-acceptance)
 later replaced it with per-body arenas, compact local slots and paired source
 maps. The external-arena/direct-reference migration was withdrawn.
-The later HC01–HC04 change removes cross-request source-stage reuse; snapshots still own their facts.
+HC01–HC04 temporarily removed cross-request source-stage reuse; FA06 restores
+bounded reuse without changing snapshot ownership.
 The completed execution plan is removed; Git history retains its phase ledger.
 
 **Local evidence:** 144 analyzer library, 19 lint and four stdio tests pass.
@@ -775,39 +776,90 @@ import alias. The first diagnostic reproduces in a pre-SO00 SDK test binary. The
 fixture owns that follow-up. Reproduce with
 `cargo test -p kagari --lib provider_callback_retains_captures_partial_output_and_heap_results`.
 
-**Pending source-walkthrough review:** [analysis flow and naming](hir-model-review.md#analysis-flow-and-naming-review)
-records stage discoverability, orchestration placement and stage-result/fact/query naming concerns.
-Revisit after the user finishes reading the code; names, module moves and execution phases remain
-undecided. This is separate from the selected origin ownership plan.
-
-The [immutable compiler handoff](hir-model-review.md#immutable-hir-to-compiler-handoff) records
-where to remove the shared HIR writer and separate executable identities from source definitions.
-Implementation remains pending.
-
-[Crate-wide HIR ownership and sharing](hir-model-review.md#crate-wide-ownership-and-sharing-review)
-will inventory authoritative data owners, redundant strong paths and borrowed views.
-This is a pending review, not an activated migration or a retention-policy change.
+The [immutable compiler handoff](hir-model-review.md#immutable-hir-to-compiler-handoff)
+separates source declarations from typed executable identities. FA06 changes the
+query entrypoints, not compiler ownership of executable admission.
 
 [Generic substitution and trait resolution](hir-model-review.md#generic-substitution-and-trait-resolution)
 records the current inference, normalization and proof paths, the rustc comparison and a proposed
 shared applicability boundary. It is a design review, not an activated implementation phase.
 
-**Single-run frontend (HC01–HC04):** Source requests now parse, lower, collect declarations and
-check signatures/bodies at the requested depth without consulting an earlier result.
-[Request-local sharing and snapshot ownership](architecture/hir.md#query-work-reuse-and-publication)
-are unchanged: inline modules share one physical parse per request, and old results remain readable.
-Validated Native registration inputs remain reusable, not their HIR. Focused local tests cover
-selected body isolation/eligibility, imported signature edits, inline diagnostic ownership,
-sidecars, cancellation, compiler handoff, retained analyzer queries and source-free execution.
-Structure, formatting, workspace all-target Clippy and diff checks pass; full workspace and
-feature/backend/platform matrices remain CI-only.
+**Historical single-run frontend (HC01–HC04):** Requests prepared source facts at
+the requested depth without consulting earlier results. Inline modules still
+shared a physical parse within the request and retained results stayed readable.
+Focused local tests covered selected-body isolation/eligibility, imported
+signature edits, inline diagnostic ownership, sidecars, cancellation, compiler
+handoff, retained analyzer queries and source-free execution. Structure,
+formatting, workspace all-target Clippy and diff checks passed; full workspace
+and feature/backend/platform matrices remain CI-only.
 
 [Matched measurements](performance-baseline.md#single-run-hir-frontend-macos) show no material
 change to fresh HIR or minimal browser compile/load on the tested Mac. The browser candidate is
 271.6 ms median, below the 500 ms target on this workload. Repeat full snapshots with a retained
-old result are substantially slower. Revisit cross-edit analysis only with a measured editor
-workload and a separately scoped design; incremental parsing, disk caches, LSP scheduling, the
-immutable compiler handoff and broader Native work remain separate.
+old result were substantially slower. These are measurements of the single-run
+implementation, not of FA06. Incremental parsing and LSP scheduling remain separate.
+
+### FA06 semantic views and in-memory reuse
+
+FA06 implements `SemanticDb` and the read-only `ProjectView`/`ModuleView`/`BodyView`
+API. It replaces the stage wrappers and six analyzer adapters with one query
+adapter, preserves declaration/signature/body query depth and diagnostic-only
+recovery, and adds bounded in-memory reuse for exact source views, semantic
+signatures and constant owners, and per-body facts. Retained views keep their
+own source-bound facts. [`CheckedProgram::source_function`](../crates/kagari-sema/src/program.rs)
+validates the full source unit before indexed function lookup. The unused
+`TypeTable::implementation_method` bridge is gone; `CheckedAnalysis::to_unverified`
+is internal to Sema tests. The bounded protocol search now uses the caller's
+budget; broader native selection and normalization are outside the fix.
+
+The [FA06 completion record](frontend-and-identity-architecture-plan.md#fa06-completion--fallible-views-and-bounded-semantic-reuse)
+records implementation, scoped local acceptance and matched workload evidence.
+Full workspace and exhaustive feature/backend/platform acceptance remain pending CI.
+
+The [FA05 checkpoint](frontend-and-identity-architecture-plan.md#fa05-completion--unified-type-values-and-semantic-ownership)
+records four pre-existing SDK source-module failures reproduced on FA04:
+`dependency_generic_implementation_overlap_respects_trait_arguments` (missing
+root impl diagnostic), `dependency_generic_implementation_checks_specialized_bounds`
+(expected successful compilation),
+`source_and_encoded_programs_execute_transitive_calls_and_shared_struct_layouts`
+(expected `kagari-core` artifact membership), and
+`wildcard_import_follows_a_public_standard_module_alias` (unknown `pkg::facade::cmp`).
+They remain SDK source-module follow-up, not claimed fixed by FA06. The distinct
+[FA02 baseline SDK regressions](frontend-and-identity-architecture-plan.md#local-acceptance)
+also carry forward: `complete_package_batch_adds_modules_and_preserves_state_and_failed_baseline`
+(incompatible-update error category) and `async_failure_provenance_contract`
+(snapshot setup lacks task/prelude bindings).
+
+### Post-FA06 on-disk red-green cache
+
+Deferred, not part of FA06 acceptance. Sema owns semantic dependency tracking and
+rebinds reused facts; the compiler owns MIR, compiled-instance and package products.
+Start with selectively persisting checked bodies by `DefinitionId`, with module
+header/signature fingerprints and package `.kbc` reuse. Key persisted MIR and
+bytecode/Cranelift units by `ConcreteFunctionIdentity`, including concrete type
+arguments and complete parent instances for adapters. Do not persist expression
+or trait-goal queries.
+
+- **Keys and dependencies:** use stable module, package, declaration and concrete
+  instance identities and deterministic BLAKE3 fingerprints of canonical inputs
+  and outputs. Record reads via `SemaQueries`, including candidate-set dependencies
+  for failed trait/method lookups. Verify dependencies recursively; recompute a
+  changed dependency and cut off invalidation only when its result fingerprint
+  matches. Partition by compiler/ABI version, analysis limits, lowering/codegen
+  options and target.
+- **Rebind and validate:** persist no process-local IDs or absolute source spans.
+  Resolve stable identities against the current lowering and declarations before
+  reuse; rebuild positional and navigation records and project `BodyAnchor`
+  diagnostics through the current `BodySourceMap`. Recompute when rebinding or anchor geometry is
+  unsafe. Require the normal checked and executable admission paths on reuse.
+- **Acceptance:** treat missing, incompatible, truncated or corrupt data as a cold
+  miss. Publish cache generations atomically and retain only reachable entries.
+  Compare recomputed green hits and clean-build results across processes. Cover
+  body and signature edits, newly visible impls invalidating failed lookups,
+  generic/adapter key separation, diagnostic reprojection and cold fallback.
+
+Reference mechanism: Rust `5f4effd5795`'s [dependency graph](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/dep_graph/graph.rs#L34-L100)
+and [selective persisted queries](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/queries.rs#L733-L735).
 
 ### HIR hash collection policy
 
@@ -885,7 +937,7 @@ workspace all-target Clippy and diff checks. Full workspace tests and the comple
 feature/backend/platform matrix remain pending CI. The completed plan is removed;
 Git history owns its phase ledger. Two baseline-confirmed shared-body admission
 failures are recorded in [review](review.md#shared-body-admission-follow-ups).
-R8, artifact pruning, generated tuple-bridge update correspondence and GC remain
+Artifact pruning, generated tuple-bridge update correspondence and GC remain
 separate; neither those defects nor broader frontend latency work are closed here.
 
 ## Bounded analysis and MIR compaction
@@ -903,7 +955,7 @@ regressions. Current direct source and explicit artifact paths both execute the
 representative input correctly; those current-only timings are not an end-to-end
 before/after claim. Full workspace tests and feature/backend/platform matrices remain
 pending CI; browser acceptance was not run. No push/deployment was authorized.
-R19 coloring, R7/R8, runtime lifetime work and existing CS/BO/IP latency gaps remain
+R19 coloring, runtime lifetime work and existing CS/BO/IP latency gaps remain
 separate. Do not use these results as evidence that those performance gates passed.
 
 ## Runtime storage, parking and version identity
@@ -1473,7 +1525,7 @@ locally; full workspace tests and exhaustive matrices remain CI-only.
   and counts inline paths toward the same budgets and duplicate checks. SDK and
   editor capture consume the physical bindings; Sema discovers inline views before
   HIR lowering.
-- [Sema source preparation](../crates/kagari-sema/src/analysis/source_preparation.rs)
+- [Sema source preparation](../crates/kagari-sema/src/db/source_preparation.rs)
   emits one `PreparedSource` per logical module without an intermediate whole-snapshot
   `PreparedSyntax` batch. `ParsedModule` retains the shared physical parse, exact
   logical location and diagnostic ownership.
@@ -2177,9 +2229,8 @@ completed the shared-crate split and dependency gates. [FA04](frontend-and-ident
 completed compact per-body HIR with scoped local acceptance. [FA05a–c](frontend-and-identity-architecture-plan.md#6-phase-fa05--unified-ty-typeflags-split-semantic-tables--kagari-sema-extraction)
 is implemented: shared `Ty`, per-body semantic facts and the `kagari-sema` crate.
 The active plan owns [FA05's scoped checks](frontend-and-identity-architecture-plan.md#validation-fa05).
-[FA06](frontend-and-identity-architecture-plan.md#7-phase-fa06--unified-semanticdb--projectview-api-3-tier-cache--downstream-cleanup)
-remains open: no unified `SemanticDb`/`ProjectView` or three-tier cache landed in
-FA05. Full matrices remain CI-only.
+[FA06](#fa06-semantic-views-and-in-memory-reuse) completes the unified query API
+and in-memory reuse. Full matrices remain CI-only.
 
 The 2026-11-09 post-migration repair resolves the 24 reported SDK language
 failures. Executable recipes retain product-local IDs; operation/associated-output
@@ -2283,20 +2334,17 @@ diagnostic code; no production optimization or API migration was committed.
 The [HIR architecture and module review](review.md#hir-architecture-and-module-organization)
 at `75a8b7ee` on `refactor/hir-architecture` is complete. It inventoried all source
 modules and traced representative dependencies, stage/public interfaces, file
-responsibilities and test owners against the final HA0-HA5 design. Two public-API
-characterization probes confirmed P2 findings: protocol adaptation starts fresh
-search budgets/tokens inside a bounded lookup, and declaration attribute errors
-are validated only during full body-analysis aggregation. The review also records
-P3 shared-utility ownership and unused public-surface issues, plus remaining
-facade/query/test placement debt. The focused query-module organization is complete;
-its lasting ownership contract lives in the [HIR architecture](architecture/hir.md#module-responsibilities).
-The remaining findings are open; their repairs are not activated.
+responsibilities and test owners against the final HA0-HA5 design. The bounded
+protocol-budget issue, declaration attribute staging and unused public bridges no
+longer remain open. The review retains shared-utility and completion test
+placement findings. Broader native selection and normalization stay with Sema's
+[trait-resolution review](hir-model-review.md#generic-substitution-and-trait-resolution).
+These remaining findings are not activated.
 
 The review retains the implemented checked handoff, immutable facts and temporary
 body expansion, and records the primary-source comparison, bounded repair owners
 and validation limits. Full-workspace and backend acceptance remain CI-only.
-General solver changes, physical arenas, cache capacity and R8 remain outside
-this review.
+General solver changes remain outside this review.
 
 The five authorized syntax/HIR contract repairs from the 2026-11-06 review
 were originally implemented at `e027d2a0` on `fix/syntax-hir-review-contracts`
@@ -2357,9 +2405,8 @@ general flow/model migrations remain outside this repair.
 
 Full-workspace tests and the complete feature/backend/platform matrix remain
 CI-owned and unrun locally. The remaining
-[syntax/HIR follow-ups](review.md#syntax-and-hir-follow-ups), including the separate
-cache-retention policy decision and ambiguous comma-separated lookahead costs, and
-SA11 remain outside these repairs.
+[syntax/HIR follow-up](review.md#syntax-and-hir-follow-ups) for ambiguous
+comma-separated lookahead and SA11 remain outside these repairs.
 
 The authorized R15 -> R11 -> R12 repairs are implemented. The
 [debugger observation contract](spec/debugger.md#safe-debug-points) keeps scalar
@@ -2408,7 +2455,7 @@ Full-workspace tests and the complete feature/backend/platform matrix were not
 run locally and remain CI-owned. This scoped handoff is not a
 whole-runtime audit or performance acceptance. The
 [runtime review](review.md#runtime-architecture-review) retains R13 type-only code ownership;
-R8 and unrelated open findings are not activated by that runtime repair. R7 is
+unrelated open findings are not activated by that runtime repair. R7 is
 locally resolved by the [separate scheduling work](#program-owned-generic-instance-worklist).
 
 [Architecture findings](review.md#architecture-findings)
@@ -2628,8 +2675,9 @@ Focused checks cover traps, depth exhaustion, cancellation and GC cleanup;
 structure, formatting, workspace all-target Clippy and diff checks pass.
 Complete workspace and backend/feature/platform acceptance remain pending CI.
 The LF01-LF06 plan is retired; Git history owns the phase ledger. SA11 remains
-deferred and unstarted. R8 owns finer invalidation for modules containing local
-functions; this delivery conservatively rechecks changed revisions.
+deferred and unstarted. FA06 keys cached local function facts by their enclosing
+body's structural fingerprint so edits to a sibling signature cannot leave them
+stale.
 
 **Open syntax gap: block-local `struct` declarations.** A helper type used by
 only one function still needs a module-level declaration. Block-local structs

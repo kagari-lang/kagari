@@ -17,7 +17,7 @@ use kagari_runtime::{
     native::{assembly::authoring::PendingBinding, host},
     value::view::ValueView,
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
@@ -50,7 +50,7 @@ pub(super) fn engine(vector: bool) -> KagariEngine {
 pub(super) fn check_publication(sources: SourceSnapshot, root: FileId) -> CheckedModule {
     // This scalar publication fixture needs no native declarations; check the
     // explicit source closure independently of the standard provider baseline.
-    let mut analysis = AnalysisDatabase::new("/language-contract").unwrap();
+    let mut analysis = SemanticDb::new("/language-contract").unwrap();
     let cancel = CancellationToken::default();
     let snapshot = analysis.snapshot(sources, &cancel).unwrap();
     SourceAnalysis::new(snapshot, root, None)

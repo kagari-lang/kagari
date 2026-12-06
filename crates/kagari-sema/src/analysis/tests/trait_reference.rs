@@ -1,4 +1,5 @@
-use crate::analysis::*;
+use crate::db::ProjectView;
+use crate::db::SemanticDb;
 use crate::declarations::DeclarationId;
 use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity},
@@ -10,7 +11,7 @@ use kagari_source::{
 };
 use kagari_types::{language::Protocol, ty::TyKind};
 
-fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn analyze(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(
         crate::tests::with_foundation_sources(sources.snapshot()),
         &Default::default(),
@@ -29,8 +30,12 @@ fn generic_binders_and_explicit_traits_use_ordinary_constraint_names() {
                 SourceLayer::Base,
             )
             .unwrap();
-        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-        let result = snapshot.file(file).unwrap().result();
+        let snapshot = analyze(&mut SemanticDb::default(), &sources);
+        let result = snapshot
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap();
         assert!(result.diagnostics().iter().any(|diagnostic| matches!(
             &diagnostic.kind,
             DiagnosticKind::UnknownTrait { trait_name } if trait_name == name
@@ -51,25 +56,41 @@ fn generic_binders_and_explicit_traits_use_ordinary_constraint_names() {
         let file = sources
             .set("bad.kgr", text.into(), SourceLayer::Base)
             .unwrap();
-        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-        let analysis = snapshot.file(file).unwrap();
+        let snapshot = analyze(&mut SemanticDb::default(), &sources);
+        let analysis = snapshot.module(file).unwrap();
         assert!(
-            analysis.result().diagnostics().iter().any(|d| matches!(
-                d.kind.code(),
-                "KG_TYPE_INVALID_TRAIT_REFERENCE" | "KG_TYPE_INVALID_TRAIT_IMPL"
-            )),
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .iter()
+                .any(|d| matches!(
+                    d.kind.code(),
+                    "KG_TYPE_INVALID_TRAIT_REFERENCE" | "KG_TYPE_INVALID_TRAIT_IMPL"
+                )),
             "{text}: {:?}",
-            analysis.result().diagnostics()
+            analysis.analyze(&Default::default()).unwrap().diagnostics()
         );
-        assert!(analysis.result().clone().into_codegen().is_err());
+        assert!(
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err()
+        );
     }
     let mut sources = SourceDatabase::default();
     let text = "trait Eq {} trait SignedNumber {} trait OrderedNumber {} struct Point {} impl Eq for Point {} impl SignedNumber for Point {} impl OrderedNumber for Point {} fn pass<T: Eq>(x: T) -> T { x } fn signed<T: SignedNumber>(x: T) -> T { x } fn ordered<T: OrderedNumber>(x: T) -> T { x } fn identity<Eq>(value: Eq) -> Eq { value }";
     let file = sources
         .set("valid.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let facts = snapshot.file(file).unwrap().result();
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let facts = snapshot
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
     assert!(facts.diagnostics().is_empty(), "{:?}", facts.diagnostics());
     let function = facts
         .facts()
@@ -117,16 +138,19 @@ fn imported_supertraits_resolve_authored_associated_members_from_source_facts() 
         .bind_module("root", ModuleIdentity::new("pkg", ["consumer"]).unwrap())
         .unwrap();
     let root = sources.set("root", text.into(), SourceLayer::Base).unwrap();
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let file = snapshot.file(root).unwrap();
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let file = snapshot.module(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     let signature = file
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|function| function.name == "identity")
@@ -188,21 +212,29 @@ fn imported_applied_trait_methods_validate_and_resolve_bound_calls() {
             root = Some(file);
         }
     }
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let snapshot = analyze(&mut db, &sources);
     let root = root.unwrap();
-    let analysis = snapshot.file(root).unwrap();
-    assert!(analysis.result().clone().into_codegen().is_ok());
+    let analysis = snapshot.module(root).unwrap();
+    assert!(
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_ok()
+    );
 
     let invalid = "use pkg::api::Echo; struct Holder { val number: i32 } impl Echo<i32> for Holder { fn get(self) -> bool { true } } fn main() {}";
     sources
         .set("root", invalid.into(), SourceLayer::Base)
         .unwrap();
     let snapshot = analyze(&mut db, &sources);
-    let analysis = snapshot.file(root).unwrap();
+    let analysis = snapshot.module(root).unwrap();
     assert!(
         analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|diagnostic| matches!(
@@ -211,17 +243,25 @@ fn imported_applied_trait_methods_validate_and_resolve_bound_calls() {
                     if method_name == "get"
             ))
     );
-    assert!(analysis.result().clone().into_codegen().is_err());
+    assert!(
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_err()
+    );
 
     let missing = "use pkg::api::Echo; struct Holder { val number: i32 } impl Echo<i32> for Holder {} fn main() {}";
     sources
         .set("root", missing.into(), SourceLayer::Base)
         .unwrap();
     let snapshot = analyze(&mut db, &sources);
-    let analysis = snapshot.file(root).unwrap();
+    let analysis = snapshot.module(root).unwrap();
     assert!(
         analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|diagnostic| matches!(
@@ -236,9 +276,10 @@ fn imported_applied_trait_methods_validate_and_resolve_bound_calls() {
         .unwrap();
     assert!(
         analyze(&mut db, &sources)
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
@@ -250,10 +291,11 @@ fn imported_applied_trait_methods_validate_and_resolve_bound_calls() {
         )
         .unwrap();
     let snapshot = analyze(&mut db, &sources);
-    let analysis = snapshot.file(root).unwrap();
+    let analysis = snapshot.module(root).unwrap();
     assert!(
         analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|diagnostic| matches!(
@@ -286,17 +328,25 @@ fn imported_trait_parameter_bounds_reject_invalid_implementations() {
             root = Some(file);
         }
     }
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let snapshot = analyze(&mut db, &sources);
-    let analysis = snapshot.file(root.unwrap()).unwrap();
+    let analysis = snapshot.module(root.unwrap()).unwrap();
     assert!(
         analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|diagnostic| { diagnostic.kind.code() == "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED" })
     );
-    assert!(analysis.result().clone().into_codegen().is_err());
+    assert!(
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_err()
+    );
 }
 
 #[test]
@@ -321,13 +371,17 @@ fn imported_generic_method_accepts_interface_calls() {
             root = Some(file);
         }
     }
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let snapshot = analyze(&mut db, &sources);
-    let analysis = snapshot.file(root.unwrap()).unwrap();
+    let analysis = snapshot.module(root.unwrap()).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
 }
 
@@ -338,9 +392,14 @@ fn impl_trait_references_belong_to_their_own_lowering() {
     let file = sources
         .set("cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
-    let authoring_old_facts = old.file(file).unwrap().to_unverified();
+    let authoring_old_facts = old
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let old_facts = authoring_old_facts.facts();
     let old_ref = old_facts.lowered.module.headers.impls[0]
         .trait_ref
@@ -352,12 +411,17 @@ fn impl_trait_references_belong_to_their_own_lowering() {
         .set("cache.kgr", edited.clone(), SourceLayer::Overlay)
         .unwrap();
     let new = analyze(&mut db, &sources);
-    let new_file = new.file(file).unwrap();
-    let authoring_facts = new_file.to_unverified();
+    let new_file = new.module(file).unwrap();
+    let authoring_facts = new_file.analyze(&Default::default()).unwrap().clone();
     let facts = authoring_facts.facts();
     assert!(facts.typed.type_table.type_ref(old_ref).is_none());
-    let fresh = analyze(&mut AnalysisDatabase::default(), &sources);
-    let authoring_fresh = fresh.file(file).unwrap().to_unverified();
+    let fresh = analyze(&mut SemanticDb::default(), &sources);
+    let authoring_fresh = fresh
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let fresh = authoring_fresh.facts();
     facts.typed.type_table.assert_same_source_facts(
         &fresh.typed.type_table,
@@ -374,9 +438,10 @@ fn impl_trait_references_belong_to_their_own_lowering() {
     let invalid = analyze(&mut db, &sources);
     assert!(
         invalid
-            .file(file)
+            .module(file)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .clone()
             .into_codegen()
             .is_err()
@@ -412,16 +477,28 @@ fn imported_interface_eligibility_checks_method_bounds() {
                 root = Some(file);
             }
         }
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let snapshot = analyze(&mut db, &sources);
-        let analysis = snapshot.file(root.unwrap()).unwrap();
+        let analysis = snapshot.module(root.unwrap()).unwrap();
         assert_eq!(
-            analysis.result().diagnostics().is_empty(),
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             accepted,
             "{argument}: {:?}",
-            analysis.result().diagnostics()
+            analysis.analyze(&Default::default()).unwrap().diagnostics()
         );
-        assert_eq!(analysis.result().clone().into_codegen().is_ok(), accepted);
+        assert_eq!(
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_ok(),
+            accepted
+        );
     }
 }
 
@@ -439,9 +516,16 @@ fn untouched()->i32 {1}
     let file = sources
         .set("callables.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
-    assert!(old.file(file).unwrap().result().diagnostics().is_empty());
+    assert!(
+        old.module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
 
     sources
         .set(
@@ -451,10 +535,20 @@ fn untouched()->i32 {1}
         )
         .unwrap();
     let updated = analyze(&mut db, &sources);
-    let fresh = analyze(&mut AnalysisDatabase::default(), &sources);
-    let authoring_facts = updated.file(file).unwrap().to_unverified();
+    let fresh = analyze(&mut SemanticDb::default(), &sources);
+    let authoring_facts = updated
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let facts = authoring_facts.facts();
-    let authoring_fresh = fresh.file(file).unwrap().to_unverified();
+    let authoring_fresh = fresh
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let fresh = authoring_fresh.facts();
     facts.typed.type_table.assert_same_source_facts(
         &fresh.typed.type_table,
@@ -463,9 +557,10 @@ fn untouched()->i32 {1}
     );
     assert!(
         updated
-            .file(file)
+            .module(file)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );

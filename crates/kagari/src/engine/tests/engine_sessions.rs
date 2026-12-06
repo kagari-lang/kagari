@@ -185,8 +185,8 @@ fn sessions_retain_exact_providers_without_inheriting_source_or_query_settings()
         let snapshot = session
             .analyze(source.clone(), &Default::default())
             .unwrap();
-        assert!(snapshot.file(stale).is_none());
-        assert!(snapshot.files().any(|file| {
+        assert!(snapshot.module(stale).is_none());
+        assert!(snapshot.modules().any(|file| {
             file.source().module_identity() == declaration.identity()
                 && file.source().text() == declaration.text()
         }));

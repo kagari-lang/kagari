@@ -1,3 +1,4 @@
+use crate::file::FileQueries;
 use crate::{
     AnalyzerQueries,
     query_tests::{definition_path, fixture_module, project_packages, set_fixture},
@@ -6,7 +7,7 @@ use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
     span::Span,
 };
-use kagari_sema::analysis::{AnalysisDatabase, FileAnalysis};
+use kagari_sema::db::{ModuleView, SemanticDb};
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,
@@ -61,14 +62,17 @@ fn item_id(package: &str) -> DefinitionId {
 }
 
 fn assert_field_at(
-    file: &FileAnalysis,
+    file: ModuleView<'_>,
     offset: usize,
     package: &str,
     name: &str,
     writeable: bool,
     ty: Ty,
 ) {
-    let field = file.queries().field_at(offset).unwrap();
+    let field = FileQueries::new(file, &Default::default())
+        .unwrap()
+        .field_at(offset)
+        .unwrap();
     let expected = definition_path(
         fixture_module(package, &[]),
         &[
@@ -77,7 +81,13 @@ fn assert_field_at(
         ],
     );
     assert_eq!(field, expected);
-    let actual = file.result().facts().aggregates.field(&field).unwrap();
+    let actual = file
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .aggregates
+        .field(&field)
+        .unwrap();
     assert_eq!(actual.owner, item_id(package));
     assert_eq!(actual.name, name);
     assert_eq!(actual.visibility, Visibility::Public);
@@ -92,17 +102,23 @@ fn field_reads_keep_offline_field_identity_after_neighbor_edits() {
     let root = insert_client(&mut sources, "read.kgr", text);
     const PROVIDER: &str = include_str!("../../tests/fixtures/host-score-read.kgr");
     let provider = insert_left(&mut sources, PROVIDER);
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
 
     let old = db.snapshot(inputs(&sources), &Default::default()).unwrap();
-    let old_file = old.file(root).unwrap();
-    assert!(old_file.result().diagnostics().is_empty());
+    let old_file = old.module(root).unwrap();
+    assert!(
+        old_file
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     let changed = text.replace("    1\n", "    10 + 20\n");
     sources
         .set("read.kgr", changed.clone(), SourceLayer::Base)
         .unwrap();
     let new = db.snapshot(inputs(&sources), &Default::default()).unwrap();
-    let new_file = new.file(root).unwrap();
+    let new_file = new.module(root).unwrap();
     let field_start = PROVIDER.find("score:").unwrap();
     for (snapshot, file, source) in [(&old, old_file, text), (&new, new_file, changed.as_str())] {
         let start = source.find("score").unwrap();
@@ -114,9 +130,23 @@ fn field_reads_keep_offline_field_identity_after_neighbor_edits() {
             false,
             Ty::builtin(BuiltinType::I32),
         );
-        assert_eq!(file.queries().field_at(start - 1), None);
-        assert_eq!(file.queries().field_at(start + "score".len()), None);
-        let docs = snapshot.queries().documentation_at(root, start).unwrap();
+        assert_eq!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .field_at(start - 1),
+            None
+        );
+        assert_eq!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .field_at(start + "score".len()),
+            None
+        );
+        let docs = snapshot
+            .queries()
+            .documentation_at(root, start, &Default::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(docs.documentation, "Offline score documentation");
         assert_eq!(
             docs.declaration.source_location(),
@@ -132,15 +162,24 @@ fn field_reads_keep_offline_field_identity_after_neighbor_edits() {
         .set("read.kgr", incomplete.into(), SourceLayer::Base)
         .unwrap();
     let snapshot = db.snapshot(inputs(&sources), &Default::default()).unwrap();
-    let file = snapshot.file(root).unwrap();
-    assert!(!file.result().diagnostics().is_empty());
+    let file = snapshot.module(root).unwrap();
+    assert!(
+        !file
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     assert_eq!(
-        file.queries()
+        FileQueries::new(file, &Default::default())
+            .unwrap()
             .type_at(incomplete.find("left::make()").unwrap()),
         Some(Ty::host(item_id("left")))
     );
     assert_eq!(
-        file.queries().type_at(incomplete.rfind('7').unwrap()),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(incomplete.rfind('7').unwrap()),
         Some(Ty::builtin(BuiltinType::I32))
     );
 }
@@ -157,15 +196,22 @@ fn field_write_navigation_survives_neighbor_edits_and_immutable_field_diagnostic
         &mut sources,
         include_str!("../../tests/fixtures/host-score-write.kgr"),
     );
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
 
     let old = db.snapshot(inputs(&sources), &Default::default()).unwrap();
     old.check_program(root, &Default::default()).unwrap();
     let write_start = text.find("target.score").unwrap();
-    let old_file = old.file(root).unwrap();
-    assert_eq!(old_file.queries().field_at(write_start), None);
+    let old_file = old.module(root).unwrap();
     assert_eq!(
-        old_file.queries().field_at(write_start + "target".len()),
+        FileQueries::new(old_file, &Default::default())
+            .unwrap()
+            .field_at(write_start),
+        None
+    );
+    assert_eq!(
+        FileQueries::new(old_file, &Default::default())
+            .unwrap()
+            .field_at(write_start + "target".len()),
         None
     );
     let scalar = Ty::builtin(BuiltinType::I32);
@@ -182,7 +228,7 @@ fn field_write_navigation_survives_neighbor_edits_and_immutable_field_diagnostic
         .set("write.kgr", changed.clone(), SourceLayer::Base)
         .unwrap();
     let new = db.snapshot(inputs(&sources), &Default::default()).unwrap();
-    let file = new.file(root).unwrap();
+    let file = new.module(root).unwrap();
 
     assert_field_at(
         file,
@@ -193,7 +239,9 @@ fn field_write_navigation_survives_neighbor_edits_and_immutable_field_diagnostic
         scalar.clone(),
     );
     assert_eq!(
-        file.queries().field_at(changed.find("neighbor").unwrap()),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .field_at(changed.find("neighbor").unwrap()),
         None
     );
     new.check_program(root, &Default::default()).unwrap();
@@ -205,7 +253,12 @@ fn field_write_navigation_survives_neighbor_edits_and_immutable_field_diagnostic
         )
         .unwrap();
     let readonly = db.snapshot(inputs(&sources), &Default::default()).unwrap();
-    let diagnostics = readonly.file(root).unwrap().result().diagnostics();
+    let diagnostics = readonly
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     let [diagnostic] = diagnostics else {
         panic!("expected one immutable field diagnostic, got {diagnostics:?}");
     };
@@ -219,7 +272,7 @@ fn field_write_navigation_survives_neighbor_edits_and_immutable_field_diagnostic
     assert_eq!(&changed[span.start..span.end], "target.score");
     assert!(readonly.check_program(root, &Default::default()).is_err());
     assert_field_at(
-        readonly.file(root).unwrap(),
+        readonly.module(root).unwrap(),
         changed.find("score").unwrap(),
         "left",
         "score",
@@ -251,18 +304,21 @@ fn source_and_host_field_chains_navigate_each_declared_member() {
         &mut sources,
         include_str!("../../tests/fixtures/host-count.kgr"),
     );
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(inputs(&sources), &Default::default())
         .unwrap();
-    let file = snapshot.file(root).unwrap();
+    let file = snapshot.module(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     let chain = "value.inner.host.related.count";
     for start in [text.find(chain).unwrap(), text.rfind(chain).unwrap()] {
-        let queries = file.queries();
+        let queries = FileQueries::new(file, &Default::default()).unwrap();
         assert_eq!(queries.field_at(start), None);
         for name in ["inner", "host"] {
             let offset = start + chain.find(name).unwrap();

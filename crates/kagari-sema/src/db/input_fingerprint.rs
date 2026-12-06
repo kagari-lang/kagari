@@ -1,14 +1,11 @@
 //! Portable fingerprint of analysis limits.
 
-use crate::{
-    analysis::{AnalysisDatabase, error::AnalysisError},
-    typeck::const_budget::ConstLimits,
-};
+use crate::{analysis::error::AnalysisError, db::SemanticDb, typeck::const_budget::ConstLimits};
 use blake3::Hasher;
 use kagari_base::cancellation::CancellationToken;
 use kagari_syntax::parser::ParseLimits;
 
-impl AnalysisDatabase {
+impl SemanticDb {
     /// Fingerprints the analysis query limits.
     ///
     /// Caller sources and package selections (including an optional prelude) belong
@@ -57,8 +54,7 @@ impl AnalysisDatabase {
 #[cfg(test)]
 mod tests {
     use crate::{
-        analysis::{AnalysisDatabase, error::AnalysisError},
-        typeck::const_budget::ConstLimits,
+        analysis::error::AnalysisError, db::SemanticDb, typeck::const_budget::ConstLimits,
     };
     use kagari_base::cancellation::CancellationToken;
     use kagari_syntax::parser::ParseLimits;
@@ -66,7 +62,7 @@ mod tests {
     #[test]
     fn environment_identity_tracks_settings_and_observes_cancellation_on_cache_hits() {
         let token = CancellationToken::default();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let initial = db.environment_fingerprint(&token).unwrap();
         db.set_const_limits(ConstLimits {
             max_steps: 7,

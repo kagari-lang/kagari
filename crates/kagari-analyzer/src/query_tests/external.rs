@@ -1,13 +1,13 @@
 //! Query integration samples the source-backed offline route; Sema owns semantic matrices.
 
+use crate::file::FileQueries;
 use crate::{
     AnalyzerQueries,
     query_tests::{definition_path, fixture_module, project_packages, set_fixture},
 };
 use kagari_base::{identity::DefinitionKind, span::Span};
 use kagari_sema::{
-    analysis::AnalysisDatabase, declarations::DeclarationId,
-    semantic::signatures::FunctionImplementation,
+    db::SemanticDb, declarations::DeclarationId, semantic::signatures::FunctionImplementation,
 };
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -31,7 +31,7 @@ fn score_selects_number_from_an_authored_export() {
     const NUMBER: &str = include_str!("../../tests/fixtures/native-number.kgr");
     let api = fixture_module("simulation", &["api"]);
     let cancel = Default::default();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let mut sources = SourceDatabase::default();
     let root = set_fixture(
         &mut sources,
@@ -49,16 +49,26 @@ fn score_selects_number_from_an_authored_export() {
         project_packages(sources.snapshot(), &[("client", "game", "simulation")])
     };
     let snapshot = db.snapshot(inputs(&sources), &cancel).unwrap();
-    let file = snapshot.file(root).unwrap();
+    let file = snapshot.module(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     snapshot.check_program(root, &cancel).unwrap();
     let offset = SCORE.find("number()").unwrap();
-    let call = file.queries().call_signature_at(offset).unwrap();
-    let definition = snapshot.queries().definition_at(root, offset).unwrap();
+    let call = FileQueries::new(file, &Default::default())
+        .unwrap()
+        .call_signature_at(offset)
+        .unwrap();
+    let definition = snapshot
+        .queries()
+        .definition_at(root, offset, &Default::default())
+        .unwrap()
+        .unwrap();
     let start = NUMBER.find("number").unwrap();
     assert_eq!(definition.id, call.declaration);
     assert_eq!(
@@ -85,7 +95,12 @@ fn score_selects_number_from_an_authored_export() {
         )
         .unwrap();
     let invalid = db.snapshot(inputs(&sources), &cancel).unwrap();
-    let diagnostics = invalid.file(root).unwrap().result().diagnostics();
+    let diagnostics = invalid
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     let [diagnostic] = diagnostics else {
         panic!("expected one arity diagnostic, got {diagnostics:?}");
     };
@@ -109,20 +124,24 @@ fn offline_native_queries_retain_real_declarations_and_complete_script_origins()
         fixture_module("project", &[]),
         CLIENT,
     );
-    let mut db = AnalysisDatabase::new("/project").unwrap();
+    let mut db = SemanticDb::new("/project").unwrap();
     let input = project_packages(sources.snapshot(), &[("project", "api", "api")]);
     let snapshot = db.snapshot(input, &Default::default()).unwrap();
-    let file = snapshot.file(root).unwrap();
+    let file = snapshot.module(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let queries = file.queries();
+    let queries = FileQueries::new(file, &Default::default()).unwrap();
     let child_offset = CLIENT.find("counter.child").unwrap() + "counter.".len();
     let child = snapshot
         .queries()
-        .definition_at(root, child_offset)
+        .definition_at(root, child_offset, &Default::default())
+        .unwrap()
         .unwrap();
     assert_eq!(child.name, "child");
     assert_eq!(child.source_location().unwrap().file, library);
@@ -149,7 +168,8 @@ fn offline_native_queries_retain_real_declarations_and_complete_script_origins()
     assert_eq!(new.site.source_location().unwrap().file, library);
     let docs = snapshot
         .queries()
-        .documentation_at(root, new_offset)
+        .documentation_at(root, new_offset, &Default::default())
+        .unwrap()
         .unwrap();
     assert!(docs.documentation.contains("offline executable binding"));
     assert!(docs.written_signature.contains("native fn new"));
@@ -182,18 +202,16 @@ fn offline_native_queries_retain_real_declarations_and_complete_script_origins()
             .any(|candidate| candidate.name == "hidden")
     );
 
-    let signature_file = snapshot.signature_snapshot().file(library).unwrap();
-    let target = signature_file
-        .queries()
+    let signature_file = snapshot.module(library).unwrap();
+    let target = FileQueries::new(signature_file, &Default::default())
+        .unwrap()
         .definition_at(LIBRARY.find("child: Child").unwrap() + "child: ".len())
         .unwrap();
     assert_eq!(target.name, "Child");
     assert_eq!(target.source_location().unwrap().file, library);
     let default_offset = LIBRARY.find("defaulted(self)").unwrap();
-    let default = snapshot
-        .file(library)
+    let default = FileQueries::new(snapshot.module(library).unwrap(), &Default::default())
         .unwrap()
-        .queries()
         .definition_at(default_offset)
         .unwrap();
     assert_eq!(default.name, "defaulted");

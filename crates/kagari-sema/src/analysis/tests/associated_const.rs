@@ -1,4 +1,4 @@
-use crate::analysis::AnalysisDatabase;
+use crate::db::SemanticDb;
 use crate::{tests::with_standard_sources, typeck::scalar::ScalarValue};
 use kagari_hir::hir::{
     expr::ExprKind,
@@ -23,10 +23,15 @@ fn inherent_constant_checks_unused_definitions_and_rejects_unapplied_owners() {
             SourceLayer::Base,
         )
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let diagnostics = snapshot.file(file).unwrap().result().diagnostics();
+    let diagnostics = snapshot
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(diagnostics.iter().any(|d| matches!(&d.kind, DiagnosticKind::ConstCycle { const_name } if const_name == "CYCLE")), "{diagnostics:?}");
     assert!(diagnostics.iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidConstInitializer { const_name, .. } if const_name == "MISMATCH")), "{diagnostics:?}");
     for (member, cause) in [
@@ -56,14 +61,18 @@ fn classify(value: char) -> char {
     let file = sources
         .set("characters.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let snapshot = db
         .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
-    let result = snapshot.file(file).unwrap().result();
+    let result = snapshot
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",
@@ -121,10 +130,14 @@ fn range_patterns_keep_recovered_endpoints_and_local_constant_diagnostics() {
     let file = sources
         .set("ranges.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let result = snapshot.file(file).unwrap().result();
+    let result = snapshot
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
     let facts = result.facts();
     let module = &facts.lowered.module;
     let mut ranges = module
@@ -208,15 +221,16 @@ fn character_typing_rejects_numeric_operations_casts_and_mixed_patterns() {
         let file = sources
             .set("characters.kgr", body.into(), SourceLayer::Base)
             .unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
         assert!(
             !snapshot
-                .file(file)
+                .module(file)
                 .unwrap()
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .is_empty(),
             "{body}"
@@ -246,11 +260,15 @@ fn arrays() {
     let file = sources
         .set("bytes.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let snapshot = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let result = snapshot.file(file).unwrap().result();
+    let result = snapshot
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",
@@ -359,15 +377,16 @@ fn byte_literals_reject_contextual_retyping_and_array_scalar_constants() {
         let file = sources
             .set("bytes.kgr", text.into(), SourceLayer::Base)
             .unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
         assert!(
             !snapshot
-                .file(file)
+                .module(file)
                 .unwrap()
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .is_empty(),
             "{text}"
@@ -385,11 +404,15 @@ fn byte_range_patterns_remain_outside_the_supported_scalar_domains() {
         let file = sources
             .set("byte-ranges.kgr", text, SourceLayer::Base)
             .unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
-        let result = snapshot.file(file).unwrap().result();
+        let result = snapshot
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap();
         assert!(
             result.diagnostics().iter().any(|diagnostic| matches!(
                 &diagnostic.kind,

@@ -1,8 +1,8 @@
 use super::NativeProofError;
 use crate::{
     CheckedAnalysis,
-    analysis::{AnalysisDatabase, signatures::FileSignatures},
     compile_input::{native::checked_native_signature, program::SourceInputError},
+    db::{ProjectView, SemanticDb},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -11,6 +11,7 @@ use kagari_base::{
         references::DefinitionReferenceError,
     },
 };
+use kagari_source::identity::FileId;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -21,7 +22,6 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty, TyKind},
 };
-use std::sync::Arc;
 
 #[derive(Clone)]
 struct Requirements {
@@ -30,7 +30,8 @@ struct Requirements {
 }
 
 struct Fixture {
-    signatures: Arc<FileSignatures>,
+    project: ProjectView,
+    file: FileId,
     checked: CheckedAnalysis,
     root: DefinitionId,
     absent: DefinitionId,
@@ -56,11 +57,11 @@ impl Fixture {
                 SourceLayer::Base,
             )
             .unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let cancel = Default::default();
-        let old = db.declarations(sources.snapshot(), &cancel).unwrap();
+        let old = db.snapshot(sources.snapshot(), &cancel).unwrap();
         let absent = old
-            .files()
+            .modules()
             .next()
             .unwrap()
             .declarations()
@@ -75,11 +76,14 @@ impl Fixture {
             )
             .unwrap();
         let snapshot = db.snapshot(sources.snapshot(), &cancel).unwrap();
-        let file = snapshot.file(source).unwrap();
+        let file = snapshot.module(source).unwrap();
         assert!(
-            file.result().diagnostics().is_empty(),
+            file.analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
         let definitions = file.declarations();
         let root = definitions.source_root(&identity).unwrap();
@@ -92,8 +96,14 @@ impl Fixture {
             .member(read, DefinitionKind::Method, "read", 0)
             .unwrap();
         Self {
-            signatures: snapshot.signature_snapshot().file(source).unwrap().clone(),
-            checked: file.result().clone().into_codegen().unwrap(),
+            checked: file
+                .analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .unwrap(),
+            file: source,
+            project: snapshot.clone(),
             root: root.clone(),
             absent,
             box_id: box_id.clone(),
@@ -109,7 +119,9 @@ impl Fixture {
     }
 
     fn member(&self, owner: DefinitionId, kind: DefinitionKind, name: &str) -> DefinitionId {
-        self.signatures
+        self.project
+            .module(self.file)
+            .unwrap()
             .declarations()
             .member(&owner, kind, name, 0)
             .unwrap()
@@ -202,7 +214,12 @@ fn authored_native_projects_only_the_exact_checked_declaration() {
     let declared = authored.declared_signature(&cancel).unwrap();
     assert_eq!(
         declared,
-        checked_native_signature(&fixture.signatures, &declaration, &cancel).unwrap()
+        checked_native_signature(
+            fixture.project.module(fixture.file).unwrap(),
+            &declaration,
+            &cancel
+        )
+        .unwrap()
     );
     assert_eq!(declared.kind, CallableKind::Native);
     let normalized = authored.normalized_signature(&cancel).unwrap();

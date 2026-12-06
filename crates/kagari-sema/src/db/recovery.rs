@@ -1,19 +1,41 @@
 //! Recovery for unrepresentable source module identities.
+use super::{
+    DEFAULT_MAX_SEMANTIC_DIAGNOSTICS, SemanticDb,
+    declarations::declare_analysis,
+    full::{AnalysisPolicy, analyze_parsed},
+    signatures::body_environment::BodyEnvironment,
+    source_preparation::ParsedModule,
+    views::{DiagnosticView, ProjectData},
+};
 use crate::{
-    AnalysisPolicy, AnalysisResult, AnalyzedModule,
-    aggregates::AggregateCatalog,
-    analysis::{
-        error::AnalysisError, signatures::BodyEnvironment, source_preparation::ParsedModule,
-    },
-    analyze_parsed, declare_analysis,
-    resolver::resolve::BodyResolver,
-    typeck::check::prepare_body_signatures,
+    AnalysisResult, AnalyzedModule, aggregates::AggregateCatalog, analysis::error::AnalysisError,
+    resolver::resolve::BodyResolver, typeck::check::prepare_body_signatures,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_hir::lower::{lower_module_controlled, supplied_module_syntax};
-use kagari_source::source::SourceFile;
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_syntax::parser::{ParseOptions, parse};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
+
+impl SemanticDb {
+    /// Collects physical diagnostics even when an inline module identity is unrepresentable.
+    /// Invalid children have no semantic view. Other preparation failures remain errors.
+    pub fn recover_diagnostics(
+        &mut self,
+        sources: SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<DiagnosticView, AnalysisError> {
+        let mut diagnostics = BTreeMap::new();
+        let (graph, modules) =
+            self.prepare_declarations(&sources, Some(&mut diagnostics), cancel)?;
+        let data = ProjectData::new(self.inputs(), sources, graph, modules, Default::default());
+        Ok(DiagnosticView(data.collect_diagnostics(
+            |_| true,
+            diagnostics,
+            cancel,
+        )?))
+    }
+}
 
 /// Produces recoverable analysis with diagnostics for an over-limit source module identity.
 pub(crate) fn recover_invalid_identity(
@@ -31,33 +53,30 @@ pub(crate) fn recover_invalid_identity(
     ));
     let declared = declare_analysis(lowered, Default::default(), Default::default(), &cancel)?;
     let prepared =
-        declared.check_signatures(Default::default(), &mut Default::default(), &cancel)?;
+        declared.check_signatures(Default::default(), &mut Default::default(), None, &cancel)?;
     let mut aggregates = AggregateCatalog::default();
     aggregates
         .add_module(
             &prepared.lowered,
-            &prepared.record.declarations,
-            prepared.record.signatures.facts(),
+            &prepared.declarations,
+            prepared.signatures.facts(),
             &cancel,
         )
         .expect("uncancelled recovery signatures");
     let body_signatures = prepare_body_signatures(
-        prepared.record.signatures.facts(),
-        &prepared.record.declarations,
+        prepared.signatures.facts(),
+        &prepared.declarations,
         &aggregates,
         &cancel,
     )?;
-    let resolver = BodyResolver::constants(
-        &prepared.lowered.module,
-        &prepared.record.names.facts,
-        &cancel,
-    )?;
+    let resolver =
+        BodyResolver::constants(&prepared.lowered.module, &prepared.names.facts, &cancel)?;
     Ok(analyze_parsed(
         &prepared,
         &ParsedModule::with_all_diagnostics(parsed, syntax.location()),
         AnalysisPolicy {
             const_limits: Default::default(),
-            max_semantic_diagnostics: super::DEFAULT_MAX_SEMANTIC_DIAGNOSTICS,
+            max_semantic_diagnostics: DEFAULT_MAX_SEMANTIC_DIAGNOSTICS,
         },
         BodyEnvironment {
             resolver,
@@ -67,6 +86,7 @@ pub(crate) fn recover_invalid_identity(
             imported_constants: Default::default(),
             constants: None,
             aggregates,
+            body_reuse: None,
         },
         &cancel,
     )?)

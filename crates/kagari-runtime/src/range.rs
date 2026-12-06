@@ -157,7 +157,7 @@ mod tests {
     };
     use kagari_core_source::include_foundation;
     use kagari_exec::native_import::foundation::FoundationNative;
-    use kagari_sema::analysis::AnalysisDatabase;
+    use kagari_sema::db::SemanticDb;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
     #[test]
@@ -172,7 +172,7 @@ mod tests {
             )
             .unwrap();
         let source = include_foundation(sources.snapshot(), &cancel).unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let snapshot = db.snapshot(source, &cancel).unwrap();
         let checked = snapshot.check_program(root, &cancel).unwrap();
         let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();

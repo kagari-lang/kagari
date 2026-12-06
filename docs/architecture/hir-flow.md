@@ -101,7 +101,7 @@ flowchart TD
     Captured --> Prelude["Select the exact published official prelude identity, if present"]
     Project --> Assemble["Shared library assembler adds core/alloc and effective scopes"]
     Prelude --> Assemble
-    Assemble --> Query["AnalysisDatabase::snapshot for this context"]
+    Assemble --> Query["SemanticDb::snapshot opens a ProjectView for this context"]
 ```
 
 [Editor acquisition](../../crates/kagari-analyzer/src/workspace/disk_project.rs) uses the package
@@ -109,7 +109,7 @@ loader's **local selections**, but does not install a whole `ProgramInputs` capt
 physical document store. `LocalGraph` remembers which selections can own a file and which modules
 belong to them. `DiskProject::project_inputs` gives the relevant files their canonical owners for
 *this* query; two contexts can share the same physical `FileId`, text and revision without sharing
-the resolution of `rules::Point`. Each context has its own analysis database.
+the resolution of `rules::Point`. Each context has its own `SemanticDb`.
 
 `project_packages` produces **package scopes**, not one scope per module:
 
@@ -140,17 +140,17 @@ has no project declaration directory to scan.
 
 ```mermaid
 flowchart TD
-    Snap["Complete SourceSnapshot: bundled, project, provider or editor-export text"] --> Parse["Parse physical documents under their applicable limits"]
+    Snap["Complete SourceSnapshot: bundled, project, provider or editor-export text"] --> Parse["Get exact physical parses under the applicable limits"]
     Parse --> Logical["Discover inline children; bind ModuleLocation and parser diagnostics"]
-    Logical --> Ast["lower_module_controlled: build headers, per-owner bodies and source maps"]
+    Logical --> Ast["Get exact lowerings: headers, per-owner bodies and source maps"]
     Ast --> Join["PreparedSource per logical FileId: ParsedModule plus LoweredModule"]
 ```
 
 | Part | What goes in and out |
 | --- | --- |
-| [Sema `source_preparation::prepare`](../../crates/kagari-sema/src/analysis/source_preparation.rs) | `SourceFile` → shared `Arc<Parse>` plus each logical module's `ModuleLocation` in that exact parse. An inline child has a synthetic `FileId` keyed by parent/name and retains the physical origin and byte range. This step discovers `mod inside { … }`; it does not open a file for `mod outside;`. |
+| [Sema source preparation](../../crates/kagari-sema/src/db/source_preparation.rs) | Gets a shared `Arc<Parse>` per supplied document and each logical module's `ModuleLocation` in that exact parse. An inline child has a synthetic `FileId` keyed by parent/name and retains the physical origin and byte range. This step discovers `mod inside { … }`; it does not open a file for `mod outside;`. |
 | [HIR `lower_module_controlled`](../../crates/kagari-hir/src/lower.rs) | Logical AST → `LoweredModule`. A call links its callee and argument nodes, an annotation links to type syntax, and `HirNodes::body_root` selects a function's block independently of its header. Even declaration-only requests lower bodies; there is no type inference or lexical binding here. See [storage and IDs](hir.md#storage-and-ids). |
-| [`AnalysisDatabase::declarations`](../../crates/kagari-sema/src/analysis/declarations.rs) | Lowers the provided snapshot and uses its package scopes. It owns no separate core input or preparation path. Competing source units are not resolved by last-writer-wins. |
+| [`SemanticDb::snapshot`](../../crates/kagari-sema/src/db.rs) | Uses the supplied documents and scopes; it does not assemble core inputs. Its [Tier 1 cache](hir.md#query-work-reuse-and-publication) can share a parse and lowering only with a matching exact source view. Competing source units are not resolved by last-writer-wins. |
 
 The [core resource table](../../library/core/src/lib.rs) publishes a `LibrarySource`
 with one entry for each canonical owner, `kagari-core` and `kagari-alloc`. Each package contains
@@ -262,12 +262,12 @@ flowchart TD
     Names --> Conflicts["Check declaration conflicts and attribute names"]
     Conflicts --> Collect["Declarations::collect_named: targets, binders and source sites"]
     Collect --> Lang["Validate builtin constructors; collect language-item assignments"]
-    Lang --> File["FileDeclarations: ParsedModule, DeclaredAnalysis and diagnostics"]
-    File --> Snapshot["DeclarationSnapshot: files plus graph"]
+    Lang --> File["ModuleView: exact syntax, lowering, declarations and diagnostics"]
+    File --> Snapshot["ProjectView: logical modules plus graph"]
 
 ```
 
-Sema's [`declare_analysis`](../../crates/kagari-sema/src/lib.rs) uses HIR's
+Sema's [`declare_analysis`](../../crates/kagari-sema/src/db/declarations.rs) uses HIR's
 [`imports::collect_declarations`](../../crates/kagari-hir/src/imports/collect.rs)
 and builds Sema [`Declarations`](../../crates/kagari-sema/src/declarations.rs). Think of it as **indexing and
 checking names already stored by lowering**, not constructing another copy of `Point`. A
@@ -298,7 +298,7 @@ record in a fresh one; it must only be used with its matching module. See
 
 ```mermaid
 flowchart TD
-    Decls["DeclarationSnapshot and resolved import targets"] --> TypeIndex["TypeCatalog → ImportedTypes per module"]
+    Decls["ProjectView declarations and resolved import targets"] --> TypeIndex["TypeCatalog → ImportedTypes per module"]
     TypeIndex --> First["Check aliases, bounds and associated member declarations"]
     First --> Types["Resolve field and variant types, static types and callable signatures"]
     Types --> Ids["Register impl member identities from resolved headers"]
@@ -306,10 +306,11 @@ flowchart TD
     Local --> All["AggregateCatalog::add_module for all prepared modules"]
     All --> Projection["AggregateCatalog::for_module projects reachable contracts"]
     Projection --> Finish["Validate aggregate-dependent rules: applications, impls and overlaps"]
-    Finish --> Sig["SignatureSnapshot: FileSignatures plus shared catalog and declarations"]
+    Finish --> Sig["Retained signature facts: per-module signatures and shared catalog"]
 ```
 
-[`signatures`](../../crates/kagari-sema/src/analysis/signatures.rs) calls `declarations` first.
+`ModuleView::signatures(cancel)` requests the project's [shared signature preparation](../../crates/kagari-sema/src/db/signatures.rs)
+from the declarations already in the view.
 [`TypeCatalog`](../../crates/kagari-sema/src/typed_imports/types.rs) builds a projection from declaration
 owners into each module's `ImportedTypes`; it does not choose a type from a raw string alone.
 When app writes `p: Point`, the preceding import can identify the struct; the
@@ -341,26 +342,26 @@ can still contain recovery types.
 
 ```mermaid
 flowchart TD
-    Sig["SignatureSnapshot"] --> Index["Index callable and static contracts from prepared modules"]
-    Index --> Owners["Select constant owners: all supplied modules or selected file and visible suppliers"]
+    Sig["Project signature facts"] --> Index["Index callable and static contracts from prepared modules"]
+    Index --> Owners["Select constant owners for requested modules and visible suppliers"]
     Owners --> Env["Prepare visible aggregates and normalized BodySignatures for each owner"]
     Env --> ConstNames["Resolve initializer names in their declaring module"]
-    ConstNames --> ConstCheck["Type-check and evaluate constants once per owner"]
+    ConstNames --> ConstCheck["Reuse eligible constant facts or check once per owner"]
     ConstCheck --> Checked["CheckedConstants: types, scalar values, body facts and diagnostics"]
     Checked --> Imported["Project valid values into each retained consumer environment"]
 ```
 
-[`SignatureSnapshot::body_environments`](../../crates/kagari-sema/src/analysis/signatures.rs)
-prepares this for both full and selected-body requests. The latter still prepares signatures
-for all supplied modules, but evaluates constants only in the selected module, the owners of
-constant declarations reachable through its namespace, and those of visible inherent constants.
-It checks each required owner's constants once in `BodySelection::Constants` mode, including
-unused constants, local dependencies and cycle checks under the existing budgets and cancellation.
+[Body-environment preparation](../../crates/kagari-sema/src/db/signatures/body_environment.rs)
+serves whole-module batches and selected-body queries. It uses the shared signatures of all
+supplied modules, but needs constants only from each selected module, the owners of constant
+declarations reachable through its namespace, and those of visible inherent constants. On a
+miss it checks a required owner's constants once in `BodySelection::Constants` mode, including
+unused constants, local dependencies and cycles under the existing budgets and cancellation.
 For example, if app sees a constant from rules, two aliases share the same checked scalar;
-an unrelated supplied module's constants are not evaluated by that selected request. Full
-snapshots prepare every supplied owner. `ImportedConstants` validates the exact source unit and
-projects only matching checked scalars from owners without constant errors. It does not re-run an
-initializer or create a cross-module scheduler or a cache. [Static and constant ownership](hir.md#static-declaration-and-initializer-ownership)
+an unrelated supplied module's constants are not evaluated by that selected request. A batch
+checking all modules prepares every supplied owner. `ImportedConstants` validates the exact
+source unit and projects only matching checked scalars from owners without constant errors.
+It does not re-run an initializer or schedule cross-module evaluation. [Static and constant ownership](hir.md#static-declaration-and-initializer-ownership)
 explains the different execution rules: a runtime `static` initializer is not a compile-time
 constant, though its type and body still need checking. `signatures()` alone ends before this work.
 
@@ -408,14 +409,16 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Decl["declarations: stop after graph and declaration sites"] --> Tool["Analyzer reads matching stage facts and builds its own query indexes"]
-    Sig["signatures: stop before body prerequisites"] --> Tool
-    Bodies["Shared body-checking machinery"] --> Func["body: FunctionAnalysis for one Script owner plus prerequisites"]
-    Bodies --> Full["snapshot: FileAnalysis for every supplied logical module"]
+    Decl["snapshot: exact graph and declaration sites"] --> Tool["Analyzer reads matching facts and builds its own query indexes"]
+    Decl --> Sig["signatures: stop before body prerequisites"]
+    Sig --> Tool
+    Sig --> Bodies["Shared body-checking machinery"]
+    Bodies --> Func["body: BodyView for one owner plus prerequisites"]
+    Bodies --> Full["analyze or analyze_modules: check requested logical modules"]
     Func --> Tool
     Full --> Tool
-    Full --> Reach["check_program: traverse from requested root in ModuleGraph"]
-    Reach --> Valid["Reject errors and unresolved signatures; collect checked modules and exports"]
+    Decl --> Reach["check_program: select modules reachable from the root"]
+    Reach --> Valid["Check reachable bodies as needed; reject errors and collect exports"]
     Valid --> Views["CheckedSourceModule checks matching source and body evidence"]
     Views --> Admit["Compiler CheckedCompilation validates executable evidence and provenance"]
     Admit --> Mir["Compiler elaborates admitted operations and emits MIR"]
@@ -423,9 +426,9 @@ flowchart TD
 
 | Boundary | What it means |
 | --- | --- |
-| [Request result](../../crates/kagari-sema/src/analysis.rs) | A source typing error can leave recoverable facts plus diagnostics. Cancellation is different: it returns an error, not a completed partial snapshot. The retained result owns the corresponding sources, signature results and declaration records. A new query does not reuse an old source parse or arena just because the old result is still held. |
+| [Project and module views](../../crates/kagari-sema/src/db/views.rs) | The project owns the exact inputs and declaration records. Deeper queries can leave recoverable facts plus diagnostics for source errors. Cancellation instead returns an error; it does not publish an unfinished stage. A retained view does not transfer its source-bound semantic facts to a new view. |
 | [Analyzer and lint](hir.md#editor-query-views-and-indexes) | They use semantic results for navigation/types and derive their own tool-specific views. Sema does not prebuild UI hit-testing, protocol buffers or workspace overlays. |
-| [`check_program`](../../crates/kagari-sema/src/program.rs) | Picks the root's **reachable** module set, checks its import/parse/semantic errors and prepares exports and checked declaration facts. Physical parser diagnostics are checked once per origin/revision. This selects from a full analysis; it is not another parse or type-check and need not admit an unrelated supplied module. |
+| [`ProjectView::check_program`](../../crates/kagari-sema/src/program.rs) | Selects the root's **reachable** module set, checks missing analysis on the same view and prepares exports and checked declaration facts. Physical parser diagnostics are checked once per origin/revision. No new parse is needed, and unrelated supplied bodies need not be checked. |
 | [`CheckedSourceModule`](../../crates/kagari-sema/src/compile_input/program.rs) | Sema borrows the checked closure's declaration environments, verifies source identities, scoped references, signatures and body completion, and retains the exact original lowering and checked facts. |
 | [`CheckedCompilation`](../../crates/kagari-compiler/src/source/admission.rs) | Matches callback-free provider evidence to those source views and validates reload provenance. It borrows the original lowering rather than looking up `height` again from text. Rust entries still belong to execution/linking. |
 

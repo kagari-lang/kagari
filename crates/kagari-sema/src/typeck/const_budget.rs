@@ -7,7 +7,7 @@ use {
 };
 
 /// Per-file budget shared by const capability validation and scalar evaluation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ConstLimits {
     /// Maximum shared validation/evaluation steps per file; defaults to 100,000.
     pub max_steps: usize,

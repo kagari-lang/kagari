@@ -24,7 +24,7 @@ use kagari_runtime::native::{
     assembly::authoring::PendingBinding,
     installation::{NativeInstallation, source::HostRegistrations},
 };
-use kagari_sema::{analysis::AnalysisDatabase, compile_input::native::checked_native_signature};
+use kagari_sema::{compile_input::native::checked_native_signature, db::SemanticDb};
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -47,9 +47,9 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
         include_str!("../../../../tests/fixtures/native-path-provider.kgr"),
     );
     let source = provider::with_dependency(sources.snapshot(), &caller, "example", &owner);
-    let mut database = AnalysisDatabase::default();
-    let signatures = database.signatures(source.clone(), &cancel).unwrap();
-    let file = signatures.file(api).unwrap();
+    let mut database = SemanticDb::default();
+    let signatures = database.snapshot(source.clone(), &cancel).unwrap();
+    let file = signatures.module(api).unwrap();
     let declaration = DefinitionId::root(owner.clone()).unwrap();
     let child = |parent: &DefinitionId, kind, name: &str| parent.child(kind, name, 0).unwrap();
     let [player, stats, spare] = ["Player", "Stats", "Spare"]

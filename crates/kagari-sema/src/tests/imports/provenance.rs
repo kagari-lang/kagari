@@ -1,5 +1,5 @@
 use crate::{
-    analysis::AnalysisDatabase,
+    db::SemanticDb,
     tests::{
         imports::{analyze, insert},
         with_standard_sources,
@@ -16,7 +16,7 @@ fn authored_prelude_reexport_keeps_its_physical_import_site() {
     let mut sources = SourceDatabase::default();
     let text = "use std::prelude::Some;";
     let root = insert(&mut sources, "root", text);
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
@@ -28,7 +28,7 @@ fn authored_prelude_reexport_keeps_its_physical_import_site() {
         .clone();
     let prelude = LIBRARY.offered_preludes().next().unwrap().unwrap();
     let provider = graph.node(&prelude).unwrap();
-    let analysis = snapshot.file(provider.file).unwrap();
+    let analysis = snapshot.module(provider.file).unwrap();
     let reexport = provider
         .imports
         .directives
@@ -63,9 +63,10 @@ fn authored_prelude_reexport_keeps_its_physical_import_site() {
     assert_eq!(binding.resolution.target(), Some(target));
     assert_eq!(binding.location, reexport.span);
 
-    let imported = snapshot.file(root).unwrap();
+    let imported = snapshot.module(root).unwrap();
     let [written] = imported
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .names
         .imports
@@ -79,7 +80,13 @@ fn authored_prelude_reexport_keeps_its_physical_import_site() {
     assert!(site.is_some());
     assert_eq!(written.span, site);
     assert_eq!(written.root_span, site);
-    assert!(imported.result().diagnostics().is_empty());
+    assert!(
+        imported
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -93,7 +100,14 @@ fn unused_leaf_imports_keep_facade_and_implementation_dependencies() {
         "use pkg::facade::value as _; fn main() {}",
     );
     let snapshot = analyze(&sources);
-    let imports = &snapshot.file(root).unwrap().result().facts().names.imports;
+    let imports = &snapshot
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .names
+        .imports;
     for namespace in NameNamespace::ALL {
         for name in ["_", "value"] {
             assert!(imports.scope.lookup(name, namespace).is_none());

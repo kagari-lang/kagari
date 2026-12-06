@@ -1,5 +1,5 @@
 use crate::{
-    analysis::AnalysisDatabase,
+    db::SemanticDb,
     tests::{authored_sources, with_foundation_sources},
     typeck::table::CallTarget,
 };
@@ -40,17 +40,17 @@ fn capture(
 fn host_conversions_check_bodies_and_select_the_applied_method() {
     let client = include_str!("../../../tests/fixtures/native/host_conversions.kgr");
     let cancel = Default::default();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let mut documents = SourceDatabase::default();
     let (sources, root) = capture(&mut documents, READONLY, client);
     let snapshot = db
         .snapshot(with_foundation_sources(sources), &cancel)
         .unwrap();
-    let file = snapshot.file(root).unwrap();
-    let diagnostics = file.result().diagnostics();
+    let file = snapshot.module(root).unwrap();
+    let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     snapshot.check_program(root, &cancel).unwrap();
-    let facts = file.result().facts();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let hir = &facts.lowered.module;
     let types = facts.typed.type_table();
     for (caller, contract, name) in [("read", "TryFrom", "try_from"), ("resolve", "From", "from")] {
@@ -115,7 +115,12 @@ fn host_conversions_check_bodies_and_select_the_applied_method() {
     let snapshot = db
         .snapshot(with_foundation_sources(sources), &cancel)
         .unwrap();
-    let diagnostics = snapshot.file(root).unwrap().result().diagnostics();
+    let diagnostics = snapshot
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(
         matches!(diagnostics, [d] if matches!(&d.kind, DiagnosticKind::ReturnTypeMismatch { function_name, expected, found } if function_name == "from" && expected.ends_with("Player") && found == "i32")),
         "{diagnostics:?}"
@@ -138,20 +143,24 @@ fn nested_host_fields_select_the_declared_members_and_enforce_visibility() {
             .unwrap()
             .module_identity()
             .clone();
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(sources, &Default::default())
             .unwrap();
         let provider = snapshot
-            .files()
+            .modules()
             .find(|f| f.source().module_identity() == &owner)
             .unwrap();
         assert!(
-            provider.result().diagnostics().is_empty(),
+            provider
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{:?}",
-            provider.result().diagnostics()
+            provider.analyze(&Default::default()).unwrap().diagnostics()
         );
-        let file = snapshot.file(root).unwrap();
-        let diagnostics = file.result().diagnostics();
+        let file = snapshot.module(root).unwrap();
+        let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
         let mut denied = Vec::new();
         for diagnostic in diagnostics {
             let span = diagnostic.span.unwrap();
@@ -183,7 +192,7 @@ fn nested_host_fields_select_the_declared_members_and_enforce_visibility() {
         denied.sort_unstable();
         assert_eq!(denied, expected);
 
-        let facts = file.result().facts();
+        let facts = file.analyze(&Default::default()).unwrap().facts();
         let update = facts
             .lowered
             .module

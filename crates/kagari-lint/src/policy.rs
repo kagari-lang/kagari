@@ -7,7 +7,7 @@ use kagari_base::{
     span::Span,
 };
 use kagari_hir::hir::attribute::{AttributeFact, AttributeForm, AttributeTarget, AttributeValue};
-use kagari_sema::analysis::FileAnalysis;
+use kagari_sema::db::ModuleView;
 use kagari_source::{
     diagnostic::Severity, identity::FileSpan, literal::decode_string_literal,
     presentation::DiagnosticRecord,
@@ -41,13 +41,13 @@ pub(crate) struct Scope {
 }
 
 pub(crate) fn scopes(
-    file: &FileAnalysis,
+    file: &ModuleView<'_>,
     errors: &mut Vec<DiagnosticRecord>,
     cancel: &CancellationToken,
 ) -> Result<Vec<Scope>, LintError> {
     // Policy scopes are projected from HIR's typed attribute attachments.
     let mut scopes = Vec::new();
-    for (attribute, span) in file.result().facts().lowered.module.attributes() {
+    for (attribute, span) in file.analyze(cancel)?.facts().lowered.module.attributes() {
         cancel.check()?;
         let level = match attribute.name.as_str() {
             "tool::allow" => Level::Allow,

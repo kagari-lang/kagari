@@ -21,8 +21,8 @@ use kagari_runtime::native::{
     storage::NativeStorage,
 };
 use kagari_sema::{
-    analysis::AnalysisDatabase,
     compile_input::provider::{ProviderModule, project_provider_modules},
+    db::SemanticDb,
 };
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
@@ -83,8 +83,8 @@ fn main() {
         .unwrap();
     let root = sources.module(&layouts).unwrap().id();
     let storage_file = sources.module(&storage).unwrap().id();
-    let mut analysis = AnalysisDatabase::default();
-    let signatures = analysis.signatures(sources.clone(), &cancel).unwrap();
+    let mut analysis = SemanticDb::default();
+    let signatures = analysis.snapshot(sources.clone(), &cancel).unwrap();
     let [provider]: [_; 1] = project_provider_modules(&signatures, [storage_file], &cancel)
         .unwrap()
         .try_into()

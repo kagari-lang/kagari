@@ -12,7 +12,7 @@ use kagari_runtime::native::{
     assembly::authoring::PendingBinding, binding::NativeResult, catalog::DeclarationCatalog,
     typed::NativeContext,
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
@@ -83,7 +83,7 @@ fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
     ));
 
     let (providers, checked) = check_bindings(
-        &mut AnalysisDatabase::default(),
+        &mut SemanticDb::default(),
         source.clone(),
         vec![pending],
         &Default::default(),
@@ -133,7 +133,7 @@ fn checked_signatures_keep_default_override_and_inherent_targets_distinct() {
 fn missing_member_and_non_native_body_are_not_binding_targets() {
     let declaration = declaration(TARGETS);
     let source = capture(&declaration);
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     for (target, not_native) in [
         (
             NativeTarget::TraitDefault {
@@ -201,7 +201,7 @@ fn repeated_impl_header_is_ambiguous_even_when_only_one_has_the_method() {
         )
         .unwrap();
     let result = check_bindings(
-        &mut AnalysisDatabase::default(),
+        &mut SemanticDb::default(),
         capture(&declaration),
         vec![bindings],
         &Default::default(),
@@ -242,10 +242,10 @@ fn checked_capture_rejects_same_file_after_text_changes_and_reverts() {
         original.module(&owner()).unwrap().id(),
         reverted.module(&owner()).unwrap().id()
     );
-    let mut analysis = AnalysisDatabase::default();
-    let before = analysis.signatures(original, &Default::default()).unwrap();
+    let mut analysis = SemanticDb::default();
+    let before = analysis.snapshot(original, &Default::default()).unwrap();
     assert!(captured.checked_file(&before).is_ok());
-    let after = analysis.signatures(reverted, &Default::default()).unwrap();
+    let after = analysis.snapshot(reverted, &Default::default()).unwrap();
     assert!(matches!(
         captured.checked_file(&after),
         Err(BindingError::CaptureMismatch(_))
@@ -260,7 +260,7 @@ fn configuration_runs_only_for_checked_unique_targets_and_keeps_requirement_slot
         trait_name: "Read",
         method: "read",
     };
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let stages = Rc::new(Cell::new(0));
     let bind = || {
         let configured = stages.clone();

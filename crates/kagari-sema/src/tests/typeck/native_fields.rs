@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    analysis::{AnalysisDatabase, AnalysisSnapshot},
+    db::{ProjectView, SemanticDb},
     resolver::resolved::ResolvedName,
 };
 use kagari_hir::hir::ids::BodyOwner;
@@ -9,10 +9,10 @@ use kagari_source::{identity::FileId, source_database::SourceSnapshot};
 use kagari_types::ty::{Ty, TyKind};
 use std::sync::Arc;
 
-fn analyze(text: &str) -> (AnalysisSnapshot, FileId) {
+fn analyze(text: &str) -> (ProjectView, FileId) {
     let source = Arc::new(SourceFile::new("/exports/native_fields.kgr", text));
     let id = source.id();
-    let mut database = AnalysisDatabase::new("/project").unwrap();
+    let mut database = SemanticDb::new("/project").unwrap();
     let snapshot = database
         .snapshot(SourceSnapshot::single_file(source), &Default::default())
         .unwrap();
@@ -23,9 +23,12 @@ fn analyze(text: &str) -> (AnalysisSnapshot, FileId) {
 fn unused_generic_host_declaration_is_rejected_at_its_binder() {
     let text = "native struct Storage<T>; host struct Handle<T>;";
     let (snapshot, id) = analyze(text);
-    let file = snapshot.file(id).unwrap();
-    let [error] = file.result().diagnostics() else {
-        panic!("{:?}", file.result().diagnostics());
+    let file = snapshot.module(id).unwrap();
+    let [error] = file.analyze(&Default::default()).unwrap().diagnostics() else {
+        panic!(
+            "{:?}",
+            file.analyze(&Default::default()).unwrap().diagnostics()
+        );
     };
     assert!(matches!(&error.kind, DiagnosticKind::GenericHostType { name } if name == "Handle"));
     assert_eq!(error.kind.code(), "KG_TYPE_GENERIC_HOST_TYPE");
@@ -43,8 +46,8 @@ fn unused_generic_host_declaration_is_rejected_at_its_binder() {
 fn native_fields_share_ownership_types_and_assignment_rules_without_storage_authority() {
     let text = include_str!("../../../tests/fixtures/typeck/native_fields.kgr");
     let (snapshot, id) = analyze(text);
-    let file = snapshot.file(id).unwrap();
-    let facts = file.result().facts();
+    let file = snapshot.module(id).unwrap();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let lowered = &facts.lowered;
     assert!(
         lowered
@@ -64,12 +67,18 @@ fn native_fields_share_ownership_types_and_assignment_rules_without_storage_auth
     assert_ne!(script.id, field.id);
     assert!(std::ptr::eq(lowered.module.field(script.id), script));
     let (foreign, foreign_id) = analyze(text);
-    let foreign = &foreign.file(foreign_id).unwrap().result().facts().lowered;
+    let foreign = &foreign
+        .module(foreign_id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .lowered;
     assert!(std::panic::catch_unwind(|| foreign.module.field(field.id)).is_err());
     let span = lowered.module.field_site(field.id).name_or_full();
     assert_eq!(&text[span.start..span.end], "value");
 
-    let diagnostics = file.result().diagnostics();
+    let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
     assert!(diagnostics.iter().any(|d| matches!(
         &d.kind, DiagnosticKind::InvalidAssignmentTarget { reason } if reason.contains("read-only") || reason.contains("`val`")
@@ -115,7 +124,7 @@ fn native_fields_share_ownership_types_and_assignment_rules_without_storage_auth
             .is_some()
     );
 
-    let signatures = file.signatures();
+    let signatures = file.signatures(&Default::default()).unwrap();
     assert!(
         signatures.diagnostics().is_empty(),
         "{:?}",
@@ -143,7 +152,7 @@ fn native_fields_share_ownership_types_and_assignment_rules_without_storage_auth
         4
     );
 
-    let types = signatures.facts().signature_facts();
+    let types = signatures.signature_facts();
     assert!(matches!(
         (types.field_type(field.id)).as_ref().map(|ty| ty.kind()),
         Some(TyKind::Parameter(_))

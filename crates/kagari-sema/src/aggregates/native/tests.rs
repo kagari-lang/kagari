@@ -1,6 +1,6 @@
 use crate::{
     aggregates::implementations::ImplementationSearchLimits,
-    analysis::{AnalysisDatabase, AnalysisSnapshot},
+    db::{ProjectView, SemanticDb},
     language::{semantics as traits, semantics::ProtocolSemantics},
     semantic::signatures::FunctionImplementation,
     tests::with_foundation_sources,
@@ -44,12 +44,12 @@ fn foundation_interface(definitions: &Declarations, name: &str) -> NominalTy {
     }
 } */
 
-fn snapshot(text: &str) -> (AnalysisSnapshot, FileId) {
+fn snapshot(text: &str) -> (ProjectView, FileId) {
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("native-contracts.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             with_foundation_sources(sources.snapshot()),
             &Default::default(),
@@ -163,7 +163,12 @@ fn algorithm_trait_names_are_ordinary_user_contracts() {
     let (snapshot, root) = snapshot(
         "use core::iter::{Sum as CoreSum, Product, FromIterator}; trait Sum<T> { fn sum(self, value: T) -> T; } struct Values {} impl Sum<i32> for Values { fn sum(self, value: i32) -> i32 { value } }",
     );
-    let authoring_facts = snapshot.file(root).unwrap().to_unverified();
+    let authoring_facts = snapshot
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let definitions = &authoring_facts.facts().declarations;
     let facts = authoring_facts.facts();
     let implementation = facts
@@ -243,7 +248,12 @@ impl Iterator for Cursor {
 fn main() {}
 "#,
     );
-    let authoring_facts = snapshot.file(root).unwrap().to_unverified();
+    let authoring_facts = snapshot
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let definitions = &authoring_facts.facts().declarations;
     let facts = authoring_facts.facts();
     let implementation = facts
@@ -316,22 +326,24 @@ fn main() {}
 
 #[test]
 fn every_native_signature_retains_resolved_public_types() {
-    let signatures = AnalysisDatabase::default()
-        .signatures(
+    let signatures = SemanticDb::default()
+        .snapshot(
             with_foundation_sources(Default::default()),
             &Default::default(),
         )
         .unwrap();
     let mut count = 0;
-    for source in signatures.declaration_snapshot().files() {
-        let file = signatures.file(source.source().id()).unwrap();
+    for source in signatures.modules() {
+        let file = signatures.module(source.source().id()).unwrap();
         assert!(
-            file.diagnostics().is_empty(),
+            file.signature_diagnostics(&Default::default())
+                .unwrap()
+                .is_empty(),
             "{}: {:?}",
             source.source().name(),
-            file.diagnostics()
+            file.signature_diagnostics(&Default::default()).unwrap()
         );
-        for function in file.signatures().facts().functions() {
+        for function in file.signatures(&Default::default()).unwrap().functions() {
             if !matches!(function.implementation, FunctionImplementation::Native) {
                 continue;
             }
@@ -374,7 +386,12 @@ fn checked_native_enum_signatures_preserve_slots_and_payloads() {
     let (snapshot, root) = snapshot(
         "use core::option::Option; use core::result::Result; use core::cmp::Ordering; fn main() {}",
     );
-    let authoring_catalog = snapshot.file(root).unwrap().to_unverified();
+    let authoring_catalog = snapshot
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let catalog = &authoring_catalog.facts().aggregates;
     for (kind, arity, expected) in [
         ("Option", 1, vec![("Some", 1), ("None", 0)]),

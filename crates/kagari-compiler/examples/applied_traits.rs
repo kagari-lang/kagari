@@ -8,7 +8,7 @@ use kagari_compiler::{
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
 use kagari_exec::exec_types::PublicItem;
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
@@ -27,7 +27,7 @@ fn main() {
     let root = sources
         .set(source.name(), source.text().into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .expect("analysis snapshot");
     let checked = snapshot

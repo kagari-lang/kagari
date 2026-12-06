@@ -226,7 +226,7 @@ impl Context<'_> {
 mod tests {
     use super::*;
     use crate::{
-        analysis::AnalysisDatabase,
+        db::SemanticDb,
         tests::{analyze_with_standard, with_standard_sources},
     };
     use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
@@ -258,13 +258,18 @@ mod tests {
     fn collection_context_infers_slots_across_native_and_declared_views() {
         let source = Arc::new(SourceFile::new("memory://views.kgr", "fn consume<T>() {}"));
         let id = source.id();
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(
                 with_standard_sources(SourceSnapshot::single_file(source)),
                 &Default::default(),
             )
             .unwrap();
-        let facts = snapshot.file(id).unwrap().to_unverified();
+        let facts = snapshot
+            .module(id)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .clone();
         let definitions = &facts.facts().declarations;
         let parameter = NamedGenericParam {
             identity: GenericParam {

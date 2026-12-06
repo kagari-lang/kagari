@@ -40,7 +40,7 @@ use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use rstest::rstest;
 use std::{
@@ -78,7 +78,7 @@ fn compile_scalar_static_bytecode(text: &str) -> BytecodeProgram {
     let root = sources
         .set("test.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let checked = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap()

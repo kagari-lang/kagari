@@ -4,9 +4,7 @@ use kagari_runtime::{
     native::catalog::{DeclarationCatalog, source::CheckedSourceModule},
     value::view::ValueView,
 };
-use kagari_sema::{
-    analysis::signatures::SignatureSnapshot, compile_input::provider::project_provider_modules,
-};
+use kagari_sema::{compile_input::provider::project_provider_modules, db::ProjectView};
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
@@ -48,7 +46,7 @@ pub(crate) fn with_dependency(
 }
 
 pub(crate) fn catalog(
-    signatures: &SignatureSnapshot,
+    signatures: &ProjectView,
     files: impl IntoIterator<Item = FileId>,
 ) -> DeclarationCatalog {
     let cancel = Default::default();

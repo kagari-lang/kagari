@@ -1,4 +1,4 @@
-use crate::analysis::AnalysisDatabase;
+use crate::db::SemanticDb;
 use crate::tests::analyze_with_standard;
 use crate::{
     AnalysisResult, AnalyzedModule, analysis::eligibility::BodyEligibility,
@@ -212,32 +212,35 @@ fn imported_static_mutability_visibility_and_duplicates_use_value_namespace() {
         "duplicate",
         "static val x: i32 = 1; fn x() {} ",
     );
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     assert!(
         snapshot
-            .file(immutable)
+            .module(immutable)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::InvalidAssignmentTarget { .. }))
     );
     assert!(
         snapshot
-            .file(private)
+            .module(private)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .clone()
             .into_codegen()
             .is_err()
     );
     assert!(
         snapshot
-            .file(duplicate)
+            .module(duplicate)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::DuplicateDeclaration { .. }))
@@ -250,12 +253,12 @@ fn selected_body_queries_check_all_static_initializers_without_checking_neighbor
     let text =
         include_str!("../../../tests/fixtures/analysis/statics/selected_body_initializers.kgr");
     let file = insert(&mut sources, "selected", text);
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let declarations = db
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let good = declarations
-        .file(file)
+        .module(file)
         .unwrap()
         .declarations()
         .iter()
@@ -264,8 +267,13 @@ fn selected_body_queries_check_all_static_initializers_without_checking_neighbor
     let DeclarationId::Definition(ref owner) = good.id else {
         panic!("function")
     };
-    let body = db
-        .body(sources.snapshot(), owner, &Default::default())
+    let body_project = db
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let body = body_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(
@@ -304,11 +312,19 @@ fn imported_static_contract_edits_invalidate_cached_body_facts() {
         "root",
         "use pkg::state::value; fn run() -> i32 { value = 2; value }",
     );
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let first = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    assert!(first.file(root).unwrap().result().diagnostics().is_empty());
+    assert!(
+        first
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     sources
         .set(
             "mem://state",
@@ -321,9 +337,10 @@ fn imported_static_contract_edits_invalidate_cached_body_facts() {
         .unwrap();
     assert!(
         second
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::InvalidAssignmentTarget { .. }))
@@ -340,9 +357,10 @@ fn imported_static_contract_edits_invalidate_cached_body_facts() {
         .unwrap();
     assert!(
         third
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(
@@ -361,19 +379,28 @@ fn static_initializer_binding_usage_retains_positive_evidence() {
         "usage",
         "static val good: i32 = { val used = 2; used }; static val bad: i32 = true;",
     );
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     db.set_max_semantic_diagnostics(0);
     let snapshot = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let file = snapshot.file(file).unwrap();
-    let statics = &file.result().facts().lowered.module.headers.statics;
+    let file = snapshot.module(file).unwrap();
+    let statics = &file
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .lowered
+        .module
+        .headers
+        .statics;
     assert_eq!(
-        file.static_initializer_eligibility(statics[0].id),
+        file.static_initializer_eligibility(statics[0].id, &Default::default())
+            .unwrap(),
         BodyEligibility::Complete
     );
     assert_eq!(
-        file.static_initializer_eligibility(statics[1].id),
+        file.static_initializer_eligibility(statics[1].id, &Default::default())
+            .unwrap(),
         BodyEligibility::Unavailable
     );
 }

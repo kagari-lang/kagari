@@ -1,10 +1,8 @@
 //! Immutable settings for an independent analysis session.
-use crate::{analysis::AnalysisDatabase, typeck::const_budget::ConstLimits};
+use crate::{db::SemanticDb, typeck::const_budget::ConstLimits};
 
 use kagari_source::source_database::SourceDatabaseError;
 use kagari_syntax::parser::ParseLimits;
-
-use std::sync::Arc;
 
 /// Immutable source root and query limits.
 /// Restoring starts with a fresh identity context. Authored request documents and
@@ -17,26 +15,28 @@ pub struct AnalysisInputs {
     max_semantic_diagnostics: usize,
 }
 
-impl AnalysisDatabase {
-    /// Captures only immutable inputs, independently of any returned results.
-    pub fn inputs(&self) -> Arc<AnalysisInputs> {
-        Arc::new(AnalysisInputs {
-            source_root: self.source_root.clone(),
-            const_limits: self.const_limits,
-            parse_limits: self.parse_limits,
-            max_semantic_diagnostics: self.max_semantic_diagnostics,
-        })
-    }
-}
-
 impl AnalysisInputs {
-    /// Creates a fresh analysis session with the captured settings, without I/O.
-    pub fn database(&self) -> Result<AnalysisDatabase, SourceDatabaseError> {
-        let mut database = AnalysisDatabase::new(&self.source_root)?;
+    pub(crate) fn new(
+        source_root: String,
+        const_limits: ConstLimits,
+        parse_limits: ParseLimits,
+        max_semantic_diagnostics: usize,
+    ) -> Self {
+        Self {
+            source_root,
+            const_limits,
+            parse_limits,
+            max_semantic_diagnostics,
+        }
+    }
 
-        database.const_limits = self.const_limits;
-        database.parse_limits = self.parse_limits;
-        database.max_semantic_diagnostics = self.max_semantic_diagnostics;
+    /// Creates a fresh analysis session with the captured settings, without I/O.
+    pub fn database(&self) -> Result<SemanticDb, SourceDatabaseError> {
+        let mut database = SemanticDb::new(&self.source_root)?;
+
+        database.set_const_limits(self.const_limits);
+        database.set_parse_limits(self.parse_limits);
+        database.set_max_semantic_diagnostics(self.max_semantic_diagnostics);
         Ok(database)
     }
 
@@ -60,16 +60,18 @@ impl AnalysisInputs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{analysis::AnalysisSnapshot, tests::authored_sources, typeck::table::CallTarget};
+    use crate::{db::ProjectView, tests::authored_sources, typeck::table::CallTarget};
     use kagari_base::identity::DefinitionKind;
     use kagari_source::source_database::SourceDatabase;
+    use std::sync::Arc;
 
     #[test]
     fn snapshot_replays_authored_documents_and_package_selection_in_a_fresh_session() {
         fn send_sync<T: Send + Sync>() {}
         send_sync::<AnalysisInputs>();
+        send_sync::<ProjectView>();
         let cancel = Default::default();
-        let mut database = AnalysisDatabase::new("/capsule").unwrap();
+        let mut database = SemanticDb::new("/capsule").unwrap();
         let const_limits = ConstLimits {
             max_steps: 1234,
             max_depth: 31,
@@ -95,10 +97,10 @@ mod tests {
             .find(|file| file.module_identity().package().as_str() == "app")
             .unwrap()
             .id();
-        let check_target = |snapshot: &AnalysisSnapshot, selected: &str| {
+        let check_target = |snapshot: &ProjectView, selected: &str| {
             snapshot.check_program(root, &cancel).unwrap();
-            let file = snapshot.file(root).unwrap();
-            let facts = file.result().facts();
+            let file = snapshot.module(root).unwrap();
+            let facts = file.analyze(&Default::default()).unwrap().facts();
             let target = facts
                 .lowered
                 .module
@@ -143,9 +145,15 @@ mod tests {
             .snapshot(snapshot.physical_sources().clone(), &cancel)
             .unwrap();
         assert_eq!(check_target(&rebuilt, "left"), old_target);
-        let arena = |snapshot: &AnalysisSnapshot| {
-            let file = snapshot.file(root).unwrap();
-            file.result().facts().lowered.module.nodes.arena()
+        let arena = |snapshot: &ProjectView| {
+            let file = snapshot.module(root).unwrap();
+            file.analyze(&Default::default())
+                .unwrap()
+                .facts()
+                .lowered
+                .module
+                .nodes
+                .arena()
         };
         assert_ne!(arena(&rebuilt), arena(&snapshot));
         assert!(Arc::ptr_eq(

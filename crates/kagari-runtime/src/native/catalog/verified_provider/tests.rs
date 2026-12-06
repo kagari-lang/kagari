@@ -30,7 +30,7 @@ use kagari_exec::declarations::{
     FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
     callable::CallableImplementation, executable::ExecutableModule, native::NativeStorageLayout,
 };
-use kagari_sema::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
+use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::declaration::TypeKind;
 
@@ -195,8 +195,8 @@ fn compile(cancel: &CancellationToken) -> VerifiedBytecodeProgram {
         .set("verified-provider.kgr", SOURCE.into(), SourceLayer::Base)
         .unwrap();
     let input = sources.snapshot();
-    let mut analysis = AnalysisDatabase::default();
-    let signatures = analysis.signatures(input.clone(), cancel).unwrap();
+    let mut analysis = SemanticDb::default();
+    let signatures = analysis.snapshot(input.clone(), cancel).unwrap();
     let snapshot = analysis.snapshot(input, cancel).unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
     let files = checked

@@ -140,7 +140,7 @@ impl fmt::Debug for SegmentList<'_> {
 }
 
 /// Why a logical module cannot be represented or bound to source.
-#[derive(Debug, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ModuleIdentityError {
     #[error("module identity path segment limit exceeded")]
     PathLimit,

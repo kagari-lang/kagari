@@ -53,11 +53,11 @@ flowchart TD
     Seed --> Solve["Resolve imports, re-exports and selected preludes; finish dependency edges"]
     Solve --> Graph["ModuleGraph with NamespaceCatalog and per-source import facts"]
     Graph --> Declare["Collect named declaration IDs, sites and language items"]
-    Declare --> Decls["DeclarationSnapshot: graph and FileDeclarations"]
+    Declare --> Decls["ProjectView: exact modules, graph and declaration facts"]
 ```
 
-1. **Prepare the input modules.** [Source preparation](../../crates/kagari-sema/src/analysis/source_preparation.rs)
-   calls the syntax parser, then [lowers](../../crates/kagari-hir/src/lower.rs) each
+1. **Prepare the input modules.** [Source preparation](../../crates/kagari-sema/src/db/source_preparation.rs)
+   obtains a parse and [lowering](../../crates/kagari-hir/src/lower.rs) for each
    logical module. One physical file can contain several inline modules: they share
    a parse but have separate module identities and node tables. The editor and
    authored SDK providers both use this source path.
@@ -70,11 +70,11 @@ flowchart TD
    is the solved `NameTable` shared with the catalog, not another scope supplied by the
    caller. The solver records dependency edges but does not yet know the return type
    of a function.
-3. **Attach identities and navigation sites.** [The declaration query](../../crates/kagari-sema/src/analysis/declarations.rs)
-   publishes `FileDeclarations` with the module's lowering, name facts and
-   `Declarations`. A definition ID identifies the declaration; its source site
-   identifies the exact location to navigate to. This is an index over the
-   lowered declarations, not another copy of every struct and function. Lowering
+3. **Attach identities and navigation sites.** [Declaration preparation](../../crates/kagari-sema/src/db/declarations.rs)
+   builds the records that `ProjectView::module` exposes as a `ModuleView`: exact
+   syntax and lowering, module-level names and `Declarations`. A definition ID
+   identifies the declaration; its source site identifies where to navigate. This
+   indexes the lowered declarations without copying each struct or function. Lowering
    has already built body nodes, but this query does not resolve the local names
    inside them or infer their types.
 
@@ -82,25 +82,25 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Decls["DeclarationSnapshot"] --> Types["TypeCatalog: project imported type targets into each module"]
+    Decls["ProjectView after declaration preparation"] --> Types["TypeCatalog: project imported type targets into each module"]
     Types --> Signatures["Check declared types, signatures, generic bounds and impl headers"]
     Signatures --> Aggregates["Build AggregateCatalog; check reachable trait and impl contracts"]
-    Aggregates --> Ready["SignatureSnapshot: per-module signatures plus shared aggregate contracts"]
+    Aggregates --> Ready["Lazy signatures: per-module facts plus shared aggregate contracts"]
     Ready --> Env["Prepare visible contracts and normalized BodySignatures"]
     Env --> Constants["Check required constant owners once; project checked values"]
     Constants --> Local["Resolve names in selected bodies; attach parameter and local bindings"]
     Local --> Check["Check expressions, statements and patterns; record selected operations"]
-    Check --> Selected["body: FunctionAnalysis for the requested owner"]
-    Check --> Full["snapshot: AnalysisSnapshot with FileAnalysis for each module"]
+    Check --> Selected["ModuleView::body: BodyView for the requested owner"]
+    Check --> Full["analyze or analyze_modules: whole-module facts"]
     Selected --> Editor["Analyzer: navigation, types and diagnostics"]
     Full --> Editor
-    Full --> Program["check_program: require a valid reachable closure"]
+    Check --> Program["check_program: check and require a valid reachable closure"]
     Program --> Views["CheckedSourceModule: validate source ownership and body evidence"]
     Views --> Admit["CheckedCompilation: match executable evidence and reload provenance"]
     Admit --> Compiler["kagari-compiler: elaborate and lower to MIR"]
 ```
 
-4. **Check contracts before checking callers.** [The signature query](../../crates/kagari-sema/src/analysis/signatures.rs)
+4. **Check contracts before checking callers.** [Signature preparation](../../crates/kagari-sema/src/db/signatures.rs)
    projects imported type targets and checks declarations against them. For example,
    a written `Point` type reference becomes the semantic type of the one resolved
    struct. The [AggregateCatalog](../../crates/kagari-sema/src/aggregates.rs) collects
@@ -115,9 +115,10 @@ flowchart TD
    declaration. `typeck` uses receiver and argument types to select fields, calls
    and other operations. [ModuleFacts](../../crates/kagari-sema/src/semantic/body.rs)
    exposes [per-body results](../../crates/kagari-sema/src/typeck/table.rs) through
-   qualified handles. `snapshot` checks all supplied modules; [the selected-body
-   query](../../crates/kagari-sema/src/analysis/body.rs) checks one function and
-   required constant and runtime-static prerequisites, not unrelated function bodies.
+   qualified handles. `analyze_modules` batches whole-module checks for the given
+   logical file IDs. [The selected-body query](../../crates/kagari-sema/src/db/body.rs)
+   can check one function and its constant and runtime-static prerequisites without
+   checking unrelated function bodies.
 6. **Use the facts at the correct boundary.** The editor can read recoverable facts
    even when source diagnostics exist. [Program checking](../../crates/kagari-sema/src/program.rs)
    instead rejects errors in the dependency closure reachable from a chosen root.
@@ -127,10 +128,10 @@ flowchart TD
    Elaboration consumes the selected operations without inferring source types
    again; actual bindings are an execution/linking concern.
 
-The query names describe where a request stops, not background jobs. `declarations`
-returns after step 3; `signatures` returns after step 4; `body` and `snapshot` continue
-through step 5. A later call to `snapshot` is a new request, not a continuation of an
-older `DeclarationSnapshot`. See [reuse and publication](#query-work-reuse-and-publication)
+`SemanticDb::snapshot` stops after step 3. Queries on that `ProjectView` deepen it on
+demand: `ModuleView::signatures` stops after step 4; `body`, `analyze` and project
+diagnostics continue through step 5 as needed. They are synchronous, fallible calls,
+not background jobs. See [reuse and publication](#query-work-reuse-and-publication)
 for what is shared or retained. [Declaration export](hir-flow.md#11-how-native-declaration-export-fits)
 publishes authored `.kgr` for the editor independently of analysis.
 
@@ -162,9 +163,9 @@ fn score(p: Point) -> i32 { height(p) }
 | Why not query the graph again in the compiler? | A call or field expression is now paired with the checked target in the same lowering. The compiler needs that target and its evidence, not another interpretation of the original spelling. |
 
 The stage boundaries are clear in the data, but the reading path in Rust is not
-all in one place: Sema scheduling lives under `analysis` and its per-module glue
-in `lib.rs`; HIR `imports` solves namespaces, while Sema `resolver` and `typeck`
-check uses inside those namespaces. Read the query entry points first, then follow the named handoffs above.
+all in one place: Sema scheduling lives under `db`; HIR `imports` solves
+namespaces, while Sema `resolver` and `typeck` check uses inside those namespaces.
+Read the query entry points first, then follow the named handoffs above.
 The [analysis-flow review](../hir-model-review.md#analysis-flow-and-naming-review)
 tracks the naming and ownership questions separately from the current pipeline.
 
@@ -178,7 +179,7 @@ tracks the naming and ownership questions separately from the current pipeline.
 | Sema `aggregates`, `semantic`, `typeck` | Signature and aggregate contracts; temporary inference/checking produces per-body types, selected operations and positive completion evidence. |
 | `kagari-types` | Shared `Ty`/`TyKind`, substitutions and semantic declaration headers. |
 | Sema `language`, `builtin` | Recognize and check language protocol declarations, and supply intrinsic capabilities such as scalar arithmetic. |
-| Sema `analysis`, `program` | Request-local analysis, immutable snapshots, diagnostics, cancellation and complete checked dependency closures. |
+| Sema `db`, `program` | Exact project views, staged analysis, bounded reuse, diagnostics, cancellation and checked dependency closures. |
 | Analyzer library | Demand-built position/navigation indexes, calls, documentation and completion over matching semantic results. |
 | Lint | Usage summaries and attribute-policy scopes over semantic identities and positive eligibility. |
 | Sema `compile_input` | Verifies and borrows matching declaration environments and checked source body facts for the compiler. |
@@ -271,10 +272,10 @@ For `pub const LIMIT: i32 = 10;`, `Module::constant(c)` returns the header;
 `Module::item_site(Item::Const(c))` returns the full extent and the optional exact
 `LIMIT` token range.
 
-Retaining one lowering preserves its `LoweringId`; a new analysis request creates
-fresh lowerings even for identical source. Existing `arena` fields/accessors name
-this identity, not a bump allocator. `SourceUnit` records the exact file key,
-revision, lowering and owning catalog. `NamespaceCatalog` associates a retained
+Retaining one lowering preserves its `LoweringId`. A new project view can share
+that lowering on an exact Tier 1 hit; identical source text alone does not qualify.
+Existing `arena` fields/accessors name this identity, not a bump allocator.
+`SourceUnit` records the exact file key, revision, lowering and owning catalog. `NamespaceCatalog` associates a retained
 source key with its logical module. Even when the file, revision and lowering
 match, a source key from an independently built catalog is foreign. An admitted
 `BodyKey` also identifies the analysis that produced the body's facts. Analyzer
@@ -290,8 +291,8 @@ complete `SourceUnit` before navigating to or indexing the supplying declaration
 
 For `fn read(p: Player) { val saved = p; }`, a fresh analysis can produce an equal
 name for `read` while giving `saved` a different analysis-owned binding. A
-selected-body query takes `&DefinitionId` and looks for an available Script body
-in the new request's declarations. An equal name can select that new body, but
+selected-body query takes `&DefinitionId` and looks for an available body
+in the new view's declarations. An equal name can select that new body, but
 cannot transfer the old binding, source address or checked facts.
 
 ### Structural fingerprints
@@ -310,8 +311,8 @@ or pool offsets; body-local edges and order still matter.
 For example, inserting trivia before `fn a() { 1 }` moves its source sites but
 leaves both digests unchanged. Changing `1` to `2` changes the body digest, not the
 header digest. Neither match transfers IDs, source maps or checked facts to a new
-snapshot. These fingerprints describe lowered syntax, not a semantic cache key,
-persisted format, or evidence of reuse across edits.
+view. These fingerprints describe lowered syntax. They are inputs to conservative
+semantic cache keys, not complete keys, persisted identities or proof of a hit.
 
 ## Hash collection policy
 
@@ -409,8 +410,8 @@ Resolution predeclares block functions, then freezes declaration-time `ActiveSco
 frames temporarily within the resolver. A selected local body resolves its ancestor chain
 without type-checking ancestors or unrelated bodies. Crossing a named function owner excludes enclosing
 value bindings; signatures use only the local's own generic context. Completion
-and navigation use the same lexical ownership. Each request lowers and checks
-named locals at the requested analysis depth, like other declarations.
+and navigation use the same lexical ownership. Named locals are present in the
+lowering even when their bodies have not been checked.
 
 A local function value records ordinary checked specialization/application facts.
 `identity::<i32>` decodes to `Name { path: Applied { application, member: None } }`.
@@ -611,12 +612,11 @@ token precision. The body payload and its projections are distinct, but the full
 result is not portable: positional signature tables, typed parameters, catalog
 records with `SourceDeclRef` and navigation sites all belong to their snapshot.
 Even equal structural fingerprints are not evidence for reusing these records.
-[FunctionAnalysis](../../crates/kagari-sema/src/analysis/body.rs)
-pairs the request's signature snapshot and matching file with immutable
-selected-body facts: the function, its declaration name, bindings, diagnostics and
-checked result. `eligibility()` uses positive body evidence and the current
-snapshot's shared-input validity, independently of diagnostic display truncation.
-Unrequested/bodyless functions return no selected result, recovery returns facts
+[BodyView](../../crates/kagari-sema/src/db/body.rs) pairs the exact lowering
+with immutable selected-body facts: the owner's identity and root, bindings,
+diagnostics and checked result. `eligibility()` uses positive body evidence and
+the project's shared-input validity, independently of diagnostic display truncation.
+An absent, foreign or bodyless definition returns no selected result; recovery returns facts
 with unavailable completion evidence, and cancellation returns an error before
 publication. A complete selected function is not proof that its entire dependency
 closure is executable.
@@ -877,7 +877,7 @@ not a global interner or Rust arena lifetimes. This comparison establishes no sp
 Bind these source units using `SourceDatabase::bind_module` with package
 `PackageId::new("pkg")` and paths `["math"]`, `["api"]` and `["app"]`, then supply their
 text using `SourceDatabase::set`. Filenames alone do not establish this layout.
-The runnable example on `AnalysisSnapshot::check_program` in
+The runnable example on `ProjectView::check_program` in
 [program.rs](../../crates/kagari-sema/src/program.rs) includes this setup.
 
 ```text
@@ -992,22 +992,21 @@ entering it does not create another import directive. See
 
 ## Editor query views and indexes
 
-Import `kagari_analyzer::AnalyzerQueries` and call `.queries()` on a retained semantic
-result. These are borrowing adapters, not analysis stages or HIR compatibility methods:
+Import `kagari_analyzer::AnalyzerQueries` and call `.queries()` on a `ProjectView`.
+This opens `SnapshotQueries` without checking more source or building an index.
+Each editor operation chooses its semantic depth:
 
-| Semantic owner | Analyzer view | Available scope |
-| --- | --- | --- |
-| `FileDeclarations` / `DeclarationSnapshot` | `DeclarationFileQueries` / `DeclarationSnapshotQueries` | Declaration-site and documentation queries without signatures/bodies. |
-| `FileSignatures` | `SignatureQueries` | Checked signature types and definitions; no body checking. |
-| `FunctionAnalysis` | `FunctionQueries` | Types and receivers within the selected function only. |
-| `FileAnalysis` | `FileQueries` | Types, definitions, fields, visible bindings, signature help and completion presentation. |
-| `AnalysisSnapshot` | `SnapshotQueries` | Physical-to-inline routing, cross-file definitions, namespace navigation and documentation. |
+| Operation on `SnapshotQueries` | Semantic input and work |
+| --- | --- |
+| `analysis_at`, `declared_member_at`, documentation reads by identity | Route physical positions to logical modules or read declaration and syntax facts without checking bodies. |
+| `signature_definition_at`, `signature_type_at` | Take a `ModuleView` and a token; prepare signatures on demand but do not check bodies. |
+| `body_type_at`, `body_member_receiver_type` | Read a supplied `BodyView` in its selected body's lexical extent. |
+| `module(file, cancel)` | Checks one logical module as needed and opens `FileQueries` for types, definitions, bindings, calls and completion. |
+| `definition_at(file, offset, cancel)` | Routes through the matching logical module and resolves cross-file targets when applicable. |
 
-Opening a view does not check source or build an index. A query constructs the projections
-it needs; `SnapshotQueries` retains per-logical-file navigation indexes for that view's
-lifetime. File, staged and declaration-site queries build their temporary projections when
-needed, not a persistent shared IDE cache. Keep the semantic owner alive and never reuse
-an index with another lowering, analysis snapshot or source revision.
+A query constructs the projections it needs. `SnapshotQueries` can retain
+per-logical-file navigation indexes for the adapter's lifetime, not across project
+views. Never reuse an index with another lowering, analysis snapshot or source revision.
 
 ```text
 Sema ResolvedNames
@@ -1020,7 +1019,7 @@ Analyzer projections over matching source + HIR + facts
 +-- ScopeIndex -> structural scopes; entries borrow canonical Binding records
 +-- DeclarationSiteIndex -> analysis-coordinate ranges + canonical declarations
 +-- SourceSites -> CST reference/member/type/import token sites
-`-- NavigationIndex -> FileAnalysis borrow + Vec<(Span, LookupHit)>
+`-- NavigationIndex -> current module facts + Vec<(Span, LookupHit)>
 ```
 
 The [binding directory](../../crates/kagari-sema/src/resolver/resolved.rs) includes unused
@@ -1069,50 +1068,73 @@ it also owns checked compiler/reload admission. No speedup is claimed.
 
 ## Query work, reuse and publication
 
-[AnalysisDatabase](../../crates/kagari-sema/src/analysis.rs) owns analysis settings
-and stable inline-file ID bookkeeping. It does not own, prepare or inject core
-documents or project library scopes. Each request parses and lowers the complete snapshot supplied to it
-and computes the declarations, signatures and bodies required by that entry point.
-It does not consult a previous source parse, HIR lowering or semantic result. Replay
-uses the frozen complete source snapshot and analysis settings, not a new library
-assembly, syntax or earlier results.
+[`SemanticDb`](../../crates/kagari-sema/src/db.rs) owns analysis settings,
+inline-file ID bookkeeping and bounded reuse. Library and package assembly remains
+outside the database. It accepts a complete `SourceSnapshot` and exposes the public
+`ProjectView`, `ModuleView`, `BodyView` and `DiagnosticView` facade; declaration,
+signature and body preparation remain internal. This replaces `AnalysisDatabase`,
+the separate Sema stage-result types and their analyzer adapters; there are no
+compatibility aliases.
 
-```text
-declarations(source) -> parse, lower, resolve imports and declare -> DeclarationSnapshot
-signatures(source)   -> declarations -> check signatures and aggregates -> SignatureSnapshot
-body(source, owner)  -> signatures -> check prerequisites and selected function -> FunctionAnalysis
-snapshot(source)     -> signatures -> check prerequisites and all file bodies -> AnalysisSnapshot
+| API | Work and result |
+| --- | --- |
+| `SemanticDb::snapshot(sources, cancel)` | Prepares exact parses and lowerings, solves imports, and collects named declarations. Returns an owned `ProjectView` without checking signatures, constants or bodies. |
+| `ProjectView::module(file)` | Borrows a `ModuleView` by logical `FileId`; syntax, lowering, declarations and declaration diagnostics are already available. |
+| `ModuleView::signatures(cancel)` | Prepares shared signatures and aggregate validation on demand. `signature_declarations` and `signature_diagnostics` read the same stage. |
+| `ModuleView::body(&definition, cancel)` | Checks a selected function, constant or static and its prerequisites; returns an optional lowering-qualified `BodyView`. |
+| `ModuleView::analyze(cancel)` / `ProjectView::analyze_modules(files, cancel)` | Check one logical module or batch several, retaining completed recoverable module facts in the same view. |
+| `ProjectView::diagnostics(file, cancel)` / `diagnostics_for(files, cancel)` | Check the logical modules belonging to the requested physical origins and return projected diagnostics. The batch `DiagnosticView` owns diagnostics, not semantic or executable evidence. |
+| `SemanticDb::recover_diagnostics(sources, cancel)` | Reports physical diagnostics even when an inline module identity cannot be represented. It returns a `DiagnosticView`, not a project with a partial set of module views. |
+| `ProjectView::check_program(root, cancel)` | Checks reachable modules as needed, rejects invalid source and returns a checked source closure, not executable code. |
 
-result.queries().type_at / definition_at / completion -> analyzer reads facts + derives indexes
-snapshot.check_program(root) -> validate reachable checked source closure
-```
+The view owns its captured settings, physical sources, derived logical modules and
+matching declarations. The shared signature result and completed whole-module
+results are retained in that view. A selected-body query prepares its own result;
+functions may need lexical ancestor scopes and runtime static initializers, but not
+unrelated ordinary function checks. Batches share constant prerequisites across their
+selected modules. See [constant preparation](hir-flow.md#8-how-body-prerequisites-are-prepared).
 
-Stages share their results within the request. A `SignatureSnapshot` owns its
-`DeclarationSnapshot`; a full snapshot
-or selected-body result retains its matching signature snapshot. Body checking
-shares normalized `BodySignatures` and checked constant prerequisites within the
-request. The selected route checks constants once in the selected module and in
-the owners of reachable constants and visible inherent constants; it also checks
-the selected module's runtime static initializers, not unrelated ordinary function
-bodies. See [constant preparation](hir-flow.md#8-how-body-prerequisites-are-prepared).
-Returning a usable selected body does not admit the whole dependency closure.
+**Reuse is narrower than retention.** An old view keeps its exact HIR, source maps
+and coordinates after an edit or cache eviction. A new view always prepares its own
+graph and declaration sites. Bounded caches can avoid some work without carrying source-bound semantic
+results across views:
 
-Holding an old result keeps its source, lowering, diagnostics and checked facts
-alive and readable. For example, calling `.queries().type_at(offset)` on a
-retained file after an edit still reads that file's old facts and coordinates.
-Calling `snapshot` again reads its supplied inputs instead, and allocates new
-lowering-local IDs. Shared ownership through `Arc` does not make the retained
-result a cache entry. FA05 adds no cross-request cache or `SemanticDb`/`ProjectView`
-API. See the [benchmark routes](../frontend-benchmarks.md#hir-workloads-and-query-routes)
-for measurement boundaries; recorded results apply to their measured revisions.
+- **Tier 1 – exact source and lowering.** The [source cache](../../crates/kagari-sema/src/db/source_cache.rs)
+  requires the same retained `Arc<SourceFile>` allocation and parser limits. This
+  preserves logical ownership, origin, extent and copied-source mappings along with
+  the text. Within that parse, lowering reuse also requires the logical `FileId`
+  and exact `ModuleLocation`. Equal bytes, file ID or revision alone are not enough.
+- **Tier 2 – detached signatures and constant facts.** The [semantic cache](../../crates/kagari-sema/src/db/semantic_cache.rs)
+  uses a conservative workspace key covering module identities, item structure,
+  import participation, package scopes and relevant settings. Parse or declaration
+  diagnostics bypass this key. Signature reuse restores type surfaces and supported
+  free-function parameter/return facts against current declarations; catalogs and
+  aggregate validation still run for the new view. Constant reuse also requires a matching owner's
+  ordered initializer fingerprints and evaluation limits. Imports can use checked
+  scalar facts without materializing the provider's body tables; a local query
+  recomputes a diagnostic-bearing constant owner rather than replaying its diagnostics.
+- **Tier 3 – detached function checking.** The [body memo](../../crates/kagari-sema/src/typeck/check/body_memo.rs)
+  keys by definition, effective body structure (including the enclosing function for
+  named locals), workspace and required constant-owner keys. It does not reuse the
+  resolver or module-completion evidence, and does not cache runtime static
+  initializer checks. Replayed facts bind to current owners and relative slots.
+  Diagnostic-bearing entries require matching owner bytes and
+  relative anchor geometry; unanchored diagnostics prevent reuse. A uniform shift
+  can preserve those checks, whereas a trivia edit inside the owner can force a miss.
 
-Read [declaration queries](../../crates/kagari-sema/src/analysis/declarations.rs),
-[signature queries](../../crates/kagari-sema/src/analysis/signatures.rs) and
-[selected body queries](../../crates/kagari-sema/src/analysis/body.rs) in that
-order. Internal `PreparedSignatures` carries signature-stage preparation, not an
-editor session or public query view. Source errors can still leave useful facts
-and diagnostics. Cancellation is an error, checked before returning a completed
-result; an interrupted request does not return a partial snapshot.
+For example, editing only `height`'s arithmetic can miss Tier 1 for that document
+but leave the signature inputs unchanged. Other function facts can be reused when
+all their keys and current bindings still match. Changing a signature or package
+scope can invalidate reuse broadly; this is not a per-definition dependency graph.
+Replay from scratch uses the complete frozen source and analysis settings, not a
+new library assembly or a persisted cache. The [benchmarks](../frontend-benchmarks.md#hir-workloads-and-query-routes)
+measure routes, not guarantees of cache hits or speedups.
+
+Source errors can leave recoverable facts and diagnostics. Cancellation propagates
+as an error, including on fallible paths that hit the cache. Checks before publication
+prevent an interrupted stage from exposing unfinished facts. Completed prerequisites
+or cache entries published earlier may remain reusable; cancellation is not a rollback
+of earlier completed work.
 
 Internal traversal can still return temporary values while stopping. In
 [block lowering](../../crates/kagari-hir/src/lower/stmt.rs), cancellation stops the
@@ -1127,11 +1149,10 @@ checker's facts. For `val f = || { return 1; }; 2`, the closure's return belongs
 its own context and `2` remains the enclosing block's tail; cancelling analysis
 must not publish a partial type for `f` as though divergence had been proved.
 
-[Source preparation](../../crates/kagari-sema/src/analysis/source_preparation.rs)
-parses each physical source document once per request under its applicable parse
-limits, discovers logical modules and assigns parser diagnostics. It then lowers
-each logical module from a `ModuleLocation` paired with the exact parse that owns
-it. Authored providers and editor-exported declarations follow this same path.
+[Source preparation](../../crates/kagari-sema/src/db/source_preparation.rs)
+shares one physical parse per supplied document with its logical modules, discovers
+those modules and assigns parser diagnostics. On a lowering miss it lowers the module
+from a `ModuleLocation` paired with the exact parse that owns it. Authored providers and editor-exported declarations follow this same path.
 Inline children, including bundled ones, use their owning package's scope like
 any other module.
 
@@ -1151,8 +1172,7 @@ physical parse; their module and lowering identities remain distinct. Lowering
 uses the discovered module views without finding the child again by byte range
 or reparsing its text. Position queries retain original UTF-8/CRLF offsets.
 
-`FileDeclarations::syntax`, `FileSignatures::syntax` and `FileAnalysis::syntax` return
-`ModuleSyntax` directly: the matching root-or-inline AST view of the retained physical
+`ModuleView::syntax` returns `ModuleSyntax` directly: the matching root-or-inline AST view of the retained physical
 parse. Individual syntax children can still be absent during recovery.
 [ModuleSyntax](../../crates/kagari-syntax/src/ast/module.rs) item/descendant traversal
 includes child headers and excludes child bodies.
@@ -1166,7 +1186,7 @@ not discard the final token; unparsed error-node suffixes are not reparsed as ch
 items. Logical diagnostic projections preserve each original occurrence once.
 Ambiguous missing-end errors and parser limits stay with the physical owner.
 Complete physical diagnostics remain shared executable-validation evidence:
-direct into_codegen and check_program reject invalid source even when the visible
+`ProjectView::check_program` rejects invalid source even when the visible
 error belongs to another logical module. Program checks collect physical errors
 once per origin/revision and retain each module's semantic errors.
 
@@ -1216,7 +1236,7 @@ Builtin interpretation belongs to the [language/type owner](../../crates/kagari-
 not a registration or storage classification. `String` and the Range constructors use
 `DefinitionKind::NativeType` with reserved canonical identities. Portable inputs use
 `TyKind::Builtin(BuiltinType::String)` and `TyKind::Range`, not a raw
-`TyKind::NativeObject` naming one of those identities. [Common declaration preparation](../../crates/kagari-sema/src/analysis/declarations.rs)
+`TyKind::NativeObject` naming one of those identities. [Common declaration preparation](../../crates/kagari-sema/src/db/declarations.rs)
 checks constructor visibility, arity, fields, bounds and Host-category conflicts.
 The identity tags do not change Runtime Host behavior.
 
@@ -1264,8 +1284,8 @@ resolution facts. [Contextual navigation](../spec/packages.md#graph-resolution-a
 compares physical target spans.
 
 The [shared library assembly](hir-flow.md#3-how-inputs-become-loweredmodule)
-places packaged core and alloc documents inside the snapshot rather than storing
-them in `AnalysisDatabase`. Supplemental documents cannot replace bundled module
+places packaged core and alloc documents inside the snapshot rather than having
+`SemanticDb` select or inject them. Supplemental documents cannot replace bundled module
 identities. Source owns declarations, fields, bounds and complete Script bodies;
 Sema still checks canonical language-role identities and shapes.
 
@@ -1437,16 +1457,16 @@ host/storage types only; trait signatures carry no collection-access field.
 
 ## Optional source-tool facts
 
-`FileAnalysis::body_eligibility` returns positive evidence owned by the body checker,
+`ModuleView::body_eligibility` and `BodyView::eligibility` report positive evidence owned by the body checker,
 not a judgment based on whether a retained diagnostic happens to overlap a function.
 The checker records validity on the per-body result before diagnostic truncation.
 Eligibility also depends on the matching analysis environment. Parser, declaration/import and shared-signature validity is
 computed before bodies and travels with each retained file analysis. An invalid
 shared snapshot disables semantic optional queries conservatively; a local body
 error does not invalidate another successfully checked body. This evidence never
-authorizes compilation: `AnalysisSnapshot::check_program` retains the strict gate.
+authorizes compilation: `ProjectView::check_program` retains the strict gate.
 
-`FileAnalysis::static_initializer_eligibility` supplies the corresponding completion
+`ModuleView::static_initializer_eligibility` supplies the corresponding completion
 evidence for a static initializer. Invalid initializers cannot supply optional
 semantic facts merely because their source nodes were lowered successfully.
 
@@ -1469,7 +1489,7 @@ full origin. Separate name ranges support navigation and name diagnostics.
 Declaration preparation owns generic attribute-name diagnostics, including for local
 declarations. For example, report `UnsupportedAttribute` for `#[reflect]` and
 `UnknownAttribute` for `#[unknown]` at the authored attribute span. Carry the error
-in the signature snapshot, not the selected body's own diagnostics: an invalid
+in the declaration and signature diagnostics, not the selected body's own diagnostics: an invalid
 header makes bodies in that file unavailable. Full analysis must aggregate the same
 error once rather than rechecking names in `analyze_parsed`. Preserve `tool::*`
 metadata and the existing authority of installed native attributes.

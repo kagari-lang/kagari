@@ -1,5 +1,6 @@
 use crate::{
-    analysis::{AnalysisDatabase, AnalysisSnapshot, error::AnalysisError},
+    analysis::error::AnalysisError,
+    db::{ProjectView, SemanticDb},
     semantic::signatures::FunctionImplementation as CheckedImplementation,
     tests::{authored_sources, edit_source, with_foundation_sources},
 };
@@ -31,7 +32,7 @@ const INVALID_CLIENT: &str =
 const CONSTRUCTORS: &str =
     include_str!("../../../tests/fixtures/analysis/external/constructors.kgr");
 
-fn analyze(library: &str, text: &str) -> (AnalysisDatabase, AnalysisSnapshot, FileId, FileId) {
+fn analyze(library: &str, text: &str) -> (SemanticDb, ProjectView, FileId, FileId) {
     let mut documents = SourceDatabase::default();
     let sources = authored_sources(
         &mut documents,
@@ -48,23 +49,24 @@ fn analyze(library: &str, text: &str) -> (AnalysisDatabase, AnalysisSnapshot, Fi
         .find(|file| file.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let snapshot = db
         .snapshot(with_foundation_sources(sources), &Default::default())
         .unwrap();
     (db, snapshot, root, lib)
 }
 
-pub(super) fn assert_clean(snapshot: &AnalysisSnapshot) {
-    for file in snapshot.files() {
+pub(super) fn assert_clean(snapshot: &ProjectView) {
+    for file in snapshot.modules() {
         assert!(
-            file.result()
+            file.analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .all(|diagnostic| diagnostic.severity != Severity::Error),
             "{}: {:?}",
             file.source().name(),
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
     }
 }
@@ -74,8 +76,8 @@ fn external_source_preserves_fields_members_and_complete_script_definitions_with
     let (db, snapshot, root, lib) = analyze(LIBRARY, CLIENT);
     let library_source = snapshot.physical_sources().file(lib).unwrap();
     assert_clean(&snapshot);
-    let file = snapshot.file(library_source.id()).unwrap();
-    let facts = file.result().facts();
+    let file = snapshot.module(library_source.id()).unwrap();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let counter = &facts.lowered.module.headers.native_types[0];
     assert_eq!(counter.fields.len(), 3);
     assert_eq!(counter.fields[0].writeability, Writeability::Var);
@@ -158,21 +160,24 @@ fn external_source_preserves_fields_members_and_complete_script_definitions_with
 #[test]
 fn ordinary_native_syntax_is_checked_without_installed_bindings() {
     let source = Arc::new(SourceFile::new("ordinary.kgr", LIBRARY));
-    let mut db = AnalysisDatabase::new("/project").unwrap();
+    let mut db = SemanticDb::new("/project").unwrap();
     let snapshot = db
         .snapshot(
             SourceSnapshot::single_file(source.clone()),
             &Default::default(),
         )
         .unwrap();
-    let file = snapshot.file(source.id()).unwrap();
-    assert!(file.parsed.physical_diagnostics().is_empty());
+    let file = snapshot.module(source.id()).unwrap();
+    assert!(file.declaration_diagnostics().is_empty());
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let facts = file.result().facts();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     assert_eq!(facts.lowered.module.headers.native_types.len(), 1);
     assert_eq!(
         facts
@@ -194,8 +199,8 @@ fn ordinary_native_syntax_is_checked_without_installed_bindings() {
 #[test]
 fn external_native_fields_and_calls_enforce_mutability_visibility_bounds_and_arity() {
     let (_, snapshot, root, _) = analyze(LIBRARY, INVALID_CLIENT);
-    let file = snapshot.file(root).unwrap();
-    let diagnostics = file.result().diagnostics();
+    let file = snapshot.module(root).unwrap();
+    let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     assert!(
         diagnostics
             .iter()
@@ -238,7 +243,11 @@ fn authored_signatures_recognize_reserved_constructors_by_owner() {
     let client = include_str!("../../../tests/fixtures/analysis/external/constructor_client.kgr");
     let (_, snapshot, _, id) = analyze(CONSTRUCTORS, client);
     assert_clean(&snapshot);
-    let signatures = snapshot.file(id).unwrap().signatures().facts();
+    let signatures = snapshot
+        .module(id)
+        .unwrap()
+        .signatures(&Default::default())
+        .unwrap();
     let functions = signatures.functions();
     let text = functions
         .iter()
@@ -264,12 +273,12 @@ fn authored_signatures_recognize_reserved_constructors_by_owner() {
     );
     assert_clean(&nominal);
     let nominal = nominal
-        .files()
+        .modules()
         .find(|file| file.source().module_identity().package().as_str() == "api")
         .unwrap();
     let text = nominal
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|function| function.name == "text")
@@ -323,9 +332,7 @@ fn reserved_constructors_require_the_declared_shape() {
             ][..],
         ),
     ] {
-        let mut shapes = AnalysisDatabase::new("/constructor-shapes")
-            .unwrap()
-            .clone();
+        let mut shapes = SemanticDb::new("/constructor-shapes").unwrap().clone();
         let owner = ModuleIdentity::new(format!("kagari-{package}"), [module]).unwrap();
         let bundled = packaged_modules()
             .iter()
@@ -337,7 +344,7 @@ fn reserved_constructors_require_the_declared_shape() {
                 assert!(source.contains(valid));
                 source.replace(valid, text)
             });
-            let result = shapes.declarations(edited, &Default::default());
+            let result = shapes.snapshot(edited, &Default::default());
             assert!(
                 matches!(result, Err(AnalysisError::NativeApi(ref error)) if error.0.contains("invalid language constructor declaration shape")),
                 "{text}: {result:?}"
@@ -372,11 +379,11 @@ fn former_reference_owner_admits_ordinary_natives_from_authored_source() {
         .find(|file| file.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(with_foundation_sources(captured), &Default::default())
         .unwrap();
-    let file = snapshot.file(root).unwrap();
-    let diagnostics = file.result().diagnostics();
+    let file = snapshot.module(root).unwrap();
+    let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     let errors = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
@@ -389,8 +396,8 @@ fn former_reference_owner_admits_ordinary_natives_from_authored_source() {
         "{diagnostics:?}"
     );
     let store = file
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|function| function.name == "store")
@@ -421,7 +428,12 @@ fn missing_source_dependencies_are_not_admitted() {
         include_str!("../../../tests/fixtures/analysis/external/missing_dependency.kgr"),
         "",
     );
-    let diagnostics = snapshot.file(id).unwrap().result().diagnostics();
+    let diagnostics = snapshot
+        .module(id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(
         diagnostics
             .iter()

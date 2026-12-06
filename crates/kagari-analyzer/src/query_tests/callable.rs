@@ -1,4 +1,4 @@
-use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use crate::query_tests::{
     definition_path, fixture_module,
     native::{bindings_module, insert_bindings},
@@ -6,7 +6,7 @@ use crate::query_tests::{
 };
 use kagari_base::identity::DefinitionKind;
 use kagari_hir::hir::{expr::ExprKind, stmt::StmtKind};
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_sema::{
     declarations::DeclarationId, semantic::signatures::FunctionImplementation,
     typeck::table::CallTarget,
@@ -25,19 +25,23 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
         fixture_module("pkg", &[]),
         text,
     );
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             project_packages(sources.snapshot(), &[("pkg", "demo", "demo")]),
             &Default::default(),
         )
         .unwrap();
-    let analysis = snapshot.file(root).unwrap();
+    let analysis = snapshot.module(root).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let facts = analysis.result().facts();
+    let facts = analysis.analyze(&Default::default()).unwrap().facts();
     let mut seen = 0;
     for function in &facts.lowered.module.headers.functions {
         let expected = Ty::builtin(if function.name == "narrow" {
@@ -80,8 +84,8 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
                 Some(expected.clone())
             );
             assert_eq!(
-                analysis
-                    .queries()
+                FileQueries::new(analysis, &Default::default())
+                    .unwrap()
                     .call_signature_at(facts.lowered.module.expr_span(expression).start)
                     .unwrap()
                     .declaration,
@@ -104,19 +108,23 @@ fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
         fixture_module("pkg", &[]),
         text,
     );
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             project_packages(sources.snapshot(), &[("pkg", "demo", "demo")]),
             &Default::default(),
         )
         .unwrap();
-    let analysis = snapshot.file(root).unwrap();
+    let analysis = snapshot.module(root).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let facts = analysis.result().facts();
+    let facts = analysis.analyze(&Default::default()).unwrap().facts();
     let mut seen = Vec::new();
     for (id, expression) in facts.lowered.module.nodes.expressions() {
         let ExprKind::Call { callee, .. } = &expression.kind else {
@@ -166,8 +174,8 @@ fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
             _ => unreachable!(),
         };
         assert_eq!(applied.params, expected_params, "{name}");
-        let queried = analysis
-            .queries()
+        let queried = FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .call_signature_at(facts.lowered.module.expr_span(*callee).start)
             .unwrap();
         assert_eq!(queried.result, Ty::builtin(BuiltinType::I32));
@@ -214,16 +222,22 @@ fn call_signature_queries_keep_declared_types_for_invalid_source_trait_and_host_
         include_str!("../../tests/fixtures/native-echo-input.kgr"),
     );
     let expected = definition_path(demo, &[(DefinitionKind::Function, "echo")]);
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             project_packages(sources.snapshot(), &[("pkg", "demo", "demo")]),
             &Default::default(),
         )
         .unwrap();
-    let file = snapshot.file(root).unwrap();
-    assert!(!file.result().diagnostics().is_empty());
-    let script = file
-        .queries()
+    let file = snapshot.module(root).unwrap();
+    assert!(
+        !file
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    let script = FileQueries::new(file, &Default::default())
+        .unwrap()
         .call_signature_at(text.find("script(1)").unwrap())
         .unwrap();
     assert_eq!(
@@ -234,8 +248,8 @@ fn call_signature_queries_keep_declared_types_for_invalid_source_trait_and_host_
         ]
     );
     assert_eq!(script.result, Ty::builtin(BuiltinType::Bool));
-    let signature = file
-        .queries()
+    let signature = FileQueries::new(file, &Default::default())
+        .unwrap()
         .call_signature_at(text.find("demo::echo").unwrap())
         .unwrap();
     assert_eq!(signature.declaration, DeclarationId::Definition(expected));
@@ -244,8 +258,8 @@ fn call_signature_queries_keep_declared_types_for_invalid_source_trait_and_host_
         [("input".into(), Ty::builtin(BuiltinType::I32))]
     );
     assert_eq!(signature.result, Ty::builtin(BuiltinType::I32));
-    let method = file
-        .queries()
+    let method = FileQueries::new(file, &Default::default())
+        .unwrap()
         .call_signature_at(text.find("verify(1)").unwrap())
         .unwrap();
     assert_eq!(
@@ -253,7 +267,7 @@ fn call_signature_queries_keep_declared_types_for_invalid_source_trait_and_host_
         [("flag".into(), Ty::builtin(BuiltinType::Bool))]
     );
     assert_eq!(method.result, Ty::builtin(BuiltinType::I32));
-    let facts = file.result().facts();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let mut checked = 0;
     for (site, expression) in facts.lowered.module.nodes.expressions() {
         let ExprKind::Call { callee, .. } = &expression.kind else {
@@ -265,8 +279,8 @@ fn call_signature_queries_keep_declared_types_for_invalid_source_trait_and_host_
         let Some(applied) = &call.signature else {
             continue;
         };
-        let queried = file
-            .queries()
+        let queried = FileQueries::new(file, &Default::default())
+            .unwrap()
             .call_signature_at(facts.lowered.module.expr_span(*callee).start)
             .unwrap();
         let parameters = applied.params[usize::from(call.receiver.is_some())..].to_vec();

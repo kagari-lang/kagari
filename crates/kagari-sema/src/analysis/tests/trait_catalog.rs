@@ -1,14 +1,18 @@
-use crate::analysis::*;
+use crate::AnalysisError;
+use crate::db::ProjectView;
+use crate::db::SemanticDb;
 use crate::{
     aggregates::traits::MethodDefault,
-    analysis::body::FunctionAnalysis,
+    db::BodyView,
     declarations::DeclarationId,
     semantic::signatures::FunctionImplementation,
     tests::{authored_sources, with_foundation_sources, with_standard_sources},
     typeck::table::CallTarget,
 };
+use kagari_base::cancellation::CancellationToken;
 use kagari_base::identity::ModuleIdentity;
 use kagari_hir::hir::ids::BodyOwner;
+use kagari_source::identity::FileId;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -22,7 +26,7 @@ fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
     sources.set(name, text.into(), SourceLayer::Base).unwrap()
 }
 
-fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn analyze(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(
         with_standard_sources(sources.snapshot()),
         &Default::default(),
@@ -55,24 +59,37 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
         .unwrap()
         .id();
     let cancel = CancellationToken::default();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let snapshot = db.snapshot(sources, &cancel).unwrap();
-    let file = snapshot.file(root).unwrap();
+    let file = snapshot.module(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let authoring_catalog = file.to_unverified();
+    let authoring_catalog = file.analyze(&Default::default()).unwrap().clone();
     let catalog = &authoring_catalog.facts().aggregates;
     let implementation = catalog
         .implementations()
-        .find(|item| item.id.module() == file.result().facts().lowered.source.module_identity())
+        .find(|item| {
+            item.id.module()
+                == file
+                    .analyze(&Default::default())
+                    .unwrap()
+                    .facts()
+                    .lowered
+                    .source
+                    .module_identity()
+        })
         .unwrap();
     assert!(implementation.methods.is_empty());
     assert_eq!(catalog.implementation_methods(implementation).len(), 3);
     assert!(
-        file.result()
+        file.analyze(&Default::default())
+            .unwrap()
             .facts()
             .typed
             .signatures
@@ -92,8 +109,8 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
             assert!(matches!(method.default, Some(MethodDefault::Script)));
         }
     }
-    let native = snapshot.file(provider).unwrap();
-    let native_facts = native.result().facts();
+    let native = snapshot.module(provider).unwrap();
+    let native_facts = native.analyze(&Default::default()).unwrap().facts();
     let native_read = native_facts
         .lowered
         .module
@@ -111,7 +128,8 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
     );
     let defaults = || {
         native
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .typed
             .signatures
@@ -121,13 +139,15 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
     };
     assert!(defaults().all(|function| {
         native
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .typed
             .type_table
             .call_resolution(
                 native
-                    .result()
+                    .analyze(&Default::default())
+                    .unwrap()
                     .facts()
                     .lowered
                     .module
@@ -146,15 +166,23 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
 
     // The extra bound is legal on the helper, but the first default cannot prove it for Self.
     let sources = capture(&mut docs, invalid);
-    let signatures = db.signatures(sources.clone(), &cancel).unwrap();
+    let signatures = db.snapshot(sources.clone(), &cancel).unwrap();
     let native_file = provider;
-    let signature_file = signatures.file(native_file).unwrap();
+    let signature_file = signatures.module(native_file).unwrap();
     assert!(
-        signature_file.diagnostics().is_empty(),
+        signature_file
+            .signature_diagnostics(&Default::default())
+            .unwrap()
+            .is_empty(),
         "{:?}",
-        signature_file.diagnostics()
+        signature_file
+            .signature_diagnostics(&Default::default())
+            .unwrap()
     );
-    let methods = signature_file.signatures().facts().functions();
+    let methods = signature_file
+        .signatures(&Default::default())
+        .unwrap()
+        .functions();
     assert_eq!(
         methods
             .iter()
@@ -170,10 +198,11 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
         Err(AnalysisError::Cancelled)
     ));
     let failed = db.snapshot(sources, &Default::default()).unwrap();
-    let failed = failed.file(native_file).unwrap();
+    let failed = failed.module(native_file).unwrap();
     assert!(
         failed
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|diagnostic| matches!(
@@ -181,11 +210,12 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
                 DiagnosticKind::GenericBoundNotSatisfied { trait_name, .. } if trait_name == "Hash"
             )),
         "{:?}",
-        failed.result().diagnostics()
+        failed.analyze(&Default::default()).unwrap().diagnostics()
     );
     for (name, valid) in [("read", false), ("fixed", true)] {
         let function = failed
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .typed
             .signatures
@@ -195,7 +225,8 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
             .unwrap();
         assert_eq!(
             failed
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .facts()
                 .typed
                 .body_is_valid(BodyOwner::Function(function.id)),
@@ -205,13 +236,15 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
     }
     assert!(defaults().all(|function| {
         native
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .typed
             .type_table
             .call_resolution(
                 native
-                    .result()
+                    .analyze(&Default::default())
+                    .unwrap()
                     .facts()
                     .lowered
                     .module
@@ -234,7 +267,7 @@ fn adding_a_script_default_satisfies_old_impls_without_changing_method_identity(
     let mut sources = SourceDatabase::default();
     let text = "trait Action { fn act(self) -> i32; } struct Point {} impl Action for Point {}";
     let root = insert(&mut sources, "root", text);
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
     sources
         .set(
@@ -244,17 +277,27 @@ fn adding_a_script_default_satisfies_old_impls_without_changing_method_identity(
         )
         .unwrap();
     let new = analyze(&mut db, &sources);
-    let before = old.file(root).unwrap();
-    let after = new.file(root).unwrap();
-    assert!(!before.result().diagnostics().is_empty());
+    let before = old.module(root).unwrap();
+    let after = new.module(root).unwrap();
     assert!(
-        after.result().diagnostics().is_empty(),
-        "{:?}",
-        after.result().diagnostics()
+        !before
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
     );
-    let authoring_before = before.to_unverified();
+    assert!(
+        after
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
+        "{:?}",
+        after.analyze(&Default::default()).unwrap().diagnostics()
+    );
+    let authoring_before = before.analyze(&Default::default()).unwrap().clone();
     let before = &authoring_before.facts().aggregates;
-    let authoring_after = after.to_unverified();
+    let authoring_after = after.analyze(&Default::default()).unwrap().clone();
     let after = &authoring_after.facts().aggregates;
     let a = before
         .traits()
@@ -277,14 +320,22 @@ fn method_catalog_preserves_checked_bounds_beside_an_invalid_constraint() {
         "root",
         "use core::cmp::Eq; use core::hash::Hash; trait Reader<T: Eq + Hash> { fn read<U>(self, value: U) -> U where U: Missing + Eq + Hash; }",
     );
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let file = snapshot.file(root).unwrap();
-    assert_eq!(file.result().diagnostics().len(), 1);
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let file = snapshot.module(root).unwrap();
     assert_eq!(
-        file.result().diagnostics()[0].kind.code(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .len(),
+        1
+    );
+    assert_eq!(
+        file.analyze(&Default::default()).unwrap().diagnostics()[0]
+            .kind
+            .code(),
         "KG_TYPE_UNKNOWN_TRAIT"
     );
-    let authoring_facts = file.to_unverified();
+    let authoring_facts = file.analyze(&Default::default()).unwrap().clone();
     let facts = authoring_facts.facts();
     let method = &facts
         .aggregates
@@ -311,7 +362,13 @@ fn method_catalog_preserves_checked_bounds_beside_an_invalid_constraint() {
         method.generic_params[0].owner,
         method.generic_params[1].owner
     );
-    assert!(file.result().clone().into_codegen().is_err());
+    assert!(
+        file.analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_err()
+    );
 }
 
 #[test]
@@ -322,15 +379,22 @@ fn duplicate_trait_and_impl_methods_are_diagnosed_before_codegen() {
     ] {
         let mut sources = SourceDatabase::default();
         let file = insert(&mut sources, "root", text);
-        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-        let file = snapshot.file(file).unwrap();
+        let snapshot = analyze(&mut SemanticDb::default(), &sources);
+        let file = snapshot.module(file).unwrap();
         assert!(
-            file.result()
+            file.analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .any(|d| d.kind.code() == "KG_RESOLVE_DUPLICATE_METHOD")
         );
-        assert!(file.result().clone().into_codegen().is_err());
+        assert!(
+            file.analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err()
+        );
     }
 }
 
@@ -341,15 +405,15 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
     insert(&mut sources, "lib", library);
     let text = "use pkg::lib::View; fn read(x: View) -> i32 { x.read() }";
     let root = insert(&mut sources, "root", text);
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let declarations = db
-        .declarations(
+        .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
     let DeclarationId::Definition(ref owner) = declarations
-        .file(root)
+        .module(root)
         .unwrap()
         .declarations()
         .iter()
@@ -359,17 +423,24 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
     else {
         panic!("function");
     };
-    let body = db
-        .body(
+    let body_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            owner,
             &Default::default(),
         )
+        .unwrap();
+    let body = body_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
-    let call = |body: &FunctionAnalysis, return_type| {
+    let call = |body: &BodyView, return_type| {
         let module = &body.lowered().module;
-        let function = &module.headers.functions[body.function().index()];
+        let function = &module.headers.functions[match body.body_owner() {
+            BodyOwner::Function(id) => id.index(),
+            _ => panic!("selected function"),
+        }];
         let tail = module
             .block(module.function_body(function.id).unwrap())
             .tail_expr()
@@ -391,12 +462,16 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
             SourceLayer::Overlay,
         )
         .unwrap();
-    let refreshed = db
-        .body(
+    let refreshed_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            owner,
             &Default::default(),
         )
+        .unwrap();
+    let refreshed = refreshed_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(refreshed.diagnostics().is_empty());
@@ -408,12 +483,16 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
             SourceLayer::Overlay,
         )
         .unwrap();
-    let invalidated = db
-        .body(
+    let invalidated_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            owner,
             &Default::default(),
         )
+        .unwrap();
+    let invalidated = invalidated_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(call(&invalidated, BuiltinType::String), target);
@@ -424,26 +503,30 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
             .iter()
             .any(|d| d.kind.code() == "KG_TYPE_RETURN_TYPE_MISMATCH")
     );
-    let mut fresh_db = AnalysisDatabase::default();
+    let mut fresh_db = SemanticDb::default();
     let fresh_declarations = fresh_db
-        .declarations(
+        .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
     let query = owner.clone();
     let fresh_owner = fresh_declarations
-        .file(root)
+        .module(root)
         .unwrap()
         .declarations()
         .canonical_source_name(&query)
         .unwrap();
-    let fresh = fresh_db
-        .body(
+    let fresh_project = fresh_db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            fresh_owner,
             &Default::default(),
         )
+        .unwrap();
+    let fresh = fresh_project
+        .module_by_identity((fresh_owner).module())
+        .expect("selected module")
+        .body(fresh_owner, &Default::default())
         .unwrap()
         .unwrap();
     invalidated.type_table().assert_same_source_facts(

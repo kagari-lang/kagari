@@ -1,8 +1,10 @@
 use super::*;
+use crate::db::SemanticDb;
 use crate::tests::analyze_with_standard;
 use crate::typeck::table::CallTarget;
 use kagari_hir::hir::expr::ExprKind;
 use kagari_source::diagnostic::DiagnosticKind;
+use kagari_source::source::SourceFile;
 
 #[test]
 fn terminating_array_members_do_not_contribute_or_enable_later_type_joins() {
@@ -726,7 +728,7 @@ fn terminating_callee_keeps_its_receiver_in_each_revision() {
     let root = sources
         .set("callee-reuse.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -743,7 +745,12 @@ fn terminating_callee_keeps_its_receiver_in_each_revision() {
         .unwrap();
     new.check_program(root, &Default::default()).unwrap();
     for snapshot in [&old, &new] {
-        let facts = snapshot.file(root).unwrap().result().facts();
+        let facts = snapshot
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts();
         let mut found = false;
         for (id, expr) in facts.lowered.module.nodes.expressions() {
             if let ExprKind::Call { callee, .. } = expr.kind {

@@ -2,7 +2,7 @@
 
 use super::tests::assert_clean;
 use crate::{
-    analysis::{AnalysisDatabase, FileAnalysis},
+    db::{ModuleView, SemanticDb},
     resolver::resolved::ResolvedName,
     tests::{edit_source, with_standard_sources},
 };
@@ -20,8 +20,8 @@ use kagari_types::{
 use std::sync::Arc;
 
 /// Check both forwarders against their authored trait member and generic obligation.
-fn check_forwarding_declarations(file: &FileAnalysis) {
-    let facts = file.result().facts();
+fn check_forwarding_declarations(file: ModuleView<'_>) {
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let definitions = file.declarations();
     let root = definitions.source_root(&Protocol::From.module()).unwrap();
     for (trait_name, method_name) in [("Into", "into"), ("TryInto", "try_into")] {
@@ -62,7 +62,7 @@ fn authored_foundation_roles_and_forwarders_control_application() {
     ));
     let root = source.id();
     let sources = with_standard_sources(SourceSnapshot::single_file(source));
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let cancel = Default::default();
     let fingerprint = db.environment_fingerprint(&cancel).unwrap();
     let snapshot = db.snapshot(sources.clone(), &cancel).unwrap();
@@ -71,20 +71,28 @@ fn authored_foundation_roles_and_forwarders_control_application() {
         .iter()
         .find(|m| m.module_identity() == &Protocol::From.module())
         .unwrap();
-    check_forwarding_declarations(snapshot.file(convert.id()).unwrap());
+    check_forwarding_declarations(snapshot.module(convert.id()).unwrap());
     let roles = snapshot
-        .files()
-        .map(|file| file.result().facts().declarations.language_items.len())
+        .modules()
+        .map(|file| {
+            file.analyze(&Default::default())
+                .unwrap()
+                .facts()
+                .declarations
+                .language_items
+                .len()
+        })
         .sum::<usize>();
     assert_eq!(roles, LangRole::ALL.len());
-    let file = snapshot.file(root).unwrap();
+    let file = snapshot.module(root).unwrap();
     {
         let result = file
             .declarations()
             .canonical_source_name(&binding::result_declaration())
             .unwrap();
         let result = file
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .aggregates
             .enumerations()
@@ -99,7 +107,7 @@ fn authored_foundation_roles_and_forwarders_control_application() {
             [("Ok", false), ("Err", true)]
         );
     }
-    let facts = file.result().facts();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let iteration = facts
         .lowered
         .module
@@ -148,10 +156,15 @@ fn authored_foundation_roles_and_forwarders_control_application() {
     });
     let rejected = db.snapshot(altered, &cancel).unwrap();
     assert_eq!(fingerprint, db.environment_fingerprint(&cancel).unwrap());
-    assert!(rejected.files().flat_map(|file| file.result().diagnostics()).any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "add" && reason.contains("member shapes"))));
+    assert!(rejected.modules().flat_map(|file| file.analyze(&Default::default()).unwrap().diagnostics()).any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "add" && reason.contains("member shapes"))));
     // Removing just the blanket leaves TryFrom and its concrete impls intact.
 
-    let facts = snapshot.file(convert.id()).unwrap().result().facts();
+    let facts = snapshot
+        .module(convert.id())
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     let implementation = facts
         .lowered
         .module
@@ -173,9 +186,10 @@ fn authored_foundation_roles_and_forwarders_control_application() {
     let rejected = db.snapshot(missing, &cancel).unwrap();
     assert!(
         rejected
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(&d.kind, DiagnosticKind::UnknownName { name } if name == "try_into"))
@@ -197,9 +211,10 @@ fn authored_foundation_roles_and_forwarders_control_application() {
         });
         let rejected = db.snapshot(constrained, &cancel).unwrap();
         let diagnostics = rejected
-            .file(replacement.id())
+            .module(replacement.id())
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics();
         assert!(diagnostics.iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { reason, .. } if reason == "invalid static conversion relationship")), "{from}: {diagnostics:?}");
         assert!(
@@ -216,6 +231,6 @@ fn authored_foundation_roles_and_forwarders_control_application() {
         text.replace("#[lang = \"add\"]", "#[meta = \"add\"]")
     });
     let rejected = db.snapshot(incomplete, &cancel).unwrap();
-    assert!(rejected.files().flat_map(|file| file.result().diagnostics()).any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "add" && reason.contains("missing required"))));
+    assert!(rejected.modules().flat_map(|file| file.analyze(&Default::default()).unwrap().diagnostics()).any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "add" && reason.contains("missing required"))));
     snapshot.check_program(root, &cancel).unwrap();
 }

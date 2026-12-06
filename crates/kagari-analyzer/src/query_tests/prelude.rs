@@ -1,10 +1,9 @@
-use crate::{
-    AnalyzerQueries,
-    query_tests::{fixture_module, native::insert_bindings, project_packages, set_fixture},
-};
+use crate::file::FileQueries;
+use crate::query_tests::{fixture_module, native::insert_bindings, project_packages, set_fixture};
 use kagari_base::span::Span;
 use kagari_hir::hir::expr::ExprKind;
-use kagari_sema::analysis::*;
+use kagari_sema::db::ProjectView;
+use kagari_sema::db::SemanticDb;
 use kagari_sema::{resolver::resolved::ResolvedName, typeck::table::CallTarget};
 use kagari_source::{
     diagnostic::DiagnosticKind, identity::FileId, source_database::SourceDatabase,
@@ -13,7 +12,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 const FORMER_HELPERS: [&str; 4] = ["type_of", "get_field", "set_field", "set_index"];
 
-fn analyze(text: &str) -> (AnalysisSnapshot, FileId) {
+fn analyze(text: &str) -> (ProjectView, FileId) {
     let mut sources = SourceDatabase::default();
     let file = set_fixture(
         &mut sources,
@@ -22,7 +21,7 @@ fn analyze(text: &str) -> (AnalysisSnapshot, FileId) {
         text,
     );
     insert_bindings(&mut sources);
-    let result = AnalysisDatabase::default()
+    let result = SemanticDb::default()
         .snapshot(
             project_packages(sources.snapshot(), &[("pkg", "demo", "demo")]),
             &Default::default(),
@@ -36,8 +35,8 @@ fn undeclared_former_helpers_report_an_unknown_callee() {
     for name in FORMER_HELPERS {
         let text = format!("fn bad() {{ {name}(1); }} fn good(x: i32) -> i32 {{ x }}");
         let (snapshot, file) = analyze(&text);
-        let file = snapshot.file(file).unwrap();
-        let facts = file.result().facts();
+        let file = snapshot.module(file).unwrap();
+        let facts = file.analyze(&Default::default()).unwrap().facts();
         let (callee, _) = facts
             .lowered
             .module
@@ -55,7 +54,7 @@ fn undeclared_former_helpers_report_an_unknown_callee() {
             .unwrap();
         assert!(facts.typed.type_table().call_resolution(call).is_none());
         let offset = text.find(name).unwrap();
-        let diagnostics = file.result().diagnostics();
+        let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
         assert_eq!(diagnostics.len(), 1, "{name}: {diagnostics:?}");
         assert_eq!(
             diagnostics[0].kind,
@@ -65,12 +64,25 @@ fn undeclared_former_helpers_report_an_unknown_callee() {
             diagnostics[0].span,
             Some(Span::new(offset, offset + name.len()))
         );
-        assert!(file.queries().definition_at(offset).is_none());
+        assert!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .definition_at(offset)
+                .is_none()
+        );
         assert_eq!(
-            file.queries().type_at(text.rfind(" x }").unwrap() + 1),
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .type_at(text.rfind(" x }").unwrap() + 1),
             Some(Ty::builtin(BuiltinType::I32))
         );
-        assert!(file.result().clone().into_codegen().is_err());
+        assert!(
+            file.analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err()
+        );
     }
 }
 
@@ -80,13 +92,16 @@ fn former_helper_spellings_resolve_as_ordinary_functions_and_parameters() {
         let declaration = format!("fn {name}(x: i32) -> i32 {{ x }}");
         let text = format!("{declaration} fn main() -> i32 {{ {name}(4) }}");
         let (snapshot, file) = analyze(&text);
-        let file = snapshot.file(file).unwrap();
+        let file = snapshot.module(file).unwrap();
         assert!(
-            file.result().diagnostics().is_empty(),
+            file.analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
-        let facts = file.result().facts();
+        let facts = file.analyze(&Default::default()).unwrap().facts();
         let (call, _) = facts
             .lowered
             .module
@@ -111,26 +126,34 @@ fn former_helper_spellings_resolve_as_ordinary_functions_and_parameters() {
                 .target,
             CallTarget::Function(function.id)
         );
-        let declaration_site = file
-            .queries()
+        let declaration_site = FileQueries::new(file, &Default::default())
+            .unwrap()
             .definition_at(text.find(name).unwrap())
             .unwrap();
         assert_eq!(
-            file.queries().definition_at(text.rfind(name).unwrap()),
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .definition_at(text.rfind(name).unwrap()),
             Some(declaration_site)
         );
-        assert!(file.result().clone().into_codegen().is_ok());
+        assert!(
+            file.analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_ok()
+        );
 
         let text = format!("{declaration} fn bad({name}: i32) {{ {name}(4); }}");
         let (snapshot, file) = analyze(&text);
-        let file = snapshot.file(file).unwrap();
-        let diagnostics = file.result().diagnostics();
+        let file = snapshot.module(file).unwrap();
+        let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
         assert_eq!(diagnostics.len(), 1, "{name}: {diagnostics:?}");
         assert!(matches!(
             diagnostics[0].kind,
             DiagnosticKind::InvalidCallTarget { .. }
         ));
-        let facts = file.result().facts();
+        let facts = file.analyze(&Default::default()).unwrap().facts();
         let (callee, _) = facts
             .lowered
             .module
@@ -159,8 +182,8 @@ fn invalid_values_and_type_only_names_are_rejected_without_losing_neighbor_targe
             "use demo::bindings; fn answer() -> i32 {{ 42 }} struct Point {{}} enum Mode {{ Ready }} trait View {{}} fn bad() {{ val value = {name}; }} fn good(x: i32) -> i32 {{ x }}"
         );
         let (snapshot, file) = analyze(&text);
-        let file = snapshot.file(file).unwrap();
-        let facts = file.result().facts();
+        let file = snapshot.module(file).unwrap();
+        let facts = file.analyze(&Default::default()).unwrap().facts();
         let value_start = text.find("val value = ").unwrap() + "val value = ".len();
         let (value, _) = facts
             .lowered
@@ -185,33 +208,43 @@ fn invalid_values_and_type_only_names_are_rejected_without_losing_neighbor_targe
         );
         assert_eq!(facts.typed.type_table().expr_type(value), Some(Ty::error()));
         assert!(
-            file.result()
+            file.analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .any(|d| d.kind.code() == expected_code),
             "{name}: {:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
         assert_eq!(
-            file.result()
+            file.analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .any(|d| d.kind.code() == "KG_RESOLVE_UNKNOWN_NAME"),
             type_only
         );
         assert!(
-            file.queries()
+            FileQueries::new(file, &Default::default())
+                .unwrap()
                 .definition_at(text.rfind(" x }").unwrap() + 1)
                 .is_some()
         );
-        assert!(file.result().clone().into_codegen().is_err());
+        assert!(
+            file.analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err()
+        );
     }
     let (snapshot, file) = analyze("fn bad() { missing; }");
     assert!(
         snapshot
-            .file(file)
+            .module(file)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| d.kind.code() == "KG_RESOLVE_UNKNOWN_NAME")

@@ -1,4 +1,4 @@
-use crate::analysis::AnalysisDatabase;
+use crate::db::SemanticDb;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_core_source::packaged_modules;
 use kagari_source::{
@@ -44,7 +44,7 @@ fn only_constructing_a_future_adds_its_canonical_owner() {
         .iter()
         .find(|file| file.module_identity() == owner)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     // The syntax role works with just its owner, without any package alias.
     let complete = source
         .clone()
@@ -65,9 +65,10 @@ fn only_constructing_a_future_adds_its_canonical_owner() {
         assert_eq!(node.dependencies(), expected, "{name}");
         snapshot.check_program(node.file, &cancel).unwrap();
         let diagnostics = without_owner
-            .file(node.file)
+            .module(node.file)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics();
         if constructs_future {
             assert!(

@@ -471,7 +471,7 @@ mod tests {
         exec_types::{PublicItem, inherent::InherentTable},
         layout::{EnumLayout, EnumVariantLayout},
     };
-    use kagari_sema::analysis::AnalysisDatabase;
+    use kagari_sema::db::SemanticDb;
     use kagari_types::{
         declaration::{FnSignatureCore, Param, VariantDef},
         language::{Protocol, binding},
@@ -631,7 +631,7 @@ mod tests {
             .iter()
             .find(|m| m.module_identity() == &identity)
             .unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let source = include_foundation(Default::default(), &cancel).unwrap();
         let snapshot = db.snapshot(source, &cancel).unwrap();
         let checked = snapshot.check_program(cmp.id(), &cancel).unwrap();

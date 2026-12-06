@@ -133,10 +133,10 @@ Strict `compile_package` never injects or replaces a project-selected source.
 The standard bundle convenience API supplies authored library sources and
 selects defaults for client packages, separately from preparing Rust execution
 bindings. Use `prepare_session_snapshot` for a session's editable sources or
-`prepare_snapshot` for explicitly chosen client packages. General snapshot
-queries (`analyze`, `compile_snapshot`, `declarations`, `signatures`, `body`)
-use the supplied scopes without selecting standard defaults. A caller can also
-supply the source and selected prelude without Rust implementations. Neither
+`prepare_snapshot` for explicitly chosen client packages. The SDK's `declarations`,
+`analyze` and `compile_snapshot` use the supplied scopes without selecting standard
+defaults; signature and body queries use the resulting project's captured scopes.
+A caller can also supply the source and selected prelude without Rust implementations. Neither
 route publishes editor files. Use
 `install_standard_and_providers` to seal a manifest-free batch with the standard
 library. Other providers use their own authored scopes, including explicit imports
@@ -190,22 +190,20 @@ describes importer scopes and rescan behavior.
 ## Source snapshots
 
 `kagari-hir` lowers source to HIR and resolves module namespaces. `kagari-sema`
-checks declarations and bodies; position-based editor queries are supplied by the
-separate `kagari-analyzer` library, not the SDK. Import `kagari_analyzer::AnalyzerQueries`
-and call `.queries()` on the retained declaration, signature, selected-body, file or snapshot
-result. For example, `file.queries().definition_at(offset)` borrows that file's facts without
-checking more source. See [query views and indexes](../architecture/hir.md#editor-query-views-and-indexes).
-Compiler/SDK production targets do not depend on analyzer; lint owns its own private projections.
+checks declarations and bodies. The separate `kagari-analyzer` library supplies
+position-based editor queries; compiler/SDK production targets do not depend on it.
+Import `kagari_analyzer::AnalyzerQueries` to open `project.queries()` on a `ProjectView`.
+For example, `project.queries().definition_at(file, offset, cancel)` routes the cursor
+and checks the relevant logical module as needed. Opening the adapter alone does not
+check more source. See [query views and indexes](../architecture/hir.md#editor-query-views-and-indexes).
 
-A new analysis request computes the stages it needs from its supplied source
-snapshot and current analysis settings, even when the source is unchanged. It
-does not consult earlier source parses, lowerings or checked facts. Authored
-provider preparation can retain documents and executable evidence, not a prior
-HIR result. Exported documents are parsed as part of the editor's request.
-Reading a retained analysis through `.queries()` is not a new analysis request. See the
+A new `ProjectView` uses the supplied source snapshot and captured settings. Sema
+can reuse parses and lowerings only for exact source views, and can reuse detached
+semantic facts only when the relevant inputs match. A retained view keeps its exact
+source locations and environment after edits. See the
 [HIR query contract](../architecture/hir.md#query-work-reuse-and-publication).
 
-An engine owns a source database and an analysis database. `load_source` reads
+An engine owns a source database and a Sema `SemanticDb`. `load_source` reads
 disk text, `set_source` supplies host text or an editor overlay, and
 `close_overlay` exposes the latest base text again. Relative file paths resolve
 against the database's captured absolute root. File URIs and local paths share
@@ -224,14 +222,17 @@ HIR analysis accepts source input so facts retain file/revision/module ownership
 artifact options can replace it. Bytecode, artifact header and loader identity
 must agree. Runtime load names remain labels for the current runtime module store.
 
-`source_snapshot` captures immutable inputs. `analyze` returns partial semantic
-facts and diagnostics for tools; `compile_snapshot` selects a file and requires
-checked facts for its entire reachable dependency closure before code generation.
+`source_snapshot` captures immutable physical inputs. `declarations(source, cancel)`
+opens a `ProjectView` with eagerly prepared syntax, lowering, imports and named
+declarations. `analyze(source, cancel)` returns the same view type after checking
+all logical modules; source errors can leave recoverable facts and diagnostics.
+`compile_snapshot` selects a file and requires checked facts for its reachable
+dependency closure before code generation.
 `CheckedModule::program()` exposes that immutable CheckedProgram and its root;
 the former single-root `analyzed()` accessor is removed. Dependency-body errors
-retain dependency-owned locations, even for unused imports. Both snapshot entry
-points accept a cancellation token. Program IR verifies declaration-to-module/
-function bindings without executing script code. Artifact emission includes the
+retain dependency-owned locations, even for unused imports. Cancellation is distinct
+from source diagnostics: a cancelled stage returns an error, not unfinished facts.
+Program IR verifies declaration-to-module/function bindings without executing script code. Artifact emission includes the
 complete program. Loading preflights every member's bytecode and host bindings
 before publication or resource accounting. Binding validation covers every member before an entry function runs.
 `compile_source` supplies base text through this same database, so an active
@@ -239,14 +240,15 @@ overlay still takes precedence. Installed declarations are analysis inputs: a ne
 request checks against the current declarations, while retained analysis keeps its
 original environment.
 
-`declarations(source_snapshot, cancel)` returns a `DeclarationSnapshot` with
-per-file module names, named declarations and parse/declaration diagnostics.
-`signatures(source_snapshot, cancel)` returns a `SignatureSnapshot` with checked
-signature facts and signature diagnostics. Neither entry resolves body names,
-collects local bindings, checks bodies or evaluates constants. These queries are
-body-independent tools; their results cannot be passed to code generation.
-`SignatureQueries::definition_at(byte_offset)` follows declaration sites and
-checked signature type names, including imported source and shared external types.
+`ProjectView::module(file)` returns a `ModuleView` for the exact logical file.
+It exposes module names, named declarations and parse/declaration diagnostics
+without further checking. `module.signatures(cancel)` and
+`module.signature_diagnostics(cancel)` deepen the same view through signatures.
+Neither depth resolves body names, collects local bindings, checks bodies or
+evaluates constants. These results are not code-generation inputs.
+`project.queries().signature_definition_at(module, byte_offset, cancel)` follows
+checked signature type names and declaration sites, including imported source and
+shared external types.
 In `game::api::Player`, only the `Player` token selects the type declaration;
 `game`, `api` and `::` do not select `Player`. This follows the path syntax for
 both ordinary native objects and external Host types, including through aliases.
@@ -255,10 +257,11 @@ Signature queries do not offer body-reference navigation before body analysis.
 Full `analyze` and compilation enforce the same language semantics.
 
 `analyze_source(source, cancel)` and `analyze_package(inputs, cancel)` retain a
-`SourceAnalysis` under the engine's installed declarations. Its `snapshot()` and
-`root()` are the optional-tool handoff; `check(cancel)` requires the existing
-strict checked-program gate and returns `CheckedModule` without repeating semantic
-processing. `compile_source`, `compile_package` and `compile_snapshot` use that
+`SourceAnalysis` under the engine's installed declarations. Its `snapshot()`
+returns `&ProjectView`, initially at declaration depth, and `root()` identifies
+its entry file. `check(cancel)` uses `ProjectView::check_program`, checking any
+remaining reachable modules on that view before returning `CheckedModule`.
+`compile_source`, `compile_package` and `compile_snapshot` use that
 same gate. Package analysis still requires complete `ProgramInputs`; acquisition
 recovery cannot introduce partial executable inputs. Retained handles keep their
 old facts across later edits. Lint policy is supplied to the separate linter,
@@ -274,28 +277,22 @@ Signature queries build the shared aggregate catalog after declaration signature
 are available, then validate applied struct/enum bounds in parameters, returns,
 fields and payloads. Imported templates and facades use the same contracts as body
 checking. Signature facts and diagnostics refer to that request's declarations
-and source locations. Full analysis consumes the checked signature result from
-the same request rather than checking signatures separately for each body.
+and source locations. The project retains shared signature facts for deeper
+queries; local bindings never appear in declaration-only results.
 
-`AnalysisSnapshot::declaration_snapshot()` and `signature_snapshot()` expose the
-immutable stage results consumed by that full analysis request. Old snapshots
-retain their source locations; local bindings created by full analysis never
-appear in declaration-only results. Cancellation returns an error, not a partial
-result. Standalone function queries are available through
-`body(source, definition, cancel)`. This returns an immutable `FunctionAnalysis`,
-or `None` if the declaration has no body in that snapshot. Its analyzer
-`FunctionQueries` type/receiver view is restricted to the selected function, and
-its binding/declaration facts exclude neighboring local bindings.
-Raw local IDs belong to that result's lowering; retained binding handles
-cannot be resolved in a different analysis.
+`module.body(&definition, cancel)` returns `Result<Option<BodyView>, AnalysisError>`.
+An absent, foreign or bodyless definition produces `None`. Analyzer operations such
+as `project.queries().body_type_at(&body, byte_offset)` read the selected body's
+facts. Raw local handles require the matching lowering and owner.
 
-Function queries prepare constant prerequisites and check the selected function
-and its module's runtime static initializers, without checking unrelated ordinary
-function bodies. Prerequisite and body diagnostics belong to the result;
-parse/declaration/signature diagnostics remain on its retained signature snapshot.
-Selected results do not produce checked modules or bypass full-program validation.
-Full analysis batches bodies through the same resolver and type checker; compilation
-requires valid facts for the complete reachable dependency closure.
+For a function, the selected query prepares constant prerequisites and checks the
+function and its module's runtime static initializers, without checking unrelated
+ordinary function bodies. Body and prerequisite diagnostics belong to `BodyView`;
+parse, declaration and signature diagnostics are available through `ModuleView`.
+For diagnostics by physical file, including its inline modules, use
+`project.diagnostics(file, cancel)` or the `diagnostics_for(files, cancel)` batch.
+Neither selected-body facts nor diagnostics authorize compilation; the checked
+program requires valid facts for the complete reachable dependency closure.
 
 Embedding diagnostic ranges contain file identity, document revision and byte
 range. Hosts must reject stale ranges before applying editor actions. UTF-8 and
@@ -439,7 +436,7 @@ leading or trailing trivia does not become part of a declaration target.
 including named items, parameters, generic parameters and local bindings.
 Only explicitly recorded declaration sites participate; a synthetic module
 initializer or incomplete name cannot turn its wider source span into a target.
-`DeclarationFileQueries::member_at` applies this rule to fields and enum variants
+`SnapshotQueries::declared_member_at` applies this rule to fields and enum variants
 before body analysis; missing member names retain recovery facts but have no
 declaration-site target.
 
@@ -508,7 +505,7 @@ checked field types use the request's current arena. A variant's nominal
 declaration path contains its enum owner and a `Variant` name/occurrence segment,
 so reordering uniquely named variants changes slots without changing declaration
 identity. Source maps retain exact member-name ranges. Analyzer's
-`DeclarationFileQueries::member_at` and `DeclarationQueries::member_at` select those sites
+`SnapshotQueries::declared_member_at` selects those sites
 without analyzing bodies; `FileQueries::definition_at` returns the same declaration there.
 Duplicate variant names retain separate identities and report
 `KG_RESOLVE_DUPLICATE_VARIANT` at the repeated name; erroneous declarations remain
@@ -516,8 +513,8 @@ queryable, but cannot pass the checked-codegen boundary.
 
 Enum variants retain an ordered list of declaration-owned payload type references.
 Signature checking visits every payload annotation, preserving Error facts for
-unknown/missing types and usable facts for later members. `SignatureQueries::type_at`
-queries those annotations before body analysis. Full analysis retains their type
+unknown/missing types and usable facts for later members.
+`SnapshotQueries::signature_type_at` queries those annotations before body analysis. Full analysis retains their type
 declaration targets for navigation. The shared aggregate catalog includes nominal
 enum/variant signatures and payload types for reachable source dependencies. Body
 checking uses these current payload contracts, and public enum ABI metadata
@@ -553,9 +550,10 @@ projections are normalized after substitution. Standard
 Option/Result/ControlFlow propagation is implemented by authored core Script
 bodies and needs no stdlib registration.
 
-`AnalysisSnapshot::declaration(id)` finds a named declaration at that snapshot's
-revision, but rejects a local binding from a different analysis. Local binding
-identities belong to the returned analysis, not to a file revision. The original
+`ProjectView::declaration(id)` finds a named declaration or generic binder from
+that view without checking signatures or bodies. It does not look up lexical
+bindings; use the matching body or analyzed module's declarations for those.
+Local binding identities belong to the analysis, not to a file revision. The original
 snapshot remains usable after edits. See the runnable
 [`source_queries` example](../../crates/kagari/examples/source_queries.rs).
 

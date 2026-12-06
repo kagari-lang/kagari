@@ -2,11 +2,14 @@
 
 use crate::{
     aggregates::{AggregateCatalog, FieldSignature},
-    analysis::signatures::{FileSignatures, SignatureSnapshot},
     compile_input::{
         declarations::ImplementationInput,
         native::{authored_native, project_declared_signature},
         program::SourceInputError,
+    },
+    db::{
+        ProjectView,
+        signatures::{SignatureFacts, SignedModule},
     },
     resolver::resolved::ResolvedName,
     semantic::signatures::FunctionImplementation,
@@ -28,6 +31,7 @@ use kagari_hir::hir::{
         function::{FunctionImplementation as HirImplementation, FunctionKind},
     },
 };
+use kagari_hir::imports::ModuleGraph;
 use kagari_source::{diagnostic::Severity, identity::FileId};
 use kagari_types::{
     callable::CallableKind,
@@ -68,7 +72,7 @@ pub struct ProviderModule {
 /// associated constant initializer or a parameterized associated output in an impl).
 /// This does not establish executable evidence or configure any Host capabilities.
 pub fn project_provider_modules(
-    snapshot: &SignatureSnapshot,
+    snapshot: &ProjectView,
     files: impl IntoIterator<Item = FileId>,
     cancel: &CancellationToken,
 ) -> Result<Vec<ProviderModule>, SourceInputError> {
@@ -79,7 +83,7 @@ pub fn project_provider_modules(
         .map(|id| {
             check_cancel(cancel)?;
             let file = snapshot
-                .file(id)
+                .module(id)
                 .ok_or(invalid("missing provider signature file"))?;
 
             if !owners.insert(file.source().module_identity()) {
@@ -92,12 +96,11 @@ pub fn project_provider_modules(
         return Ok(Vec::new());
     }
 
-    let aggregates = snapshot.aggregate_catalog();
-    for declaration in snapshot.declaration_snapshot().files() {
+    let signatures = snapshot.signature_facts(cancel)?;
+    let aggregates = &signatures.aggregates;
+    let graph = snapshot.module_graph();
+    for file in signatures.files.values() {
         check_cancel(cancel)?;
-        let file = snapshot
-            .file(declaration.source().id())
-            .ok_or(invalid("missing provider closure signature file"))?;
         if file
             .diagnostics()
             .iter()
@@ -117,8 +120,9 @@ pub fn project_provider_modules(
                 )
                 .map_err(|_| SourceInputError::Cancelled)?;
             Projection {
-                file,
-                snapshot,
+                file: &signatures.files[&file.source().id()],
+                graph,
+                signatures,
                 catalog: &visible,
                 cancel,
             }
@@ -128,8 +132,9 @@ pub fn project_provider_modules(
 }
 
 struct Projection<'a, 'p> {
-    file: &'a FileSignatures,
-    snapshot: &'a SignatureSnapshot,
+    file: &'a SignedModule,
+    graph: &'a ModuleGraph,
+    signatures: &'a SignatureFacts,
     catalog: &'p AggregateCatalog,
     cancel: &'p CancellationToken,
 }
@@ -235,12 +240,12 @@ impl<'a> Projection<'a, '_> {
                             .payload
                             .iter()
                             .map(|ty| self.value(ty, true))
-                            .collect::<Result<_, _>>()?,
+                            .collect::<Result<_, SourceInputError>>()?,
                         shape: variant.shape.clone(),
                         reports_failure: variant.reports_failure,
                     })
                 })
-                .collect::<Result<_, _>>()?;
+                .collect::<Result<_, SourceInputError>>()?;
             types.push(TypeDef {
                 name: header.name.clone(),
                 kind: TypeKind::Enum,
@@ -378,7 +383,7 @@ impl<'a> Projection<'a, '_> {
                     bounds,
                 })
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, SourceInputError>>()?;
         let bounds = self.bounds(&signature.bounds)?;
         let methods = header
             .methods
@@ -411,7 +416,7 @@ impl<'a> Projection<'a, '_> {
                     .retain(|bound| !bound.constraints.is_empty());
                 Ok(function)
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, SourceInputError>>()?;
         Ok(TraitDef {
             name: header.name.clone(),
             generic_params: parameters(&signature.generic_params),
@@ -419,7 +424,7 @@ impl<'a> Projection<'a, '_> {
                 .supertraits
                 .iter()
                 .map(|ty| self.interface(ty))
-                .collect::<Result<_, _>>()?,
+                .collect::<Result<_, SourceInputError>>()?,
             bounds,
             methods,
             associated_consts,
@@ -482,7 +487,7 @@ impl<'a> Projection<'a, '_> {
             .methods
             .iter()
             .map(|method| self.method(&id, method.function, FunctionKind::ImplMethod, natives))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, SourceInputError>>()?;
         Ok((
             id,
             ImplDecl {
@@ -554,7 +559,7 @@ impl<'a> Projection<'a, '_> {
                     mutable: param.writeability.is_var(),
                 })
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, SourceInputError>>()?;
         Ok(FnDecl {
             signature: FnSignatureCore {
                 name: typed.name.clone(),
@@ -603,12 +608,12 @@ impl<'a> Projection<'a, '_> {
             .iter()
             .filter(|(_, constraints)| !constraints.is_empty())
             .map(|(ty, constraints)| {
-                Ok(GenericBound {
+                Ok::<_, SourceInputError>(GenericBound {
                     ty: self.value(ty, false)?,
                     constraints: constraints
                         .iter()
                         .map(|ty| self.interface(ty))
-                        .collect::<Result<_, _>>()?,
+                        .collect::<Result<_, SourceInputError>>()?,
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -624,10 +629,9 @@ impl<'a> Projection<'a, '_> {
     fn check_definition_scope(&self, id: &DefinitionId) -> Result<(), DefinitionReferenceError> {
         if self.catalog.includes_module(id.module())
             && self
-                .snapshot
-                .module_graph()
+                .graph
                 .node(id.module())
-                .and_then(|node| self.snapshot.file(node.file))
+                .and_then(|node| self.signatures.files.get(&node.file))
                 .is_some_and(|file| file.declarations().owns_definition(id))
         {
             Ok(())

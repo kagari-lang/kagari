@@ -32,7 +32,7 @@ use kagari_exec::{
     },
     exec_types::PublicItem,
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -130,7 +130,7 @@ fn authored_default_and_override_keep_distinct_argument_order() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let (input, root) = authored::input(
         &mut sources,
         "digits.kgr",
@@ -159,7 +159,12 @@ fn authored_default_and_override_keep_distinct_argument_order() {
         &[],
     );
     let snapshot = analysis.snapshot(input, &cancel).unwrap();
-    let diagnostics = snapshot.file(invalid).unwrap().result().diagnostics();
+    let diagnostics = snapshot
+        .module(invalid)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(
         diagnostics.iter().any(|d| matches!(&d.kind,
         DiagnosticKind::TraitMethodMismatch { method_name, reason, .. }

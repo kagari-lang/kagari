@@ -1,5 +1,5 @@
 use crate::{
-    analysis::AnalysisDatabase, declarations::DeclarationId, program::exports::TypeExport,
+    db::SemanticDb, declarations::DeclarationId, program::exports::TypeExport,
     tests::with_foundation_sources,
 };
 use kagari_base::identity::ModuleIdentity;
@@ -27,7 +27,7 @@ fn std_facades_export_the_authored_core_owner() {
         let root = documents
             .set(&path, facade.text().into(), SourceLayer::Base)
             .unwrap();
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(with_foundation_sources(documents.snapshot()), &cancel)
             .unwrap();
         let checked = snapshot.check_program(root, &cancel).unwrap();

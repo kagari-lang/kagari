@@ -24,7 +24,7 @@ use kagari_runtime::native::{
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
     installation::NativeInstallation,
 };
-use kagari_sema::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
+use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::{fmt::Debug, sync::Arc};
 
@@ -67,7 +67,7 @@ pub fn compile_core(cancel: &CancellationToken) -> CompileResult<CoreImageSource
         .zip(adapters)
         .map(|(decl, (_, entries))| bundled_bindings(decl, entries))
         .collect::<CompileResult<Vec<_>>>()?;
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let (signatures, checked) =
         check_bindings(&mut analysis, source.clone(), bindings, cancel).map_err(binding_error)?;
     let modules = project_provider_modules(

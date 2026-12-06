@@ -279,15 +279,6 @@ impl ResolvedNames {
         )
     }
 
-    pub(crate) fn body_facts(
-        &self,
-        arena: LoweringId,
-        owner: BodyOwner,
-    ) -> Option<Arc<BodyNameFacts>> {
-        (arena == self.arena).then_some(())?;
-        self.bodies.get(&owner).cloned()
-    }
-
     /// Borrows canonical metadata without spelling lookup or a visibility index.
     /// Qualified local/parameter handles reject foreign/stale lowerings. Like other
     /// declaration reads, plain named-function slots require the matching module.

@@ -344,9 +344,15 @@ pub struct ModuleImportFacts {
     pub diagnostics: Vec<Diagnostic>,
     /// Deduplicated module dependencies used for reachability and cache checks.
     pub dependencies: Vec<ModuleIdentity>,
+    pub(crate) participation_fingerprint: [u8; 32],
 }
 
 impl ModuleImportFacts {
+    /// Span-free fingerprint of qualified references and implicit Future participation.
+    pub fn participation_fingerprint(&self) -> [u8; 32] {
+        self.participation_fingerprint
+    }
+
     /// Whether a canonical trait is in scope for method lookup.
     pub fn includes_method_trait(&self, trait_id: &DefinitionId) -> bool {
         self.method_traits.contains(trait_id)

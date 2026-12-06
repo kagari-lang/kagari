@@ -18,6 +18,13 @@ const MAX_ALIAS_EDGES: usize = 16384;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PackageSelectionFingerprint([u8; 32]);
 
+impl PackageSelectionFingerprint {
+    /// Borrows the exact digest supplied by package acquisition.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
 impl From<[u8; 32]> for PackageSelectionFingerprint {
     fn from(bytes: [u8; 32]) -> Self {
         Self(bytes)
@@ -35,7 +42,7 @@ impl Display for PackageSelectionFingerprint {
 }
 
 /// One package's direct import aliases, implicit prelude and optional selection identity.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct PackageScope {
     /// Importer-local alias → canonical target package ID.
     /// In `Kagari.toml`'s `[dependencies]`, `rules = { package = "combat-rules", … }`
@@ -50,7 +57,7 @@ pub struct PackageScope {
 
 /// Immutable direct package bindings retained by source snapshots and their query results.
 /// A package may have a lookup scope without owning a physical root document.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct PackageEnvironment {
     scopes: BTreeMap<PackageId, PackageScope>,
 }

@@ -1,0 +1,486 @@
+use super::{
+    declarations::ModuleEntry,
+    full::{AnalysisPolicy, analyze_parsed},
+    semantic_cache::{SemanticCache, WorkspaceCache, workspace_key},
+    signatures::{SignatureFacts, SignedModule, prepare_signatures},
+};
+#[cfg(test)]
+use crate::tests::cancellation::{Checkpoint, checkpoint};
+use crate::{
+    AnalysisResult, AnalyzedModule,
+    analysis::{eligibility::BodyEligibility, error::AnalysisError, inputs::AnalysisInputs},
+    declarations::{Declaration, DeclarationId, Declarations},
+    typeck::ModuleSignatures,
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId},
+};
+use kagari_hir::{
+    collections::HashSet,
+    hir::{
+        ids::{BodyOwner, FunctionId, StaticId},
+        item::ModuleItems,
+    },
+    imports::{ModuleGraph, scope::DeclarationNames},
+    lower::LoweredModule,
+};
+use kagari_source::{
+    diagnostic::Diagnostic,
+    identity::{FileId, Revision},
+    source::SourceFile,
+    source_database::SourceSnapshot,
+};
+use kagari_syntax::ast::module::ModuleSyntax;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
+
+/// An owned, immutable semantic snapshot. Queries use its exact source and HIR arenas.
+/// Lazy results are computed without holding a publication lock and are only retained
+/// after completing successfully under the caller's cancellation token.
+#[derive(Debug, Clone)]
+pub struct ProjectView(Arc<ProjectData>);
+
+#[derive(Debug)]
+pub(super) struct ProjectData {
+    pub(super) inputs: Arc<AnalysisInputs>,
+    sources: SourceSnapshot,
+    pub(super) graph: ModuleGraph,
+    modules: BTreeMap<FileId, ModuleEntry>,
+    signatures: OnceLock<SignatureFacts>,
+    cache: SemanticCache,
+}
+
+impl ProjectData {
+    pub(super) fn new(
+        inputs: Arc<AnalysisInputs>,
+        sources: SourceSnapshot,
+        graph: ModuleGraph,
+        modules: BTreeMap<FileId, ModuleEntry>,
+        cache: SemanticCache,
+    ) -> Self {
+        Self {
+            inputs,
+            sources,
+            graph,
+            modules,
+            signatures: OnceLock::new(),
+            cache,
+        }
+    }
+
+    pub(super) fn signature_facts(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<&SignatureFacts, AnalysisError> {
+        cancel.check()?;
+        if let Some(facts) = self.signatures.get() {
+            return Ok(facts);
+        }
+        let cache = workspace_key(&self.modules, self.sources.packages(), &self.inputs, cancel)?
+            .map(|key| WorkspaceCache {
+                cache: self.cache.clone(),
+                key,
+            });
+        let (facts, pending) = prepare_signatures(&self.graph, &self.modules, cache, cancel)?;
+        #[cfg(test)]
+        checkpoint(Checkpoint::PublishSignatures);
+        cancel.check()?;
+        if let Some(pending) = pending
+            && let Some(cache) = &facts.cache
+        {
+            cache.publish_signatures(pending, cancel)?;
+        }
+        let _ = self.signatures.set(facts);
+        Ok(self.signatures.get().expect("completed signatures"))
+    }
+
+    fn analyze_modules(
+        &self,
+        files: impl IntoIterator<Item = FileId>,
+        cancel: &CancellationToken,
+    ) -> Result<(), AnalysisError> {
+        cancel.check()?;
+        let mut selected = HashSet::default();
+        for id in files {
+            cancel.check()?;
+            if self
+                .modules
+                .get(&id)
+                .is_some_and(|module| module.checked.get().is_none())
+            {
+                selected.insert(id);
+            }
+        }
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let signatures = self.signature_facts(cancel)?;
+        let mut environments = signatures.body_environments(
+            &selected,
+            &self.graph,
+            self.inputs.const_limits(),
+            cancel,
+        )?;
+        let mut completed = Vec::with_capacity(selected.len());
+        for id in selected {
+            cancel.check()?;
+            let module = &self.modules[&id];
+            let result = analyze_parsed(
+                &signatures.files[&id],
+                &module.parsed,
+                AnalysisPolicy {
+                    const_limits: self.inputs.const_limits(),
+                    max_semantic_diagnostics: self.inputs.max_semantic_diagnostics(),
+                },
+                environments
+                    .remove(&id)
+                    .expect("requested module environment"),
+                cancel,
+            )?;
+            completed.push((module, result));
+        }
+        #[cfg(test)]
+        checkpoint(Checkpoint::Publish);
+        cancel.check()?;
+        for (module, result) in completed {
+            let _ = module.checked.set(result);
+        }
+        Ok(())
+    }
+}
+
+impl ProjectView {
+    pub(super) fn new(
+        inputs: Arc<AnalysisInputs>,
+        sources: SourceSnapshot,
+        graph: ModuleGraph,
+        modules: BTreeMap<FileId, ModuleEntry>,
+        cache: SemanticCache,
+    ) -> Self {
+        Self(Arc::new(ProjectData::new(
+            inputs, sources, graph, modules, cache,
+        )))
+    }
+
+    /// Settings captured before any lazy query runs.
+    pub fn inputs(&self) -> &Arc<AnalysisInputs> {
+        &self.0.inputs
+    }
+
+    /// Supplied documents and package bindings, excluding derived inline modules.
+    pub fn physical_sources(&self) -> &SourceSnapshot {
+        &self.0.sources
+    }
+
+    /// Revision of the supplied source snapshot.
+    pub fn revision(&self) -> Revision {
+        self.0.sources.revision()
+    }
+
+    /// The resolved source import graph for this snapshot.
+    pub fn module_graph(&self) -> &ModuleGraph {
+        &self.0.graph
+    }
+
+    /// Selects an exact logical module by its physical or synthetic file ID.
+    pub fn module(&self, file: FileId) -> Option<ModuleView<'_>> {
+        self.0.modules.get(&file).map(|entry| ModuleView {
+            project: &self.0,
+            entry,
+        })
+    }
+
+    /// Selects a logical module by its resolved identity.
+    pub fn module_by_identity(&self, identity: &ModuleIdentity) -> Option<ModuleView<'_>> {
+        self.module(self.module_graph().node(identity)?.file)
+    }
+
+    /// Enumerates the supplied and derived logical modules in file order.
+    pub fn modules(&self) -> impl Iterator<Item = ModuleView<'_>> {
+        self.0.modules.values().map(|entry| ModuleView {
+            project: &self.0,
+            entry,
+        })
+    }
+
+    /// Enumerates resolved graph modules belonging to this package, including inline modules.
+    pub fn package_modules(&self, package: &PackageId) -> impl Iterator<Item = ModuleView<'_>> {
+        self.module_graph()
+            .modules()
+            .filter(move |(identity, _)| identity.package() == package)
+            .filter_map(|(_, node)| self.module(node.file))
+    }
+
+    /// Finds an authored or derived source, including the origin of a copied view.
+    pub fn source(&self, id: FileId) -> Option<&SourceFile> {
+        self.module(id).map(|module| module.source()).or_else(|| {
+            self.modules().find_map(|module| {
+                module
+                    .source()
+                    .copied_sources()
+                    .find(|source| source.id() == id)
+            })
+        })
+    }
+
+    /// Finds a named declaration or binder without checking signatures or bodies.
+    pub fn declaration(&self, id: &DeclarationId) -> Option<&Declaration> {
+        let identity = match id {
+            DeclarationId::Definition(id) | DeclarationId::GenericParameter { owner: id, .. } => {
+                id.module()
+            }
+            DeclarationId::Binding(_) => return None,
+        };
+        self.module(self.module_graph().node(identity)?.file)?
+            .declarations()
+            .get(id)
+    }
+
+    /// Checks all logical modules belonging to the physical file and returns projected
+    /// diagnostics. The semantic budget is applied per logical module, not per body.
+    pub fn diagnostics(
+        &self,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Diagnostic>, AnalysisError> {
+        self.0
+            .collect_diagnostics(|origin| origin == file, BTreeMap::new(), cancel)
+            .map(|mut batch| batch.remove(&file).unwrap_or_default())
+    }
+
+    /// Collects diagnostics for several physical files while preparing shared
+    /// constant prerequisites once. The returned batch owns no semantic facts.
+    pub fn diagnostics_for(
+        &self,
+        files: impl IntoIterator<Item = FileId>,
+        cancel: &CancellationToken,
+    ) -> Result<DiagnosticView, AnalysisError> {
+        cancel.check()?;
+        let files = files.into_iter().collect::<HashSet<_>>();
+        Ok(DiagnosticView(self.0.collect_diagnostics(
+            |origin| files.contains(&origin),
+            BTreeMap::new(),
+            cancel,
+        )?))
+    }
+
+    pub(crate) fn signature_facts(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<&SignatureFacts, AnalysisError> {
+        self.0.signature_facts(cancel)
+    }
+
+    /// Checks these exact logical modules as a batch, preparing shared prerequisites once.
+    /// Unknown file IDs are ignored; use `module` to test membership.
+    pub fn analyze_modules(
+        &self,
+        files: impl IntoIterator<Item = FileId>,
+        cancel: &CancellationToken,
+    ) -> Result<(), AnalysisError> {
+        self.0.analyze_modules(files, cancel)
+    }
+}
+
+/// Diagnostics grouped by physical file. No semantic or executable evidence is exposed.
+#[derive(Debug)]
+pub struct DiagnosticView(pub(super) BTreeMap<FileId, Vec<Diagnostic>>);
+
+impl DiagnosticView {
+    /// Takes the diagnostics batch, keyed by physical origin.
+    pub fn into_diagnostics(self) -> BTreeMap<FileId, Vec<Diagnostic>> {
+        self.0
+    }
+}
+
+impl ProjectData {
+    pub(super) fn collect_diagnostics(
+        &self,
+        include: impl Fn(FileId) -> bool,
+        mut diagnostics: BTreeMap<FileId, Vec<Diagnostic>>,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<FileId, Vec<Diagnostic>>, AnalysisError> {
+        let selected = self
+            .modules
+            .iter()
+            .filter(|(_, module)| include(module.source().origin_id()));
+        self.analyze_modules(selected.clone().map(|(id, _)| *id), cancel)?;
+        for (_, module) in selected {
+            cancel.check()?;
+            diagnostics
+                .entry(module.source().origin_id())
+                .or_default()
+                .extend_from_slice(
+                    module
+                        .checked
+                        .get()
+                        .expect("completed module")
+                        .diagnostics(),
+                );
+        }
+        cancel.check()?;
+        Ok(diagnostics)
+    }
+}
+
+/// Borrow of one logical module. Source, syntax and declaration reads never check signatures.
+#[derive(Debug, Clone, Copy)]
+pub struct ModuleView<'a> {
+    pub(super) project: &'a ProjectData,
+    pub(super) entry: &'a ModuleEntry,
+}
+
+impl<'a> ModuleView<'a> {
+    /// Identity of this logical module, not necessarily its physical origin.
+    pub fn identity(&self) -> &'a ModuleIdentity {
+        self.source().module_identity()
+    }
+
+    /// Exact source view owned by this snapshot.
+    pub fn source(&self) -> &'a SourceFile {
+        self.entry.source()
+    }
+
+    /// Authored syntax with trivia retained at this module's exact parse location.
+    pub fn syntax(&self) -> ModuleSyntax {
+        self.entry.parsed.syntax()
+    }
+
+    /// Structural declaration inventory; no checked semantic facts.
+    pub fn items(&self) -> &'a ModuleItems {
+        &self.lowered().module.headers
+    }
+
+    /// The exact lowering, including the body arenas referred to by this view.
+    pub fn lowered(&self) -> &'a LoweredModule {
+        &self.entry.header.lowered
+    }
+
+    /// Named declaration sites available before signature preparation.
+    pub fn declarations(&self) -> &'a Declarations {
+        &self.entry.header.declarations
+    }
+
+    /// Module-level names and import resolution, without lexical bindings.
+    pub fn names(&self) -> &'a DeclarationNames {
+        self.entry.header.names.facts()
+    }
+
+    /// Parse and declaration diagnostics belonging to this logical module.
+    pub fn declaration_diagnostics(&self) -> &'a [Diagnostic] {
+        &self.entry.diagnostics
+    }
+
+    pub(crate) fn signed(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<&'a SignedModule, AnalysisError> {
+        Ok(&self.project.signature_facts(cancel)?.files[&self.source().id()])
+    }
+
+    /// Checks the shared signature environment without evaluating constants or checking bodies.
+    pub fn signatures(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<&'a ModuleSignatures, AnalysisError> {
+        Ok(self.signed(cancel)?.signatures.facts())
+    }
+
+    /// Signature-expanded declaration identities, including resolved implementation members.
+    pub fn signature_declarations(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<&'a Declarations, AnalysisError> {
+        Ok(self.signed(cancel)?.declarations())
+    }
+
+    /// Parse, declaration and signature diagnostics, without body checks.
+    pub fn signature_diagnostics(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<&'a [Diagnostic], AnalysisError> {
+        Ok(self.signed(cancel)?.diagnostics())
+    }
+
+    /// Checks the whole logical module and borrows its recoverable facts.
+    /// To obtain compilation evidence use [`ProjectView::check_program`] instead.
+    pub fn analyze(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<&'a AnalysisResult<AnalyzedModule>, AnalysisError> {
+        self.project.analyze_modules([self.source().id()], cancel)?;
+        Ok(self.entry.checked.get().expect("completed module"))
+    }
+
+    pub(crate) fn semantic_diagnostics(
+        &self,
+        result: &'a AnalysisResult<AnalyzedModule>,
+    ) -> &'a [Diagnostic] {
+        let diagnostics = result.diagnostics();
+        &diagnostics[..diagnostics.len() - self.entry.parsed.diagnostics().len()]
+    }
+
+    /// Reports whether shared inputs support linting declaration names; no body checks.
+    pub fn declarations_eligible(&self, cancel: &CancellationToken) -> Result<bool, AnalysisError> {
+        Ok(self.project.signature_facts(cancel)?.shared_valid)
+    }
+
+    /// Reports independent completion evidence for a function in this lowering.
+    pub fn body_eligibility(
+        &self,
+        id: FunctionId,
+        cancel: &CancellationToken,
+    ) -> Result<BodyEligibility, AnalysisError> {
+        self.eligibility(BodyOwner::Function(id), cancel)
+    }
+
+    /// Reports independent completion evidence for a runtime initializer in this lowering.
+    pub fn static_initializer_eligibility(
+        &self,
+        id: StaticId,
+        cancel: &CancellationToken,
+    ) -> Result<BodyEligibility, AnalysisError> {
+        self.eligibility(BodyOwner::Static(id), cancel)
+    }
+
+    fn eligibility(
+        &self,
+        owner: BodyOwner,
+        cancel: &CancellationToken,
+    ) -> Result<BodyEligibility, AnalysisError> {
+        let complete = self.declarations_eligible(cancel)?
+            && self.analyze(cancel)?.facts().typed.body_is_valid(owner);
+        Ok(if complete {
+            BodyEligibility::Complete
+        } else {
+            BodyEligibility::Unavailable
+        })
+    }
+}
+
+#[cfg(test)]
+impl ProjectView {
+    pub(crate) fn replace_test_analysis(
+        &mut self,
+        id: FileId,
+        result: AnalysisResult<AnalyzedModule>,
+    ) {
+        let data = Arc::get_mut(&mut self.0).expect("uniquely owned test project");
+        data.modules.get_mut(&id).expect("test module").checked = OnceLock::from(result);
+    }
+
+    pub(super) fn test_signature_facts_mut(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> &mut SignatureFacts {
+        self.signature_facts(cancel).expect("test signatures");
+        Arc::get_mut(&mut self.0)
+            .expect("uniquely owned test project")
+            .signatures
+            .get_mut()
+            .unwrap()
+    }
+}

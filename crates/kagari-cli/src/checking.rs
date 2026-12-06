@@ -125,6 +125,9 @@ fn analyze(
                                 cancelled = true;
                                 EmbeddingError::Cancelled
                             }
+                            LintError::Analysis(error) => EmbeddingError::Source {
+                                message: error.to_string(),
+                            },
                             LintError::ModuleIdentity(error) => EmbeddingError::Source {
                                 message: error.to_string(),
                             },

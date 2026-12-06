@@ -52,7 +52,7 @@ pub(crate) fn relationship(
 #[cfg(test)]
 mod tests {
     use crate::{
-        analysis::AnalysisDatabase,
+        db::SemanticDb,
         tests::{edit_source, with_foundation_sources},
         typeck::table::CallTarget,
     };
@@ -87,12 +87,13 @@ mod tests {
             },
         );
         let id = replacement.id();
-        let mut db = AnalysisDatabase::new("/app").unwrap();
+        let mut db = SemanticDb::new("/app").unwrap();
         let snapshot = db.snapshot(sources, &cancel).unwrap();
-        let file = snapshot.file(id).unwrap();
+        let file = snapshot.module(id).unwrap();
         let definitions = file.declarations();
         let signature = file
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .aggregates
             .traits()
@@ -101,7 +102,7 @@ mod tests {
         assert!(
             matches!((signature.methods[0].return_type).kind(), TyKind::Enum(result) if &result.declaration == definitions.canonical_source_name(&binding::control_flow_declaration()).unwrap())
         );
-        let diagnostics = file.result().diagnostics();
+        let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
         assert!(diagnostics.iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidLanguageRole { reason, .. } if reason == "invalid static conversion relationship")), "{diagnostics:?}");
         assert!(snapshot.check_program(id, &cancel).is_err());
     }
@@ -120,7 +121,7 @@ mod tests {
             "/app/convert.kgr",
             convert.text().replace("#[lang = \"from\"]", ""),
         ));
-        let mut db = AnalysisDatabase::new("/app").unwrap();
+        let mut db = SemanticDb::new("/app").unwrap();
 
         let snapshot = db
             .snapshot(
@@ -130,9 +131,9 @@ mod tests {
             .unwrap();
         snapshot.check_program(ordinary.id(), &cancel).unwrap();
         for (file, canonical) in [(convert.id(), true), (ordinary.id(), false)] {
-            let file = snapshot.file(file).unwrap();
+            let file = snapshot.module(file).unwrap();
             let definitions = file.declarations();
-            let facts = file.result().facts();
+            let facts = file.analyze(&Default::default()).unwrap().facts();
             let root = definitions
                 .source_root(file.source().module_identity())
                 .unwrap();

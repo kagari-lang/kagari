@@ -1,7 +1,7 @@
-use super::*;
 use crate::tests::analyze_with_standard;
 use crate::typeck::table::CallTarget;
 use kagari_source::diagnostic::DiagnosticKind;
+use kagari_source::source::SourceFile;
 
 /* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]

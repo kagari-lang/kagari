@@ -2,7 +2,7 @@ use super::*;
 use crate::{policy::Level, usage::binding_usage};
 
 use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
-use kagari_sema::analysis::{AnalysisDatabase, AnalysisSnapshot};
+use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::{
     diagnostic::Severity,
     source::SourceFile,
@@ -15,7 +15,7 @@ use rstest::rstest;
 fn analyze(
     files: &[(&str, &str)],
     limit: usize,
-) -> (AnalysisDatabase, SourceDatabase, AnalysisSnapshot, FileId) {
+) -> (SemanticDb, SourceDatabase, ProjectView, FileId) {
     analyze_with(files, limit, identity)
 }
 
@@ -23,7 +23,7 @@ fn analyze_with(
     files: &[(&str, &str)],
     limit: usize,
     prepare: fn(SourceSnapshot) -> SourceSnapshot,
-) -> (AnalysisDatabase, SourceDatabase, AnalysisSnapshot, FileId) {
+) -> (SemanticDb, SourceDatabase, ProjectView, FileId) {
     let mut sources = SourceDatabase::default();
     let mut root = None;
     for (path, text) in files {
@@ -41,7 +41,7 @@ fn analyze_with(
             .unwrap();
         root.get_or_insert(id);
     }
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
 
     database.set_max_semantic_diagnostics(limit);
     let snapshot = database
@@ -83,7 +83,7 @@ fn static_partial_facts_exclude_broken_initializers() {
     assert!(snapshot.check_program(root, &Default::default()).is_err());
     let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
     assert_eq!(codes(&records, "unused_binding"), 1, "{records:?}");
-    let usage = binding_usage(snapshot.file(root).unwrap(), &Default::default()).unwrap();
+    let usage = binding_usage(&snapshot.module(root).unwrap(), &Default::default()).unwrap();
     assert_eq!(usage.len(), 2, "{usage:?}");
     let used = usage
         .iter()
@@ -276,7 +276,7 @@ fn patterns_and_struct_update_capture_preserve_usage() {
     let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
     assert_eq!(codes(&records, "unused_binding"), 1, "{records:?}");
     assert_eq!(codes(&records, "unnecessary_var"), 1, "{records:?}");
-    let usage = binding_usage(snapshot.file(root).unwrap(), &Default::default()).unwrap();
+    let usage = binding_usage(&snapshot.module(root).unwrap(), &Default::default()).unwrap();
     for name in ["left", "right"] {
         let binding = usage
             .iter()

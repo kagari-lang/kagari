@@ -31,7 +31,7 @@ use kagari_mir::{
     program::{ProgramErrorKind, VerifiedMirProgram, verify_program as verify_mir_program},
     verify::verify_mir,
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     scalar::BuiltinType,
@@ -53,7 +53,7 @@ fn helper() -> i32 { C + 1 }
 static val N: i32 = ((helper() + C));
 static val CALLBACK: fn() -> i32 = || helper();
 "#.into(), SourceLayer::Base).unwrap();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let checked = database
         .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap()
@@ -162,7 +162,7 @@ fn lexical_program(text: &str) -> VerifiedMirProgram {
     let root = sources
         .set("lexical.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let checked = database
         .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap()

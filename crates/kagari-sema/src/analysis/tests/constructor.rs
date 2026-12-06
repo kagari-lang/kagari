@@ -1,4 +1,5 @@
-use crate::analysis::*;
+use crate::db::ProjectView;
+use crate::db::SemanticDb;
 use crate::declarations::DeclarationId;
 use crate::tests::with_standard_sources;
 use kagari_hir::hir::expr::ExprKind;
@@ -8,7 +9,7 @@ use kagari_source::{
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn analyze(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(
         with_standard_sources(sources.snapshot()),
         &Default::default(),
@@ -23,9 +24,14 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
     let file = sources
         .set("update-reuse.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
-    let authoring = old.file(file).unwrap().to_unverified();
+    let authoring = old
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let facts = authoring.facts();
     let DeclarationId::Definition(owner) = &facts
         .declarations
@@ -37,12 +43,16 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
         panic!("function declaration");
     };
     let owner = owner.clone();
-    let body = db
-        .body(
+    let body_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            &owner,
             &Default::default(),
         )
+        .unwrap();
+    let body = body_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(&owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(body.diagnostics().is_empty());
@@ -61,35 +71,43 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
     sources
         .set("update-reuse.kgr", changed.clone(), SourceLayer::Overlay)
         .unwrap();
-    let current = db
-        .body(
+    let current_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            &owner,
             &Default::default(),
         )
+        .unwrap();
+    let current = current_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(&owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(current.type_table().struct_init(old_init).is_none());
-    let mut fresh_db = AnalysisDatabase::default();
+    let mut fresh_db = SemanticDb::default();
     let declarations = fresh_db
-        .declarations(
+        .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
     let path = owner.clone();
     let fresh_owner = declarations
-        .file(file)
+        .module(file)
         .unwrap()
         .declarations()
         .canonical_source_name(&path)
         .unwrap();
-    let fresh = fresh_db
-        .body(
+    let fresh_project = fresh_db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            fresh_owner,
             &Default::default(),
         )
+        .unwrap();
+    let fresh = fresh_project
+        .module_by_identity((fresh_owner).module())
+        .expect("selected module")
+        .body(fresh_owner, &Default::default())
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(
@@ -104,12 +122,16 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
         sources
             .set("update-reuse.kgr", text, SourceLayer::Overlay)
             .unwrap();
-        let invalidated = db
-            .body(
+        let invalidated_project = db
+            .snapshot(
                 with_standard_sources(sources.snapshot()),
-                &owner,
                 &Default::default(),
             )
+            .unwrap();
+        let invalidated = invalidated_project
+            .module_by_identity((owner).module())
+            .expect("selected module")
+            .body(&owner, &Default::default())
             .unwrap()
             .unwrap();
         assert!(
@@ -119,7 +141,12 @@ fn struct_update_facts_remap_rebase_and_invalidate_with_their_base_and_fields() 
         );
     }
     let rebased = analyze(&mut db, &sources);
-    let authoring = rebased.file(file).unwrap().to_unverified();
+    let authoring = rebased
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let facts = authoring.facts();
     for (id, _) in facts.lowered.module.nodes.expressions() {
         if let Some(target) = facts.typed.type_table.struct_init(id) {
@@ -146,9 +173,14 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
     let file = sources
         .set("cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
-    let authoring_old_facts = old.file(file).unwrap().to_unverified();
+    let authoring_old_facts = old
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .clone();
     let old_facts = authoring_old_facts.facts();
     let DeclarationId::Definition(owner) = &old_facts
         .declarations
@@ -159,12 +191,16 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
     else {
         panic!("function")
     };
-    let body = db
-        .body(
+    let body_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            owner,
             &Default::default(),
         )
+        .unwrap();
+    let body = body_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(body.diagnostics().is_empty());
@@ -183,35 +219,43 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
     sources
         .set("cache.kgr", changed.clone(), SourceLayer::Overlay)
         .unwrap();
-    let current = db
-        .body(
+    let current_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            owner,
             &Default::default(),
         )
+        .unwrap();
+    let current = current_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(current.type_table().enum_constructor(old_expr).is_none());
-    let mut fresh_db = AnalysisDatabase::default();
+    let mut fresh_db = SemanticDb::default();
     let fresh_declarations = fresh_db
-        .declarations(
+        .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
     let query = owner.clone();
     let fresh_owner = fresh_declarations
-        .file(file)
+        .module(file)
         .unwrap()
         .declarations()
         .canonical_source_name(&query)
         .unwrap();
-    let fresh = fresh_db
-        .body(
+    let fresh_project = fresh_db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            fresh_owner,
             &Default::default(),
         )
+        .unwrap();
+    let fresh = fresh_project
+        .module_by_identity((fresh_owner).module())
+        .expect("selected module")
+        .body(fresh_owner, &Default::default())
         .unwrap()
         .unwrap();
     current.type_table().assert_same_source_facts(
@@ -226,12 +270,16 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
             SourceLayer::Overlay,
         )
         .unwrap();
-    let invalidated = db
-        .body(
+    let invalidated_project = db
+        .snapshot(
             with_standard_sources(sources.snapshot()),
-            owner,
             &Default::default(),
         )
+        .unwrap();
+    let invalidated = invalidated_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(

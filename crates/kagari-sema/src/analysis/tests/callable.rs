@@ -1,4 +1,4 @@
-use crate::analysis::AnalysisDatabase;
+use crate::db::SemanticDb;
 use crate::tests::{analyze_with_standard, authored_sources, with_foundation_sources};
 use crate::{semantic::signatures::FunctionImplementation, typeck::table::CallTarget};
 use kagari_hir::hir::expr::ExprKind;
@@ -114,17 +114,17 @@ async fn block_boundaries() -> i32 {
     let root = sources
         .set("async-types.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let snapshot = database
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let analysis = snapshot.file(root).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis.analyze(&Default::default()).unwrap().diagnostics().is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let facts = analysis.result().facts();
+    let facts = analysis.analyze(&Default::default()).unwrap().facts();
     let nested = facts
         .typed
         .signatures
@@ -149,11 +149,11 @@ async fn block_boundaries() -> i32 {
         snapshot
             .file(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default()).unwrap()
             .diagnostics()
             .is_empty(),
         "{:?}",
-        snapshot.file(root).unwrap().result().diagnostics()
+        snapshot.file(root).unwrap().analyze(&Default::default()).unwrap().diagnostics()
     );
 
     // Reusing a body edit must retain the factory signature; removing the
@@ -180,10 +180,10 @@ async fn block_boundaries() -> i32 {
             .unwrap();
         let analysis = snapshot.file(root).unwrap();
         assert_eq!(
-            analysis.result().diagnostics().is_empty(),
+            analysis.analyze(&Default::default()).unwrap().diagnostics().is_empty(),
             valid,
             "{:?}",
-            analysis.result().diagnostics()
+            analysis.analyze(&Default::default()).unwrap().diagnostics()
         );
         let signature = analysis
             .call_signature_at(text.rfind("value()").unwrap())
@@ -246,12 +246,12 @@ async fn block_boundaries() -> i32 {
         let analysis = snapshot.file(root).unwrap();
         assert!(
             analysis
-                .result()
+                .analyze(&Default::default()).unwrap()
                 .diagnostics()
                 .iter()
                 .any(|diagnostic| diagnostic.kind.code() == code),
             "{text}: {:?}",
-            analysis.result().diagnostics()
+            analysis.analyze(&Default::default()).unwrap().diagnostics()
         );
     }
 
@@ -288,11 +288,11 @@ fn native_generic_bounds_and_authority_do_not_depend_on_script_visibility() {
             .find(|file| file.module_identity().package().as_str() == "app")
             .unwrap()
             .id();
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(with_foundation_sources(inputs), &Default::default())
             .unwrap();
-        let analysis = snapshot.file(root).unwrap();
-        let diagnostics = analysis.result().diagnostics();
+        let analysis = snapshot.module(root).unwrap();
+        let diagnostics = analysis.analyze(&Default::default()).unwrap().diagnostics();
         if native {
             assert!(
                 diagnostics.iter().any(|diagnostic| matches!(
@@ -318,7 +318,8 @@ fn native_generic_bounds_and_authority_do_not_depend_on_script_visibility() {
             assert_eq!(&text[span.start..span.end], "#[uninstalled(fake)]");
             assert!(
                 analysis
-                    .result()
+                    .analyze(&Default::default())
+                    .unwrap()
                     .facts()
                     .typed
                     .signatures
@@ -337,16 +338,20 @@ fn inherent_method_selection_checks_receiver_owner_before_same_named_members() {
     let root = sources
         .set("method-owners.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let analysis = snapshot.file(root).unwrap();
+    let analysis = snapshot.module(root).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let authoring_facts = analysis.to_unverified();
+    let authoring_facts = analysis.analyze(&Default::default()).unwrap().clone();
     let facts = authoring_facts.facts();
     let (id, _) = facts
         .lowered
@@ -388,14 +393,14 @@ fn run(callback: fn(i32) -> bool) {
     let root = sources
         .set("applied-contracts.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let analysis = snapshot.file(root).unwrap();
     assert!(
-        analysis.result().diagnostics().is_empty(),
+        analysis.analyze(&Default::default()).unwrap().diagnostics().is_empty(),
         "{:?}",
-        analysis.result().diagnostics()
+        analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
     let authoring_facts = analysis.to_unverified();
     let facts = authoring_facts.facts();

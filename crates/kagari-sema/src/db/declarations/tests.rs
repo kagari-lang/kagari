@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    analysis::{AnalysisSnapshot, eligibility::BodyEligibility},
+    analysis::eligibility::BodyEligibility,
+    db::ProjectView,
     declarations::DeclarationId,
     tests::{authored_sources, with_foundation_sources, with_standard_sources},
 };
@@ -12,19 +13,19 @@ use kagari_source::{
 };
 use kagari_types::names::NameNamespace;
 
-fn query(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> DeclarationSnapshot {
-    db.declarations(sources.snapshot(), &Default::default())
+fn query(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
+    db.snapshot(sources.snapshot(), &Default::default())
         .unwrap()
 }
 
 #[test]
 fn empty_snapshot_does_not_inject_foundation_sources() {
     let cancel = CancellationToken::default();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(SourceSnapshot::default(), &cancel)
         .unwrap();
-    assert_eq!(snapshot.files().count(), 0);
-    assert_eq!(snapshot.declaration_snapshot().files().count(), 0);
+    assert_eq!(snapshot.modules().count(), 0);
+    assert_eq!(snapshot.modules().count(), 0);
 }
 
 #[test]
@@ -47,11 +48,9 @@ fn core_alias_uses_only_the_supplied_projection() {
         .unwrap()
         .id();
     let cancel = CancellationToken::default();
-    let snapshot = AnalysisDatabase::default()
-        .snapshot(sources, &cancel)
-        .unwrap();
+    let snapshot = SemanticDb::default().snapshot(sources, &cancel).unwrap();
     snapshot.check_program(client, &cancel).unwrap();
-    assert_eq!(snapshot.files().count(), 2);
+    assert_eq!(snapshot.modules().count(), 2);
 }
 
 #[test]
@@ -61,10 +60,14 @@ fn declaration_query_stops_before_body_resolution_signatures_and_const_evaluatio
     let id = sources
         .set("headers.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let declarations = query(&mut db, &sources);
-    let file = declarations.file(id).unwrap();
-    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+    let file = declarations.module(id).unwrap();
+    assert!(
+        file.declaration_diagnostics().is_empty(),
+        "{:?}",
+        file.declaration_diagnostics()
+    );
     for name in ["Point", "x", "Show", "show", "bad", "T", "BAD", "good"] {
         assert!(
             file.declarations().iter().any(|d| d.name == name),
@@ -91,9 +94,21 @@ fn declaration_query_stops_before_body_resolution_signatures_and_const_evaluatio
     let complete = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let full = complete.file(id).unwrap();
-    assert!(!full.result().diagnostics().is_empty());
-    assert!(!full.signatures().diagnostics().is_empty());
+    let full = complete.module(id).unwrap();
+    assert!(
+        !full
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    assert!(
+        !full
+            .signatures(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     for declaration in file.declarations().iter() {
         assert_eq!(complete.declaration(&declaration.id), Some(declaration));
     }
@@ -125,10 +140,10 @@ fn declaration_attribute_errors_are_shared_header_diagnostics() {
         let id = sources
             .set("attributes.kgr", text.into(), SourceLayer::Base)
             .unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let declarations = query(&mut db, &sources);
-        let file = declarations.file(id).unwrap();
-        let header = file.diagnostics();
+        let file = declarations.module(id).unwrap();
+        let header = file.declaration_diagnostics();
         let [error] = header else {
             panic!("expected one declaration error for {attribute}, got {header:?}");
         };
@@ -138,9 +153,16 @@ fn declaration_attribute_errors_are_shared_header_diagnostics() {
         assert_eq!(&text[span.start..span.end], attribute);
 
         let signatures = db
-            .signatures(sources.snapshot(), &Default::default())
+            .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
-        assert_eq!(signatures.file(id).unwrap().diagnostics(), header);
+        assert_eq!(
+            signatures
+                .module(id)
+                .unwrap()
+                .signature_diagnostics(&Default::default())
+                .unwrap(),
+            header
+        );
         let declaration = file
             .declarations()
             .iter()
@@ -149,12 +171,21 @@ fn declaration_attribute_errors_are_shared_header_diagnostics() {
         let DeclarationId::Definition(owner) = &declaration.id else {
             panic!("function definition")
         };
-        let body = db
-            .body(sources.snapshot(), owner, &Default::default())
+        let body_project = db
+            .snapshot(sources.snapshot(), &Default::default())
+            .unwrap();
+        let body = body_project
+            .module_by_identity((owner).module())
+            .expect("selected module")
+            .body(owner, &Default::default())
             .unwrap()
             .unwrap();
         assert_eq!(
-            body.signature_snapshot().file(id).unwrap().diagnostics(),
+            body_project
+                .module(id)
+                .unwrap()
+                .signature_diagnostics(&Default::default())
+                .unwrap(),
             header
         );
         assert!(body.diagnostics().is_empty(), "{:?}", body.diagnostics());
@@ -163,11 +194,15 @@ fn declaration_attribute_errors_are_shared_header_diagnostics() {
         let full = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
-        let analysis = full.file(id).unwrap();
-        assert_eq!(analysis.result().diagnostics(), header);
-        assert!(!analysis.declarations_eligible());
+        let analysis = full.module(id).unwrap();
+        assert_eq!(
+            analysis.analyze(&Default::default()).unwrap().diagnostics(),
+            header
+        );
+        assert!(!analysis.declarations_eligible(&Default::default()).unwrap());
         let function = analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .lowered
             .module
@@ -177,7 +212,9 @@ fn declaration_attribute_errors_are_shared_header_diagnostics() {
             .find(|f| f.name == selected)
             .unwrap();
         assert_eq!(
-            analysis.body_eligibility(function.id),
+            analysis
+                .body_eligibility(function.id, &Default::default())
+                .unwrap(),
             BodyEligibility::Unavailable
         );
     }
@@ -195,11 +232,17 @@ fn declarations_follow_import_visibility_edits_and_keep_old_locations() {
     };
     let dependency = insert("dep", "pub struct Data { val value: i32 }");
     let root = insert("root", "use pkg::dep::Data; fn pass(x: Data) -> Data { x }");
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let first = query(&mut db, &sources);
-    assert!(first.file(root).unwrap().diagnostics().is_empty());
+    assert!(
+        first
+            .module(root)
+            .unwrap()
+            .declaration_diagnostics()
+            .is_empty()
+    );
     let old = first
-        .file(dependency)
+        .module(dependency)
         .unwrap()
         .declarations()
         .iter()
@@ -215,14 +258,14 @@ fn declarations_follow_import_visibility_edits_and_keep_old_locations() {
         .unwrap();
     let second = query(&mut db, &sources);
     assert_eq!(
-        first.file(root).unwrap().source().revision(),
-        second.file(root).unwrap().source().revision()
+        first.module(root).unwrap().source().revision(),
+        second.module(root).unwrap().source().revision()
     );
     assert!(
         second
-            .file(root)
+            .module(root)
             .unwrap()
-            .diagnostics()
+            .declaration_diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::ImportNotPublic { .. }))
     );
@@ -235,14 +278,20 @@ fn declarations_follow_import_visibility_edits_and_keep_old_locations() {
             .unwrap(),
         old.source_location().unwrap()
     );
-    let fresh = query(&mut AnalysisDatabase::default(), &sources);
+    let fresh = query(&mut SemanticDb::default(), &sources);
     assert_eq!(
-        second.file(root).unwrap().diagnostics(),
-        fresh.file(root).unwrap().diagnostics()
+        second.module(root).unwrap().declaration_diagnostics(),
+        fresh.module(root).unwrap().declaration_diagnostics()
     );
     sources.close_overlay("mem://dep").unwrap();
     let restored = query(&mut db, &sources);
-    assert!(restored.file(root).unwrap().diagnostics().is_empty());
+    assert!(
+        restored
+            .module(root)
+            .unwrap()
+            .declaration_diagnostics()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -255,7 +304,7 @@ fn declaration_queries_keep_recovery_across_out_of_order_requests() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old_source = sources.snapshot();
     let old = query(&mut db, &sources);
     sources
@@ -266,7 +315,7 @@ fn declaration_queries_keep_recovery_across_out_of_order_requests() {
         )
         .unwrap();
     let latest = query(&mut db, &sources);
-    let names = latest.file(id).unwrap().names();
+    let names = latest.module(id).unwrap().names();
     assert!(
         names
             .items
@@ -279,16 +328,22 @@ fn declaration_queries_keep_recovery_across_out_of_order_requests() {
                 }))
             ))
     );
-    assert!(!latest.file(id).unwrap().diagnostics().is_empty());
-    assert!(old.file(id).unwrap().diagnostics().is_empty());
+    assert!(
+        !latest
+            .module(id)
+            .unwrap()
+            .declaration_diagnostics()
+            .is_empty()
+    );
+    assert!(old.module(id).unwrap().declaration_diagnostics().is_empty());
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert!(matches!(
-        db.declarations(old_source.clone(), &cancel),
+        db.snapshot(old_source.clone(), &cancel),
         Err(AnalysisError::Cancelled)
     ));
-    let stale = db.declarations(old_source, &Default::default()).unwrap();
-    let names = stale.file(id).unwrap().names();
+    let stale = db.snapshot(old_source, &Default::default()).unwrap();
+    let names = stale.module(id).unwrap().names();
     assert!(
         names
             .items
@@ -303,16 +358,16 @@ fn declaration_queries_keep_recovery_across_out_of_order_requests() {
     );
     let again = query(&mut db, &sources);
     assert_eq!(
-        latest.file(id).unwrap().diagnostics(),
-        again.file(id).unwrap().diagnostics()
+        latest.module(id).unwrap().declaration_diagnostics(),
+        again.module(id).unwrap().declaration_diagnostics()
     );
     assert_eq!(
-        stale.file(id).unwrap().source().text(),
-        old.file(id).unwrap().source().text()
+        stale.module(id).unwrap().source().text(),
+        old.module(id).unwrap().source().text()
     );
     assert_eq!(
-        latest.file(id).unwrap().source().text(),
-        again.file(id).unwrap().source().text()
+        latest.module(id).unwrap().source().text(),
+        again.module(id).unwrap().source().text()
     );
     assert_eq!(latest.revision(), sources.snapshot().revision());
 }
@@ -327,15 +382,16 @@ fn changing_parser_budget_only_affects_new_requests() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let has_later = |snapshot: &AnalysisSnapshot| {
+    let has_later = |snapshot: &ProjectView| {
         snapshot
-            .file(id)
+            .module(id)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .declarations
             .iter()
@@ -355,9 +411,10 @@ fn changing_parser_budget_only_affects_new_requests() {
     assert!(limited.check_program(id, &Default::default()).is_err());
     assert!(
         limited
-            .file(id)
+            .module(id)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(
@@ -380,9 +437,10 @@ fn changing_parser_budget_only_affects_new_requests() {
     assert!(!has_later(&limited));
     assert!(
         restored
-            .file(id)
+            .module(id)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .all(|d| !matches!(d.kind, DiagnosticKind::CompileLimitExceeded { .. }))
@@ -399,12 +457,17 @@ fn bare_string_needs_the_selected_prelude_but_qualified_string_does_not() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let root = sources.snapshot().files().next().unwrap().id();
     let foundation = with_foundation_sources(sources.snapshot());
     let source_files = foundation.files().count();
     let analyzed = database.snapshot(foundation, &Default::default()).unwrap();
-    let diagnostics = analyzed.file(root).unwrap().result().diagnostics();
+    let diagnostics = analyzed
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(
         matches!(
             diagnostics,
@@ -424,14 +487,12 @@ fn bare_string_needs_the_selected_prelude_but_qualified_string_does_not() {
         .unwrap();
     assert!(
         installed
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
-    assert_eq!(
-        analyzed.declaration_snapshot().files().count(),
-        source_files
-    );
+    assert_eq!(analyzed.modules().count(), source_files);
 }

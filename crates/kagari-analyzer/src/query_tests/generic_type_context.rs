@@ -1,5 +1,5 @@
-use crate::AnalyzerQueries;
-use kagari_sema::analysis::AnalysisDatabase;
+use crate::file::FileQueries;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::*;
 use kagari_types::{scalar::*, ty::Ty};
 
@@ -10,7 +10,7 @@ fn explicit_constructor_type_queries_follow_each_snapshot_after_neighbor_edits()
     let root = sources
         .set("explicit-constructors.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -31,7 +31,9 @@ fn explicit_constructor_type_queries_follow_each_snapshot_after_neighbor_edits()
     for (snapshot, source) in [(&old, text), (&new, changed.as_str())] {
         for (offset, _) in source.match_indices("bool") {
             assert_eq!(
-                snapshot.file(root).unwrap().queries().type_at(offset),
+                FileQueries::new(snapshot.module(root).unwrap(), &Default::default())
+                    .unwrap()
+                    .type_at(offset),
                 Some(Ty::builtin(BuiltinType::Bool))
             );
         }

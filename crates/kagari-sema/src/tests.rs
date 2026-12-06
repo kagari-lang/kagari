@@ -18,8 +18,7 @@ mod ui;
 mod ui_diagnostics;
 
 use crate::{
-    AnalysisResult, AnalyzedModule,
-    analysis::{AnalysisDatabase, error::AnalysisError},
+    AnalysisResult, AnalyzedModule, analysis::error::AnalysisError, db::SemanticDb,
     tests::standard_sources::StandardSources,
 };
 use kagari_base::identity::{ModuleIdentity, PackageId};
@@ -92,11 +91,13 @@ fn analyze_with(
 ) -> Result<AnalysisResult<AnalyzedModule>, AnalysisError> {
     let cancel = Default::default();
     let inputs = assemble(SourceSnapshot::single_file(Arc::new(source.clone())));
-    let snapshot = AnalysisDatabase::default().snapshot(inputs, &cancel)?;
+    let snapshot = SemanticDb::default().snapshot(inputs, &cancel)?;
     Ok(snapshot
-        .file(source.id())
+        .module(source.id())
         .expect("requested source belongs to its snapshot")
-        .to_unverified())
+        .analyze(&Default::default())
+        .unwrap()
+        .clone())
 }
 
 mod language_contracts;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    analysis::AnalysisDatabase,
+    db::SemanticDb,
     tests::{edit_source, with_foundation_sources},
 };
 use kagari_core_source::packaged_modules;
@@ -17,12 +17,18 @@ fn check_core(mutate_source: impl Fn(&mut String)) -> DiagnosticBuffer {
             (sources, _) = edit_source(&sources, input, |_| text);
         }
     }
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources, &Default::default())
         .unwrap();
     snapshot
-        .files()
-        .flat_map(|file| file.result().diagnostics().iter().cloned())
+        .modules()
+        .flat_map(|file| {
+            file.analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .iter()
+                .cloned()
+        })
         .collect()
 }
 
@@ -120,10 +126,14 @@ fn canonical_module_identity_still_requires_the_complete_role_set() {
         Protocol::Add.module(),
     ).unwrap());
     let id = source.id();
-    let declared = AnalysisDatabase::default()
-        .declarations(SourceSnapshot::single_file(source), &Default::default())
+    let declared = SemanticDb::default()
+        .snapshot(SourceSnapshot::single_file(source), &Default::default())
         .unwrap();
-    let diagnostics = declared.file(id).unwrap().diagnostics();
+    let diagnostics = declared
+        .module(id)
+        .unwrap()
+        .signature_diagnostics(&Default::default())
+        .unwrap();
     assert!(diagnostics.iter().any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "sub" && reason == "missing required role")), "{diagnostics:?}");
 }
 

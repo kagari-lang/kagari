@@ -1,6 +1,7 @@
 use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use crate::query_tests::imports_tests::insert;
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -25,16 +26,22 @@ fn transitive_alias_rename_invalidates_unchanged_caller() {
     let root = insert(&mut sources, "root", text);
 
     let offset = text.rfind("old()").unwrap();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let first = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    assert!(first.file(root).unwrap().result().diagnostics().is_empty());
     assert!(
         first
-            .file(root)
+            .module(root)
             .unwrap()
-            .queries()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    assert!(
+        FileQueries::new(first.module(root).unwrap(), &Default::default())
+            .unwrap()
             .source_function_at(offset)
             .is_some()
     );
@@ -48,26 +55,38 @@ fn transitive_alias_rename_invalidates_unchanged_caller() {
     let incremental = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let fresh = AnalysisDatabase::default()
+    let fresh = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let result = incremental.file(root).unwrap();
+    let result = incremental.module(root).unwrap();
     assert_eq!(
-        result.result().diagnostics(),
-        fresh.file(root).unwrap().result().diagnostics()
+        result.analyze(&Default::default()).unwrap().diagnostics(),
+        fresh
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
     assert!(
         result
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(&d.kind, DiagnosticKind::UnknownName { name } if name == "m::old"))
     );
-    assert!(result.queries().source_function_at(offset).is_none());
+    assert!(
+        FileQueries::new(result, &Default::default())
+            .unwrap()
+            .source_function_at(offset)
+            .is_none()
+    );
     assert!(
         incremental
             .queries()
-            .source_target_at(root, offset)
+            .source_target_at(root, offset, &Default::default())
+            .unwrap()
             .is_none()
     );
     assert!(
@@ -76,12 +95,18 @@ fn transitive_alias_rename_invalidates_unchanged_caller() {
             .is_err()
     );
 
-    assert!(first.file(root).unwrap().result().diagnostics().is_empty());
     assert!(
         first
-            .file(root)
+            .module(root)
             .unwrap()
-            .queries()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    assert!(
+        FileQueries::new(first.module(root).unwrap(), &Default::default())
+            .unwrap()
             .source_function_at(offset)
             .is_some()
     );
@@ -103,11 +128,19 @@ fn alias_target_swap_updates_calls_after_trivia_edit() {
     insert(&mut sources, "facade", "pub use pkg::exports::*;");
     let text = "use pkg::facade as m; fn main() -> i32 { val item: m::selected = m::selected {}; m::selected() }";
     let root = insert(&mut sources, "root", text);
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let first = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    assert!(first.file(root).unwrap().result().diagnostics().is_empty());
+    assert!(
+        first
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     sources
         .set(
             "mem://exports",
@@ -125,18 +158,28 @@ fn alias_target_swap_updates_calls_after_trivia_edit() {
     let incremental = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let fresh = AnalysisDatabase::default()
+    let fresh = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let result = incremental.file(root).unwrap().result();
+    let result = incremental
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap();
     let old_type = first
         .queries()
-        .definition_at(root, text.find("m::selected").unwrap() + 3)
+        .definition_at(
+            root,
+            text.find("m::selected").unwrap() + 3,
+            &Default::default(),
+        )
+        .unwrap()
         .unwrap();
     let new_offset = "// trivia edit\n".len() + text.find("m::selected").unwrap() + 3;
     let new_type = incremental
         .queries()
-        .definition_at(root, new_offset)
+        .definition_at(root, new_offset, &Default::default())
+        .unwrap()
         .unwrap();
     assert_eq!(
         old_type.source_location().unwrap(),
@@ -146,14 +189,20 @@ fn alias_target_swap_updates_calls_after_trivia_edit() {
         new_type.source_location().unwrap(),
         fresh
             .queries()
-            .definition_at(root, new_offset)
+            .definition_at(root, new_offset, &Default::default())
+            .unwrap()
             .unwrap()
             .source_location()
             .unwrap()
     );
     assert_eq!(
         result.diagnostics(),
-        fresh.file(root).unwrap().result().diagnostics()
+        fresh
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
     );
     assert!(result.diagnostics().iter().any(|d| matches!(&d.kind, DiagnosticKind::ReturnTypeMismatch { expected, found, .. } if expected == "i32" && found == "bool")));
 }
@@ -171,12 +220,22 @@ fn transitive_type_alias_swap_changes_the_current_signature_type() {
     let text = "use pkg::facade as m; fn accept(x: m::Selected) {}";
     let root = insert(&mut sources, "root", text);
     let offset = text.find("m::Selected").unwrap();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let first = analysis
-        .signatures(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    assert!(first.file(root).unwrap().diagnostics().is_empty());
-    let old_type = first.file(root).unwrap().queries().type_at(offset).unwrap();
+    assert!(
+        first
+            .module(root)
+            .unwrap()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
+            .is_empty()
+    );
+    let old_type = FileQueries::new(first.module(root).unwrap(), &Default::default())
+        .unwrap()
+        .type_at(offset)
+        .unwrap();
     sources
         .set(
             "mem://exports",
@@ -185,20 +244,27 @@ fn transitive_type_alias_swap_changes_the_current_signature_type() {
         )
         .unwrap();
     let current = analysis
-        .signatures(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let fresh = AnalysisDatabase::default()
-        .signatures(sources.snapshot(), &Default::default())
+    let fresh = SemanticDb::default()
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let result = current.file(root).unwrap();
-    let current_type = result.queries().type_at(offset).unwrap();
+    let result = current.module(root).unwrap();
+    let current_type = FileQueries::new(result, &Default::default())
+        .unwrap()
+        .type_at(offset)
+        .unwrap();
     assert_eq!(
-        fresh.file(root).unwrap().queries().type_at(offset),
+        FileQueries::new(fresh.module(root).unwrap(), &Default::default())
+            .unwrap()
+            .type_at(offset),
         Some(current_type.clone())
     );
     assert_ne!(current_type, old_type);
     assert_eq!(
-        first.file(root).unwrap().queries().type_at(offset),
+        FileQueries::new(first.module(root).unwrap(), &Default::default())
+            .unwrap()
+            .type_at(offset),
         Some(old_type)
     );
 }

@@ -1,6 +1,6 @@
-use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_sema::typeck::table::CallTarget;
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -19,9 +19,9 @@ fn signatures_and_imported_calls_survive_dependency_body_errors() {
     let text = "use pkg::library as lib; fn good() -> i32 { lib::echo(42) } fn bad() { lib::echo(true); lib::echo(); }";
     let root = insert(&mut db, "root", text);
     let snapshot = analyze(&db);
-    let file = snapshot.file(root).unwrap();
-    let signature = file
-        .queries()
+    let file = snapshot.module(root).unwrap();
+    let signature = FileQueries::new(file, &Default::default())
+        .unwrap()
         .source_function_at(text.find("lib::echo(42)").unwrap() + "lib::".len())
         .unwrap();
     assert_eq!(signature.id.unit.file, library);
@@ -30,11 +30,14 @@ fn signatures_and_imported_calls_survive_dependency_body_errors() {
         Ty::builtin(BuiltinType::I32)
     );
     assert_eq!(
-        file.queries().type_at(text.find("lib::echo(42)").unwrap()),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(text.find("lib::echo(42)").unwrap()),
         Some(Ty::builtin(BuiltinType::I32))
     );
     assert_eq!(
-        file.result()
+        file.analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .map(|d| d.kind.code())
@@ -45,14 +48,16 @@ fn signatures_and_imported_calls_survive_dependency_body_errors() {
         ]
     );
     assert!(
-        file.result()
+        file.analyze(&Default::default())
+            .unwrap()
             .facts()
             .lowered
             .module
             .nodes
             .expressions()
             .any(|(id, _)| {
-                file.result()
+                file.analyze(&Default::default())
+                    .unwrap()
                     .facts()
                     .typed
                     .type_table()
@@ -62,18 +67,30 @@ fn signatures_and_imported_calls_survive_dependency_body_errors() {
                     })
             })
     );
-    let library = snapshot.file(library).unwrap();
+    let library = snapshot.module(library).unwrap();
     assert!(
         library
-            .signatures()
+            .signatures(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .all(|d| matches!(d.kind, DiagnosticKind::UnknownType { .. }))
     );
-    assert!(library.result().diagnostics().len() > library.signatures().diagnostics().len());
+    assert!(
+        library
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .len()
+            > library
+                .signatures(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .len()
+    );
     let broken = library
-        .signatures()
-        .facts()
+        .signatures(&Default::default())
+        .unwrap()
         .functions()
         .iter()
         .find(|f| f.name == "broken")
@@ -97,27 +114,35 @@ fn imported_nominal_signatures_distinguish_same_named_types() {
     let snapshot = analyze(&db);
     for (_, node) in snapshot.module_graph().modules() {
         if node.file != root {
-            let diagnostics = snapshot.file(node.file).unwrap().result().diagnostics();
+            let diagnostics = snapshot
+                .module(node.file)
+                .unwrap()
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics();
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
         }
     }
-    let file = snapshot.file(root).unwrap();
+    let file = snapshot.module(root).unwrap();
     assert_eq!(
-        file.result().diagnostics().len(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .len(),
         1,
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     assert!(matches!(
-        file.result().diagnostics()[0].kind,
+        file.analyze(&Default::default()).unwrap().diagnostics()[0].kind,
         DiagnosticKind::ArgumentTypeMismatch { .. }
     ));
-    let left = file
-        .queries()
+    let left = FileQueries::new(file, &Default::default())
+        .unwrap()
         .source_function_at(text.find("l::make()").unwrap() + "l::".len())
         .unwrap();
-    let right = file
-        .queries()
+    let right = FileQueries::new(file, &Default::default())
+        .unwrap()
         .source_function_at(text.find("r::make()").unwrap() + "r::".len())
         .unwrap();
     assert_ne!(left.signature.return_type, right.signature.return_type);
@@ -132,15 +157,21 @@ fn facade_signature_changes_retype_unchanged_transitive_callers() {
     let text = "use pkg::facade::value; fn main() -> i32 { val x = value(); x }";
     let root = insert(&mut db, "root", text);
 
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let first = analysis
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
-    assert!(first.file(root).unwrap().result().diagnostics().is_empty());
-    let old_binding = first
-        .file(root)
+    assert!(
+        first
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    let old_binding = FileQueries::new(first.module(root).unwrap(), &Default::default())
         .unwrap()
-        .queries()
         .definition_at(text.rfind("x }").unwrap())
         .unwrap()
         .clone();
@@ -154,32 +185,51 @@ fn facade_signature_changes_retype_unchanged_transitive_callers() {
         .snapshot(db.snapshot(), &Default::default())
         .unwrap();
     assert_eq!(
-        first.file(facade).unwrap().source().revision(),
-        second.file(facade).unwrap().source().revision()
+        first.module(facade).unwrap().source().revision(),
+        second.module(facade).unwrap().source().revision()
     );
     assert_eq!(
-        first.file(root).unwrap().source().revision(),
-        second.file(root).unwrap().source().revision()
+        first.module(root).unwrap().source().revision(),
+        second.module(root).unwrap().source().revision()
     );
-
-    assert!(second.declaration(&old_binding.id).is_none());
-    assert_eq!(first.declaration(&old_binding.id), Some(&old_binding));
 
     assert!(
         second
-            .file(root)
+            .module(root)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .get(&old_binding.id)
+            .is_none()
+    );
+    assert_eq!(
+        first
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .get(&old_binding.id),
+        Some(&old_binding)
+    );
+
+    assert!(
+        second
+            .module(root)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::ReturnTypeMismatch { .. }))
     );
     let offset = text.rfind("value()").unwrap();
     assert_eq!(
-        first
-            .file(root)
+        FileQueries::new(first.module(root).unwrap(), &Default::default())
             .unwrap()
-            .queries()
             .source_function_at(offset)
             .unwrap()
             .signature
@@ -187,10 +237,8 @@ fn facade_signature_changes_retype_unchanged_transitive_callers() {
         Ty::builtin(BuiltinType::I32)
     );
     assert_eq!(
-        second
-            .file(root)
+        FileQueries::new(second.module(root).unwrap(), &Default::default())
             .unwrap()
-            .queries()
             .source_function_at(offset)
             .unwrap()
             .signature
@@ -206,11 +254,24 @@ fn cyclic_modules_keep_signatures_and_can_generate_code() {
     let a = insert(&mut db, "a", text);
     insert(&mut db, "b", "use pkg::a; pub fn b() -> i32 { a::a() }");
     let snapshot = analyze(&db);
-    let file = snapshot.file(a).unwrap();
+    let file = snapshot.module(a).unwrap();
     assert_eq!(
-        file.queries().type_at(text.find("b::b()").unwrap()),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(text.find("b::b()").unwrap()),
         Some(Ty::builtin(BuiltinType::I32))
     );
-    assert!(file.result().diagnostics().is_empty());
-    assert!(file.result().clone().into_codegen().is_ok());
+    assert!(
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    assert!(
+        file.analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_ok()
+    );
 }

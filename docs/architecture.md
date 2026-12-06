@@ -78,7 +78,7 @@ configuration and output behavior. Ownership follows the existing source pipelin
 | `kagari-source` | Retained text/revisions and presentation-only diagnostic records |
 | `kagari-syntax` / `kagari-format` | Lossless grammar; syntax-to-layout rules, comment attachment and width printing |
 | `kagari-hir` | Structural lowering, source maps and module namespaces |
-| `kagari-sema` | Recoverable semantic analysis, lexical bindings and positive body eligibility |
+| `kagari-sema` | Declaration-first project views, demand-driven checking, lexical bindings and positive body eligibility |
 | `kagari-lint` | Six static rules, documented exemptions, levels and suppression validation |
 | SDK source API | `SourceAnalysis` handoff under sealed native declarations; strict checked-program gate |
 | `kagari-cli` | Arguments/config, input/output, terminal/JSON rendering and guarded file replacement |
@@ -90,11 +90,14 @@ Cancellation stays distinct from malformed literals and failed capture validatio
 Diagnostic codes and messages belong to the reporting boundary, not to internal
 control flow.
 
-`analyze_source` and `analyze_package` return a retained `SourceAnalysis`. Its
-`check` method requires an error-free closure, while optional lint consumes the
-same snapshot, including eligible facts from a partially erroneous program. Neither
-step reparses or type-checks a second time. Changing lint levels does not change
-analysis inputs. The SDK retains a checked program; source compilation admits its
+`analyze_source` and `analyze_package` return a `SourceAnalysis` retaining a Sema
+`ProjectView` and a root. The view eagerly prepares syntax, lowering, imports and
+declarations. Its deeper queries are fallible: `check` checks the reachable closure
+as needed and requires it to be error-free; lint can ask the same view for eligible
+facts from a partially erroneous program. These consumers share completed work in
+the view. Changing lint levels does not change analysis inputs. See the
+[query and cache contract](architecture/hir.md#query-work-reuse-and-publication).
+The SDK retains a checked program; source compilation admits its
 complete dependency closure as `CheckedCompilation`, expands short-lived checked
 bodies, plans instances and builds MIR. See the [HIR handoff](architecture/hir.md#checked-handoff-and-registered-inputs).
 The SDK, HIR, Sema and runtime have no production dependency on the lint/format crates.
@@ -211,7 +214,7 @@ exact bodies while ordinary inner calls select current implementations.
 Immutable `ProgramInputs` retains one exact dependency closure and hands external/root files
 to `kagari-source`; Sema discovers inline modules from those same captured bytes.
 Inline units share immutable source content, line indexing and one physical
-parse per analysis request while retaining independent module identities and HIR
+parse of their exact document while retaining independent module identities and HIR
 arenas. See the [HIR query contract](architecture/hir.md#query-work-reuse-and-publication)
 for logical traversal, diagnostic projection and physical parse validity.
 `SourceDatabase::replace_captured` publishes the complete batch and package scopes
@@ -274,7 +277,7 @@ harness sharing production execution mechanics; they do not grant host entry acc
 | kagari-syntax | Lexer, parser, CST and AST views |
 | kagari-package | Compilation-only manifests/workspaces, source-derived package identities, exact dependency graph/lock, virtual/filesystem source capture and atomic handoff to source analysis/SDK/CLI |
 | kagari-hir | Owned ID-linked HIR, exact source declarations and module import graph |
-| kagari-sema | Recoverable lexical resolution, signatures, type checking, semantic snapshots and checked source inputs |
+| kagari-sema | `SemanticDb` and immutable `ProjectView`s, recoverable lexical resolution, signatures, type checking and checked source inputs |
 | kagari-lint | Optional rules and private binding-usage/attribute-policy projections |
 | kagari-exec | Executable declarations and envelopes, checked call/layout/operation contracts, linked verification and the physical `abi` module |
 | kagari-mir | Typed CFGs, verification, bounded analyses/passes and portable encoding |
@@ -351,14 +354,12 @@ observers and execution/cancellation state are independent. A fresh runtime does
 not duplicate mutable Rust state deliberately captured by a native callback;
 applications needing different captures must prepare different registrations.
 
-The SDK retains a baseline analysis database at engine construction.
-`KagariEngine::new_session(config)` starts with empty user sources and a clone of
-that baseline, not another session's user files or later settings. It also shares
-the sealed installation and any authored provider capture. Analysis clones carry
-settings, not parses, previous HIR or checked source facts. Each request prepares
-fresh lowerings and checks the requested stages; a retained snapshot stays readable
-through its own immutable records. See the
-[HIR query contract](architecture/hir.md#query-work-reuse-and-publication).
+`KagariEngine::new_session(config)` starts with empty user sources and a fresh
+`SemanticDb` at the captured absolute source root. It shares the sealed installation
+and any authored provider capture, not another session's query-setting changes or
+caches. Within a session, repeated captures can reuse eligible parse, lowering and
+semantic work; retained views remain readable through their own immutable records.
+See the [HIR query contract](architecture/hir.md#query-work-reuse-and-publication).
 
 ## Lowered source ownership
 
@@ -423,15 +424,17 @@ without participating in new analysis.
 
 Checked imported constants are source-owned prerequisites, not alias-owned
 initializer syntax. During body-environment preparation, Sema checks constants
-once per required owner module. A full snapshot prepares all supplied modules; a
-selected-file environment prepares its own constants and owners of reachable
+once per required owner module in a batch, or reuses eligible checked facts. A
+full-module batch over all supplied modules prepares every owner; a selected-module
+environment prepares its own constants and owners of reachable
 constant declarations and visible inherent constants. This is owner selection,
 not a filter on which constants were used inside the chosen function: the owner
 pass still checks unused constants and local dependencies and detects cycles.
 [`CheckedConstants`](../crates/kagari-sema/src/typeck/constant_facts.rs) retains
 types, scalar values, a view of per-body facts and diagnostics for that exact
-lowering. No second evaluation runs for aliases or consumers, and there is no
-cross-module constant scheduler or cross-request cache.
+lowering. No second evaluation runs for aliases or consumers in the same batch.
+The [semantic cache](architecture/hir.md#query-work-reuse-and-publication) can reuse
+detached constant facts across views; it does not schedule cross-module evaluation.
 
 [`ImportedConstants`](../crates/kagari-sema/src/typed_imports/constants.rs) projects only
 reachable declarations whose complete SourceUnit matches the prepared owner.
@@ -441,7 +444,7 @@ valid imported values. The projection is keyed by `DefinitionId` and carries the
 checked scalar and original `Declaration`, so aliases share canonical identity
 and navigation. Scalar payloads are not reinterpreted from spelling.
 
-Both full and selected-body analysis evaluate constants from the request's inputs.
+Both whole-module and selected-body analysis use constants from the view's inputs.
 For example, changing `pub const CODE: i32 = 7` to `9` makes the new analysis see 9
 although the consumer's `use ...::CODE as code` binding is unchanged. A retained
 snapshot still sees 7 and navigates to its matching declaring constant.
@@ -1733,7 +1736,7 @@ separate requirements, not inferred from heap liveness. The
 SDK `Compilation` explicitly owns immutable compilation inputs, independently
 of Runtime's executable Program. `CheckedInputs` captures bytes/origins, package/
 declaration environment, root and compiler/acquisition identity; `CompilationInputs`
-adds lowering/preparation settings. An update creates a fresh analysis database,
+adds lowering/preparation settings. An update creates a fresh `SemanticDb`,
 checks one bounded complete batch and lowers with the canonical Program's retained
 demands. NativeCompiler consumes the explicit Compilation's optional verified MIR;
 its bounded cache and compiled pages remain separate owners. No mutable engine
@@ -2412,9 +2415,10 @@ Ordinary reflection stays within declared metadata and member adapters.
 ### Language server foundation
 
 `kagari-analyzer` has a protocol-neutral query library and a separate stdio binary.
-The library's `AnalyzerQueries::queries()` borrows declaration, signature, selected-body,
-file and snapshot results; scope, declaration-site, reference-token and navigation indexes
-are demand-built over the matching semantic owner. Calls, documentation and completion
+The library's `AnalyzerQueries::queries()` borrows a `ProjectView` as `SnapshotQueries`.
+Declaration, signature, selected-body and whole-module queries use that view's exact
+sources and facts at the required depth. Scope, declaration-site, reference-token
+and navigation indexes are demand-built. Calls, documentation and completion
 presentation live here, while Sema shares semantic member eligibility. No
 HIR/Sema/compiler/SDK production dependency points back to analyzer. See the
 [query contract](architecture/hir.md#editor-query-views-and-indexes).

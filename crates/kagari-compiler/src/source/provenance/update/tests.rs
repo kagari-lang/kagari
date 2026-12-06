@@ -1,7 +1,7 @@
 use super::{FactKind, SourceBodyKind, SourceBudget, SourceEvidence, collect};
 use crate::tests::common::program_ok;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_sema::{CheckedAnalysis, analysis::AnalysisDatabase};
+use kagari_sema::{CheckedAnalysis, db::SemanticDb};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 fn evidence(module: &CheckedAnalysis) -> SourceEvidence {
@@ -80,7 +80,7 @@ fn initializer_retains_parentheses_and_literal_trivia() {
 fn static_evidence_ignores_trivia_and_callee_contents_but_not_its_expression() {
     let source = include_str!("../../../../tests/fixtures/updates/initializer-evidence.kgr");
     let mut sources = SourceDatabase::default();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let mut revision = |text: &str| {
         let root = sources
             .set("update.kgr", text.into(), SourceLayer::Overlay)
@@ -149,7 +149,7 @@ fn identical_initializer_tokens_retain_direct_import_identity() {
     let root = sources
         .set("app.kgr", source.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let before = database
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap()

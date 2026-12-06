@@ -955,7 +955,7 @@ pub(crate) fn normalize(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::declare_analysis;
+    use crate::db::declarations::declare_analysis;
     use kagari_hir::lower::lower_module;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
     use kagari_types::language::Protocol;
@@ -985,7 +985,6 @@ mod tests {
         )
         .unwrap();
         let declaration = declared
-            .record
             .declarations
             .definition(ResolvedName::Trait(
                 declared.lowered.module.headers.traits[0].id,
@@ -993,7 +992,6 @@ mod tests {
             .unwrap();
         assert_eq!(
             declared
-                .record
                 .declarations
                 .canonical_source_name(&identity)
                 .cloned(),
@@ -1001,7 +999,6 @@ mod tests {
         );
         assert_eq!(
             declared
-                .record
                 .declarations
                 .parameters_of(declaration)
                 .iter()
@@ -1012,7 +1009,7 @@ mod tests {
         assert_eq!(
             members(
                 &declared.lowered.module,
-                &declared.record.declarations,
+                &declared.declarations,
                 declaration
             ),
             ["Output", "Local"]
@@ -1020,7 +1017,7 @@ mod tests {
         assert_eq!(
             member_arity(
                 &declared.lowered.module,
-                &declared.record.declarations,
+                &declared.declarations,
                 declaration,
                 "Output"
             ),
@@ -1029,7 +1026,7 @@ mod tests {
         assert_eq!(
             member_arity(
                 &declared.lowered.module,
-                &declared.record.declarations,
+                &declared.declarations,
                 declaration,
                 "Local"
             ),
@@ -1038,7 +1035,7 @@ mod tests {
         assert_eq!(
             member_arity(
                 &declared.lowered.module,
-                &declared.record.declarations,
+                &declared.declarations,
                 declaration,
                 "Unknown"
             ),

@@ -48,7 +48,7 @@ use kagari_runtime::{
     session::{ExecutionEvent, ExecutionObserver},
     source::{SourceQuery, SourceUnavailableReason},
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
@@ -79,9 +79,7 @@ fn prepare_typed_program(source: &str) -> Program {
         .unwrap();
     let cancel = Default::default();
     let source = include_foundation(sources.snapshot(), &cancel).unwrap();
-    let snapshot = AnalysisDatabase::default()
-        .snapshot(source, &cancel)
-        .unwrap();
+    let snapshot = SemanticDb::default().snapshot(source, &cancel).unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
     let mir = lower_program_to_mir(
         &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),

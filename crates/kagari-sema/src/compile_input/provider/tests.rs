@@ -1,7 +1,7 @@
 use super::{ProviderModule, project_provider_modules};
 use crate::{
-    analysis::{AnalysisDatabase, signatures::SignatureSnapshot},
     compile_input::{native::checked_native_signature, program::SourceInputError},
+    db::{ProjectView, SemanticDb},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -38,13 +38,13 @@ fn local(module: &ProviderModule, kind: DefinitionKind, name: &str) -> Definitio
         .unwrap()
 }
 
-fn single(text: &str) -> (SignatureSnapshot, FileId) {
+fn single(text: &str) -> (ProjectView, FileId) {
     let mut sources = SourceDatabase::default();
     let id = sources
         .set("provider.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let signatures = AnalysisDatabase::default()
-        .signatures(sources.snapshot(), &Default::default())
+    let signatures = SemanticDb::default()
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     (signatures, id)
 }
@@ -91,9 +91,7 @@ fn projects_dependency_types_and_explicit_methods_at_their_owners() {
         input.module(&api).unwrap().id(),
         input.module(&support).unwrap().id(),
     ];
-    let snapshot = AnalysisDatabase::default()
-        .signatures(input, &cancel)
-        .unwrap();
+    let snapshot = SemanticDb::default().snapshot(input, &cancel).unwrap();
     let [api, support]: [_; 2] = project_provider_modules(&snapshot, ids, &cancel)
         .unwrap()
         .try_into()
@@ -203,7 +201,14 @@ fn native_defaults_are_local_templates_not_inherited_placements() {
     ));
     let cancel = CancellationToken::default();
     let modules = project_provider_modules(&snapshot, [id], &cancel).unwrap_or_else(|error| {
-        panic!("{error:?}: {:?}", snapshot.file(id).unwrap().diagnostics());
+        panic!(
+            "{error:?}: {:?}",
+            snapshot
+                .module(id)
+                .unwrap()
+                .signature_diagnostics(&Default::default())
+                .unwrap()
+        );
     });
     let module = &modules[0];
     let read = local(module, DefinitionKind::Trait, "Read");
@@ -283,7 +288,7 @@ fn native_defaults_are_local_templates_not_inherited_placements() {
         .unwrap();
     assert_eq!(
         *native,
-        checked_native_signature(snapshot.file(id).unwrap(), &default, &cancel).unwrap()
+        checked_native_signature(snapshot.module(id).unwrap(), &default, &cancel).unwrap()
     );
     assert_eq!(
         native.signature.generic_params,

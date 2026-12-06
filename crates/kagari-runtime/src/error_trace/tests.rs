@@ -10,7 +10,7 @@ use kagari_compiler::{
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
 use kagari_exec::native_import::binding_id;
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::language::binding::result_declaration;
 
@@ -25,7 +25,7 @@ fn packaged_result_preserves_only_propagated_origins() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let snapshot = db.snapshot(sources.snapshot(), &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();

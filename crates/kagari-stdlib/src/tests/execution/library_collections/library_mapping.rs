@@ -6,7 +6,7 @@ use kagari_base::identity::definition::DefinitionId;
 use kagari_runtime::{
     RuntimeConfig, module::entry::ProgramEntry, native::conversion::context::ConversionContext,
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 
 #[cfg(test)]
 use crate::tests::support::bytecode::load_bytecode;
@@ -249,13 +249,14 @@ fn adapter_completion_navigates_to_its_authored_next_method() {
     let text =
         "fn inspect(source: Iterator<Item = i32>) { val cursor = source.map(|x| x); cursor. }";
     let (input, file) = authored_standard::capture("completion.kgr", text, false, &[]);
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(input, &Default::default())
         .unwrap();
     let candidates = snapshot
-        .file(file)
-        .unwrap()
         .queries()
+        .module(file, &Default::default())
+        .unwrap()
+        .unwrap()
         .method_completions(text.find("cursor. }").unwrap() + 7);
     let next = candidates
         .iter()

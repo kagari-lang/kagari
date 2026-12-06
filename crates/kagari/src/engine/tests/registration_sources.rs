@@ -16,7 +16,7 @@ use crate::{
 use kagari_analyzer::{AnalyzerQueries, workspace::EditorWorkspace};
 use kagari_base::identity::ModuleIdentity;
 use kagari_runtime::{module::entry::ProgramEntry, native::typed::NativeContext};
-use kagari_sema::{analysis::AnalysisSnapshot, declarations::DeclarationId};
+use kagari_sema::{db::ProjectView, declarations::DeclarationId};
 use kagari_source::{
     declaration_tree::DEFAULT_DIRECTORY,
     identity::FileId,
@@ -72,7 +72,7 @@ impl ExportProject {
         self.root.join(DEFAULT_DIRECTORY)
     }
 
-    fn analyze(&self) -> (AnalysisSnapshot, FileId) {
+    fn analyze(&self) -> (ProjectView, FileId) {
         let cancel = Default::default();
         let mut workspace = EditorWorkspace::from_disk(&self.root, &cancel).unwrap();
         let file = workspace
@@ -105,7 +105,8 @@ fn typed_authored_provider_exports_docs_to_distinct_files() {
     snapshot.check_program(file, &Default::default()).unwrap();
     let doc = snapshot
         .queries()
-        .documentation_at(file, text.rfind("duplicate(").unwrap())
+        .documentation_at(file, text.rfind("duplicate(").unwrap(), &Default::default())
+        .unwrap()
         .unwrap();
     assert!(doc.documentation.starts_with(DOC));
     assert!(
@@ -121,7 +122,8 @@ fn typed_authored_provider_exports_docs_to_distinct_files() {
         .unwrap();
     let twin = snapshot
         .queries()
-        .definition_at(file, text.find("duplicate(").unwrap())
+        .definition_at(file, text.find("duplicate(").unwrap(), &Default::default())
+        .unwrap()
         .unwrap();
     let twin = snapshot
         .source(twin.source_location().unwrap().file)
@@ -149,7 +151,6 @@ fn typed_authored_provider_exports_docs_to_distinct_files() {
         assert_eq!(fs::read_to_string(path).unwrap(), source.text());
     }
     let module_doc = snapshot
-        .declaration_snapshot()
         .queries()
         .module_documentation(target.module_identity())
         .unwrap();
@@ -236,7 +237,8 @@ fn exported_native_reexport_navigates_to_authored_core() {
     snapshot.check_program(file, &Default::default()).unwrap();
     let declaration = snapshot
         .queries()
-        .definition_at(file, text.rfind("Comparable").unwrap())
+        .definition_at(file, text.rfind("Comparable").unwrap(), &Default::default())
+        .unwrap()
         .unwrap();
     let location = declaration.source_location().unwrap();
     let source = snapshot.source(location.file).unwrap();
@@ -474,7 +476,8 @@ fn task_navigation_uses_canonical_authored_members_and_docs() {
     ] {
         let documentation = snapshot
             .queries()
-            .documentation_at(file, text.find(occurrence).unwrap())
+            .documentation_at(file, text.find(occurrence).unwrap(), &Default::default())
+            .unwrap()
             .unwrap();
         let DeclarationId::Definition(actual) = &documentation.declaration.id else {
             panic!("canonical declaration for {name}");
@@ -492,7 +495,8 @@ fn task_navigation_uses_canonical_authored_members_and_docs() {
     }
     let future = snapshot
         .queries()
-        .documentation_at(file, text.find("Future").unwrap())
+        .documentation_at(file, text.find("Future").unwrap(), &Default::default())
+        .unwrap()
         .unwrap();
     let DeclarationId::Definition(id) = &future.declaration.id else {
         panic!("canonical Future declaration")

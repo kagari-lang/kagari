@@ -55,27 +55,37 @@ fn main() {
         println!("{module}");
     }
     let root = snapshot.module_graph().node(&root_identity).unwrap();
-    let file = snapshot.file(root.file).unwrap();
+    let file = snapshot.module(root.file).unwrap();
     let offset = file.source().text().rfind("value()").unwrap();
-    let function = file.queries().source_function_at(offset).unwrap();
+    let function = snapshot
+        .queries()
+        .module(root.file, &Default::default())
+        .unwrap()
+        .unwrap()
+        .source_function_at(offset)
+        .unwrap();
     println!(
         "imported {} -> {}",
         function.signature.name,
         function.signature.return_type.display_name()
     );
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     let type_offset = file.source().text().find("Data)").unwrap();
     let declaration = snapshot
         .queries()
-        .definition_at(root.file, type_offset)
+        .definition_at(root.file, type_offset, &Default::default())
+        .unwrap()
         .unwrap();
     let location = declaration.source_location().expect("authored dependency");
     assert_ne!(location.file, root.file);
-    let defining_text = snapshot.file(location.file).unwrap().source().text();
+    let defining_text = snapshot.module(location.file).unwrap().source().text();
     assert_eq!(
         &defining_text[location.range.start..location.range.end],
         "Data"

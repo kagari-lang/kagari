@@ -21,7 +21,7 @@ use kagari_runtime::{
     },
     value::carriers::RootedValue,
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 use std::hint::black_box;
@@ -46,7 +46,7 @@ fn unused_interface_methods_do_not_increase_repeated_dispatch_allocations() {
         let root = sources
             .set("interface-width.kgr", source, SourceLayer::Base)
             .unwrap();
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
         let checked = snapshot.check_program(root, &Default::default()).unwrap();

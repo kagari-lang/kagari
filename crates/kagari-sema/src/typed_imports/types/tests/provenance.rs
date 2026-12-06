@@ -1,4 +1,4 @@
-use crate::{analysis::AnalysisDatabase, tests::insert_import_test_source as insert};
+use crate::{db::SemanticDb, tests::insert_import_test_source as insert};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 #[test]
@@ -17,19 +17,29 @@ fn inherited_trait_surfaces_follow_edits_without_becoming_explicit_imports() {
         "root",
         "use pkg::parent::facade::Child; fn keep<T: Child>(x: T) -> T { x }",
     );
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let old = database
-        .signatures(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     for file in [parent, facade, root] {
         assert!(
-            old.file(file).unwrap().diagnostics().is_empty(),
+            old.module(file)
+                .unwrap()
+                .signature_diagnostics(&Default::default())
+                .unwrap()
+                .is_empty(),
             "{:?}",
-            old.file(file).unwrap().diagnostics()
+            old.module(file)
+                .unwrap()
+                .signature_diagnostics(&Default::default())
+                .unwrap()
         );
     }
-    let old_root = old.file(root).unwrap();
-    let old_types = &old_root.declarations().imported_types;
+    let old_root = old.module(root).unwrap();
+    let old_types = &old_root
+        .signature_declarations(&Default::default())
+        .unwrap()
+        .imported_types;
     let (parent_id, old_parent) = old_types
         .nominal_types
         .iter()
@@ -58,23 +68,35 @@ fn inherited_trait_surfaces_follow_edits_without_becoming_explicit_imports() {
         )
         .unwrap();
     let current = database
-        .signatures(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     for file in [parent, facade, root] {
         assert!(
-            current.file(file).unwrap().diagnostics().is_empty(),
+            current
+                .module(file)
+                .unwrap()
+                .signature_diagnostics(&Default::default())
+                .unwrap()
+                .is_empty(),
             "{:?}",
-            current.file(file).unwrap().diagnostics()
+            current
+                .module(file)
+                .unwrap()
+                .signature_diagnostics(&Default::default())
+                .unwrap()
         );
     }
     for file in [facade, root] {
-        let before = old.file(file).unwrap().source();
-        let after = current.file(file).unwrap().source();
+        let before = old.module(file).unwrap().source();
+        let after = current.module(file).unwrap().source();
         assert_eq!(before.text(), after.text());
         assert_eq!(before.revision(), after.revision());
     }
-    let current_root = current.file(root).unwrap();
-    let current_types = &current_root.declarations().imported_types;
+    let current_root = current.module(root).unwrap();
+    let current_types = &current_root
+        .signature_declarations(&Default::default())
+        .unwrap()
+        .imported_types;
     let current_parent = current_types.nominal_types.get(parent_id).unwrap();
     assert!(
         current_types
@@ -97,7 +119,7 @@ fn inherited_trait_surfaces_follow_edits_without_becoming_explicit_imports() {
     assert_eq!(old_parent.trait_methods, current_parent.trait_methods);
     assert_ne!(old_parent.id.unit.arena, current_parent.id.unit.arena);
     for (snapshot, surface) in [(&old, old_parent), (&current, current_parent)] {
-        let source = snapshot.file(parent).unwrap().source();
+        let source = snapshot.module(parent).unwrap().source();
         let location = surface.declaration.source_location().unwrap();
         assert_eq!(location.file, parent);
         assert_eq!(location.revision, source.revision());

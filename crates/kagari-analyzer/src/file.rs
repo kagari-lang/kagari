@@ -7,7 +7,9 @@ use kagari_hir::{
     lower::LoweredModule,
 };
 use kagari_sema::{
-    analysis::FileAnalysis,
+    AnalyzedModule,
+    analysis::error::AnalysisError,
+    db::ModuleView,
     declarations::{Declaration, DeclarationId, Declarations},
     resolver::resolved::{ResolvedName, project_name},
     typeck::table::{CallTarget, ResolvedTypeTarget, TypeReferenceFacts, TypeTable},
@@ -31,13 +33,20 @@ pub struct VisibleBinding {
 /// Recovery facts remain queryable after source errors without conferring compilation authority.
 #[derive(Debug, Clone, Copy)]
 pub struct FileQueries<'a> {
-    pub(crate) analysis: &'a FileAnalysis,
+    pub(crate) module: ModuleView<'a>,
+    pub(crate) facts: &'a AnalyzedModule,
 }
 
 impl<'a> FileQueries<'a> {
-    /// Borrows an immutable semantic result; no analysis or indexes are prepared.
-    pub fn new(analysis: &'a FileAnalysis) -> Self {
-        Self { analysis }
+    /// Checks the logical module and borrows its exact recoverable facts.
+    pub(crate) fn new(
+        module: ModuleView<'a>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AnalysisError> {
+        Ok(Self {
+            module,
+            facts: module.analyze(cancel)?.facts(),
+        })
     }
 
     /// Return the checked field identity selected at a member name.
@@ -47,10 +56,10 @@ impl<'a> FileQueries<'a> {
     /// retain an identity without a source declaration location; the owning shared
     /// type schema supplies its declaration.
     pub fn field_at(&self, offset: usize) -> Option<DefinitionId> {
-        let facts = self.analysis.result().facts();
+        let facts = self.facts;
         let sites = SourceSites::build(
             &facts.lowered,
-            &self.analysis.syntax(),
+            &self.module.syntax(),
             &CancellationToken::default(),
         )
         .expect("uncancelled source sites");
@@ -85,10 +94,10 @@ impl<'a> FileQueries<'a> {
 
     /// Finds an imported source function at a reference, checked call or import directive.
     pub fn source_function_at(&self, offset: usize) -> Option<&'a ImportedFunction> {
-        let facts = self.analysis.result().facts();
+        let facts = self.facts;
         let sites = SourceSites::build(
             &facts.lowered,
-            &self.analysis.syntax(),
+            &self.module.syntax(),
             &CancellationToken::default(),
         )
         .expect("uncancelled source sites");
@@ -155,21 +164,21 @@ impl<'a> FileQueries<'a> {
 
     /// Returns the most specific available checked type at a source byte offset.
     pub fn type_at(&self, offset: usize) -> Option<Ty> {
-        let facts = self.analysis.result().facts();
+        let facts = self.facts;
         let ty = type_at_in(&facts.lowered, facts.typed.type_table(), offset)?;
         Some(ty)
     }
 
     /// Returns the checked receiver type for member access at this byte offset.
     pub fn member_receiver_type(&self, offset: usize) -> Option<Ty> {
-        let facts = self.analysis.result().facts();
+        let facts = self.facts;
         let ty = member_receiver_type_in(&facts.lowered, facts.typed.type_table(), offset)?;
         Some(ty)
     }
 
     /// Finds a declaration site or the declaration selected by a checked source reference.
     pub fn definition_at(&self, offset: usize) -> Option<&'a Declaration> {
-        let facts = self.analysis.result().facts();
+        let facts = self.facts;
         if let Some(declaration) =
             DeclarationQueries::new(&facts.lowered, &facts.declarations).site_at(offset)
         {
@@ -184,7 +193,7 @@ impl<'a> FileQueries<'a> {
                     .declaration
                     .source_location()
                     .is_some_and(|location| {
-                        location.file == self.analysis.source().id()
+                        location.file == self.module.source().id()
                             && location.range.start <= offset
                             && offset < location.range.end
                     })
@@ -194,7 +203,7 @@ impl<'a> FileQueries<'a> {
         }
         let sites = SourceSites::build(
             &facts.lowered,
-            &self.analysis.syntax(),
+            &self.module.syntax(),
             &CancellationToken::default(),
         )
         .expect("uncancelled source sites");
@@ -392,7 +401,7 @@ impl<'a> FileQueries<'a> {
 
     /// Collects visible lexical bindings and their checked types at a source byte offset.
     pub fn visible_bindings(&self, offset: usize) -> Vec<VisibleBinding> {
-        let facts = self.analysis.result().facts();
+        let facts = self.facts;
         ScopeIndex::new(&facts.lowered, &facts.names)
             .visible_bindings(offset)
             .into_iter()

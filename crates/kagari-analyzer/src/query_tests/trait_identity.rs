@@ -1,11 +1,11 @@
-use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use kagari_base::{cancellation::*, identity::definition::DefinitionId};
 use kagari_sema::{
     AnalyzedModule,
     aggregates::implementations::{
         ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
     },
-    analysis::{AnalysisDatabase, AnalysisSnapshot},
+    db::{ProjectView, SemanticDb},
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
     typeck::table::CallTarget,
@@ -15,7 +15,7 @@ use kagari_types::ty::{NominalTy, Ty};
 
 const SOURCE: &str = "trait Get { fn get(self) -> i32; } struct Point { val n: i32 } impl Get for Point { fn get(self) -> i32 { self.n } } fn read<T: Get>(p: T) -> i32 { p.get() } fn main() -> i32 { read(Point { n: 7 }) }";
 
-fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn analyze(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(sources.snapshot(), &Default::default())
         .unwrap()
 }
@@ -66,18 +66,21 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
     let right = sources
         .set("right.kgr", SOURCE.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let a = snapshot.file(left).unwrap();
-    let b = snapshot.file(right).unwrap();
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let a = snapshot.module(left).unwrap();
+    let b = snapshot.module(right).unwrap();
     for file in [a, b] {
         assert!(
-            file.result().diagnostics().is_empty(),
+            file.analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
     }
-    let fa = a.result().facts();
-    let fb = b.result().facts();
+    let fa = a.analyze(&Default::default()).unwrap().facts();
+    let fb = b.analyze(&Default::default()).unwrap().facts();
     assert_eq!(
         fa.lowered.module.headers.traits[0].id,
         fb.lowered.module.headers.traits[0].id
@@ -103,7 +106,6 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
     for (facts, own_trait, own_method, point, foreign_trait, foreign_method) in
         [(fa, &ta, &ma, &pa, &tb, &mb), (fb, &tb, &mb, &pb, &ta, &ma)]
     {
-        let table = &facts.typed.type_table();
         assert_eq!(
             facts
                 .aggregates
@@ -117,36 +119,23 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
             Ok(0)
         );
         assert!(
-            table
-                .signature_facts()
-                .implementation_method(
-                    &facts.aggregates,
-                    own_method,
-                    &interface(own_trait),
-                    point,
-                    search,
-                )
+            facts
+                .aggregates
+                .implementation_method(own_method, &interface(own_trait), point, search,)
                 .unwrap()
                 .is_some()
         );
         assert!(
-            table
-                .signature_facts()
-                .implementation_method(
-                    &facts.aggregates,
-                    foreign_method,
-                    &interface(foreign_trait),
-                    point,
-                    search,
-                )
+            facts
+                .aggregates
+                .implementation_method(foreign_method, &interface(foreign_trait), point, search,)
                 .unwrap()
                 .is_none()
         );
         let cancelled = CancellationToken::default();
         cancelled.cancel();
         assert_eq!(
-            table.signature_facts().implementation_method(
-                &facts.aggregates,
+            facts.aggregates.implementation_method(
                 foreign_method,
                 &interface(foreign_trait),
                 point,
@@ -158,8 +147,7 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
             Err(ImplementationSearchError::Cancelled)
         );
         assert_eq!(
-            table.signature_facts().implementation_method(
-                &facts.aggregates,
+            facts.aggregates.implementation_method(
                 own_method,
                 &interface(own_trait),
                 point,
@@ -173,6 +161,7 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
             ),
             Err(ImplementationSearchError::LimitExceeded)
         );
+        let table = facts.typed.type_table();
         let read = facts
             .lowered
             .module
@@ -207,11 +196,19 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
     }
     let offset = SOURCE.find("p.get").unwrap() + 2;
     assert_eq!(
-        a.queries().definition_at(offset).unwrap().id,
+        FileQueries::new(a, &Default::default())
+            .unwrap()
+            .definition_at(offset)
+            .unwrap()
+            .id,
         DeclarationId::Definition(ma)
     );
     assert_eq!(
-        b.queries().definition_at(offset).unwrap().id,
+        FileQueries::new(b, &Default::default())
+            .unwrap()
+            .definition_at(offset)
+            .unwrap()
+            .id,
         DeclarationId::Definition(mb)
     );
 }
@@ -222,9 +219,14 @@ fn declaration_reordering_preserves_trait_and_method_identities() {
     let file = sources
         .set("reorder.kgr", SOURCE.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
-    let before = old.file(file).unwrap().result().facts();
+    let before = old
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     let (trait_id, method_id, point) = targets(before);
     let assumptions = Default::default();
     let cancel = Default::default();
@@ -237,16 +239,8 @@ fn declaration_reordering_preserves_trait_and_method_identities() {
         cancel: &cancel,
     };
     let previous_impl = before
-        .typed
-        .type_table()
-        .signature_facts()
-        .implementation_method(
-            &before.aggregates,
-            &method_id,
-            &interface(&trait_id),
-            &point,
-            search,
-        )
+        .aggregates
+        .implementation_method(&method_id, &interface(&trait_id), &point, search)
         .unwrap()
         .unwrap();
     let edited = format!("trait Earlier {{ fn other(self); }} fn earlier() {{}} {SOURCE}");
@@ -254,13 +248,17 @@ fn declaration_reordering_preserves_trait_and_method_identities() {
         .set("reorder.kgr", edited.clone(), SourceLayer::Overlay)
         .unwrap();
     let new = analyze(&mut db, &sources);
-    let after = new.file(file).unwrap();
+    let after = new.module(file).unwrap();
     assert!(
-        after.result().diagnostics().is_empty(),
+        after
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        after.result().diagnostics()
+        after.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let facts = after.result().facts();
+    let facts = after.analyze(&Default::default()).unwrap().facts();
 
     let table = &facts.typed.type_table();
     assert_eq!(
@@ -269,18 +267,18 @@ fn declaration_reordering_preserves_trait_and_method_identities() {
             .implementation_count_bounded(&interface(&trait_id), &point, search,),
         Ok(1)
     );
-    let next_impl = table
-        .signature_facts()
-        .implementation_method(
-            &facts.aggregates,
-            &method_id,
-            &interface(&trait_id),
-            &point,
-            search,
-        )
+    let next_impl = facts
+        .aggregates
+        .implementation_method(&method_id, &interface(&trait_id), &point, search)
         .unwrap()
         .unwrap();
-    assert_ne!(previous_impl, next_impl);
+    assert_eq!(previous_impl, next_impl);
+    let local = |facts: &AnalyzedModule| {
+        let handle = facts.declarations.definition_target(&previous_impl.0);
+        assert!(matches!(handle, Some(ResolvedName::Function(_))));
+        handle
+    };
+    assert_ne!(local(before), local(facts));
     let read = facts
         .lowered
         .module
@@ -302,34 +300,28 @@ fn declaration_reordering_preserves_trait_and_method_identities() {
         Some(interface(&trait_id))
     );
     assert_eq!(
-        after
-            .queries()
+        FileQueries::new(after, &Default::default())
+            .unwrap()
             .definition_at(edited.find("p.get").unwrap() + 2)
             .unwrap()
             .id,
         DeclarationId::Definition(method_id.clone())
     );
     assert_eq!(
-        old.file(file)
+        FileQueries::new(old.module(file).unwrap(), &Default::default())
             .unwrap()
-            .queries()
             .definition_at(SOURCE.find("p.get").unwrap() + 2)
             .unwrap()
             .id,
         DeclarationId::Definition(method_id)
     );
     assert_eq!(
-        before
-            .typed
-            .type_table()
-            .signature_facts()
-            .implementation_method(
-                &before.aggregates,
-                &targets(before).1,
-                &interface(&trait_id),
-                &point,
-                search,
-            ),
+        before.aggregates.implementation_method(
+            &targets(before).1,
+            &interface(&trait_id),
+            &point,
+            search,
+        ),
         Ok(Some(previous_impl))
     );
 }

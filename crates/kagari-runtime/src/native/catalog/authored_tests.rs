@@ -35,7 +35,7 @@ use kagari_exec::{
     exec_types::{PublicItem, TraitContract, type_contract},
     exports::{ExportNamespace, TypeExport},
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     language::{Protocol, binding, constructors::NativeTypeConstructor},
@@ -554,7 +554,7 @@ fn packaged_range_impl_proves_a_native_result_without_installing_source_as_nativ
             )
             .unwrap();
         let source = include_foundation(sources.snapshot(), &cancel).unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let snapshot = db.snapshot(source, &cancel).unwrap();
         let checked = snapshot.check_program(root, &cancel).unwrap();
         let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();

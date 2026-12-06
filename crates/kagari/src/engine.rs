@@ -24,7 +24,7 @@ use kagari_runtime::{
     native::{binding::NativeResult, installation::NativeInstallation},
 };
 #[cfg(feature = "source")]
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 #[cfg(feature = "source")]
 use kagari_source::source_database::SourceDatabase;
 #[cfg(feature = "source")]
@@ -44,7 +44,7 @@ pub struct KagariEngine {
     #[cfg(feature = "source")]
     sources: RefCell<SourceDatabase>,
     #[cfg(feature = "source")]
-    analysis: RefCell<AnalysisDatabase>,
+    analysis: RefCell<SemanticDb>,
 }
 
 impl KagariEngine {
@@ -67,7 +67,7 @@ impl KagariEngine {
             None => SourceDatabase::default(),
         };
         #[cfg(feature = "source")]
-        let analysis = AnalysisDatabase::new(sources.root())?;
+        let analysis = SemanticDb::new(sources.root())?;
         Ok(Self {
             config: builder.config,
             installation: builder.installation,
@@ -96,7 +96,7 @@ impl KagariEngine {
         let sources =
             SourceDatabase::new(self.sources.borrow().root()).expect("captured source root");
         #[cfg(feature = "source")]
-        let analysis = AnalysisDatabase::new(sources.root()).expect("captured source root");
+        let analysis = SemanticDb::new(sources.root()).expect("captured source root");
         Self {
             config,
             installation: self.installation.clone(),

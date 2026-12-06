@@ -29,10 +29,12 @@ authored SDK and editor: provider .kgr -----+
 packaged core and user source -------------+-> ordinary parse/lower -> common checking
 ```
 
-Syntax owns one recoverable grammar. HIR owns declaration/type/member identities, resolution,
-checking and origin attribution. Analyzer owns position/navigation/documentation queries over
-those facts. Rust callbacks, storage adapters, live state and installation authority remain at
-the existing registration/Runtime boundary. There is no Runtime-to-HIR dependency, new facade
+Syntax owns one recoverable grammar. HIR owns structural lowering and import resolution;
+Sema prepares semantic declarations, signatures, bodies and their origins through
+[`SemanticDb` and `ProjectView`](architecture/hir.md#query-work-reuse-and-publication).
+Analyzer owns position/navigation/documentation queries over those facts. Rust callbacks,
+storage adapters, live state and installation authority remain at the existing
+registration/Runtime boundary. There is no Runtime-to-HIR dependency, new facade
 crate, arena, universal node identity or authoring DSL.
 
 With equivalent package edges and module identities, the authored SDK and editor
@@ -533,9 +535,9 @@ lowered modules and the effective package environment. Library documents and
 default imports enter the snapshot before HIR; see
 [library source input ownership](#library-source-input-ownership). An alias
 makes a path available; reachability never grants private member access.
-[AnalysisInputs](../crates/kagari-sema/src/analysis/inputs.rs) retains analysis settings;
-replay also requires the frozen complete snapshot, including all library documents
-and effective package scopes. `ModuleGraph`, `NamespaceCatalog`
+`ProjectView` retains [AnalysisInputs](../crates/kagari-sema/src/analysis/inputs.rs)
+and the complete source snapshot, including all library documents and effective
+package scopes. Replay requires both. `ModuleGraph`, `NamespaceCatalog`
 and [`ModuleImportFacts`](../crates/kagari-hir/src/imports.rs) derive the graph, bindings and
 reachability from actual declarations and these inputs, not a live implementation registry.
 
@@ -1279,16 +1281,18 @@ route; it does not select replacement access semantics.
 
 Conversion relationships must name actual accessible targets; extra supertraits/bounds unsupported
 by intrinsic derivation reject. [Immutable analysis settings](../crates/kagari-sema/src/analysis/inputs.rs)
-are separate from the complete source snapshot. The HIR environment fingerprint covers query
-settings; the snapshot carries the documents and effective package environment for the request.
+are separate from the complete source snapshot. The Sema environment fingerprint covers query
+settings; the snapshot carries the documents and effective package environment for the view.
 
 ### F. Adapt producers and consumers across the pipeline
 
 **Implemented pipeline.** [SDK provider preparation](../crates/kagari/src/engine/source_providers.rs)
-checks authored documents and prepares the installation separately from later analysis. Standard
-library source consumers also use authored documents; frontend-free consumers use a verified
-provider image. [SDK export](../crates/kagari/src/declaration_export.rs) publishes authored text
-without rendering or installing bindings. Analyzer and lint read checked facts and their origins,
+checks authored documents through Sema and prepares the installation separately from later
+analysis. A new `ProjectView` is declaration-only; signature projection and strict program
+checking deepen that view as needed. Standard library source consumers also use authored
+documents; frontend-free consumers use a verified provider image.
+[SDK export](../crates/kagari/src/declaration_export.rs) publishes authored text without
+rendering or installing bindings. Analyzer and lint read view facts and their origins,
 not installed entries.
 
 The compiler consumes [checked environments and bodies](../crates/kagari-sema/src/compile_input/program.rs),

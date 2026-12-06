@@ -1,5 +1,5 @@
-use crate::AnalyzerQueries;
-use kagari_sema::analysis::AnalysisDatabase;
+use crate::file::FileQueries;
+use kagari_sema::db::SemanticDb;
 
 #[test]
 fn constructor_binders_and_diagnostics_follow_associated_type_edits() {
@@ -9,14 +9,23 @@ fn constructor_binders_and_diagnostics_follow_associated_type_edits() {
     let file = sources
         .set("gat-cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let old_file = old.file(file).unwrap();
-    assert!(old_file.result().diagnostics().is_empty());
+    let old_file = old.module(file).unwrap();
+    assert!(
+        old_file
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     let use_offset = text.find("= U;").unwrap() + 2;
-    let target = old_file.queries().definition_at(use_offset).unwrap();
+    let target = FileQueries::new(old_file, &Default::default())
+        .unwrap()
+        .definition_at(use_offset)
+        .unwrap();
     assert_eq!(
         target.source_location().unwrap().range.start,
         text.find("Item<U>").unwrap() + 5
@@ -30,9 +39,10 @@ fn constructor_binders_and_diagnostics_follow_associated_type_edits() {
         .unwrap();
     assert!(
         unchanged
-            .file(file)
+            .module(file)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
@@ -43,6 +53,20 @@ fn constructor_binders_and_diagnostics_follow_associated_type_edits() {
     let latest = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    assert!(!latest.file(file).unwrap().result().diagnostics().is_empty());
-    assert!(old_file.result().diagnostics().is_empty());
+    assert!(
+        !latest
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    assert!(
+        old_file
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
 }

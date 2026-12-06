@@ -1,0 +1,271 @@
+//! Current resolver environments and their per-owner constant prerequisites.
+
+use crate::{
+    aggregates::AggregateCatalog,
+    analysis::error::AnalysisError,
+    db::{
+        semantic_cache::{BodyReuse, Fingerprint, SemanticHash, WorkspaceCache},
+        signatures::{SignatureFacts, SignedModule},
+    },
+    resolver::{resolve::BodyResolver, resolved::ResolvedName},
+    semantic::{selection::BodySelection, signatures::BodySignatures},
+    typeck::{
+        BodyInputs,
+        check::{check_bodies_controlled, prepare_body_signatures},
+        const_budget::ConstLimits,
+        constant_facts::{CheckedConstants, OwnerConstants, PureConstants},
+    },
+    typed_imports::{
+        constants::ImportedConstants,
+        functions::{FunctionCatalog, ImportedFunctions},
+        statics::ImportedStatics,
+    },
+};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_hir::{
+    collections::{HashMap, HashSet},
+    hir::ids::BodyOwner,
+    imports::{ModuleGraph, SourceItem},
+};
+use kagari_source::identity::FileId;
+use std::sync::Arc;
+
+impl SignedModule {
+    pub(super) fn required_constant_owners(
+        &self,
+        aggregates: &AggregateCatalog,
+        cancel: &CancellationToken,
+    ) -> Result<HashSet<FileId>, Cancelled> {
+        let mut owners = HashSet::default();
+        owners.insert(self.source().id());
+        let names = &self.names.facts;
+        // ImportedConstants still validates exact source units and checked values.
+        for source in names.catalog.reachable_sources(&names.items, cancel)? {
+            cancel.check()?;
+            if matches!(source.item, SourceItem::Const(_)) {
+                owners.insert(source.unit.file);
+            }
+        }
+        if let Some(importer) = names.items.source_unit() {
+            for (_, member) in aggregates.inherent_consts() {
+                cancel.check()?;
+                if member.source.unit != *importer
+                    && names
+                        .catalog
+                        .allows(member.visibility, &member.source.unit, importer)
+                {
+                    owners.insert(member.source.unit.file);
+                }
+            }
+        }
+        Ok(owners)
+    }
+
+    fn constant_key(
+        &self,
+        workspace: &WorkspaceCache,
+        limits: ConstLimits,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Fingerprint>, Cancelled> {
+        let module = &self.lowered.module;
+        let mut hash = SemanticHash::new("kagari sema ordered constants v1");
+        hash.number(module.headers.consts.len());
+        for item in &module.headers.consts {
+            cancel.check()?;
+            let Some(id) = self.declarations.definition(ResolvedName::Const(item.id)) else {
+                return Ok(None);
+            };
+            let Some(body) = module.body_content_hash(BodyOwner::Const(item.id)) else {
+                return Ok(None);
+            };
+            hash.definition(id);
+            hash.digest(&body);
+        }
+        Ok(Some(workspace.constant_key(
+            self.source().module_identity(),
+            hash.finish_digest(),
+            limits,
+        )))
+    }
+}
+
+impl SignatureFacts {
+    /// Prepares the union of local and visible owners once per request. Provider-only
+    /// hits need neither their resolver nor a materialized constant body table.
+    pub(in crate::db) fn body_environments(
+        &self,
+        selected: &HashSet<FileId>,
+        graph: &ModuleGraph,
+        const_limits: ConstLimits,
+        cancel: &CancellationToken,
+    ) -> Result<HashMap<FileId, BodyEnvironment<'_>>, AnalysisError> {
+        cancel.check()?;
+        let mut owners = HashSet::default();
+        let mut required = HashMap::default();
+        let mut visible = HashMap::default();
+        for id in selected {
+            cancel.check()?;
+            let file = &self.files[id];
+            let aggregates =
+                self.aggregates
+                    .for_module(file.source().module_identity(), graph, cancel)?;
+            let dependencies = file.required_constant_owners(&aggregates, cancel)?;
+            owners.extend(dependencies.iter().copied());
+            required.insert(*id, dependencies);
+            visible.insert(*id, aggregates);
+        }
+        let catalog = FunctionCatalog::new(self.files.values());
+        let modules = self.files.iter().map(|(id, file)| (*id, file)).collect();
+        let mut owner_keys = HashMap::default();
+        let mut checked = HashMap::default();
+        let mut result = HashMap::default();
+        for (id, record) in &self.files {
+            cancel.check()?;
+            if !owners.contains(id) {
+                continue;
+            }
+            let key = match &self.cache {
+                Some(cache) => record.constant_key(cache, const_limits, cancel)?,
+                None => None,
+            };
+            let cached = self
+                .cache
+                .as_ref()
+                .zip(key.as_ref())
+                .and_then(|(cache, key)| cache.constants(key));
+            cancel.check()?;
+            if !selected.contains(id)
+                && let Some(cached) = &cached
+            {
+                #[cfg(test)]
+                self.cache.as_ref().unwrap().count_const();
+                checked.insert(*id, OwnerConstants::Pure(cached.clone()));
+                owner_keys.insert(*id, key.expect("cached owner key"));
+                continue;
+            }
+            let aggregates = match visible.remove(id) {
+                Some(aggregates) => aggregates,
+                None => {
+                    self.aggregates
+                        .for_module(record.source().module_identity(), graph, cancel)?
+                }
+            };
+            let mut imported_functions = catalog.bindings(&record.names.facts, cancel)?;
+            imported_functions.include_inherent_methods(&aggregates);
+            let imported_statics =
+                ImportedStatics::bindings(&modules, &record.names.facts, cancel)?;
+            let signatures = prepare_body_signatures(
+                record.signatures.facts(),
+                &record.declarations,
+                &aggregates,
+                cancel,
+            )?;
+            let resolver =
+                BodyResolver::constants(&record.lowered.module, &record.names.facts, cancel)?;
+            let mut environment = BodyEnvironment {
+                resolver,
+                signatures,
+                imported_functions,
+                imported_statics,
+                aggregates,
+                imported_constants: Default::default(),
+                constants: None,
+                body_reuse: None,
+            };
+            let restored = match cached {
+                Some(cached) => cached.materialize(record, cancel)?,
+                None => None,
+            };
+            let constants = if let Some(restored) = restored {
+                #[cfg(test)]
+                self.cache.as_ref().unwrap().count_const();
+                owner_keys.insert(*id, key.expect("restored owner key"));
+                restored
+            } else {
+                let constants = environment.check_constants(record, const_limits, cancel)?;
+                if let Some((cache, key)) = self.cache.as_ref().zip(key)
+                    && let Some(pure) = PureConstants::detach(record, &constants, cancel)?
+                {
+                    cache.publish_constants(key, Arc::new(pure), cancel)?;
+                    owner_keys.insert(*id, key);
+                }
+                constants
+            };
+            cancel.check()?;
+            let constants = Arc::new(constants);
+            checked.insert(*id, OwnerConstants::Current(constants.clone()));
+            if selected.contains(id) {
+                environment.constants = Some(constants);
+                result.insert(*id, environment);
+            }
+        }
+        for (id, environment) in &mut result {
+            environment.imported_constants = ImportedConstants::bindings(
+                &modules,
+                &checked,
+                &self.files[id].names.facts,
+                &environment.aggregates,
+                cancel,
+            )?;
+            if let Some(cache) = &self.cache
+                && let Some(mut keys) = required[id]
+                    .iter()
+                    .map(|owner| owner_keys.get(owner).copied())
+                    .collect::<Option<Vec<_>>>()
+            {
+                keys.sort_unstable();
+                environment.body_reuse = Some(BodyReuse::new(cache, &keys, const_limits));
+            }
+        }
+        cancel.check()?;
+        Ok(result)
+    }
+}
+
+/// Semantic dependencies required to check one file's bodies, bound to this snapshot.
+pub(in crate::db) struct BodyEnvironment<'a> {
+    pub resolver: BodyResolver<'a>,
+    pub signatures: Arc<BodySignatures>,
+    pub imported_functions: ImportedFunctions,
+    pub imported_statics: ImportedStatics,
+    pub imported_constants: ImportedConstants,
+    pub constants: Option<Arc<CheckedConstants>>,
+    pub aggregates: AggregateCatalog,
+    pub body_reuse: Option<BodyReuse<'a>>,
+}
+
+impl BodyEnvironment<'_> {
+    fn check_constants(
+        &self,
+        record: &SignedModule,
+        const_limits: ConstLimits,
+        cancel: &CancellationToken,
+    ) -> Result<CheckedConstants, Cancelled> {
+        // Lexical handles suffice for checking. Navigation is assembled at the
+        // final body/module boundary from the current resolver and declarations.
+        let constants = check_bodies_controlled(
+            &record.lowered,
+            self.resolver.constant_names(),
+            &record.declarations,
+            BodyInputs {
+                const_limits,
+                selection: BodySelection::Constants,
+                signatures: &record.signatures,
+                body_signatures: &self.signatures,
+                imported_functions: &self.imported_functions,
+                imported_statics: &self.imported_statics,
+                imported_constants: &self.imported_constants,
+                constants: None,
+                aggregates: &self.aggregates,
+                body_reuse: None,
+            },
+            cancel,
+        )?;
+        Ok(CheckedConstants {
+            types: constants.facts.consts,
+            values: constants.facts.const_values,
+            table: constants.facts.type_table,
+            diagnostics: constants.diagnostics,
+        })
+    }
+}

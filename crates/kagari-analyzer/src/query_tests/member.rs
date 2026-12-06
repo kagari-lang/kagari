@@ -1,6 +1,8 @@
 use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use kagari_base::{identity::DefinitionKind, span::Span};
-use kagari_sema::analysis::*;
+use kagari_sema::db::ProjectView;
+use kagari_sema::db::SemanticDb;
 use kagari_sema::declarations::DeclarationId;
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -9,7 +11,7 @@ use kagari_source::{
 };
 use kagari_types::ty::{Ty, TyKind};
 
-fn analyze(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn analyze(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(sources.snapshot(), &Default::default())
         .unwrap()
 }
@@ -21,23 +23,52 @@ fn member_queries_use_cst_name_ranges_with_trailing_trivia() {
     let id = sources
         .set("member-trivia.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let snapshot = analyze(&mut db, &sources);
-    let file = snapshot.file(id).unwrap();
+    let file = snapshot.module(id).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     let field = file
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .declarations
-        .field(file.result().facts().lowered.module.headers.structs[0].fields[0].id);
+        .field(
+            file.analyze(&Default::default())
+                .unwrap()
+                .facts()
+                .lowered
+                .module
+                .headers
+                .structs[0]
+                .fields[0]
+                .id,
+        );
     for (start, _) in text.match_indices("p.x") {
-        assert_eq!(file.queries().definition_at(start + 2), field);
-        assert_ne!(file.queries().definition_at(start), field);
-        assert_ne!(file.queries().definition_at(start + 1), field);
+        assert_eq!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .definition_at(start + 2),
+            field
+        );
+        assert_ne!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .definition_at(start),
+            field
+        );
+        assert_ne!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .definition_at(start + 1),
+            field
+        );
     }
 }
 
@@ -48,9 +79,14 @@ fn missing_member_names_do_not_claim_their_recovery_spans() {
     let id = sources
         .set("missing-member-names.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let header = snapshot.declaration_snapshot().file(id).unwrap();
-    let facts = snapshot.file(id).unwrap().result().facts();
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let header = snapshot.module(id).unwrap();
+    let facts = snapshot
+        .module(id)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     assert_eq!(facts.lowered.module.headers.structs[0].fields.len(), 2);
     assert_eq!(facts.lowered.module.headers.enums[0].variants.len(), 2);
     assert!(
@@ -64,40 +100,42 @@ fn missing_member_names_do_not_claim_their_recovery_spans() {
             .is_empty()
     );
     assert!(
-        header
+        snapshot
             .queries()
-            .member_at(text.find(": i32").unwrap())
+            .declared_member_at(header, text.find(": i32").unwrap())
             .is_none()
     );
     assert!(
-        header
+        snapshot
             .queries()
-            .member_at(text.find("(i32)").unwrap())
+            .declared_member_at(header, text.find("(i32)").unwrap())
             .is_none()
     );
-    let file = snapshot.file(id).unwrap();
+    let file = snapshot.module(id).unwrap();
     assert!(
-        file.queries()
+        FileQueries::new(file, &Default::default())
+            .unwrap()
             .definition_at(text.find(": i32").unwrap())
             .is_none()
     );
     assert!(
-        file.queries()
+        FileQueries::new(file, &Default::default())
+            .unwrap()
             .definition_at(text.find("(i32)").unwrap())
             .is_none()
     );
     assert_eq!(
-        header
+        snapshot
             .queries()
-            .member_at(text.find("count").unwrap())
+            .declared_member_at(header, text.find("count").unwrap())
             .unwrap()
             .name,
         "count"
     );
     assert_eq!(
-        header
+        snapshot
             .queries()
-            .member_at(text.find("Ready").unwrap())
+            .declared_member_at(header, text.find("Ready").unwrap())
             .unwrap()
             .name,
         "Ready"
@@ -111,42 +149,79 @@ fn struct_initializer_labels_follow_checked_field_targets_after_errors() {
     let id = sources
         .set("initializer-labels.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let file = snapshot.file(id).unwrap();
-    let fields = &file.result().facts().lowered.module.headers.structs[0].fields;
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let file = snapshot.module(id).unwrap();
+    let fields = &file
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .lowered
+        .module
+        .headers
+        .structs[0]
+        .fields;
 
     for (start, _) in text.match_indices("count:") {
         if start < text.find("fn good").unwrap() {
             continue;
         }
         assert_eq!(
-            file.queries().definition_at(start),
-            file.result().facts().declarations.field(fields[0].id)
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .definition_at(start),
+            file.analyze(&Default::default())
+                .unwrap()
+                .facts()
+                .declarations
+                .field(fields[0].id)
         );
         assert!(
-            file.queries()
+            FileQueries::new(file, &Default::default())
+                .unwrap()
                 .definition_at(start + "count".len())
                 .is_none()
         );
     }
     let label_start = text.find("label: \"ok\"").unwrap();
     assert_eq!(
-        file.queries().definition_at(label_start),
-        file.result().facts().declarations.field(fields[1].id)
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .definition_at(label_start),
+        file.analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .field(fields[1].id)
     );
     let constructor = text.find("Packet { count: 1").unwrap();
     assert_eq!(
-        file.queries().definition_at(constructor).unwrap().name,
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .definition_at(constructor)
+            .unwrap()
+            .name,
         "Packet"
     );
     assert!(
-        file.queries()
+        FileQueries::new(file, &Default::default())
+            .unwrap()
             .definition_at(constructor + "Packet".len())
             .is_none()
     );
     let missing_start = text.find("missing: 3").unwrap();
-    assert!(file.queries().definition_at(missing_start).is_none());
-    assert!(file.result().clone().into_codegen().is_err());
+    assert!(
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .definition_at(missing_start)
+            .is_none()
+    );
+    assert!(
+        file.analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_err()
+    );
 }
 
 #[test]
@@ -156,12 +231,12 @@ fn struct_update_navigation_keeps_explicit_labels_and_base_references_separate()
     let file = sources
         .set("update-navigation.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let analysis = snapshot.file(file).unwrap();
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let analysis = snapshot.module(file).unwrap();
     for label in ["first: 1", "first: false"] {
         assert_eq!(
-            analysis
-                .queries()
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
                 .definition_at(text.find(label).unwrap())
                 .unwrap()
                 .name,
@@ -169,18 +244,26 @@ fn struct_update_navigation_keeps_explicit_labels_and_base_references_separate()
         );
     }
     assert!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("absent: 0").unwrap())
             .is_none()
     );
     for (marker, _) in text.match_indices("..base") {
-        assert!(analysis.queries().definition_at(marker).is_none());
-        let base = analysis.queries().definition_at(marker + 2).unwrap();
+        assert!(
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
+                .definition_at(marker)
+                .is_none()
+        );
+        let base = FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .definition_at(marker + 2)
+            .unwrap();
         assert_eq!(base.name, "base");
         assert!(base.source_location().unwrap().range.start < marker);
     }
-    let facts = analysis.result().facts();
+    let facts = analysis.analyze(&Default::default()).unwrap().facts();
     let sites =
         crate::sites::SourceSites::build(&facts.lowered, &analysis.syntax(), &Default::default())
             .unwrap();
@@ -205,19 +288,27 @@ fn members_keep_module_ownership_and_exact_declaration_locations() {
     let right = sources
         .set("right.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let headers = db
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let snapshot = analyze(&mut db, &sources);
-    let a = snapshot.file(left).unwrap();
-    let b = snapshot.file(right).unwrap().result().facts();
+    let a = snapshot.module(left).unwrap();
+    let b = snapshot
+        .module(right)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     assert!(
-        a.result().diagnostics().is_empty(),
+        a.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        a.result().diagnostics()
+        a.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let facts = a.result().facts();
+    let facts = a.analyze(&Default::default()).unwrap().facts();
     let variant = facts.lowered.module.headers.enums[0].variants[0].id;
     let other_variant = b.lowered.module.headers.enums[0].variants[0].id;
     assert_eq!(variant.slot(), other_variant.slot());
@@ -245,12 +336,24 @@ fn members_keep_module_ownership_and_exact_declaration_locations() {
         Span::new(offset, offset + 5)
     );
     assert_eq!(
-        a.queries().definition_at(offset),
-        a.result().facts().declarations.variant(variant)
+        FileQueries::new(a, &Default::default())
+            .unwrap()
+            .definition_at(offset),
+        a.analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .variant(variant)
     );
     assert_eq!(
-        headers.file(left).unwrap().queries().member_at(offset),
-        a.result().facts().declarations.variant(variant)
+        headers
+            .queries()
+            .declared_member_at(headers.module(left).unwrap(), offset),
+        a.analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .variant(variant)
     );
     let position = a
         .source()
@@ -281,8 +384,14 @@ fn members_keep_module_ownership_and_exact_declaration_locations() {
         std::panic::catch_unwind(|| b.lowered.module.field_site(field).name_or_full()).is_err()
     );
     assert_eq!(
-        a.queries().definition_at(text.find("x:").unwrap()),
-        a.result().facts().declarations.field(field)
+        FileQueries::new(a, &Default::default())
+            .unwrap()
+            .definition_at(text.find("x:").unwrap()),
+        a.analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .field(field)
     );
 }
 
@@ -293,10 +402,10 @@ fn variant_reordering_preserves_nominal_identity_and_retires_raw_ids() {
     let file = sources
         .set("state.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
-    let old_file = old.file(file).unwrap();
-    let old_facts = old_file.result().facts();
+    let old_file = old.module(file).unwrap();
+    let old_facts = old_file.analyze(&Default::default()).unwrap().facts();
     let old_id = old_facts.lowered.module.headers.enums[0].variants[0].id;
     let old_declaration = old_facts.declarations.variant(old_id).unwrap();
     let edited = "enum State { Running, Ready }";
@@ -304,8 +413,8 @@ fn variant_reordering_preserves_nominal_identity_and_retires_raw_ids() {
         .set("state.kgr", edited.into(), SourceLayer::Overlay)
         .unwrap();
     let new = analyze(&mut db, &sources);
-    let new_file = new.file(file).unwrap();
-    let new_facts = new_file.result().facts();
+    let new_file = new.module(file).unwrap();
+    let new_facts = new_file.analyze(&Default::default()).unwrap().facts();
     let new_id = new_facts.lowered.module.headers.enums[0].variants[1].id;
     let new_declaration = new_facts.declarations.variant(new_id).unwrap();
     assert_ne!(old_id.slot(), new_id.slot());
@@ -318,16 +427,26 @@ fn variant_reordering_preserves_nominal_identity_and_retires_raw_ids() {
     assert!(new_facts.declarations.variant(old_id).is_none());
     assert!(old_facts.declarations.variant(new_id).is_none());
     assert_eq!(
-        old_file
-            .queries()
+        FileQueries::new(old_file, &Default::default())
+            .unwrap()
             .definition_at(text.find("Ready").unwrap()),
-        old_file.result().facts().declarations.variant(old_id)
+        old_file
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .variant(old_id)
     );
     assert_eq!(
-        new_file
-            .queries()
+        FileQueries::new(new_file, &Default::default())
+            .unwrap()
             .definition_at(edited.find("Ready").unwrap()),
-        new_file.result().facts().declarations.variant(new_id)
+        new_file
+            .analyze(&Default::default())
+            .unwrap()
+            .facts()
+            .declarations
+            .variant(new_id)
     );
 }
 
@@ -338,23 +457,27 @@ fn duplicate_variants_remain_queryable_but_cannot_reach_codegen() {
     let file = sources
         .set("duplicate.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let headers = db
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let header = headers.file(file).unwrap();
+    let header = headers.module(file).unwrap();
     let diagnostic = header
-        .diagnostics()
+        .signature_diagnostics(&Default::default())
+        .unwrap()
         .iter()
         .find(|d| d.kind.code() == "KG_RESOLVE_DUPLICATE_VARIANT")
         .unwrap();
     let offset = text.rfind("Ready").unwrap();
     assert_eq!(diagnostic.span, Some(Span::new(offset, offset + 5)));
-    let first = header
+    let first = headers
         .queries()
-        .member_at(text.find("Ready").unwrap())
+        .declared_member_at(header, text.find("Ready").unwrap())
         .unwrap();
-    let second = header.queries().member_at(offset).unwrap();
+    let second = headers
+        .queries()
+        .declared_member_at(header, offset)
+        .unwrap();
     assert_ne!(first.id, second.id);
     for (declaration, occurrence) in [(first, 0), (second, 1)] {
         let DeclarationId::Definition(id) = &declaration.id else {
@@ -363,15 +486,27 @@ fn duplicate_variants_remain_queryable_but_cannot_reach_codegen() {
         assert_eq!(id.occurrence(), Some(occurrence));
     }
     let snapshot = analyze(&mut db, &sources);
-    let analysis = snapshot.file(file).unwrap();
+    let analysis = snapshot.module(file).unwrap();
     assert!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.rfind("value }").unwrap())
             .is_some()
     );
-    assert_eq!(analysis.queries().definition_at(offset), Some(second));
-    assert!(analysis.result().clone().into_codegen().is_err());
+    assert_eq!(
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .definition_at(offset),
+        Some(second)
+    );
+    assert!(
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_err()
+    );
 }
 
 #[test]
@@ -381,18 +516,24 @@ fn typed_field_navigation_retains_owners_through_errors_and_source_edits() {
     let id = sources
         .set("typed-members.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
 
     let first = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let file = first.file(id).unwrap();
+    let file = first.module(id).unwrap();
     let uses: Vec<_> = text
         .match_indices(".value")
         .map(|(offset, _)| offset + 1)
         .collect();
-    let left = file.queries().definition_at(uses[0]).expect("read field");
-    let right = file.queries().definition_at(uses[1]).expect("write field");
+    let left = FileQueries::new(file, &Default::default())
+        .unwrap()
+        .definition_at(uses[0])
+        .expect("read field");
+    let right = FileQueries::new(file, &Default::default())
+        .unwrap()
+        .definition_at(uses[1])
+        .expect("write field");
     assert_ne!(left.id, right.id);
     assert_eq!(
         left.source_location().unwrap().range.start,
@@ -403,15 +544,19 @@ fn typed_field_navigation_retains_owners_through_errors_and_source_edits() {
         text.find("var value").unwrap() + 4
     );
     assert_eq!(
-        file.queries().definition_at(uses[2]),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .definition_at(uses[2]),
         Some(left),
         "a readonly write retains the field target"
     );
     assert_eq!(
-        file.queries().type_at(uses[0]),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .type_at(uses[0]),
         Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
     );
-    let diagnostics = file.result().diagnostics();
+    let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert!(
         matches!(&diagnostics[0].kind, DiagnosticKind::InvalidAssignmentTarget { reason } if reason == "`val` field `value` cannot be assigned")
@@ -423,10 +568,10 @@ fn typed_field_navigation_retains_owners_through_errors_and_source_edits() {
     let second = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let updated = second.file(id).unwrap();
+    let updated = second.module(id).unwrap();
     for (offset, old) in uses.iter().zip([left, right, left]) {
-        let current = updated
-            .queries()
+        let current = FileQueries::new(updated, &Default::default())
+            .unwrap()
             .definition_at(offset + edit.len() - text.len())
             .unwrap();
         assert_eq!(current.id, old.id);
@@ -440,7 +585,9 @@ fn typed_field_navigation_retains_owners_through_errors_and_source_edits() {
         );
     }
     assert_eq!(
-        file.queries().definition_at(uses[0]),
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .definition_at(uses[0]),
         Some(left),
         "old snapshot remains valid"
     );
@@ -451,10 +598,10 @@ fn typed_field_navigation_retains_owners_through_errors_and_source_edits() {
     let third = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let updated = third.file(id).unwrap();
+    let updated = third.module(id).unwrap();
     for (offset, old) in uses[..2].iter().zip([left, right]) {
-        let current = updated
-            .queries()
+        let current = FileQueries::new(updated, &Default::default())
+            .unwrap()
             .definition_at(offset + edit.len() - text.len())
             .unwrap();
         assert_eq!(current.id, old.id);
@@ -475,12 +622,13 @@ fn partial_receiver_arguments_do_not_hide_independent_missing_fields() {
         let id = sources
             .set("partial-member.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
-        let file = snapshot.file(id).unwrap();
+        let file = snapshot.module(id).unwrap();
         assert_eq!(
-            file.result()
+            file.analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .filter(|diagnostic| matches!(
@@ -489,21 +637,40 @@ fn partial_receiver_arguments_do_not_hide_independent_missing_fields() {
                 .count(),
             missing_fields,
             "{receiver}: {:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
         if missing_fields != 0 {
             let known = text.rfind("value.known").unwrap() + "value.".len();
             let unknown = text.rfind("value.unknown").unwrap() + "value.".len();
             assert_eq!(
-                file.queries().type_at(known),
+                FileQueries::new(file, &Default::default())
+                    .unwrap()
+                    .type_at(known),
                 Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
             );
-            assert_eq!(file.queries().type_at(unknown), Some(Ty::error()));
-            assert!(file.queries().definition_at(known).is_some());
-            assert!(file.queries().definition_at(unknown).is_some());
+            assert_eq!(
+                FileQueries::new(file, &Default::default())
+                    .unwrap()
+                    .type_at(unknown),
+                Some(Ty::error())
+            );
+            assert!(
+                FileQueries::new(file, &Default::default())
+                    .unwrap()
+                    .definition_at(known)
+                    .is_some()
+            );
+            assert!(
+                FileQueries::new(file, &Default::default())
+                    .unwrap()
+                    .definition_at(unknown)
+                    .is_some()
+            );
         }
         assert_eq!(
-            file.queries().type_at(text.rfind("42").unwrap()),
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .type_at(text.rfind("42").unwrap()),
             Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
         );
         assert!(snapshot.check_program(id, &Default::default()).is_err());
@@ -525,11 +692,18 @@ fn unresolved_assignment_receivers_preserve_independent_index_facts() {
         let id = sources
             .set("index-recovery.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-        let file = snapshot.file(id).unwrap();
-        assert!(file.result().clone().into_codegen().is_err());
+        let snapshot = analyze(&mut SemanticDb::default(), &sources);
+        let file = snapshot.module(id).unwrap();
+        assert!(
+            file.analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err()
+        );
         assert_eq!(
-            file.result()
+            file.analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .filter(|d| matches!(d.kind, DiagnosticKind::CallArityMismatch { .. }))
@@ -539,14 +713,25 @@ fn unresolved_assignment_receivers_preserve_independent_index_facts() {
         for (offset, _) in text.match_indices(".value") {
             let member = offset + 1;
             assert_eq!(
-                file.queries().type_at(member),
+                FileQueries::new(file, &Default::default())
+                    .unwrap()
+                    .type_at(member),
                 Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32)),
                 "{target}"
             );
-            assert_eq!(file.queries().definition_at(member).unwrap().name, "value");
+            assert_eq!(
+                FileQueries::new(file, &Default::default())
+                    .unwrap()
+                    .definition_at(member)
+                    .unwrap()
+                    .name,
+                "value"
+            );
         }
         assert_eq!(
-            file.queries().type_at(text.rfind("42").unwrap()),
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .type_at(text.rfind("42").unwrap()),
             Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
         );
     }
@@ -579,37 +764,49 @@ fn readonly_assignments_retain_target_and_contextual_initializer_types() {
         let id = sources
             .set("readonly-recovery.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-        let file = snapshot.file(id).unwrap();
-        assert!(file.result().clone().into_codegen().is_err());
+        let snapshot = analyze(&mut SemanticDb::default(), &sources);
+        let file = snapshot.module(id).unwrap();
+        assert!(
+            file.analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err()
+        );
         assert_eq!(
-            file.result()
+            file.analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .filter(|d| matches!(d.kind, DiagnosticKind::InvalidAssignmentTarget { .. }))
                 .count(),
             1,
             "{target}: {:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
         let offset = text.find("= Cell { value: 2 }").unwrap();
         assert_eq!(
-            file.result().diagnostics().len(),
+            file.analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .len(),
             1,
             "{target}: {:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
         assert!(
-            matches!((file.queries().type_at(offset - 2)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(nominal)) if nominal.arguments == vec![Ty::builtin(kagari_types::scalar::BuiltinType::I32)]),
+            matches!((FileQueries::new(file, &Default::default()).unwrap().type_at(offset - 2)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(nominal)) if nominal.arguments == vec![Ty::builtin(kagari_types::scalar::BuiltinType::I32)]),
             "target query: {target}"
         );
         assert!(
-            matches!((file.queries().type_at(offset + 2)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(nominal)) if nominal.arguments == vec![Ty::builtin(kagari_types::scalar::BuiltinType::I32)]),
+            matches!((FileQueries::new(file, &Default::default()).unwrap().type_at(offset + 2)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(nominal)) if nominal.arguments == vec![Ty::builtin(kagari_types::scalar::BuiltinType::I32)]),
             "{target}: {:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
         assert_eq!(
-            file.queries().type_at(text.rfind("42").unwrap()),
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .type_at(text.rfind("42").unwrap()),
             Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
         );
     }
@@ -625,18 +822,27 @@ fn erroneous_array_indexes_retain_element_members_without_accepting_codegen() {
         let id = sources
             .set("index-members.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-        let file = snapshot.file(id).unwrap();
-        assert!(!file.result().diagnostics().is_empty(), "{index}");
+        let snapshot = analyze(&mut SemanticDb::default(), &sources);
+        let file = snapshot.module(id).unwrap();
+        assert!(
+            !file
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
+            "{index}"
+        );
         assert!(snapshot.check_program(id, &Default::default()).is_err());
         let member = text.find(".value").unwrap() + 1;
         assert_eq!(
-            file.queries().type_at(member),
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .type_at(member),
             Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32)),
             "{index}"
         );
-        let field = file
-            .queries()
+        let field = FileQueries::new(file, &Default::default())
+            .unwrap()
             .definition_at(member)
             .expect("known element field");
         assert_eq!(
@@ -644,16 +850,24 @@ fn erroneous_array_indexes_retain_element_members_without_accepting_codegen() {
             text.find("value").unwrap()
         );
         assert!(
-            matches!((file.queries().member_receiver_type(member)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(ty)) if ty.declaration.name() == Some("Item"))
+            matches!((FileQueries::new(file, &Default::default()).unwrap().member_receiver_type(member)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(ty)) if ty.declaration.name() == Some("Item"))
         );
         assert_eq!(
-            file.queries().type_at(text.rfind("42").unwrap()),
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .type_at(text.rfind("42").unwrap()),
             Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
         );
         if index == "true" {
-            assert_eq!(file.result().diagnostics().len(), 1);
+            assert_eq!(
+                file.analyze(&Default::default())
+                    .unwrap()
+                    .diagnostics()
+                    .len(),
+                1
+            );
             assert!(matches!(
-                file.result().diagnostics()[0].kind,
+                file.analyze(&Default::default()).unwrap().diagnostics()[0].kind,
                 DiagnosticKind::InvalidIndexTarget { .. }
             ));
         }
@@ -677,29 +891,43 @@ fn invalid_write_indexes_preserve_target_context_and_projected_members() {
             let id = sources
                 .set("write-index.kgr", text.clone(), SourceLayer::Base)
                 .unwrap();
-            let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-            let file = snapshot.file(id).unwrap();
-            assert!(!file.result().diagnostics().is_empty());
+            let snapshot = analyze(&mut SemanticDb::default(), &sources);
+            let file = snapshot.module(id).unwrap();
+            assert!(
+                !file
+                    .analyze(&Default::default())
+                    .unwrap()
+                    .diagnostics()
+                    .is_empty()
+            );
             assert!(snapshot.check_program(id, &Default::default()).is_err());
             let initializer = text.find("Cell { value").unwrap();
             assert!(
-                matches!((file.queries().type_at(initializer)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(ty)) if ty.arguments == vec![Ty::builtin(kagari_types::scalar::BuiltinType::I32)]),
+                matches!((FileQueries::new(file, &Default::default()).unwrap().type_at(initializer)).as_ref().map(|ty| ty.kind()), Some(TyKind::Struct(ty)) if ty.arguments == vec![Ty::builtin(kagari_types::scalar::BuiltinType::I32)]),
                 "{target}: {:?}",
-                file.result().diagnostics()
+                file.analyze(&Default::default()).unwrap().diagnostics()
             );
             if !suffix.is_empty() {
                 let member = text.find(".nested").unwrap() + 1;
                 assert_eq!(
-                    file.queries()
+                    FileQueries::new(file, &Default::default())
+                        .unwrap()
                         .definition_at(member)
                         .expect("projected field")
                         .name,
                     "nested"
                 );
-                assert!(file.queries().member_receiver_type(member).is_some());
+                assert!(
+                    FileQueries::new(file, &Default::default())
+                        .unwrap()
+                        .member_receiver_type(member)
+                        .is_some()
+                );
             }
             assert_eq!(
-                file.queries().type_at(text.rfind("42").unwrap()),
+                FileQueries::new(file, &Default::default())
+                    .unwrap()
+                    .type_at(text.rfind("42").unwrap()),
                 Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
             );
         }
@@ -713,23 +941,62 @@ fn field_navigation_targets_only_member_names() {
     let id = sources
         .set("member-names.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = analyze(&mut AnalysisDatabase::default(), &sources);
-    let file = snapshot.file(id).unwrap();
+    let snapshot = analyze(&mut SemanticDb::default(), &sources);
+    let file = snapshot.module(id).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     for occurrence in [text.find("p.x }").unwrap(), text.find("p.x =").unwrap()] {
-        assert_eq!(file.queries().definition_at(occurrence).unwrap().name, "p");
-        assert_eq!(file.queries().definition_at(occurrence + 1), None, "dot");
         assert_eq!(
-            file.queries().definition_at(occurrence + 2).unwrap().name,
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .definition_at(occurrence)
+                .unwrap()
+                .name,
+            "p"
+        );
+        assert_eq!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .definition_at(occurrence + 1),
+            None,
+            "dot"
+        );
+        assert_eq!(
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .definition_at(occurrence + 2)
+                .unwrap()
+                .name,
             "x"
         );
     }
     let call = text.find("p.show()").unwrap();
-    assert_eq!(file.queries().definition_at(call).unwrap().name, "p");
-    assert_eq!(file.queries().definition_at(call + 1), None);
-    assert_eq!(file.queries().definition_at(call + 2).unwrap().name, "show");
+    assert_eq!(
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .definition_at(call)
+            .unwrap()
+            .name,
+        "p"
+    );
+    assert_eq!(
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .definition_at(call + 1),
+        None
+    );
+    assert_eq!(
+        FileQueries::new(file, &Default::default())
+            .unwrap()
+            .definition_at(call + 2)
+            .unwrap()
+            .name,
+        "show"
+    );
 }

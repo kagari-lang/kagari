@@ -17,7 +17,7 @@ use kagari_runtime::{
     },
     value::carriers::RootedValue,
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 
 use kagari_bytecode::program::BytecodeProgram;
 use std::sync::Arc;
@@ -282,7 +282,7 @@ fn scalar_ord_overrides_are_rejected_before_native_selection() {
         false,
         &[],
     );
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(input, &Default::default())
         .unwrap();
     let error = snapshot
@@ -295,11 +295,15 @@ fn scalar_ord_overrides_are_rejected_before_native_selection() {
 fn adapter_navigation_resolves_authored_docs_and_signatures() {
     let text = include_str!("../../../tests/fixtures/collections/mapped-navigation.kgr");
     let (input, file) = authored_standard::capture("tooling.kgr", text, false, &[]);
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(input, &Default::default())
         .unwrap();
     let offset = text.find("map(|value|").unwrap();
-    let target = snapshot.queries().definition_at(file, offset).unwrap();
+    let target = snapshot
+        .queries()
+        .definition_at(file, offset, &Default::default())
+        .unwrap()
+        .unwrap();
     let source = snapshot
         .source(target.source_location().unwrap().file)
         .unwrap();
@@ -309,13 +313,16 @@ fn adapter_navigation_resolves_authored_docs_and_signatures() {
             ..target.source_location().unwrap().range.end],
         "map"
     );
-    let documentation = snapshot.queries().documentation_at(file, offset).unwrap();
+    let documentation = snapshot
+        .queries()
+        .documentation_at(file, offset, &Default::default())
+        .unwrap()
+        .unwrap();
     assert!(!documentation.documentation.is_empty());
     assert!(documentation.written_signature.contains("MapIterator"));
     assert!(documentation.written_signature.contains("Self"));
     let owner = snapshot
-        .declaration_snapshot()
-        .file(target.source_location().unwrap().file)
+        .module(target.source_location().unwrap().file)
         .unwrap();
     for name in ["map", "MapIterator"] {
         assert!(owner.declarations().iter().any(|item| item.name == name));

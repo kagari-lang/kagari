@@ -1,4 +1,4 @@
-use crate::{analysis::AnalysisDatabase, tests::authored_sources};
+use crate::{db::SemanticDb, tests::authored_sources};
 use kagari_base::identity::DefinitionKind;
 use kagari_hir::imports::{DirectiveResolution, ResolvedTarget};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
@@ -40,19 +40,23 @@ fn authored_facades_preserve_independent_type_and_value_namespace_slots() {
         ],
         &[("app", "lib", "left"), ("app", "alt", "right")],
     );
-    let snapshot = AnalysisDatabase::default()
-        .declarations(sources, &cancel)
-        .unwrap();
+    let snapshot = SemanticDb::default().snapshot(sources, &cancel).unwrap();
     for (name, type_owner) in [
         ("dual", Some("left")),
         ("split", Some("right")),
         ("variant", None),
     ] {
         let file = snapshot
-            .files()
+            .modules()
             .find(|f| f.source().module_identity().path_eq(&[name]))
             .unwrap();
-        assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+        assert!(
+            file.signature_diagnostics(&Default::default())
+                .unwrap()
+                .is_empty(),
+            "{:?}",
+            file.signature_diagnostics(&Default::default()).unwrap()
+        );
         let mut selected = BTreeMap::new();
         for directive in &file.names().imports.directives {
             let DirectiveResolution::Named(outcomes) = &directive.resolution else {
@@ -119,16 +123,16 @@ fn authored_native_signature_can_use_a_public_reexport_but_not_a_private_sibling
         .find(|f| f.module_identity().package().as_str() == "app")
         .unwrap()
         .id();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources, &Default::default())
         .unwrap();
-    let file = snapshot.file(root).unwrap();
-    let diagnostics = file.result().diagnostics();
+    let file = snapshot.module(root).unwrap();
+    let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     assert!(
         matches!(diagnostics, [d] if matches!(&d.kind, DiagnosticKind::ImportNotPublic { path } if path == "exact::api::Private")),
         "{diagnostics:?}"
     );
-    let [function] = file.signatures().facts().functions() else {
+    let [function] = file.signatures(&Default::default()).unwrap().functions() else {
         panic!("expected the authored Native signature")
     };
     let TyKind::Struct(ty) = function.params[0].ty.kind() else {

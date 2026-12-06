@@ -34,7 +34,7 @@ use kagari_exec::{
     },
     exec_types::PublicItem,
 };
-use kagari_sema::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
+use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase},
@@ -154,15 +154,14 @@ fn checked_source_storage_seals_layouts_and_traces_task_results_after_loading() 
         .unwrap();
     let input = include_foundation(input, &cancel).unwrap();
     let file = input.module(&owner).unwrap().id();
-    let mut analysis = AnalysisDatabase::default();
-    let signatures = analysis.signatures(input.clone(), &cancel).unwrap();
+    let mut analysis = SemanticDb::default();
+    let signatures = analysis.snapshot(input.clone(), &cancel).unwrap();
     let [provider]: [_; 1] = project_provider_modules(&signatures, [file], &cancel)
         .unwrap_or_else(|error| {
             let diagnostics: Vec<_> = signatures
-                .declaration_snapshot()
-                .files()
-                .filter_map(|file| signatures.file(file.source().id()))
-                .flat_map(|file| file.diagnostics())
+                .modules()
+                .filter_map(|file| signatures.module(file.source().id()))
+                .flat_map(|file| file.signature_diagnostics(&Default::default()).unwrap())
                 .collect();
             panic!("{error:?}: {diagnostics:?}");
         })

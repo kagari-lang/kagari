@@ -1,7 +1,7 @@
 //! Declaration-scoped alias preparation shared by every importer in a snapshot.
 
 use crate::{
-    DeclaredAnalysis,
+    db::declarations::DeclaredModule,
     declarations::{DeclarationId, Declarations},
     resolver::resolved::ResolvedName,
     typeck::{GenericBounds, aliases},
@@ -75,7 +75,6 @@ impl TypeCatalog<'_> {
             for alias in &module.lowered.module.headers.type_aliases {
                 cancel.check()?;
                 if let Some(id) = module
-                    .record
                     .declarations
                     .definition(ResolvedName::TypeAlias(alias.id))
                 {
@@ -120,7 +119,7 @@ impl TypeCatalog<'_> {
         for (id, &(module, alias)) in &owners {
             if !admitted.contains(&id) {
                 self.aliases.borrow_mut().insert(id.clone(), CanonicalAlias {
-                    parameters: module.record.declarations.parameters_of(id),
+                    parameters: module.declarations.parameters_of(id),
                     target: Ty::error(),
                     bounds: Default::default(),
                     error: Some(format!("cyclic type alias dependency or expansion exceeds 64 declaration levels through `{}`", alias.name)),
@@ -138,7 +137,7 @@ impl TypeCatalog<'_> {
     fn prepare_alias(
         &self,
         id: DefinitionId,
-        owners: &HashMap<DefinitionId, (&DeclaredAnalysis, &TypeAlias)>,
+        owners: &HashMap<DefinitionId, (&DeclaredModule, &TypeAlias)>,
         active: &mut HashSet<DefinitionId>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
@@ -150,7 +149,7 @@ impl TypeCatalog<'_> {
             return Ok(());
         };
         let mut result = CanonicalAlias {
-            parameters: module.record.declarations.parameters_of(&id),
+            parameters: module.declarations.parameters_of(&id),
             target: Ty::error(),
             bounds: Default::default(),
             error: None,
@@ -192,8 +191,8 @@ impl TypeCatalog<'_> {
                 }
             }
             if result.error.is_none() {
-                let mut declarations = module.record.declarations.clone();
-                declarations.imported_types = self.bindings(module.record.names.facts(), cancel)?;
+                let mut declarations = module.declarations.clone();
+                declarations.imported_types = self.bindings(module.names.facts(), cancel)?;
                 result = aliases::prepare(&module.lowered, alias, &declarations, cancel);
             }
             active.remove(&id);
@@ -204,11 +203,11 @@ impl TypeCatalog<'_> {
 
     fn alias_dependency(
         &self,
-        module: &DeclaredAnalysis,
+        module: &DeclaredModule,
         path: PathNames<'_>,
         cancel: &CancellationToken,
     ) -> Option<DefinitionId> {
-        let names = module.record.names.facts();
+        let names = module.names.facts();
         let hit = names
             .catalog
             .resolve_path(&names.items, path, NameNamespace::Type, cancel)?;
@@ -221,7 +220,7 @@ impl TypeCatalog<'_> {
         let owner = self.modules.get(&source.unit.file)?;
         if !source
             .unit
-            .matches(&owner.lowered, &owner.record.names.facts.catalog)
+            .matches(&owner.lowered, &owner.names.facts.catalog)
         {
             return None;
         }
@@ -230,12 +229,12 @@ impl TypeCatalog<'_> {
 
     fn alias_visibility_allowed(
         &self,
-        module: &DeclaredAnalysis,
+        module: &DeclaredModule,
         visibility: Visibility,
         path: PathNames<'_>,
         cancel: &CancellationToken,
     ) -> bool {
-        let names = module.record.names.facts();
+        let names = module.names.facts();
         let Some(ResolvedTarget::Source(source)) = names
             .catalog
             .resolve_path(&names.items, path, NameNamespace::Type, cancel)
@@ -248,7 +247,7 @@ impl TypeCatalog<'_> {
         };
         if !source
             .unit
-            .matches(&owner.lowered, &owner.record.names.facts.catalog)
+            .matches(&owner.lowered, &owner.names.facts.catalog)
         {
             return false;
         }
@@ -269,7 +268,7 @@ impl TypeCatalog<'_> {
     }
 }
 
-fn is_alias_parameter(module: &DeclaredAnalysis, alias: &TypeAlias, path: PathNames<'_>) -> bool {
+fn is_alias_parameter(module: &DeclaredModule, alias: &TypeAlias, path: PathNames<'_>) -> bool {
     path.single_name().is_some_and(|name| {
         alias
             .generic_params

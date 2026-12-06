@@ -28,12 +28,9 @@ use kagari_runtime::{
     },
 };
 use kagari_sema::{
-    analysis::{
-        AnalysisDatabase,
-        error::AnalysisError,
-        signatures::{FileSignatures, SignatureSnapshot},
-    },
+    analysis::error::AnalysisError,
     compile_input::program::SourceInputError,
+    db::{ModuleView, ProjectView, SemanticDb},
 };
 use kagari_source::{
     diagnostic::{Diagnostic, Severity},
@@ -264,11 +261,11 @@ impl From<Cancelled> for BindingError {
 /// Checking and target selection share one request: different package projections
 /// can retain the same physical file revisions while resolving names differently.
 pub(super) fn check_bindings(
-    analysis: &mut AnalysisDatabase,
+    analysis: &mut SemanticDb,
     source: SourceSnapshot,
     bindings: Vec<NativeBindings<'_>>,
     cancel: &CancellationToken,
-) -> Result<(SignatureSnapshot, Vec<CheckedNativeBinding>), BindingError> {
+) -> Result<(ProjectView, Vec<CheckedNativeBinding>), BindingError> {
     let captured = bindings
         .iter()
         .map(|bindings| {
@@ -276,14 +273,11 @@ pub(super) fn check_bindings(
             CapturedModuleDecl::new(bindings.declaration, &source)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let providers = analysis.signatures(source, cancel)?;
-    for file in providers.declaration_snapshot().files() {
+    let providers = analysis.snapshot(source, cancel)?;
+    for file in providers.modules() {
         cancel.check()?;
-        let checked = providers.file(file.source().id()).ok_or_else(|| {
-            BindingError::CaptureMismatch(file.source().module_identity().clone())
-        })?;
-        if let Some(diagnostic) = checked
-            .diagnostics()
+        if let Some(diagnostic) = file
+            .signature_diagnostics(cancel)?
             .iter()
             .find(|d| d.severity == Severity::Error)
         {
@@ -342,18 +336,14 @@ impl<'a> CapturedModuleDecl<'a> {
         })
     }
 
-    fn checked_file<'p>(
-        &self,
-        providers: &'p SignatureSnapshot,
-    ) -> Result<&'p FileSignatures, BindingError> {
+    fn checked_file<'p>(&self, providers: &'p ProjectView) -> Result<ModuleView<'p>, BindingError> {
         providers
-            .file(self.file)
+            .module(self.file)
             .filter(|file| {
                 providers.revision() == self.revision
                     && file.source().revision() == self.source_revision
                     && matches_declaration(file.source(), self.declaration)
             })
-            .map(AsRef::as_ref)
             .ok_or_else(|| BindingError::CaptureMismatch(self.declaration.identity().clone()))
     }
 }

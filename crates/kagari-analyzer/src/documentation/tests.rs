@@ -1,4 +1,5 @@
 use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use crate::query_tests::{
     definition_path, fixture_module, project_packages, set_fixture, standard_documents,
     with_standard_sources,
@@ -6,8 +7,7 @@ use crate::query_tests::{
 use kagari_base::{identity::DefinitionKind, span::Span};
 use kagari_core_source::packaged_modules;
 use kagari_sema::{
-    analysis::AnalysisDatabase, declarations::DeclarationId,
-    semantic::signatures::FunctionImplementation,
+    db::SemanticDb, declarations::DeclarationId, semantic::signatures::FunctionImplementation,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_syntax::ast::borrow::AstNode;
@@ -18,26 +18,26 @@ use std::collections::{HashMap, HashSet};
 fn authored_standard_inventory_preserves_every_named_source_site() {
     let documents = standard_documents();
     let source = with_standard_sources(SourceDatabase::default().snapshot());
-    let snapshot = AnalysisDatabase::default()
-        .declarations(source.clone(), &Default::default())
+    let snapshot = SemanticDb::default()
+        .snapshot(source.clone(), &Default::default())
         .unwrap();
-    let independent = AnalysisDatabase::default()
-        .declarations(source, &Default::default())
+    let independent = SemanticDb::default()
+        .snapshot(source, &Default::default())
         .unwrap();
     assert_eq!(
-        snapshot.files().count(),
+        snapshot.modules().count(),
         documents.len() + packaged_modules().len()
     );
     let mut identities = HashSet::new();
     for document in documents {
-        let file = snapshot.file(document.id()).unwrap();
+        let file = snapshot.module(document.id()).unwrap();
         let syntax = file.syntax();
         assert_eq!(file.source().text(), document.text());
         assert!(
-            file.diagnostics().is_empty(),
+            file.declaration_diagnostics().is_empty(),
             "{}: {:?}",
             document.name(),
-            file.diagnostics()
+            file.declaration_diagnostics()
         );
         let module_doc = snapshot
             .queries()
@@ -90,7 +90,7 @@ fn authored_standard_inventory_preserves_every_named_source_site() {
     for kind in Protocol::ALL {
         let name = kind.definition();
         let owner = snapshot
-            .files()
+            .modules()
             .find(|file| file.source().module_identity() == name.module())
             .unwrap();
         let id = DeclarationId::Definition(name);
@@ -128,10 +128,10 @@ impl Items for Values {
     let id = sources
         .set("items.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
-        .declarations(sources.snapshot(), &Default::default())
+    let snapshot = SemanticDb::default()
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let file = snapshot.file(id).unwrap();
+    let file = snapshot.module(id).unwrap();
     let mut identities = HashSet::new();
     for (needle, documentation, owner) in [
         (
@@ -145,9 +145,9 @@ impl Items for Values {
             kagari_base::identity::DefinitionKind::Impl,
         ),
     ] {
-        let declaration = file
+        let declaration = snapshot
             .queries()
-            .member_at(text.find(needle).unwrap())
+            .declared_member_at(file, text.find(needle).unwrap())
             .unwrap();
         let DeclarationId::Definition(identity) = &declaration.id else {
             panic!("associated declaration identity")
@@ -173,12 +173,12 @@ fn documentation_uses_declaration_identity_and_survives_edits() {
     let file = sources
         .set("docs.kgr", original.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let first = database
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let declaration = first
-        .file(file)
+        .module(file)
         .unwrap()
         .declarations()
         .iter()
@@ -192,7 +192,13 @@ fn documentation_uses_declaration_identity_and_survives_edits() {
         old.written_signature,
         "fn value() -> Missing { unresolved }"
     );
-    assert!(first.file(file).unwrap().diagnostics().is_empty());
+    assert!(
+        first
+            .module(file)
+            .unwrap()
+            .declaration_diagnostics()
+            .is_empty()
+    );
     sources
         .set(
             "docs.kgr",
@@ -201,7 +207,7 @@ fn documentation_uses_declaration_identity_and_survives_edits() {
         )
         .unwrap();
     let second = database
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     drop(database);
     assert_eq!(first.queries().documentation(&id).unwrap(), old);
@@ -221,10 +227,10 @@ fn same_named_declarations_and_inline_modules_keep_their_own_documentation() {
     let file = sources
         .set("nested.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
-        .declarations(sources.snapshot(), &Default::default())
+    let snapshot = SemanticDb::default()
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let physical = snapshot.file(file).unwrap().source();
+    let physical = snapshot.module(file).unwrap().source();
     let nested = physical.module_identity().child("nested").unwrap();
     let module_docs = snapshot.queries().module_documentation(&nested).unwrap();
     assert_eq!(module_docs.documentation, "Nested module.");
@@ -236,7 +242,7 @@ fn same_named_declarations_and_inline_modules_keep_their_own_documentation() {
     );
 
     let mut docs = snapshot
-        .files()
+        .modules()
         .flat_map(|file| file.declarations().iter())
         .filter(|declaration| declaration.name == "same")
         .map(|declaration| snapshot.queries().documentation(&declaration.id).unwrap())
@@ -263,9 +269,9 @@ fn installed_native_docs_are_owned_by_the_snapshot() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let snapshot = database
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     drop(database);
     for name in ["Vec", "Option", "Iterator"] {
@@ -335,7 +341,7 @@ fn authored_native_docs_and_navigation_keep_snapshot_owned_locations() {
     );
     let provider = set_fixture(&mut sources, PATH, identity.clone(), PROVIDER);
     let path = sources.source_name(PATH).unwrap();
-    let mut editor = AnalysisDatabase::default();
+    let mut editor = SemanticDb::default();
     let mut analyze = |sources: &SourceDatabase| {
         editor
             .snapshot(
@@ -360,16 +366,20 @@ fn authored_native_docs_and_navigation_keep_snapshot_owned_locations() {
         (&new, &new_queries, &revised),
     ]
     .map(|(snapshot, queries, text)| {
-        let file = snapshot.file(root).unwrap();
+        let file = snapshot.module(root).unwrap();
         assert!(
-            file.result().diagnostics().is_empty(),
+            file.analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
         snapshot.check_program(root, &Default::default()).unwrap();
         assert!(queries.navigation.borrow().is_empty());
         let module_docs = queries
-            .module_documentation_at(root, module_offset)
+            .module_documentation_at(root, module_offset, &Default::default())
+            .unwrap()
             .unwrap();
         assert_eq!(module_docs.module, identity);
         assert_eq!(module_docs.documentation, "Demo Native module.");
@@ -381,19 +391,33 @@ fn authored_native_docs_and_navigation_keep_snapshot_owned_locations() {
         {
             let indexes = queries.navigation.borrow();
             assert_eq!(indexes.len(), 1);
-            assert!(std::ptr::eq(indexes[&root].analysis(), file.as_ref()));
+            assert!(std::ptr::eq(
+                indexes[&root].analysis().lowered(),
+                file.lowered()
+            ));
         }
 
-        let target = file.queries().source_function_at(offset).unwrap();
+        let target = FileQueries::new(file, &Default::default())
+            .unwrap()
+            .source_function_at(offset)
+            .unwrap();
         assert_eq!(
             target.signature.implementation,
             FunctionImplementation::Native
         );
         assert_eq!(target.declaration, echo);
-        let docs = queries.documentation_at(root, offset).unwrap();
+        let docs = queries
+            .documentation_at(root, offset, &Default::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(docs.declaration.id, DeclarationId::Definition(echo.clone()));
         assert_eq!(docs.documentation, "Echo Native documentation.");
-        assert_eq!(queries.definition_at(root, offset), Some(&docs.declaration));
+        assert_eq!(
+            queries
+                .definition_at(root, offset, &Default::default())
+                .unwrap(),
+            Some(&docs.declaration)
+        );
         assert_eq!(
             docs.written_signature,
             "pub native fn echo(value: i32) -> i32;"
@@ -403,7 +427,12 @@ fn authored_native_docs_and_navigation_keep_snapshot_owned_locations() {
         let start = text.find("fn echo(").unwrap() + "fn ".len();
         let location = source.span(Span::new(start, start + "echo".len())).unwrap();
         assert_eq!(docs.declaration.origin, location);
-        assert_eq!(queries.documentation_at(root, offset), Some(docs));
+        assert_eq!(
+            queries
+                .documentation_at(root, offset, &Default::default())
+                .unwrap(),
+            Some(docs)
+        );
         assert_eq!(queries.navigation.borrow().len(), 1);
         location
     });

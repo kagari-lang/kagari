@@ -1,9 +1,10 @@
+use crate::file::FileQueries;
 use crate::{
     AnalyzerQueries,
     query_tests::{definition_path, fixture_module, project_packages, set_fixture},
 };
 use kagari_base::identity::DefinitionKind;
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -39,15 +40,18 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
     );
     let demo = fixture_module("demo", &[]);
     let provider = set_fixture(&mut sources, PROVIDER, demo.clone(), ECHO);
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let echo = definition_path(demo, &[(DefinitionKind::Function, "echo")]);
 
     let old = db.snapshot(inputs(&sources), &Default::default()).unwrap();
-    let file = old.file(root).unwrap();
+    let file = old.module(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     old.check_program(root, &Default::default()).unwrap();
     for spelling in [
@@ -58,7 +62,8 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
         "relay::service::echo",
     ] {
         assert_eq!(
-            file.queries()
+            FileQueries::new(file, &Default::default())
+                .unwrap()
                 .source_function_at(
                     text.find(spelling).unwrap()
                         + spelling.rfind("::").map_or(0, |colon| colon + 2),
@@ -82,11 +87,18 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
         current.source(provider).unwrap().revision()
     );
     let current_snapshot = current;
-    let current = current_snapshot.file(root).unwrap();
-    assert!(!current.result().diagnostics().is_empty());
+    let current = current_snapshot.module(root).unwrap();
+    assert!(
+        !current
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     let offset = text.find("pkg::relay::call").unwrap() + "pkg::relay::".len();
     assert_eq!(
-        file.queries()
+        FileQueries::new(file, &Default::default())
+            .unwrap()
             .source_function_at(offset)
             .unwrap()
             .signature
@@ -94,8 +106,8 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
         Ty::builtin(BuiltinType::I32)
     );
     assert_eq!(
-        current
-            .queries()
+        FileQueries::new(current, &Default::default())
+            .unwrap()
             .source_function_at(offset)
             .unwrap()
             .signature
@@ -104,15 +116,16 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
     );
     let call_offset = text.find("api::echo").unwrap() + "api::".len();
     assert_eq!(
-        file.queries()
+        FileQueries::new(file, &Default::default())
+            .unwrap()
             .call_signature_at(call_offset)
             .unwrap()
             .result,
         Ty::builtin(BuiltinType::I32)
     );
     assert_eq!(
-        current
-            .queries()
+        FileQueries::new(current, &Default::default())
+            .unwrap()
             .call_signature_at(call_offset)
             .unwrap()
             .result,
@@ -120,7 +133,8 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
     );
     assert_eq!(
         old.queries()
-            .documentation_at(root, call_offset)
+            .documentation_at(root, call_offset, &Default::default())
+            .unwrap()
             .unwrap()
             .documentation,
         "Echo an integer"
@@ -128,7 +142,8 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
     assert_eq!(
         current_snapshot
             .queries()
-            .documentation_at(root, call_offset)
+            .documentation_at(root, call_offset, &Default::default())
+            .unwrap()
             .unwrap()
             .documentation,
         "Now returns text"
@@ -155,17 +170,20 @@ fn host_facades_do_not_override_local_shadowing_or_duplicate_export_errors() {
             fixture_module("pkg", &["root"]),
             text,
         );
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         set_fixture(&mut sources, PROVIDER, fixture_module("demo", &[]), ECHO);
         let snapshot = db.snapshot(inputs(&sources), &Default::default()).unwrap();
-        let file = snapshot.file(root).unwrap();
+        let file = snapshot.module(root).unwrap();
         assert!(
-            file.queries()
+            FileQueries::new(file, &Default::default())
+                .unwrap()
                 .source_function_at(text.find("invoke(2)").unwrap())
                 .is_none()
         );
         assert_eq!(
-            file.queries().type_at(text.rfind('7').unwrap()),
+            FileQueries::new(file, &Default::default())
+                .unwrap()
+                .type_at(text.rfind('7').unwrap()),
             Some(Ty::builtin(BuiltinType::I32))
         );
         assert!(snapshot.check_program(root, &Default::default()).is_err());
@@ -195,25 +213,35 @@ fn invalid_imports_and_calls_keep_neighbor_facts_but_block_codegen() {
     for (text, code) in cases {
         let mut sources = SourceDatabase::default();
         let file = set_fixture(&mut sources, "bad.kgr", fixture_module("pkg", &[]), text);
-        let mut database = AnalysisDatabase::default();
+        let mut database = SemanticDb::default();
         set_fixture(&mut sources, PROVIDER, fixture_module("demo", &[]), ECHO);
         let snapshot = database
             .snapshot(inputs(&sources), &Default::default())
             .unwrap();
-        let analysis = snapshot.file(file).unwrap();
+        let analysis = snapshot.module(file).unwrap();
         assert!(
             analysis
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .diagnostics()
                 .iter()
                 .any(|d| d.kind.code() == code),
             "{text}: {:?}",
-            analysis.result().diagnostics()
+            analysis.analyze(&Default::default()).unwrap().diagnostics()
         );
         assert_eq!(
-            analysis.queries().type_at(text.rfind("42").unwrap()),
+            FileQueries::new(analysis, &Default::default())
+                .unwrap()
+                .type_at(text.rfind("42").unwrap()),
             Some(Ty::builtin(BuiltinType::I32))
         );
-        assert!(analysis.result().clone().into_codegen().is_err());
+        assert!(
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err()
+        );
     }
 }

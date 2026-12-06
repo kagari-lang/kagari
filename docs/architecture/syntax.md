@@ -303,7 +303,7 @@ borrow the original bytes; helpers returning `String` allocate. In particular,
 whereas `source_text()` retains exact spelling. Literal text access does not decode
 escapes or remove delimiters; literal decoding belongs to kagari-source.
 
-## Retained logical modules and request-local parsing
+## Retained logical modules and exact parse reuse
 
 ```mermaid
 flowchart LR
@@ -324,10 +324,12 @@ starts from `NodeRef::ModuleBody(module.body())`.
 `ModuleLocation` holds a weak reference plus private module ID. Resolution requires
 the exact retained `Parse`; an independently reparsed file is rejected even when
 its source text is identical. A locator establishes no cross-revision identity.
-Analysis lexes and parses each physical source once per request, sharing that
-parse with its inline module views. Syntax supplies no incremental reparse or
-cross-call cache. Retained snapshots continue to use their original source and
-syntax.
+Sema shares a single physical parse with that document's inline module views.
+On a cache miss it lexes and parses the supplied view under its parser limits;
+the session's [Tier 1 cache](hir.md#query-work-reuse-and-publication) can reuse
+only the exact retained source allocation under the same limits. Syntax itself
+supplies no incremental reparse or cross-call cache. Retained `ProjectView`s
+continue to use their original source and syntax.
 
 Inline views retain physical coordinates: `source()` is the complete file, `text()`
 uses the selected body's full extent, and `content_range()` excludes inline braces.
@@ -451,7 +453,7 @@ path treats successful parsing as semantic acceptance.
 | Lexical backing and trivia | [Lexical table](../../crates/kagari-syntax/src/lexical.rs) |
 | Grammar and field layout | [AST](../../crates/kagari-syntax/src/ast.rs), [grammar](../../crates/kagari-syntax/src/parser/grammar.rs) |
 | Borrowed sites and visits | [Borrows](../../crates/kagari-syntax/src/ast/borrow.rs), [visitor](../../crates/kagari-syntax/src/ast/visit.rs) |
-| Request-local physical parsing and diagnostic projection | [Source preparation](../../crates/kagari-sema/src/analysis/source_preparation.rs) |
+| Physical parse reuse and logical diagnostic projection | [Tier 1 cache](../../crates/kagari-sema/src/db/source_cache.rs), [source preparation](../../crates/kagari-sema/src/db/source_preparation.rs) |
 | Recovered roles and lifetimes | [Typed contracts](../../crates/kagari-syntax/tests/typed_fields.rs) |
 | Resource limits | [Limit tests](../../crates/kagari-syntax/src/tests/limits.rs) |
 | Declaration provenance | [Declaration tests](../../crates/kagari-syntax/src/tests/declarations.rs) |

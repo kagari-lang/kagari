@@ -1,11 +1,13 @@
-use crate::analysis::*;
+use crate::db::ProjectView;
+use crate::db::SemanticDb;
 use kagari_base::identity::ModuleIdentity;
 use kagari_hir::hir::path::PathNames;
 use kagari_source::diagnostic::DiagnosticKind;
+use kagari_source::identity::FileId;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
+fn setup(text: &str) -> (SourceDatabase, SemanticDb, FileId) {
     let mut sources = SourceDatabase::default();
     sources
         .bind_module(
@@ -26,10 +28,10 @@ fn setup(text: &str) -> (SourceDatabase, AnalysisDatabase, FileId) {
     let file = sources
         .set("root.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    (sources, AnalysisDatabase::default(), file)
+    (sources, SemanticDb::default(), file)
 }
 
-fn snapshot(db: &mut AnalysisDatabase, sources: &SourceDatabase) -> AnalysisSnapshot {
+fn snapshot(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(sources.snapshot(), &Default::default())
         .unwrap()
 }
@@ -48,9 +50,14 @@ fn imported_constants_preserve_visibility_immutability_and_invalid_owner_rejecti
             .set("library.kgr", provider.into(), SourceLayer::Overlay)
             .unwrap();
         let result = snapshot(&mut db, &sources);
-        let analysis = result.file(file).unwrap();
+        let analysis = result.module(file).unwrap();
         assert!(
-            analysis.result().clone().into_codegen().is_err(),
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err(),
             "{provider}: {body}"
         );
     }
@@ -75,10 +82,19 @@ fn inherent_constant_access_uses_the_imported_type_and_member_visibility() {
             )
             .unwrap();
         let snapshot = snapshot(&mut db, &sources);
-        let result = snapshot.file(file).unwrap().result();
+        let result = snapshot
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap();
         if let Some(expected) = error {
             if initializer == "false" {
-                let diagnostics = snapshot.file(provider).unwrap().result().diagnostics();
+                let diagnostics = snapshot
+                    .module(provider)
+                    .unwrap()
+                    .analyze(&Default::default())
+                    .unwrap()
+                    .diagnostics();
                 assert!(diagnostics.iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidConstInitializer { const_name, reason } if const_name == "MAX" && reason.contains("i32") && reason.contains("bool"))), "{diagnostics:?}");
             }
             assert!(result.diagnostics().iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidAssociatedConst { name, reason } if name == "MAX" && reason.contains(expected))), "{:?}", result.diagnostics());
@@ -127,8 +143,8 @@ fn duplicate_type_imports_invalidate_all_alias_targets() {
         let text = format!("{imports} fn bad(x: {ty}) {{ val y = {ty} {{}}; }}");
         let (sources, mut db, file) = setup(&text);
         let snapshot = snapshot(&mut db, &sources);
-        let analysis = snapshot.file(file).unwrap();
-        let facts = analysis.result().facts();
+        let analysis = snapshot.module(file).unwrap();
+        let facts = analysis.analyze(&Default::default()).unwrap().facts();
         assert!(
             facts
                 .names
@@ -145,6 +161,13 @@ fn duplicate_type_imports_invalidate_all_alias_targets() {
                 .is_none()
         );
 
-        assert!(analysis.result().clone().into_codegen().is_err());
+        assert!(
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err()
+        );
     }
 }

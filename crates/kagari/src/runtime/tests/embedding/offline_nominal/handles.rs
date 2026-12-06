@@ -54,10 +54,14 @@ fn offline_host_type_navigation_is_available_from_signature_query() {
             .set_source("mem://host-signature", text, SourceLayer::Base)
             .unwrap();
         let signatures = engine
-            .signatures(schema.source(&engine, file), &Default::default())
+            .declarations(schema.source(&engine, file), &Default::default())
             .unwrap();
-        let signature = signatures.file(file).unwrap();
-        let declaration = signature.queries().definition_at(annotation).unwrap();
+        let signature = signatures.module(file).unwrap();
+        let declaration = signatures
+            .queries()
+            .signature_definition_at(signature, annotation, &Default::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(declaration.name, "Item");
         let DeclarationId::Definition(id) = &declaration.id else {
             panic!("common external declaration")
@@ -65,16 +69,37 @@ fn offline_host_type_navigation_is_available_from_signature_query() {
         let target = id;
         assert_eq!(target.name().unwrap(), "Item");
         assert_eq!(target.module().package(), "left");
-        assert!(signature.queries().definition_at(annotation - 1).is_none());
+        assert!(
+            signatures
+                .queries()
+                .signature_definition_at(signature, annotation - 1, &Default::default())
+                .unwrap()
+                .is_none()
+        );
         if type_start != annotation {
-            assert!(signature.queries().definition_at(type_start).is_none());
+            assert!(
+                signatures
+                    .queries()
+                    .signature_definition_at(signature, type_start, &Default::default())
+                    .unwrap()
+                    .is_none()
+            );
         }
-        assert!(signature.diagnostics().is_empty());
+        assert!(
+            signature
+                .signature_diagnostics(&Default::default())
+                .unwrap()
+                .is_empty()
+        );
         let full = engine
             .analyze(schema.source(&engine, file), &Default::default())
             .unwrap();
         assert_eq!(
-            full.file(file).unwrap().queries().definition_at(annotation),
+            full.queries()
+                .module(file, &Default::default())
+                .unwrap()
+                .unwrap()
+                .definition_at(annotation),
             Some(declaration)
         );
     }

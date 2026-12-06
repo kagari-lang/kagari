@@ -16,7 +16,7 @@ use kagari_package::{
     manifest::MANIFEST_NAME,
     workspace::WorkspaceInputs,
 };
-use kagari_sema::analysis::{AnalysisDatabase, AnalysisSnapshot};
+use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::{
     declaration_tree::load,
     identity::FileId,
@@ -41,7 +41,7 @@ pub(super) struct DiskProject {
 
     // Inline file IDs are scoped to the importing selection. Edits and export
     // rescans retain them; a new disk graph starts fresh.
-    contexts: BTreeMap<Option<PackageSelection>, AnalysisDatabase>,
+    contexts: BTreeMap<Option<PackageSelection>, SemanticDb>,
     declaration_imports: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
 }
 
@@ -195,10 +195,10 @@ impl DiskProject {
 
     pub(super) fn analyze_all(
         &self,
-        analysis: &mut AnalysisDatabase,
+        analysis: &mut SemanticDb,
         sources: &SourceDatabase,
         cancel: &CancellationToken,
-    ) -> Result<AnalysisSnapshot, String> {
+    ) -> Result<ProjectView, String> {
         let source = self.project_inputs(
             &sources.snapshot(),
             &self.export_inputs(sources)?,
@@ -216,7 +216,7 @@ impl DiskProject {
         mut query: impl FnMut(
             Option<PackageSelection>,
             BTreeSet<FileId>,
-            &mut AnalysisDatabase,
+            &mut SemanticDb,
             SourceSnapshot,
         ) -> Result<T, String>,
     ) -> Result<Vec<T>, String> {
@@ -243,7 +243,7 @@ impl DiskProject {
                 let analysis = match self.contexts.entry(owner.clone()) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
-                        entry.insert(AnalysisDatabase::new(sources.root()).map_err(display_error)?)
+                        entry.insert(SemanticDb::new(sources.root()).map_err(display_error)?)
                     }
                 };
                 query(owner, files, analysis, source)

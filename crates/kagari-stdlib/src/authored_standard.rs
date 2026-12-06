@@ -13,7 +13,7 @@ use kagari_compiler::{
 use kagari_core_source::include_foundation;
 use kagari_exec::declarations::{TypeDeclaration, TypeDefKind, executable::ExecutableModule};
 use kagari_runtime::native::{installation::NativeInstallation, module::NativeModule};
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
@@ -154,7 +154,7 @@ pub(crate) fn compile_capture(
     cancel: &CancellationToken,
 ) -> VerifiedBytecodeProgram {
     let name = input.file(root).unwrap().name().to_owned();
-    let snapshot = AnalysisDatabase::default().snapshot(input, cancel).unwrap();
+    let snapshot = SemanticDb::default().snapshot(input, cancel).unwrap();
     let checked = snapshot
         .check_program(root, cancel)
         .unwrap_or_else(|error| panic!("{name}: {error:?}"));

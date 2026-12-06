@@ -1,4 +1,4 @@
-use crate::analysis::AnalysisDatabase;
+use crate::db::SemanticDb;
 use crate::{declarations::DeclarationId, tests::imports::insert};
 use kagari_source::{
     diagnostic::DiagnosticKind,
@@ -24,11 +24,11 @@ fn selected_body_follows_the_current_transitive_alias_target() {
         "root",
         "use pkg::facade as m; fn main() -> i32 { m::selected() }",
     );
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let declarations = analysis
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let file = declarations.file(root).unwrap();
+    let file = declarations.module(root).unwrap();
     let declaration = file
         .declarations()
         .iter()
@@ -38,8 +38,13 @@ fn selected_body_follows_the_current_transitive_alias_target() {
         panic!("function definition");
     };
     let owner = id.clone();
-    let first = analysis
-        .body(sources.snapshot(), id, &Default::default())
+    let first_project = analysis
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let first = first_project
+        .module_by_identity((id).module())
+        .expect("selected module")
+        .body(id, &Default::default())
         .unwrap()
         .unwrap();
     assert!(first.diagnostics().is_empty());
@@ -50,22 +55,32 @@ fn selected_body_follows_the_current_transitive_alias_target() {
             SourceLayer::Overlay,
         )
         .unwrap();
-    let incremental = analysis
-        .body(sources.snapshot(), id, &Default::default())
+    let incremental_project = analysis
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let incremental = incremental_project
+        .module_by_identity((id).module())
+        .expect("selected module")
+        .body(id, &Default::default())
         .unwrap()
         .unwrap();
-    let mut fresh_database = AnalysisDatabase::default();
+    let mut fresh_database = SemanticDb::default();
     let fresh_declarations = fresh_database
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let fresh_owner = fresh_declarations
-        .file(root)
+        .module(root)
         .unwrap()
         .declarations()
         .canonical_source_name(&owner)
         .unwrap();
-    let fresh = fresh_database
-        .body(sources.snapshot(), fresh_owner, &Default::default())
+    let fresh_project = fresh_database
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let fresh = fresh_project
+        .module_by_identity((fresh_owner).module())
+        .expect("selected module")
+        .body(fresh_owner, &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(incremental.diagnostics(), fresh.diagnostics());

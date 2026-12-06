@@ -1,8 +1,9 @@
 use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use crate::query_tests::with_standard_sources;
 use kagari_base::identity::DefinitionKind;
 use kagari_core_source::add_foundation;
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_sema::declarations::DeclarationId;
 use kagari_source::{
     source::SourceFile,
@@ -15,7 +16,7 @@ use std::sync::Arc;
 fn extension_completion_requires_a_trait_import() {
     let body = include_str!("../../tests/fixtures/float-math-completion.kgr");
     let cancel = Default::default();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     for (import, has_extension) in [("", false), ("use std::math::FloatMath as _;\n", true)] {
         let text = format!("{import}{body}");
         let offset = text.find("value.").unwrap() + "value.".len();
@@ -28,10 +29,8 @@ fn extension_completion_requires_a_trait_import() {
         let snapshot = database
             .snapshot(assembly.finish(&cancel).unwrap(), &cancel)
             .unwrap();
-        let methods = snapshot
-            .file(app.id())
+        let methods = FileQueries::new(snapshot.module(app.id()).unwrap(), &Default::default())
             .unwrap()
-            .queries()
             .method_completions(offset);
         assert!(
             methods.iter().any(|method| method.name == "abs"),
@@ -69,12 +68,12 @@ fn generic<T: Read>(value: T) { value. }
     let id = sources
         .set("methods.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let file = snapshot.file(id).unwrap();
-    let candidates = file
-        .queries()
+    let file = snapshot.module(id).unwrap();
+    let candidates = FileQueries::new(file, &Default::default())
+        .unwrap()
         .method_completions(text.find("value. }").unwrap() + 6);
     for (name, owner, expected_docs) in [
         ("inherited", DefinitionKind::Trait, "Inherited body."),
@@ -104,7 +103,6 @@ fn generic<T: Read>(value: T) { value. }
         );
         assert_eq!(
             snapshot
-                .declaration_snapshot()
                 .queries()
                 .documentation(&candidate.declaration)
                 .unwrap()
@@ -112,8 +110,8 @@ fn generic<T: Read>(value: T) { value. }
             expected_docs
         );
     }
-    let generic = file
-        .queries()
+    let generic = FileQueries::new(file, &Default::default())
+        .unwrap()
         .method_completions(text.rfind("value. }").unwrap() + 6);
     for name in ["inherited", "read"] {
         let method = generic
@@ -150,18 +148,20 @@ fn floats(value: Box<f64>) { value. }
     let id = sources
         .set("bounds.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(
             with_standard_sources(sources.snapshot()),
             &Default::default(),
         )
         .unwrap();
-    let file = snapshot.file(id).unwrap();
+    let file = snapshot.module(id).unwrap();
     for (offset, ordered) in [
         (text.find("value. }").unwrap() + 6, true),
         (text.rfind("value. }").unwrap() + 6, false),
     ] {
-        let methods = file.queries().method_completions(offset);
+        let methods = FileQueries::new(file, &Default::default())
+            .unwrap()
+            .method_completions(offset);
         assert_eq!(
             methods.iter().any(|method| method.name == "ordered"),
             ordered,

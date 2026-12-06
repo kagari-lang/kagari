@@ -20,7 +20,7 @@ use kagari_exec::declarations::{
     path::{HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration},
     verify::validate_native_declarations,
 };
-use kagari_sema::{analysis::AnalysisDatabase, resolver::resolved::ResolvedName};
+use kagari_sema::{db::SemanticDb, resolver::resolved::ResolvedName};
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
@@ -47,7 +47,7 @@ fn reserved_native_admission_uses_the_private_abi_not_packaged_source_bytes() {
             &cancel,
         )
         .unwrap();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     for (visibility, expected) in [
         ("", None),
         (
@@ -117,7 +117,7 @@ fn source_host_requires_a_schema_from_its_exact_provider_owner() {
     let mut sources = SourceDatabase::default();
     let owner = ModuleIdentity::root("game");
     let file = document(&mut sources, "marker.kgr", &owner, HOST_MARKER);
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &cancel)
         .unwrap();
     let checked = snapshot.check_program(file, &cancel).unwrap();
@@ -176,7 +176,7 @@ fn host_evidence_matches_the_checked_schema_and_path_scope() {
         &foreign_owner,
         HOST_MARKER,
     );
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
     let checked = snapshot.check_program(file, &cancel).unwrap();
     let (provider, player) = host_provider(&owner);
@@ -238,7 +238,12 @@ fn host_evidence_matches_the_checked_schema_and_path_scope() {
 
     let mut writable = readable.clone();
     writable.host_paths[0].access = PathAccess::ReadWrite;
-    let foreign_analysis = snapshot.file(foreign_file).unwrap().result().facts();
+    let foreign_analysis = snapshot
+        .module(foreign_file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     let foreign = foreign_analysis
         .declarations
         .definition(ResolvedName::NativeType(
@@ -328,7 +333,7 @@ fn source_native_revalidates_the_normalized_result_type() {
     ] {
         let mut sources = SourceDatabase::default();
         let file = document(&mut sources, "projection.kgr", &owner, source);
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(sources.snapshot(), &cancel)
             .unwrap();
         let checked = snapshot.check_program(file, &cancel).unwrap();
@@ -512,9 +517,7 @@ fn imported_native_interface_fields_without_executable_adapters_are_rejected() {
         include_str!("../../../tests/fixtures/admission/native-field-user.kgr"),
     );
     let source = with_dependency(sources.snapshot(), &importer, "api", &provider);
-    let snapshot = AnalysisDatabase::default()
-        .snapshot(source, &cancel)
-        .unwrap();
+    let snapshot = SemanticDb::default().snapshot(source, &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
     assert!(checked.dependencies(&importer).unwrap().contains(&provider));
     assert_eq!(

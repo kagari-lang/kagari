@@ -21,6 +21,7 @@ use kagari_exec::declarations::{
 };
 use kagari_hir::{collections::HashMap, imports::SourceUnit};
 use kagari_sema::{
+    analysis::error::AnalysisError,
     compile_input::{
         body::BodyKey,
         program::{CheckedSourceModule, SourceInputError},
@@ -34,6 +35,7 @@ use std::{mem, ops::Deref, sync::Arc};
 pub enum AdmissionError {
     Cancelled,
     InvalidModule(&'static str),
+    Preparation(AnalysisError),
     MissingHostSchema(DefinitionId),
     MissingNativeStorage(DefinitionId),
     MissingNativeEvidence(DefinitionId),
@@ -59,6 +61,7 @@ impl From<SourceInputError> for AdmissionError {
     fn from(error: SourceInputError) -> Self {
         match error {
             SourceInputError::Cancelled => Self::Cancelled,
+            SourceInputError::Preparation(error) => Self::Preparation(error),
             SourceInputError::InvalidModule(reason) => Self::InvalidModule(reason),
             SourceInputError::InvalidBody { key, reason } => Self::InvalidBody { key, reason },
         }

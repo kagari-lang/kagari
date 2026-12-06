@@ -6,7 +6,7 @@ use crate::{
     engine::{
         builder::KagariEngineBuilder,
         source::{
-            assembly_error,
+            analysis_error, assembly_error,
             inputs::{SourceTextBudget, copy_source_text},
             is_foundation_file,
         },
@@ -40,8 +40,9 @@ use kagari_runtime::native::{
     },
 };
 use kagari_sema::{
-    analysis::AnalysisDatabase,
+    analysis::error::AnalysisError,
     compile_input::{program::SourceInputError, provider::project_provider_modules},
+    db::SemanticDb,
     program::CheckedProgram,
 };
 use kagari_source::{
@@ -194,13 +195,12 @@ impl KagariEngineBuilder {
             .iter_mut()
             .flat_map(NativeBindings::take_storage)
             .collect::<Vec<_>>();
-        let mut analysis = AnalysisDatabase::new(source_root)?;
+        let mut analysis = SemanticDb::new(source_root)?;
         let source = include_foundation(capture.source.clone(), cancel).map_err(assembly_error)?;
         let (signatures, checked) =
             check_bindings(&mut analysis, source, bindings, cancel).map_err(binding_error)?;
         let owners = signatures
-            .declaration_snapshot()
-            .files()
+            .modules()
             .filter(|file| capture.source.file(file.source().origin_id()).is_some())
             .map(|file| file.source().id());
         let modules = project_provider_modules(&signatures, owners, cancel)
@@ -623,7 +623,9 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
 
 pub(super) fn binding_error(error: BindingError) -> EmbeddingError {
     match error {
-        BindingError::Cancelled => EmbeddingError::Cancelled,
+        BindingError::Cancelled | BindingError::Analysis(AnalysisError::Cancelled) => {
+            EmbeddingError::Cancelled
+        }
         error => EmbeddingError::ProviderBinding(Box::new(error)),
     }
 }
@@ -631,6 +633,7 @@ pub(super) fn binding_error(error: BindingError) -> EmbeddingError {
 pub(super) fn provider_projection_error(error: SourceInputError) -> EmbeddingError {
     match error {
         SourceInputError::Cancelled => EmbeddingError::Cancelled,
+        SourceInputError::Preparation(error) => analysis_error(error),
         error => EmbeddingError::Source {
             message: format!("cannot project checked provider signatures: {error:?}"),
         },

@@ -9,7 +9,7 @@ use kagari_source::identity::FileId;
 use kagari_types::declaration::DeclarationError;
 
 /// Failure to construct analysis; ordinary source errors are carried as diagnostics instead.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AnalysisError {
     /// An independently supplied inline source no longer identifies a module body.
     #[error("invalid inline source extent for {0:?}")]

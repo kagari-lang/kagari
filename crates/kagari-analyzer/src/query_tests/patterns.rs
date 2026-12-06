@@ -1,29 +1,36 @@
-use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use kagari_hir::hir::stmt::StmtKind;
-use kagari_sema::analysis::AnalysisDatabase;
-use kagari_sema::analysis::FileAnalysis;
+use kagari_sema::db::ProjectView;
+use kagari_sema::db::SemanticDb;
+use kagari_source::identity::FileId;
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     source_database::{SourceDatabase, SourceLayer},
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::sync::*;
 
 const POINT: &str = "struct Point { val x: i32, val y: i32 }";
 
-fn analyze_source(source: &str) -> Arc<FileAnalysis> {
+fn analyze_source(source: &str) -> (ProjectView, FileId) {
     let mut sources = SourceDatabase::default();
     let root = sources
         .set("patterns.kgr", source.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    snapshot.file(root).unwrap().clone()
+    (snapshot, root)
 }
 
 fn check_source(source: &str) -> Vec<Diagnostic> {
-    analyze_source(source).result().diagnostics().to_vec()
+    let (project, root) = analyze_source(source);
+    project
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics()
+        .to_vec()
 }
 
 #[test]
@@ -37,39 +44,35 @@ fn read(x: i32) -> i32 {
     val Names { None, LIMIT } = Names { None: None, LIMIT: LIMIT };
     x + None + LIMIT
 }";
-    let file = analyze_source(source);
+    let (project, root) = analyze_source(source);
+    let file = project.module(root).unwrap();
+    let queries = FileQueries::new(file, &Default::default()).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     let parameter = source.find("x: i32").unwrap();
     let rhs = source.find("x + 1").unwrap();
     let declaration = source.find("((x, None)").unwrap() + 2;
     let tail = source.rfind("x + None").unwrap();
+    assert_eq!(queries.definition_at(rhs), queries.definition_at(parameter));
     assert_eq!(
-        file.queries().definition_at(rhs),
-        file.queries().definition_at(parameter)
+        queries.definition_at(tail),
+        queries.definition_at(declaration)
     );
-    assert_eq!(
-        file.queries().definition_at(tail),
-        file.queries().definition_at(declaration)
-    );
-    assert_ne!(
-        file.queries().definition_at(rhs),
-        file.queries().definition_at(tail)
-    );
+    assert_ne!(queries.definition_at(rhs), queries.definition_at(tail));
     for name in ["None", "LIMIT"] {
         let site = source.find("val Names { None, LIMIT }").unwrap()
             + "val Names { ".len()
             + if name == "LIMIT" { "None, ".len() } else { 0 };
         let tail = source.rfind(name).unwrap();
-        assert_eq!(
-            file.queries().definition_at(tail),
-            file.queries().definition_at(site)
-        );
+        assert_eq!(queries.definition_at(tail), queries.definition_at(site));
         assert!(
-            file.queries()
+            queries
                 .visible_bindings(tail)
                 .iter()
                 .any(|binding| binding.declaration.name == name)
@@ -98,11 +101,15 @@ fn read() -> i32 {
     right = 3;
     bump()
 }";
-    let file = analyze_source(source);
+    let (project, root) = analyze_source(source);
+    let file = project.module(root).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     let diagnostics =
         check_source("fn bad() { val (left, right) = (1, 2); left = 3; right += 1; }");
@@ -118,10 +125,17 @@ fn read() -> i32 {
         "{diagnostics:?}"
     );
     let source = "fn read() -> i32 { val (left, _) = (1, 2); left }";
-    let file = analyze_source(source);
-    assert!(file.result().diagnostics().is_empty());
+    let (project, root) = analyze_source(source);
+    let file = project.module(root).unwrap();
+    let queries = FileQueries::new(file, &Default::default()).unwrap();
     assert!(
-        file.queries()
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    assert!(
+        queries
             .visible_bindings(source.rfind("left").unwrap())
             .iter()
             .all(|binding| binding.declaration.name != "_")
@@ -136,13 +150,23 @@ fn declaration_pattern_canonical_leaf_order_uses_the_first_alternative() {
             first + second + last
         }}"
     );
-    let file = analyze_source(&source);
+    let (project, root) = analyze_source(&source);
+    let file = project.module(root).unwrap();
+    let queries = FileQueries::new(file, &Default::default()).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let module = &file.result().facts().lowered.module;
+    let module = &file
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .lowered
+        .module;
     let block = module.block(
         module
             .function_body(module.headers.functions[0].id)
@@ -160,7 +184,7 @@ fn declaration_pattern_canonical_leaf_order_uses_the_first_alternative() {
             let span = module.local_span(local);
             assert_eq!(&source[span.start..span.end], name);
             assert_eq!(
-                file.queries().type_at(source.rfind(name).unwrap()),
+                queries.type_at(source.rfind(name).unwrap()),
                 Some(Ty::builtin(BuiltinType::I32))
             );
             Ok::<_, ()>(())

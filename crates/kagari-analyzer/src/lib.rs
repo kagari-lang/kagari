@@ -1,6 +1,6 @@
 //! Protocol-neutral editor queries borrowing immutable semantic analysis results.
 //!
-//! Preparation, checked facts and compiler admission belong to `kagari-hir`.
+//! Preparation, checked facts and compiler admission belong to `kagari-sema`.
 //! These views select source positions and build editor projections only on demand;
 //! the editor workspace owns source delivery, and the binary owns LSP synchronization.
 
@@ -11,80 +11,21 @@ pub mod file;
 pub mod methods;
 pub mod navigation;
 pub mod snapshot;
-pub mod staged;
+mod staged;
 pub mod workspace;
 
-use crate::{
-    declarations::{DeclarationFileQueries, DeclarationSnapshotQueries},
-    file::FileQueries,
-    snapshot::SnapshotQueries,
-    staged::{FunctionQueries, SignatureQueries},
-};
-use kagari_sema::analysis::{
-    AnalysisSnapshot, FileAnalysis,
-    body::FunctionAnalysis,
-    declarations::{DeclarationSnapshot, FileDeclarations},
-    signatures::FileSignatures,
-};
+use crate::snapshot::SnapshotQueries;
+use kagari_sema::db::ProjectView;
 
-/// Opens a borrowing editor view without checking source or preparing an index.
-///
-/// Keep a view to reuse its demand-built navigation across related requests.
+/// Editor adapter for the project's declaration, signature and body queries.
 pub trait AnalyzerQueries {
-    /// Query view tied to the exact semantic result borrowed by this call.
-    type Queries<'a>
-    where
-        Self: 'a;
-
-    /// Borrows this immutable semantic owner for editor queries.
-    fn queries(&self) -> Self::Queries<'_>;
+    /// Opens an editor view without preparing deeper semantic facts.
+    fn queries(&self) -> SnapshotQueries<'_>;
 }
 
-impl AnalyzerQueries for FileAnalysis {
-    type Queries<'a> = FileQueries<'a>;
-
-    fn queries(&self) -> FileQueries<'_> {
-        FileQueries::new(self)
-    }
-}
-
-impl AnalyzerQueries for AnalysisSnapshot {
-    type Queries<'a> = SnapshotQueries<'a>;
-
+impl AnalyzerQueries for ProjectView {
     fn queries(&self) -> SnapshotQueries<'_> {
         SnapshotQueries::new(self)
-    }
-}
-
-impl AnalyzerQueries for FileDeclarations {
-    type Queries<'a> = DeclarationFileQueries<'a>;
-
-    fn queries(&self) -> DeclarationFileQueries<'_> {
-        DeclarationFileQueries::new(self)
-    }
-}
-
-impl AnalyzerQueries for DeclarationSnapshot {
-    type Queries<'a> = DeclarationSnapshotQueries<'a>;
-
-    fn queries(&self) -> DeclarationSnapshotQueries<'_> {
-        DeclarationSnapshotQueries::new(self)
-    }
-}
-
-impl AnalyzerQueries for FileSignatures {
-    type Queries<'a> = SignatureQueries<'a>;
-
-    fn queries(&self) -> SignatureQueries<'_> {
-        SignatureQueries::new(self)
-    }
-}
-
-impl AnalyzerQueries for FunctionAnalysis {
-    type Queries<'a> = FunctionQueries<'a>;
-
-    fn queries(&self) -> FunctionQueries<'_> {
-        FunctionQueries::new(self)
     }
 }
 

@@ -13,6 +13,8 @@ pub(crate) enum BodySelection {
     Constants,
     /// Check all function bodies in the prepared module.
     All,
+    /// Check runtime static initializers and their local declarations.
+    Initializers,
     /// Check the selected function slot after preparing its analysis prerequisites.
     Function(FunctionId),
 }

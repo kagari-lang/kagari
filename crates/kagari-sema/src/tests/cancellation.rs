@@ -1,16 +1,21 @@
 //! Deterministic interruption after work begins, without thread timing or sleeps.
 
 use crate::{
-    analysis::{
-        AnalysisDatabase, AnalysisSnapshot, eligibility::BodyEligibility, error::AnalysisError,
-    },
+    analysis::{eligibility::BodyEligibility, error::AnalysisError},
+    db::{ProjectView, SemanticDb},
     declarations::DeclarationId,
+    program::ProgramCheckError,
     typeck::scalar::ScalarValue,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::scalar::IntegerType;
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    sync::{Arc, Barrier, mpsc::sync_channel},
+    thread,
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Checkpoint {
@@ -19,6 +24,7 @@ pub(crate) enum Checkpoint {
     TraitCandidates,
     Constants,
     Publish,
+    PublishSignatures,
 }
 
 struct Request {
@@ -31,6 +37,7 @@ struct Request {
 
 thread_local! {
     static REQUEST: RefCell<Option<Request>> = const { RefCell::new(None) };
+    static COMPUTE_BODY: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn checkpoint(point: Checkpoint) {
@@ -49,6 +56,12 @@ pub(crate) fn checkpoint(point: Checkpoint) {
             }
         }
     });
+}
+
+pub(crate) fn body_compute_checkpoint() {
+    if let Some(hook) = COMPUTE_BODY.with(|hook| hook.borrow_mut().take()) {
+        hook();
+    }
 }
 
 struct ResetRequest;
@@ -70,11 +83,23 @@ fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
         .set("cancel.kgr", text.clone(), SourceLayer::Base)
         .unwrap();
     let original = sources.snapshot();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = db.snapshot(original, &Default::default()).unwrap();
-    assert!(old.file(file).unwrap().result().diagnostics().is_empty());
-    let check_start = |snapshot: &AnalysisSnapshot, value| {
-        let facts = snapshot.file(file).unwrap().result().facts();
+    assert!(
+        old.module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    let check_start = |snapshot: &ProjectView, value| {
+        let facts = snapshot
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts();
         let start = facts
             .lowered
             .module
@@ -97,6 +122,7 @@ fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
         .unwrap();
 
     for point in [
+        Checkpoint::PublishSignatures,
         Checkpoint::BodyNodes,
         Checkpoint::Constraints,
         Checkpoint::TraitCandidates,
@@ -108,21 +134,43 @@ fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
         REQUEST.with(|request| {
             *request.borrow_mut() = Some(Request {
                 point,
-                remaining: if point == Checkpoint::Publish { 1 } else { 2 },
+                remaining: if matches!(point, Checkpoint::Publish | Checkpoint::PublishSignatures) {
+                    if point == Checkpoint::Publish { 2 } else { 1 }
+                } else {
+                    2
+                },
                 visits: 0,
                 triggered: false,
                 cancel: cancel.clone(),
             })
         });
-        let result = db.snapshot(sources.snapshot(), &cancel);
+        // These hooks must interrupt checker work, not a previously completed
+        // cache entry from another iteration of this test.
+        let mut cold_db = old.inputs().database().unwrap();
+        let project = cold_db
+            .snapshot(sources.snapshot(), &cancel)
+            .expect("declaration depth");
+        let module = project.module(file).unwrap();
+        if matches!(point, Checkpoint::Constants | Checkpoint::BodyNodes) {
+            module.signatures(&cancel).expect("signature depth");
+        }
+        if point == Checkpoint::PublishSignatures {
+            let result = project.check_program(file, &cancel);
+            assert!(
+                matches!(result, Err(ProgramCheckError::Cancelled)),
+                "{result:?}"
+            );
+        } else {
+            let result = module.analyze(&cancel);
+            assert!(
+                matches!(result, Err(AnalysisError::Cancelled)),
+                "{point:?}: {result:?}"
+            );
+        }
         let request = REQUEST.with(|request| request.borrow_mut().take().unwrap());
         assert!(
             request.triggered,
             "{point:?} never reached its work checkpoint"
-        );
-        assert!(
-            matches!(result, Err(AnalysisError::Cancelled)),
-            "{point:?}: {result:?}"
         );
         if point == Checkpoint::BodyNodes {
             assert!(
@@ -132,20 +180,30 @@ fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
             );
         }
         check_start(&old, 3);
+        check_start(&project, 4);
     }
     let fresh = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    assert!(fresh.file(file).unwrap().result().diagnostics().is_empty());
+    assert!(
+        fresh
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     check_start(&fresh, 4);
     assert_ne!(
-        old.file(file).unwrap().source().revision(),
-        fresh.file(file).unwrap().source().revision()
+        old.module(file).unwrap().source().revision(),
+        fresh.module(file).unwrap().source().revision()
     );
     let DeclarationId::Definition(ref owner) = fresh
-        .file(file)
+        .module(file)
         .unwrap()
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .declarations
         .iter()
@@ -155,8 +213,13 @@ fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
     else {
         panic!("function definition")
     };
-    let previous_body = db
-        .body(sources.snapshot(), owner, &Default::default())
+    let previous_body_project = db
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let previous_body = previous_body_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     sources
@@ -177,11 +240,22 @@ fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
             cancel: cancel.clone(),
         })
     });
-    let result = db.body(sources.snapshot(), owner, &cancel);
+    let result_project = db
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let result = result_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &cancel);
     assert!(REQUEST.with(|request| request.borrow_mut().take().unwrap().triggered));
     assert!(matches!(result, Err(AnalysisError::Cancelled)));
-    let current = db
-        .body(sources.snapshot(), owner, &Default::default())
+    let current_project = db
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let current = current_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -193,4 +267,89 @@ fn interrupted_analysis_returns_no_result_and_preserves_readable_snapshots() {
         assert_eq!(body.eligibility(), BodyEligibility::Complete);
         assert!(body.diagnostics().is_empty());
     }
+}
+
+#[test]
+fn concurrent_body_miss_observes_its_own_midflight_cancellation() {
+    let mut sources = SourceDatabase::default();
+    let file = sources
+        .set(
+            "concurrent.kgr",
+            "fn compute() -> i32 { 17 }".into(),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let mut db = SemanticDb::default();
+    let cancel = CancellationToken::default();
+    let project = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    let module = project.module(file).unwrap();
+    module.signatures(&cancel).unwrap();
+    let DeclarationId::Definition(owner) = &module
+        .declarations()
+        .iter()
+        .find(|item| item.name == "compute")
+        .unwrap()
+        .id
+    else {
+        panic!("function definition");
+    };
+    let release_first = Arc::new(Barrier::new(2));
+    let release = release_first.clone();
+    let deadline = Duration::from_secs(10);
+    thread::scope(|threads| {
+        let (first_active, first_entered) = sync_channel(1);
+        let first = threads.spawn(move || {
+            COMPUTE_BODY.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    first_active.send(()).unwrap();
+                    // The parent releases this even if the second request cannot enter.
+                    release.wait();
+                }))
+            });
+            module
+                .body(owner, &CancellationToken::default())
+                .unwrap()
+                .unwrap()
+                .is_valid()
+        });
+        first_entered
+            .recv()
+            .expect("first request entered its body checker");
+        let (second_active, second_entered) = sync_channel(1);
+        let (release_second, wait_second) = sync_channel(1);
+        let (finished, result) = sync_channel(1);
+        let second_cancel = cancel.clone();
+        let second = threads.spawn(move || {
+            COMPUTE_BODY.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    second_active.send(()).unwrap();
+                    wait_second.recv_timeout(deadline).unwrap();
+                }))
+            });
+            let outcome = module.body(owner, &second_cancel);
+            finished
+                .send(matches!(outcome, Err(AnalysisError::Cancelled)))
+                .unwrap();
+        });
+        let started = second_entered.recv_timeout(deadline);
+        cancel.cancel();
+        let _ = release_second.send(());
+        let cancelled_without_first = result.recv_timeout(deadline);
+        release_first.wait();
+        second.join().unwrap();
+        assert!(first.join().unwrap());
+        started.expect("second uncancelled request must enter while the first is parked");
+        assert_eq!(cancelled_without_first, Ok(true));
+    });
+    assert!(matches!(
+        module.body(owner, &cancel),
+        Err(AnalysisError::Cancelled)
+    ));
+    assert!(
+        module
+            .body(owner, &CancellationToken::default())
+            .unwrap()
+            .unwrap()
+            .is_valid()
+    );
 }

@@ -1,5 +1,5 @@
 use super::DeclarationId;
-use crate::{analysis::AnalysisDatabase, tests::authored_sources};
+use crate::{db::SemanticDb, tests::authored_sources};
 use kagari_base::identity::DefinitionKind;
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::names::NameNamespace;
@@ -28,20 +28,25 @@ fn portable_type_lookup_requires_a_source_visible_declaration() {
         .unwrap()
         .id();
     let cancel = Default::default();
-    let snapshot = AnalysisDatabase::default()
-        .snapshot(sources, &cancel)
-        .unwrap();
-    let file = snapshot.file(client).unwrap();
+    let snapshot = SemanticDb::default().snapshot(sources, &cancel).unwrap();
+    let file = snapshot.module(client).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let declarations = &file.result().facts().declarations;
+    let declarations = &file
+        .analyze(&Default::default())
+        .unwrap()
+        .facts()
+        .declarations;
     let imported = declarations.imported_types();
     let definitions = declarations;
     let hidden = snapshot
-        .files()
+        .modules()
         .find(|file| {
             let module = file.source().module_identity();
             module.package().as_str() == "provider" && module.path_eq(&["hidden"])

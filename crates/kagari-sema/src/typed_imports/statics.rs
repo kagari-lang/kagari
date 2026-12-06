@@ -1,7 +1,7 @@
 //! Runtime static contracts projected from checked declaration signatures.
 
 use crate::{
-    PreparedSignatures,
+    db::signatures::SignedModule,
     declarations::{Declaration, DeclarationId},
     resolver::resolved::ResolvedName,
 };
@@ -42,7 +42,7 @@ impl ImportedStatics {
     }
 
     pub(crate) fn bindings(
-        modules: &HashMap<FileId, &PreparedSignatures>,
+        modules: &HashMap<FileId, &SignedModule>,
         names: &DeclarationNames,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
@@ -57,14 +57,14 @@ impl ImportedStatics {
             };
             if !source
                 .unit
-                .matches(&module.lowered, &module.record.names.facts.catalog)
+                .matches(&module.lowered, &module.names.facts.catalog)
             {
                 continue;
             }
-            let Some(ty) = module.record.signatures.facts.statics.get(&id) else {
+            let Some(ty) = module.signatures.facts.statics.get(&id) else {
                 continue;
             };
-            let Some(site) = module.record.declarations.target(ResolvedName::Static(id)) else {
+            let Some(site) = module.declarations.target(ResolvedName::Static(id)) else {
                 continue;
             };
             let DeclarationId::Definition(declaration) = &site.id else {

@@ -1,7 +1,8 @@
 use super::{inputs, insert_client, insert_left, left_method};
 use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use kagari_base::span::Span;
-use kagari_sema::{analysis::AnalysisDatabase, declarations::DeclarationId};
+use kagari_sema::{db::SemanticDb, declarations::DeclarationId};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -14,7 +15,7 @@ fn explicitly_declared_host_method_does_not_create_index_or_virtual_members() {
     let mut sources = SourceDatabase::default();
     let root = insert_client(&mut sources, "client.kgr", CLIENT);
     let provider = insert_left(&mut sources, PROVIDER);
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(inputs(&sources), &Default::default())
         .unwrap();
     let client = snapshot.source(root).unwrap();
@@ -23,10 +24,14 @@ fn explicitly_declared_host_method_does_not_create_index_or_virtual_members() {
         .source(provider)
         .unwrap()
         .span(Span::new(start, start + "read_selected".len()));
-    let file = snapshot.file(root).unwrap();
-    let queries = file.queries();
+    let file = snapshot.module(root).unwrap();
+    let queries = FileQueries::new(file, &Default::default()).unwrap();
     let offset = CLIENT.find("read_selected(").unwrap();
-    let target = snapshot.queries().definition_at(root, offset).unwrap();
+    let target = snapshot
+        .queries()
+        .definition_at(root, offset, &Default::default())
+        .unwrap()
+        .unwrap();
     let expected = DeclarationId::Definition(method_path);
     assert_eq!(target.id, expected);
     assert_eq!(target.source_location(), location);
@@ -39,15 +44,25 @@ fn explicitly_declared_host_method_does_not_create_index_or_virtual_members() {
     let virtual_member = CLIENT.find(".selected").unwrap() + 1;
     for offset in [bracket, virtual_member] {
         assert!(queries.field_at(offset).is_none());
-        assert!(snapshot.queries().definition_at(root, offset).is_none());
+        assert!(
+            snapshot
+                .queries()
+                .definition_at(root, offset, &Default::default())
+                .unwrap()
+                .is_none()
+        );
     }
-    let argument = snapshot.queries().definition_at(root, bracket + 1).unwrap();
+    let argument = snapshot
+        .queries()
+        .definition_at(root, bracket + 1, &Default::default())
+        .unwrap()
+        .unwrap();
     let parameter = CLIENT.rfind("index: i32").unwrap();
     assert_eq!(
         argument.source_location(),
         client.span(Span::new(parameter, parameter + "index".len()))
     );
-    let diagnostics = file.result().diagnostics();
+    let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     assert!(
         diagnostics.iter().any(
             |d| matches!(d.kind, DiagnosticKind::InvalidIndexTarget { .. })

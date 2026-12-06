@@ -1,8 +1,8 @@
 use super::{CheckedSourceModule, SourceInputError};
 use crate::{
     CheckedAnalysis,
-    analysis::AnalysisDatabase,
     compile_input::body::{BodyKey, BodyRoot, CheckedBodyInput, bindings::BindingId},
+    db::SemanticDb,
     program::ProgramCheckError,
     resolver::resolved::ResolvedName,
     semantic::signatures::{BodySignatures, FunctionImplementation},
@@ -30,7 +30,7 @@ use std::{ptr, sync::Arc};
 fn provider_structs_have_checked_headers_but_no_script_constructor() {
     let cancel = Default::default();
     let mut sources = SourceDatabase::default();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let marker = include_str!("../../../tests/fixtures/analysis/provider-structs.kgr");
     let file = sources
         .set("marker.kgr", marker.into(), SourceLayer::Base)
@@ -100,7 +100,7 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
     let file = sources
         .set("input.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let snapshot = database
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();

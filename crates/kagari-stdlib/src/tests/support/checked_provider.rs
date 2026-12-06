@@ -15,7 +15,7 @@ use kagari_runtime::native::{
     catalog::{DeclarationCatalog, source::CheckedSourceModule},
     installation::{NativeInstallation, source::SourceRegistrations},
 };
-use kagari_sema::{analysis::AnalysisDatabase, compile_input::provider::project_provider_modules};
+use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
 use kagari_source::{
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
@@ -75,8 +75,8 @@ pub(crate) fn prepare(
 ) -> Provider<'_> {
     let cancel = CancellationToken::default();
     let (input, _) = capture(&provider, provider_text, "", &cancel);
-    let signatures = AnalysisDatabase::default()
-        .signatures(input.clone(), &cancel)
+    let signatures = SemanticDb::default()
+        .snapshot(input.clone(), &cancel)
         .unwrap();
     let file = input.module(&provider).unwrap().id();
     let [projection]: [_; 1] = project_provider_modules(&signatures, [file], &cancel)

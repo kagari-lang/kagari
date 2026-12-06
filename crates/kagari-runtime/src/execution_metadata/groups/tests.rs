@@ -32,7 +32,7 @@ use kagari_exec::{
     effects::EffectSet,
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
 };
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::ty::{Ty, TyKind};
 use rstest::rstest;
@@ -183,7 +183,7 @@ fn load_source(source: &str) -> (Runtime, InstalledProgram, ExecutableModule) {
     let root = sources
         .set("group.kgr", source.into(), SourceLayer::Base)
         .unwrap();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let snapshot = analysis
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();

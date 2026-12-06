@@ -1,5 +1,5 @@
-use crate::AnalyzerQueries;
-use kagari_sema::analysis::AnalysisDatabase;
+use crate::file::FileQueries;
+use kagari_sema::db::SemanticDb;
 use kagari_sema::{declarations::DeclarationId, typeck::scalar::ScalarValue};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
@@ -14,14 +14,20 @@ fn associated_constant_targets_and_values_follow_source_revisions() {
     let file = sources
         .set("cache.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let snapshot = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let analysis = snapshot.file(file).unwrap();
-    assert!(analysis.result().diagnostics().is_empty());
-    let declaration = analysis
-        .queries()
+    let analysis = snapshot.module(file).unwrap();
+    assert!(
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    let declaration = FileQueries::new(analysis, &Default::default())
+        .unwrap()
         .definition_at(text.rfind("VALUE").unwrap())
         .unwrap();
     assert_eq!(
@@ -29,11 +35,14 @@ fn associated_constant_targets_and_values_follow_source_revisions() {
         text.find("VALUE").unwrap()
     );
     assert_eq!(
-        analysis.queries().type_at(text.rfind("VALUE").unwrap()),
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
+            .type_at(text.rfind("VALUE").unwrap()),
         Some(Ty::builtin(BuiltinType::I32))
     );
     let DeclarationId::Definition(owner) = &analysis
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .declarations
         .iter()
@@ -43,8 +52,13 @@ fn associated_constant_targets_and_values_follow_source_revisions() {
     else {
         panic!("function identity")
     };
-    let old = db
-        .body(sources.snapshot(), owner, &Default::default())
+    let old_project = db
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let old = old_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     let id = old
@@ -59,8 +73,13 @@ fn associated_constant_targets_and_values_follow_source_revisions() {
     sources
         .set("cache.kgr", edited.clone(), SourceLayer::Overlay)
         .unwrap();
-    let current = db
-        .body(sources.snapshot(), owner, &Default::default())
+    let current_project = db
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let current = current_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(current.type_table().associated_const(id).is_none());
@@ -85,7 +104,12 @@ fn associated_constant_targets_and_values_follow_source_revisions() {
     let snapshot = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let facts = snapshot.file(file).unwrap().result().facts();
+    let facts = snapshot
+        .module(file)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     assert!(
         facts
             .typed
@@ -95,7 +119,8 @@ fn associated_constant_targets_and_values_follow_source_revisions() {
     );
     assert!(
         analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .typed
             .const_values()

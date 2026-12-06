@@ -7,14 +7,14 @@ use super::{
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_hir::hir::item::function::FunctionImplementation;
 use kagari_sema::{
-    analysis::signatures::FileSignatures,
     compile_input::{native::checked_native_signature, program::SourceInputError},
+    db::ModuleView,
     resolver::resolved::ResolvedName,
 };
 use kagari_types::declaration::FnSignatureCore;
 
 pub(super) fn project(
-    file: &FileSignatures,
+    file: ModuleView<'_>,
     target: &OwnedTarget,
     selected: &SelectedTarget,
     cancel: &CancellationToken,
@@ -30,7 +30,7 @@ pub(super) fn project(
         .filter(|header| header.id == selected.function)
         .ok_or_else(invalid)?;
     let id = file
-        .declarations()
+        .signature_declarations(cancel)?
         .definition(ResolvedName::Function(selected.function))
         .ok_or_else(invalid)?;
     if id.parent() != Some(&selected.parent) {
@@ -44,6 +44,7 @@ pub(super) fn project(
     }
     let header = checked_native_signature(file, id, cancel).map_err(|error| match error {
         SourceInputError::Cancelled => BindingError::Cancelled,
+        SourceInputError::Preparation(error) => BindingError::Analysis(error),
         error => BindingError::CheckedSignature {
             module: owner.clone(),
             target: target.to_string(),

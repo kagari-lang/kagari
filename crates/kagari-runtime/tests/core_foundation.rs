@@ -7,7 +7,7 @@ use kagari_runtime::{
     Runtime, module::VerifiedProgram, native::binding::NativeResult, program::Program,
     task::value::TaskScope,
 };
-use kagari_sema::{analysis::AnalysisDatabase, program::ProgramCheckError};
+use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use std::{
     future::Future,
@@ -130,10 +130,8 @@ fn core_without_stdlib_rejects_optional_library_imports() {
         include_str!("fixtures/stdlib-unavailable.kgr"),
         &[],
     );
-    let snapshot = AnalysisDatabase::default()
-        .snapshot(input, &cancel)
-        .unwrap();
-    let file = snapshot.file(root).unwrap();
+    let snapshot = SemanticDb::default().snapshot(input, &cancel).unwrap();
+    let file = snapshot.module(root).unwrap();
     let identity = file.source().module_identity();
     let error = snapshot
         .check_program(root, &cancel)
@@ -172,7 +170,7 @@ fn core_without_stdlib_rejects_sin_with_core_num_in_scope() {
         include_str!("fixtures/core-num-no-sin.kgr"),
         &[],
     );
-    let error = AnalysisDatabase::default()
+    let error = SemanticDb::default()
         .snapshot(input, &cancel)
         .unwrap()
         .check_program(root, &cancel)

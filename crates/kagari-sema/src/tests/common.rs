@@ -59,7 +59,8 @@ pub fn check_module(lowered: &LoweredModule, names: &ResolvedNames) -> AnalysisR
     )
     .unwrap()
     .with_bindings(lowered, &names, &Default::default());
-    let mut signatures = check_signatures(lowered, &declarations, &Default::default()).unwrap();
+    let mut signatures =
+        check_signatures(lowered, &declarations, None, &Default::default()).unwrap();
     let mut budget = names.catalog.remaining_declarations();
     definition_registration::implementation_members(
         lowered,
@@ -107,6 +108,7 @@ pub fn check_module(lowered: &LoweredModule, names: &ResolvedNames) -> AnalysisR
             imported_statics: &Default::default(),
             imported_constants: &Default::default(),
             constants: None,
+            body_reuse: None,
             aggregates: &aggregates,
         },
         &Default::default(),

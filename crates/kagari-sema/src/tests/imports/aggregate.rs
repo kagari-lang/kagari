@@ -15,7 +15,12 @@ fn private_foreign_fields_are_rejected_but_public_fields_remain_accessible() {
         "use pkg::models::Data; fn read(x: Data) -> i32 { x.shown + x.hidden }",
     );
     let snapshot = analyze(&db);
-    let diagnostics = snapshot.file(root).unwrap().result().diagnostics();
+    let diagnostics = snapshot
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(
         diagnostics
             .iter()
@@ -41,18 +46,26 @@ fn struct_update_requires_every_foreign_field_to_be_accessible() {
             ),
         );
         let snapshot = analyze(&sources);
-        let analysis = snapshot.file(root).unwrap();
+        let analysis = snapshot.module(root).unwrap();
         snapshot
-            .file(models)
+            .module(models)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .clone()
             .into_codegen()
             .expect("same-module private field access");
-        assert!(analysis.result().diagnostics().iter().any(|diagnostic| matches!(
+        assert!(analysis.analyze(&Default::default()).unwrap().diagnostics().iter().any(|diagnostic| matches!(
             &diagnostic.kind, DiagnosticKind::InvalidStructInitializer { reason, .. } if reason == "field `hidden` is not accessible for struct update"
-        )), "{:?}", analysis.result().diagnostics());
-        assert!(analysis.result().clone().into_codegen().is_err());
+        )), "{:?}", analysis.analyze(&Default::default()).unwrap().diagnostics());
+        assert!(
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .clone()
+                .into_codegen()
+                .is_err()
+        );
     }
     let mut sources = SourceDatabase::default();
     let models = insert(
@@ -68,9 +81,10 @@ fn struct_update_requires_every_foreign_field_to_be_accessible() {
     let snapshot = analyze(&sources);
     for file in [models, root] {
         snapshot
-            .file(file)
+            .module(file)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .clone()
             .into_codegen()
             .expect("public foreign and same-module fields");
@@ -98,17 +112,19 @@ fn pub_super_field_is_visible_in_parent_tree_and_hidden_outside() {
     let snapshot = analyze(&db);
     assert!(
         snapshot
-            .file(parent)
+            .module(parent)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
     assert!(
         snapshot
-            .file(outsider)
+            .module(outsider)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(d.kind, DiagnosticKind::UnknownName { .. }))

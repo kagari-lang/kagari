@@ -157,6 +157,24 @@ pub struct ImplementationSignature {
     pub(crate) default_placements: BTreeMap<DefinitionId, DefinitionId>,
 }
 
+enum ImplementationMatch {
+    NotApplicable,
+    OutputMismatch,
+    Exact(TypeSubstitution),
+}
+
+impl ImplementationMatch {
+    fn is_exact(&self) -> bool {
+        matches!(self, Self::Exact(_))
+    }
+}
+
+#[derive(Default)]
+struct ApplicationScan<'a> {
+    exact: Vec<(&'a ImplementationSignature, TypeSubstitution)>,
+    output_mismatches: usize,
+}
+
 impl AggregateCatalog {
     /// Additional protocol semantics, independent of the package orphan check.
     pub fn standard_override_error(
@@ -328,14 +346,8 @@ impl AggregateCatalog {
                 for implementation in self.implementations() {
                     if let Some(interface) = &interface
                         && self
-                            .implementation_matches(
-                                implementation,
-                                interface,
-                                ty,
-                                visiting,
-                                budget,
-                            )?
-                            .is_some()
+                            .check_implementation(implementation, interface, ty, visiting, budget)?
+                            .is_exact()
                     {
                         return Ok(true);
                     }
@@ -345,14 +357,8 @@ impl AggregateCatalog {
                 {
                     for implementation in self.implementations() {
                         if self
-                            .implementation_matches(
-                                implementation,
-                                &equality,
-                                ty,
-                                visiting,
-                                budget,
-                            )?
-                            .is_some()
+                            .check_implementation(implementation, &equality, ty, visiting, budget)?
+                            .is_exact()
                         {
                             return Ok(false);
                         }
@@ -766,19 +772,40 @@ impl AggregateCatalog {
         receiver: &Ty,
         budget: &mut SearchBudget<'_>,
     ) -> Result<usize, ImplementationSearchError> {
-        let mut count = self
-            .explicit_applications(trait_type, receiver, &mut HashSet::default(), budget)?
-            .len();
+        let mut visiting = HashSet::default();
+        let applications = self.scan_applications(trait_type, receiver, &mut visiting, budget)?;
+        let mut count = applications.exact.len();
         // Ordinary declarations have already been searched with this budget.
-        if count == 0 && Protocol::from_definition(&trait_type.declaration).is_some() {
-            let intrinsic = if trait_type.arguments.is_empty()
+        if count == 0
+            && let Some(protocol) = Protocol::from_definition(&trait_type.declaration)
+        {
+            let intrinsic = if protocol.iteration() {
+                // A unique explicit Iterable owns these outputs even if the request
+                // rejected them. Dynamic interface values instead use their own view.
+                let explicit_precedes_adaptation = protocol == Protocol::Iterable
+                    && applications.output_mismatches == 1
+                    && !matches!(receiver.kind(), TyKind::Trait(_));
+                !explicit_precedes_adaptation
+                    && self.iteration_applies_after_search(
+                        protocol,
+                        trait_type,
+                        receiver,
+                        &mut visiting,
+                        budget,
+                    )?
+            } else if protocol.equality_protocol()
+                && trait_type.arguments.is_empty()
                 && trait_type.associated_types.is_empty()
-                && let Some(protocol) = Protocol::from_definition(&trait_type.declaration)
-                && protocol.equality_protocol()
             {
-                self.standard_holds(protocol, receiver, &mut HashSet::default(), budget)?
+                self.standard_holds(protocol, receiver, &mut visiting, budget)?
             } else {
-                traits::intrinsic_applies(trait_type, receiver, self, budget.assumptions)
+                traits::intrinsic_shape_applies(
+                    protocol,
+                    trait_type,
+                    receiver,
+                    self,
+                    budget.assumptions,
+                )
             };
             count = usize::from(intrinsic);
         }
@@ -789,6 +816,73 @@ impl AggregateCatalog {
         Ok(count)
     }
 
+    fn iteration_applies_after_search(
+        &self,
+        protocol: Protocol,
+        interface: &NominalTy,
+        receiver: &Ty,
+        visiting: &mut HashSet<(NominalTy, Ty)>,
+        budget: &mut SearchBudget<'_>,
+    ) -> Result<bool, ImplementationSearchError> {
+        if !interface.arguments.is_empty()
+            || self.protocol(protocol) != Some(&interface.declaration)
+        {
+            return Ok(false);
+        }
+        if let TyKind::Trait(view) = receiver.kind() {
+            let inherited = self.interface_closure(view, receiver, budget.cancel)?;
+            return Ok(
+                traits::iteration_view_outputs(protocol, receiver, self, &inherited)
+                    .is_some_and(|outputs| traits::iteration_outputs_match(interface, &outputs)),
+            );
+        }
+        let Some(mut iterator) = traits::iterator_requirement(self, interface, receiver) else {
+            return Ok(false);
+        };
+        let expected_item = iterator.associated_types.pop_first();
+        if let Some(outputs) =
+            traits::assumed_iteration_outputs(protocol, receiver, self, budget.assumptions)
+        {
+            if traits::iteration_outputs_match(interface, &outputs) {
+                return Ok(true);
+            }
+            // An assumption can name Item symbolically; resolve that projection only if needed.
+            let Some((_, expected)) = expected_item else {
+                return Ok(false);
+            };
+            let Some(item) = self
+                .associated_member(&interface.declaration, "Item")
+                .and_then(|member| outputs.get(member))
+            else {
+                return Ok(false);
+            };
+            return Ok(self.normalize_for_search(item, visiting, budget)? == expected);
+        }
+
+        budget
+            .cancel
+            .check()
+            .map_err(|_| ImplementationSearchError::Cancelled)?;
+        budget.nested(|budget| {
+            // Select Iterator without the Item filter: an output constraint must not
+            // turn an ambiguous iterator into an available identity adaptation.
+            let applications = self.explicit_applications(&iterator, receiver, visiting, budget)?;
+            let [(implementation, substitution)] = applications.as_slice() else {
+                return Ok(false);
+            };
+            let Some((member, expected)) = expected_item else {
+                return Ok(true);
+            };
+            let Some(output) = implementation.trait_type.associated_types.get(&member) else {
+                return Ok(false);
+            };
+            budget.check_expansion(output, substitution)?;
+            let item =
+                self.normalize_for_search(&output.substitute(substitution), visiting, budget)?;
+            Ok(item == expected)
+        })
+    }
+
     fn explicit_applications(
         &self,
         interface: &NominalTy,
@@ -796,18 +890,38 @@ impl AggregateCatalog {
         visiting: &mut HashSet<(NominalTy, Ty)>,
         budget: &mut SearchBudget<'_>,
     ) -> Result<Vec<(&ImplementationSignature, TypeSubstitution)>, ImplementationSearchError> {
-        let mut matches = Vec::new();
+        Ok(self
+            .scan_applications(interface, receiver, visiting, budget)?
+            .exact)
+    }
+
+    fn scan_applications(
+        &self,
+        interface: &NominalTy,
+        receiver: &Ty,
+        visiting: &mut HashSet<(NominalTy, Ty)>,
+        budget: &mut SearchBudget<'_>,
+    ) -> Result<ApplicationScan<'_>, ImplementationSearchError> {
+        let mut applications = ApplicationScan::default();
         for implementation in self.implementations() {
-            if let Some(substitution) =
-                self.implementation_matches(implementation, interface, receiver, visiting, budget)?
-            {
-                matches.push((implementation, substitution));
-                if matches.len() == 2 {
-                    break;
+            match self.check_implementation(
+                implementation,
+                interface,
+                receiver,
+                visiting,
+                budget,
+            )? {
+                ImplementationMatch::NotApplicable => {}
+                ImplementationMatch::OutputMismatch => applications.output_mismatches += 1,
+                ImplementationMatch::Exact(substitution) => {
+                    applications.exact.push((implementation, substitution));
+                    if applications.exact.len() == 2 {
+                        break;
+                    }
                 }
             }
         }
-        Ok(matches)
+        Ok(applications)
     }
 
     fn normalize_requirement(
@@ -877,14 +991,14 @@ impl AggregateCatalog {
                 == 1)
     }
 
-    fn implementation_matches(
+    fn check_implementation(
         &self,
         implementation: &ImplementationSignature,
         trait_type: &NominalTy,
         receiver: &Ty,
         visiting: &mut HashSet<(NominalTy, Ty)>,
         budget: &mut SearchBudget<'_>,
-    ) -> Result<Option<TypeSubstitution>, ImplementationSearchError> {
+    ) -> Result<ImplementationMatch, ImplementationSearchError> {
         budget.check_candidate()?;
         // Canonicalization changes nested value types, never the root trait or
         // its arity. Reject impossible headers before cloning/expanding types,
@@ -892,7 +1006,7 @@ impl AggregateCatalog {
         if implementation.trait_type.declaration != trait_type.declaration
             || implementation.trait_type.arguments.len() != trait_type.arguments.len()
         {
-            return Ok(None);
+            return Ok(ImplementationMatch::NotApplicable);
         }
         // Operation requirements may be raised from executable value types.
         // Compare canonical nested values while retaining exact root constraints.
@@ -906,14 +1020,14 @@ impl AggregateCatalog {
             &receiver,
             &implementation.generic_params,
         ) else {
-            return Ok(None);
+            return Ok(ImplementationMatch::NotApplicable);
         };
 
         let key = (trait_type.clone(), receiver.clone());
         if !visiting.insert(key.clone()) {
-            return Ok(None);
+            return Ok(ImplementationMatch::NotApplicable);
         }
-        let holds = (|| {
+        let application = (|| {
             for (parameter, constraints) in &implementation.bounds {
                 budget.check_expansion(parameter, &matched)?;
                 let actual =
@@ -924,26 +1038,26 @@ impl AggregateCatalog {
                     if !budget.nested(|budget| {
                         self.impl_bound_holds(required, &actual, visiting, budget)
                     })? {
-                        return Ok(false);
+                        return Ok(ImplementationMatch::NotApplicable);
                     }
                 }
             }
             for (member, expected) in &requested.associated_types {
                 let Some(output) = implemented.associated_types.get(member) else {
-                    return Ok(false);
+                    return Ok(ImplementationMatch::OutputMismatch);
                 };
                 budget.check_expansion(output, &matched)?;
                 let actual =
                     self.normalize_for_search(&output.substitute(&matched), visiting, budget)?;
                 let expected = self.normalize_for_search(expected, visiting, budget)?;
                 if actual != expected || actual.is_unresolved() {
-                    return Ok(false);
+                    return Ok(ImplementationMatch::OutputMismatch);
                 }
             }
-            Ok(true)
+            Ok(ImplementationMatch::Exact(matched))
         })();
         visiting.remove(&key);
-        Ok(holds?.then_some(matched))
+        application
     }
 }
 

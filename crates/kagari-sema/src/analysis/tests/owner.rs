@@ -1,4 +1,4 @@
-use crate::analysis::*;
+use crate::db::SemanticDb;
 use crate::resolver::{resolve_names, resolved::ResolvedName};
 use kagari_hir::hir::{
     expr::ExprKind,
@@ -6,6 +6,7 @@ use kagari_hir::hir::{
     stmt::StmtKind,
 };
 use kagari_hir::test_support::{expr_id, param_id};
+use kagari_source::source::SourceFile;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -16,16 +17,19 @@ fn lowering_records_owners_for_interleaved_functions_and_constants() {
     let id = sources
         .set("owners.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let file = snapshot.file(id).unwrap();
+    let file = snapshot.module(id).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let facts = file.result().facts();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let module = &facts.lowered.module;
     for function in &module.headers.functions {
         let expected = HirOwner::Body(BodyOwner::Function(function.id));

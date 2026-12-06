@@ -101,7 +101,7 @@ fn rejects_heap_backed_const_types() {
         "test.kg",
         Environment::Standard,
     );
-    let diagnostics = fixture.result().diagnostics();
+    let diagnostics = fixture.analyze(&Default::default()).unwrap().diagnostics();
     assert!(diagnostics.iter().any(|diagnostic| {
         diagnostic.kind
             == DiagnosticKind::InvalidConstInitializer {
@@ -447,7 +447,7 @@ fn vec_push_arity() {
         "test.kg",
         Environment::Standard,
     );
-    let diagnostics = fixture.result().diagnostics();
+    let diagnostics = fixture.analyze(&Default::default()).unwrap().diagnostics();
     assert!(diagnostics.iter().any(|diagnostic| {
         diagnostic.kind
             == DiagnosticKind::CallArityMismatch {
@@ -467,7 +467,7 @@ fn map_contains_key_argument() {
         "test.kg",
         Environment::Standard,
     );
-    let diagnostics = fixture.result().diagnostics();
+    let diagnostics = fixture.analyze(&Default::default()).unwrap().diagnostics();
     assert!(diagnostics.iter().any(|diagnostic| {
         diagnostic.kind
             == DiagnosticKind::ArgumentTypeMismatch {

@@ -1,7 +1,7 @@
-use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use kagari_base::cancellation::*;
 use kagari_hir::hir::ids::*;
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_sema::resolver::resolved::*;
 use kagari_types::{
     scalar::BuiltinType,
@@ -17,19 +17,26 @@ fn broken_body_preserves_neighbor_and_member_receiver() {
     let file = sources
         .set("a.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &CancellationToken::default())
         .unwrap();
-    let facts = snapshot.file(file).unwrap();
-    assert!(!facts.result().diagnostics().is_empty());
+    let facts = snapshot.module(file).unwrap();
+    assert!(
+        !facts
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     assert_eq!(
-        facts
-            .queries()
+        FileQueries::new(facts, &Default::default())
+            .unwrap()
             .member_receiver_type(text.find("p. }").unwrap() + 2),
         Some(Ty::structure(NominalTy {
             associated_types: Default::default(),
             declaration: facts
-                .result()
+                .analyze(&Default::default())
+                .unwrap()
                 .facts()
                 .declarations
                 .definition(ResolvedName::Struct(StructId::new(0)))
@@ -40,19 +47,28 @@ fn broken_body_preserves_neighbor_and_member_receiver() {
     );
     let offset = text.rfind("answer").unwrap();
     assert_eq!(
-        facts.queries().type_at(offset),
+        FileQueries::new(facts, &Default::default())
+            .unwrap()
+            .type_at(offset),
         Some(Ty::builtin(BuiltinType::I32))
     );
     assert_eq!(
-        facts
-            .queries()
+        FileQueries::new(facts, &Default::default())
+            .unwrap()
             .visible_bindings(offset)
             .iter()
             .map(|b| b.declaration.name.as_str())
             .collect::<Vec<_>>(),
         vec!["answer"]
     );
-    assert!(facts.result().clone().into_codegen().is_err());
+    assert!(
+        facts
+            .analyze(&Default::default())
+            .unwrap()
+            .clone()
+            .into_codegen()
+            .is_err()
+    );
 }
 
 #[test]
@@ -62,16 +78,22 @@ fn local_function_signature_edits_refresh_facts_and_retain_old_navigation() {
     let file = sources
         .set("local.kgr", original.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let first = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    assert!(first.file(file).unwrap().result().diagnostics().is_empty());
+    assert!(
+        first
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
     let call = original.rfind("inner()").unwrap();
-    let old_site = first
-        .file(file)
+    let old_site = FileQueries::new(first.module(file).unwrap(), &Default::default())
         .unwrap()
-        .queries()
         .definition_at(call)
         .unwrap()
         .source_location()
@@ -87,15 +109,17 @@ fn local_function_signature_edits_refresh_facts_and_retain_old_navigation() {
         let next = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
-        let result = next.file(file).unwrap().result();
+        let result = next
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap();
         assert!(!result.diagnostics().is_empty(), "{changed}");
         assert!(result.clone().into_codegen().is_err());
     }
     assert_eq!(
-        first
-            .file(file)
+        FileQueries::new(first.module(file).unwrap(), &Default::default())
             .unwrap()
-            .queries()
             .definition_at(call)
             .unwrap()
             .source_location()
@@ -103,7 +127,9 @@ fn local_function_signature_edits_refresh_facts_and_retain_old_navigation() {
         old_site
     );
     assert_eq!(
-        first.file(file).unwrap().queries().type_at(call),
+        FileQueries::new(first.module(file).unwrap(), &Default::default())
+            .unwrap()
+            .type_at(call),
         Some(Ty::builtin(BuiltinType::I32))
     );
 }
@@ -112,7 +138,7 @@ fn local_function_signature_edits_refresh_facts_and_retain_old_navigation() {
 fn local_function_navigation_distinguishes_shadowed_blocks_and_moved_sources() {
     let source = "fn outer() -> i32 { fn same() -> i32 { 1 } val first = same(); { fn same() -> i32 { 2 } same(); } same() }";
     let mut sources = SourceDatabase::default();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let mut retained = Vec::new();
     for prefix in ["", "// moved 😀\r\n"] {
         let text = format!("{prefix}{source}");
@@ -122,8 +148,14 @@ fn local_function_navigation_distinguishes_shadowed_blocks_and_moved_sources() {
         let snapshot = db
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();
-        let facts = snapshot.file(file).unwrap();
-        assert!(facts.result().diagnostics().is_empty());
+        let facts = snapshot.module(file).unwrap();
+        assert!(
+            facts
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty()
+        );
         let first = text.find("fn same").unwrap() + 3;
         let second = text.rfind("fn same").unwrap() + 3;
         for (call, expected) in [
@@ -132,8 +164,8 @@ fn local_function_navigation_distinguishes_shadowed_blocks_and_moved_sources() {
             (text.rfind("same()").unwrap(), first),
         ] {
             assert_eq!(
-                facts
-                    .queries()
+                FileQueries::new(facts, &Default::default())
+                    .unwrap()
                     .definition_at(call)
                     .unwrap()
                     .source_location()
@@ -142,7 +174,9 @@ fn local_function_navigation_distinguishes_shadowed_blocks_and_moved_sources() {
                     .start,
                 expected
             );
-            let visible = facts.queries().visible_bindings(call);
+            let visible = FileQueries::new(facts, &Default::default())
+                .unwrap()
+                .visible_bindings(call);
             let named = visible
                 .iter()
                 .filter(|binding| binding.declaration.name == "same")
@@ -157,10 +191,8 @@ fn local_function_navigation_distinguishes_shadowed_blocks_and_moved_sources() {
     }
     for (snapshot, file, call, expected) in retained {
         assert_eq!(
-            snapshot
-                .file(file)
+            FileQueries::new(snapshot.module(file).unwrap(), &Default::default())
                 .unwrap()
-                .queries()
                 .definition_at(call)
                 .unwrap()
                 .source_location()

@@ -34,7 +34,7 @@ use kagari_mir::{
     program::verify_program as verify_mir_program,
 };
 use kagari_runtime::native::installation::{NativeInstallation, source::HostRegistrations};
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     scalar::BuiltinType,
@@ -53,12 +53,11 @@ fn sealed_host_type_does_not_authorize_a_new_native_entry() {
             SourceLayer::Base,
         )
         .unwrap();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let source = sources.snapshot();
-    let signatures = database.signatures(source.clone(), &cancel).unwrap();
+    let signatures = database.snapshot(source.clone(), &cancel).unwrap();
     let game = signatures
-        .declaration_snapshot()
-        .files()
+        .modules()
         .find(|file| file.source().module_identity().path_eq(&["game"]))
         .unwrap()
         .source();
@@ -160,8 +159,8 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
         "example",
         &provider_owner,
     ));
-    let mut database = AnalysisDatabase::default();
-    let signatures = database.signatures(source.clone(), &cancel).unwrap();
+    let mut database = SemanticDb::default();
+    let signatures = database.snapshot(source.clone(), &cancel).unwrap();
     let player = DefinitionId::root(provider_owner.clone())
         .unwrap()
         .child(DefinitionKind::HostType, "Player", 0)

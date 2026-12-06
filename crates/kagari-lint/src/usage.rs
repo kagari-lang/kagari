@@ -1,5 +1,6 @@
 //! Binding usage projected from resolved identities and places for lint rules.
 
+use crate::LintError;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::hir::{
     expr::ExprKind,
@@ -8,11 +9,7 @@ use kagari_hir::hir::{
     stmt::StmtKind,
     writeability::Writeability,
 };
-use kagari_sema::{
-    analysis::{FileAnalysis, eligibility::BodyEligibility},
-    declarations::Declaration,
-    resolver::resolved::ResolvedName,
-};
+use kagari_sema::{db::ModuleView, declarations::Declaration, resolver::resolved::ResolvedName};
 use std::collections::HashMap;
 
 /// Source binding category; closures use local IDs but are still parameters.
@@ -39,18 +36,16 @@ pub(crate) struct BindingUsage {
 /// Shadowed bindings retain distinct identities. Unavailable bodies supply no
 /// records, so an absent read is evidence only within a returned record.
 pub(crate) fn binding_usage(
-    file: &FileAnalysis,
+    file: &ModuleView<'_>,
     cancel: &CancellationToken,
-) -> Result<Vec<BindingUsage>, Cancelled> {
-    let facts = file.result().facts();
-    let eligible = |owner| match owner {
-        HirOwner::Body(BodyOwner::Function(function)) => {
-            file.body_eligibility(function) == BodyEligibility::Complete
-        }
-        HirOwner::Body(BodyOwner::Static(id)) => {
-            file.static_initializer_eligibility(id) == BodyEligibility::Complete
-        }
-        _ => false,
+) -> Result<Vec<BindingUsage>, LintError> {
+    let facts = file.analyze(cancel)?.facts();
+    let shared_valid = file.declarations_eligible(cancel)?;
+    let eligible = |owner| {
+        let HirOwner::Body(owner @ (BodyOwner::Function(_) | BodyOwner::Static(_))) = owner else {
+            return false;
+        };
+        shared_valid && facts.typed.body(owner).is_some_and(|body| body.is_valid())
     };
     let mut usage = HashMap::new();
     for binding in facts.names.bindings() {
@@ -125,7 +120,7 @@ pub(crate) fn binding_usage(
                                 ExprKind::Missing
                             );
                         }
-                        Ok(())
+                        Ok::<_, Cancelled>(())
                     })?;
             }
             StmtKind::Assign { target, op, .. } => {

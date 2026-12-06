@@ -35,8 +35,14 @@ fn standalone_analysis_attaches_foundation_without_editing_the_workspace() {
     };
     assert!(context.selection.is_none());
     context.snapshot.check_program(file, &cancel).unwrap();
-    let target =
-        ContextAnalysis::common_definition(&contexts, file, text.find("Eq").unwrap()).unwrap();
+    let target = ContextAnalysis::common_definition(
+        &contexts,
+        file,
+        text.find("Eq").unwrap(),
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(
         context.snapshot.source(target.file).unwrap().name(),
         "kagari-core:///core/cmp.kgr"
@@ -96,7 +102,8 @@ fn unsaved_buffer_navigates_to_each_snapshots_own_export_then_close_restores_dis
         snapshot.check_program(user, &cancel).unwrap();
         let target = snapshot
             .queries()
-            .definition_at(user, edited.find("number()").unwrap())
+            .definition_at(user, edited.find("number()").unwrap(), &Default::default())
+            .unwrap()
             .unwrap();
         let document = snapshot.source(provider).unwrap();
         let start = expected.find("number()").unwrap();
@@ -160,7 +167,8 @@ fn explicit_project_refresh_failure_preserves_inputs_and_retired_exports_keep_op
     let offset = edited.find("number()").unwrap();
     let location = old
         .queries()
-        .definition_at(file, offset)
+        .definition_at(file, offset, &Default::default())
+        .unwrap()
         .unwrap()
         .source_location()
         .unwrap();
@@ -184,7 +192,8 @@ fn explicit_project_refresh_failure_preserves_inputs_and_retired_exports_keep_op
     assert_eq!(
         unchanged
             .queries()
-            .definition_at(file, offset)
+            .definition_at(file, offset, &Default::default())
+            .unwrap()
             .unwrap()
             .source_location(),
         Some(location)
@@ -197,7 +206,8 @@ fn explicit_project_refresh_failure_preserves_inputs_and_retired_exports_keep_op
     let retained_overlay = workspace.analyze(&cancel).unwrap();
     let target = retained_overlay
         .queries()
-        .definition_at(file, offset)
+        .definition_at(file, offset, &Default::default())
+        .unwrap()
         .unwrap()
         .source_location()
         .unwrap();
@@ -208,12 +218,19 @@ fn explicit_project_refresh_failure_preserves_inputs_and_retired_exports_keep_op
     assert_eq!(workspace.sources().file_id(&name), None);
     let refreshed = workspace.analyze(&cancel).unwrap();
     assert_eq!(refreshed.source(file).unwrap().text(), edited);
-    assert!(refreshed.queries().definition_at(file, offset).is_none());
     assert!(
         refreshed
-            .file(file)
+            .queries()
+            .definition_at(file, offset, &Default::default())
             .unwrap()
-            .result()
+            .is_none()
+    );
+    assert!(
+        refreshed
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|diagnostic| diagnostic.to_string().contains("game::api::number"))
@@ -232,7 +249,13 @@ fn discovery_binds_an_open_overlay_and_refresh_keeps_it_until_close() {
     let user = workspace.sources().file_id("main.kgr").unwrap();
     let offset = DISK.find("number()").unwrap();
     let missing = workspace.analyze(&cancel).unwrap();
-    assert!(missing.queries().definition_at(user, offset).is_none());
+    assert!(
+        missing
+            .queries()
+            .definition_at(user, offset, &Default::default())
+            .unwrap()
+            .is_none()
+    );
 
     let directory = root.0.join(DEFAULT_DIRECTORY);
     fs::create_dir_all(&directory).unwrap();
@@ -258,12 +281,16 @@ fn discovery_binds_an_open_overlay_and_refresh_keeps_it_until_close() {
     assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
     assert_eq!(workspace.sources().file_id(name), Some(opened));
     let first = workspace.analyze_files([user], &cancel).unwrap();
-    let old = ContextAnalysis::common_definition(&first, user, offset).unwrap();
+    let old = ContextAnalysis::common_definition(&first, user, offset, &Default::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(old.file, opened);
     let updated = UPDATED.to_owned();
     workspace.change(name, updated.clone()).unwrap();
     let current = workspace.analyze_files([user], &cancel).unwrap();
-    let new = ContextAnalysis::common_definition(&current, user, offset).unwrap();
+    let new = ContextAnalysis::common_definition(&current, user, offset, &Default::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(new.file, opened);
     assert_ne!(old.revision, new.revision);
     let file = current[0].snapshot.source(opened).unwrap();
@@ -292,9 +319,10 @@ fn discovery_binds_an_open_overlay_and_refresh_keeps_it_until_close() {
     assert!(
         after_watch[0]
             .snapshot
-            .file(user)
+            .module(user)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|diagnostic| diagnostic.to_string().contains("game::api::number"))

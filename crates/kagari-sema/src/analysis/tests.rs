@@ -1,5 +1,8 @@
-use super::*;
+use crate::Arc;
+use crate::db::ProjectView;
+use crate::db::SemanticDb;
 use crate::typeck::table::CallTarget;
+use kagari_base::cancellation::CancellationToken;
 use kagari_source::{
     diagnostic::DiagnosticKind,
     source_database::{SourceDatabase, SourceLayer},
@@ -22,15 +25,15 @@ fn checked_program_rejects_nested_recovery_in_prepared_signatures() {
         )
         .unwrap();
     let cancel = CancellationToken::default();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &cancel)
         .unwrap();
     snapshot
         .check_program(id, &cancel)
         .expect("authored generic signature");
-    let file = snapshot.file(id).unwrap();
+    let file = snapshot.module(id).unwrap();
     for recovery in [Ty::infer(23), Ty::unknown(), Ty::error()] {
-        let mut result = file.result.clone();
+        let mut result = file.analyze(&cancel).unwrap().clone();
         let signatures = result.facts.typed.signatures();
         let mut functions = signatures
             .functions()
@@ -44,16 +47,13 @@ fn checked_program_rejects_nested_recovery_in_prepared_signatures() {
         function.return_type = Ty::tuple(vec![function.return_type.clone(), recovery]);
         result.facts.typed.signatures =
             Arc::new(BodySignatures::new(functions, signatures.statics().clone()));
-        let mut corrupted = snapshot.clone();
-        Arc::make_mut(&mut corrupted.files).insert(
-            id,
-            Arc::new(FileAnalysis {
-                source: file.source.clone(),
-                parsed: file.parsed.clone(),
-                shared_valid: file.shared_valid,
-                result,
-            }),
-        );
+        let mut corrupted = SemanticDb::default()
+            .snapshot(sources.snapshot(), &cancel)
+            .unwrap();
+        let module = corrupted.module(id).unwrap();
+        let mut analysis = module.analyze(&cancel).unwrap().clone();
+        analysis.facts.typed.signatures = result.facts.typed.signatures;
+        corrupted.replace_test_analysis(id, analysis);
         assert!(matches!(corrupted.check_program(id, &cancel),
             Err(ProgramCheckError::UnresolvedTypes(file)) if file == id));
     }
@@ -66,11 +66,16 @@ fn full_body_checks_follow_current_signatures_without_changing_old_facts() {
     let file = sources
         .set("body.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let token = CancellationToken::default();
     let old = db.snapshot(sources.snapshot(), &token).unwrap();
-    let check_call = |snapshot: &AnalysisSnapshot, return_type| {
-        let facts = snapshot.file(file).unwrap().result().facts();
+    let check_call = |snapshot: &ProjectView, return_type| {
+        let facts = snapshot
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .facts();
         let a = &facts.lowered.module.headers.functions[0];
         let b = &facts.lowered.module.headers.functions[1];
         let call = facts
@@ -95,17 +100,17 @@ fn full_body_checks_follow_current_signatures_without_changing_old_facts() {
         )
         .unwrap();
     let current = db.snapshot(sources.snapshot(), &token).unwrap();
-    let fresh = AnalysisDatabase::default()
+    let fresh = SemanticDb::default()
         .snapshot(sources.snapshot(), &token)
         .unwrap();
     for snapshot in [&current, &fresh] {
         check_call(snapshot, BuiltinType::I32);
         snapshot.check_program(file, &token).unwrap();
     }
-    let current_file = current.file(file).unwrap();
-    let fresh_file = fresh.file(file).unwrap();
-    let current_facts = current_file.result().facts();
-    let fresh_facts = fresh_file.result().facts();
+    let current_file = current.module(file).unwrap();
+    let fresh_file = fresh.module(file).unwrap();
+    let current_facts = current_file.analyze(&Default::default()).unwrap().facts();
+    let fresh_facts = fresh_file.analyze(&Default::default()).unwrap().facts();
     current_facts.typed.type_table.assert_same_source_facts(
         &fresh_facts.typed.type_table,
         current_facts.lowered.module.nodes.arena(),
@@ -122,11 +127,11 @@ fn full_body_checks_follow_current_signatures_without_changing_old_facts() {
     let broken = db.snapshot(sources.snapshot(), &token).unwrap();
     check_call(&broken, BuiltinType::Bool);
     assert!(matches!(
-        broken.file(file).unwrap().result().diagnostics(),
+        broken.module(file).unwrap().analyze(&Default::default()).unwrap().diagnostics(),
         [diagnostic] if matches!(&diagnostic.kind, DiagnosticKind::ReturnTypeMismatch { expected, found, .. } if expected == "i32" && found == "bool")
     ));
     check_call(&old, BuiltinType::I32);
-    assert_eq!(old.file(file).unwrap().source().text(), text);
+    assert_eq!(old.module(file).unwrap().source().text(), text);
     old.check_program(file, &token).unwrap();
 }
 

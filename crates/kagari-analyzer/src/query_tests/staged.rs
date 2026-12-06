@@ -1,6 +1,6 @@
 use crate::AnalyzerQueries;
 use kagari_base::identity::definition::DefinitionId;
-use kagari_sema::analysis::{AnalysisDatabase, body::FunctionAnalysis};
+use kagari_sema::db::{BodyView, ProjectView, SemanticDb};
 use kagari_sema::declarations::DeclarationId;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_source::{diagnostic::DiagnosticKind, identity::FileId};
@@ -8,7 +8,6 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
-use std::sync::Arc;
 
 #[test]
 fn signature_navigation_uses_checked_type_targets_before_body_analysis() {
@@ -17,27 +16,45 @@ fn signature_navigation_uses_checked_type_targets_before_body_analysis() {
     let id = sources
         .set("signature-targets.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let signatures = db
-        .signatures(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let file = signatures.file(id).unwrap();
-    assert_eq!(file.diagnostics().len(), 1);
+    let file = signatures.module(id).unwrap();
+    assert_eq!(
+        file.signature_diagnostics(&Default::default())
+            .unwrap()
+            .len(),
+        1
+    );
 
     assert!(
-        file.queries()
-            .type_at(text.find("{ missing }").unwrap() + 2)
+        signatures
+            .queries()
+            .signature_type_at(
+                file,
+                text.find("{ missing }").unwrap() + 2,
+                &Default::default()
+            )
+            .unwrap()
             .is_none()
     );
     let good_annotation = text.find("Box<T>)").unwrap();
     assert!(matches!(
-        (file.queries().type_at(good_annotation))
-            .as_ref()
-            .map(|ty| ty.kind()),
+        (signatures
+            .queries()
+            .signature_type_at(file, good_annotation, &Default::default())
+            .unwrap())
+        .as_ref()
+        .map(|ty| ty.kind()),
         Some(TyKind::Struct(_))
     ));
     let bad_annotation = text.find("Box<Missing>").unwrap();
-    let structure = file.queries().definition_at(bad_annotation).unwrap();
+    let structure = signatures
+        .queries()
+        .signature_definition_at(file, bad_annotation, &Default::default())
+        .unwrap()
+        .unwrap();
     assert_eq!(structure.name, "Box");
     assert_eq!(
         &text[structure.source_location().unwrap().range.start
@@ -45,25 +62,37 @@ fn signature_navigation_uses_checked_type_targets_before_body_analysis() {
         "Box"
     );
     assert!(
-        file.queries()
-            .definition_at(bad_annotation + "Box".len())
+        signatures
+            .queries()
+            .signature_definition_at(file, bad_annotation + "Box".len(), &Default::default())
+            .unwrap()
             .is_none()
     );
     assert!(
-        file.queries()
-            .definition_at(text.find("Missing>").unwrap())
+        signatures
+            .queries()
+            .signature_definition_at(file, text.find("Missing>").unwrap(), &Default::default())
+            .unwrap()
             .is_none()
     );
     assert_eq!(
-        file.queries()
-            .definition_at(text.find("fn good").unwrap() + 3)
+        signatures
+            .queries()
+            .signature_definition_at(file, text.find("fn good").unwrap() + 3, &Default::default())
+            .unwrap()
             .unwrap()
             .name,
         "good"
     );
     assert_eq!(
-        file.queries()
-            .definition_at(text.find("Box<T>)").unwrap() + "Box<".len())
+        signatures
+            .queries()
+            .signature_definition_at(
+                file,
+                text.find("Box<T>)").unwrap() + "Box<".len(),
+                &Default::default()
+            )
+            .unwrap()
             .unwrap()
             .source_location()
             .unwrap()
@@ -72,8 +101,14 @@ fn signature_navigation_uses_checked_type_targets_before_body_analysis() {
         text.find("good<T>").unwrap() + "good<".len()
     );
     assert!(
-        file.queries()
-            .definition_at(text.find("{ missing }").unwrap() + 2)
+        signatures
+            .queries()
+            .signature_definition_at(
+                file,
+                text.find("{ missing }").unwrap() + 2,
+                &Default::default()
+            )
+            .unwrap()
             .is_none()
     );
 
@@ -81,10 +116,13 @@ fn signature_navigation_uses_checked_type_targets_before_body_analysis() {
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     assert_eq!(
-        full.file(id)
-            .unwrap()
-            .queries()
-            .definition_at(bad_annotation),
+        full.queries()
+            .signature_definition_at(
+                full.module(id).unwrap(),
+                bad_annotation,
+                &Default::default()
+            )
+            .unwrap(),
         Some(structure)
     );
 }
@@ -96,19 +134,20 @@ fn selected_queries_route_only_their_body_and_keep_incomplete_receivers() {
     let id = sources
         .set("selected.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut database = AnalysisDatabase::default();
+    let mut database = SemanticDb::default();
     let declarations = database
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let file = declarations.file(id).unwrap();
-    let member = file
+    let file = declarations.module(id).unwrap();
+    let member = declarations
         .queries()
-        .member_at(text.find("value: i32").unwrap())
+        .declared_member_at(file, text.find("value: i32").unwrap())
         .unwrap();
     assert_eq!(member.name, "value");
     assert!(
-        file.queries()
-            .member_at(text.find("missing").unwrap())
+        declarations
+            .queries()
+            .declared_member_at(file, text.find("missing").unwrap())
             .is_none()
     );
     let owner = |name: &str| {
@@ -118,30 +157,48 @@ fn selected_queries_route_only_their_body_and_keep_incomplete_receivers() {
         };
         id
     };
-    let good = database
-        .body(sources.snapshot(), owner("good"), &Default::default())
+    let good_project = database
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let good = good_project
+        .module_by_identity((owner("good")).module())
+        .expect("selected module")
+        .body(owner("good"), &Default::default())
         .unwrap()
         .unwrap();
-    let queries = good.queries();
+    let queries = good_project.queries();
     assert_eq!(
-        queries.type_at(text.rfind("answer").unwrap()),
+        queries.body_type_at(&good, text.rfind("answer").unwrap()),
         Some(Ty::builtin(BuiltinType::I32))
     );
-    assert!(queries.type_at(text.find("missing").unwrap()).is_none());
-    assert!(queries.type_at(text.find("41").unwrap()).is_none());
-    let incomplete = database
-        .body(sources.snapshot(), owner("incomplete"), &Default::default())
+    assert!(
+        queries
+            .body_type_at(&good, text.find("missing").unwrap())
+            .is_none()
+    );
+    assert!(
+        queries
+            .body_type_at(&good, text.find("41").unwrap())
+            .is_none()
+    );
+    let incomplete_project = database
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let incomplete = incomplete_project
+        .module_by_identity((owner("incomplete")).module())
+        .expect("selected module")
+        .body(owner("incomplete"), &Default::default())
         .unwrap()
         .unwrap();
-    let receiver = incomplete
+    let receiver = incomplete_project
         .queries()
-        .member_receiver_type(text.rfind("value.").unwrap() + "value.".len())
+        .body_member_receiver_type(&incomplete, text.rfind("value.").unwrap() + "value.".len())
         .unwrap();
     assert!(matches!((receiver).kind(), TyKind::Struct(_)));
     assert!(
-        incomplete
+        incomplete_project
             .queries()
-            .member_receiver_type(text.find("answer").unwrap())
+            .body_member_receiver_type(&incomplete, text.find("answer").unwrap())
             .is_none()
     );
 }
@@ -156,13 +213,16 @@ fn assignment_member_receivers_survive_errors_and_snapshot_revisions() {
         let file = sources
             .set("place-member.kgr", text.clone(), SourceLayer::Base)
             .unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let edit = owner(&mut db, &sources, file, "edit");
-        let original = query(&mut db, &sources, &edit);
+        let original_project = db
+            .snapshot(sources.snapshot(), &Default::default())
+            .unwrap();
+        let original = query(&original_project, &edit);
         let offset = text.find(target).unwrap() + "p.inner.".len();
-        let receiver = original
+        let receiver = original_project
             .queries()
-            .member_receiver_type(offset)
+            .body_member_receiver_type(&original, offset)
             .expect("assignment receiver");
         assert!(
             matches!((receiver).kind(), TyKind::Struct(ty) if ty.declaration.name() == Some("Inner"))
@@ -176,16 +236,21 @@ fn assignment_member_receivers_survive_errors_and_snapshot_revisions() {
                 SourceLayer::Overlay,
             )
             .unwrap();
-        let moved = query(&mut db, &sources, &edit);
+        let moved_project = db
+            .snapshot(sources.snapshot(), &Default::default())
+            .unwrap();
+        let moved = query(&moved_project, &edit);
 
         assert_eq!(
-            moved
+            moved_project
                 .queries()
-                .member_receiver_type(offset + "// moved 😀\r\n".len()),
+                .body_member_receiver_type(&moved, offset + "// moved 😀\r\n".len()),
             Some(receiver.clone())
         );
         assert_eq!(
-            original.queries().member_receiver_type(offset),
+            original_project
+                .queries()
+                .body_member_receiver_type(&original, offset),
             Some(receiver)
         );
         let snapshot = db
@@ -193,13 +258,14 @@ fn assignment_member_receivers_survive_errors_and_snapshot_revisions() {
             .unwrap();
         assert_eq!(
             snapshot
-                .file(file)
+                .queries()
+                .module(file, &Default::default())
                 .unwrap()
-                .queries()
+                .unwrap()
                 .member_receiver_type(offset + "// moved 😀\r\n".len()),
-            moved
+            moved_project
                 .queries()
-                .member_receiver_type(offset + "// moved 😀\r\n".len())
+                .body_member_receiver_type(&moved, offset + "// moved 😀\r\n".len())
         );
         assert_eq!(
             snapshot.check_program(file, &Default::default()).is_ok(),
@@ -215,12 +281,17 @@ fn associated_definition_changes_refresh_selected_body_types_and_keep_old_snapsh
     let file = sources
         .set("associated-edit.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let main = owner(&mut db, &sources, file, "main");
-    let first = query(&mut db, &sources, &main);
+    let first_project = db
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let first = query(&first_project, &main);
     assert!(first.diagnostics().is_empty(), "{:?}", first.diagnostics());
     assert_eq!(
-        first.queries().type_at(text.rfind("read(N").unwrap()),
+        first_project
+            .queries()
+            .body_type_at(&first, text.rfind("read(N").unwrap()),
         Some(Ty::builtin(BuiltinType::I32))
     );
     let edit = text
@@ -229,19 +300,27 @@ fn associated_definition_changes_refresh_selected_body_types_and_keep_old_snapsh
     sources
         .set("associated-edit.kgr", edit.clone(), SourceLayer::Overlay)
         .unwrap();
-    let second = query(&mut db, &sources, &main);
+    let second_project = db
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let second = query(&second_project, &main);
     assert!(!second.diagnostics().is_empty());
     assert_eq!(
-        second.queries().type_at(edit.rfind("read(N").unwrap()),
+        second_project
+            .queries()
+            .body_type_at(&second, edit.rfind("read(N").unwrap()),
         Some(Ty::builtin(BuiltinType::Bool))
     );
     assert!(first.diagnostics().is_empty());
-    let fresh = query(&mut AnalysisDatabase::default(), &sources, &main);
+    let fresh_project = SemanticDb::default()
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let fresh = query(&fresh_project, &main);
     assert_eq!(second.diagnostics(), fresh.diagnostics());
     let call = edit.rfind("read(N").unwrap();
     assert_eq!(
-        second.queries().type_at(call),
-        fresh.queries().type_at(call)
+        second_project.queries().body_type_at(&second, call),
+        fresh_project.queries().body_type_at(&fresh, call)
     );
 }
 
@@ -252,16 +331,21 @@ fn selected_local_function_reconstructs_static_ancestry_without_checking_parent(
     let file = sources
         .set("local.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let inner = owner(&mut db, &sources, file, "inner");
-    let result = query(&mut db, &sources, &inner);
+    let result_project = db
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let result = query(&result_project, &inner);
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",
         result.diagnostics()
     );
     assert_eq!(
-        result.queries().type_at(text.find("helper()").unwrap()),
+        result_project
+            .queries()
+            .body_type_at(&result, text.find("helper()").unwrap()),
         Some(Ty::builtin(BuiltinType::I32))
     );
     let visible = crate::scope::ScopeIndex::new(result.lowered(), result.names())
@@ -278,9 +362,10 @@ fn selected_local_function_reconstructs_static_ancestry_without_checking_parent(
         .unwrap();
     assert!(
         complete
-            .file(file)
+            .module(file)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| matches!(&d.kind, DiagnosticKind::UnknownName { name } if name == "missing"))
@@ -288,15 +373,15 @@ fn selected_local_function_reconstructs_static_ancestry_without_checking_parent(
 }
 
 fn owner(
-    database: &mut AnalysisDatabase,
+    database: &mut SemanticDb,
     sources: &SourceDatabase,
     file: FileId,
     name: &str,
 ) -> DefinitionId {
     let declarations = database
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let file = declarations.file(file).unwrap();
+    let file = declarations.module(file).unwrap();
     let declaration = file.declarations().iter().find(|d| d.name == name).unwrap();
     let DeclarationId::Definition(id) = &declaration.id else {
         panic!("function identity")
@@ -304,13 +389,11 @@ fn owner(
     id.clone()
 }
 
-fn query(
-    database: &mut AnalysisDatabase,
-    sources: &SourceDatabase,
-    owner: &DefinitionId,
-) -> Arc<FunctionAnalysis> {
-    database
-        .body(sources.snapshot(), owner, &Default::default())
+fn query<'a>(project: &'a ProjectView, owner: &DefinitionId) -> BodyView<'a> {
+    project
+        .module_by_identity(owner.module())
+        .unwrap()
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap()
 }

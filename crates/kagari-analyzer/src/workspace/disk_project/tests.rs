@@ -6,7 +6,7 @@ use kagari_base::{
 };
 use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, include_foundation, packaged_modules};
 use kagari_package::{filesystem::FilesystemSources, project::ProjectInputs};
-use kagari_sema::analysis::AnalysisSnapshot;
+use kagari_sema::db::ProjectView;
 use kagari_source::{
     declaration_tree::publish, diagnostic::DiagnosticKind, source_database::SourceDatabase,
 };
@@ -78,8 +78,13 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     let caller_path = caller_path.to_str().unwrap();
     let draft = format!("{caller}// unsaved client text\n");
     let file = workspace.open(caller_path, draft.clone()).unwrap();
-    let assert_missing_prelude_name = |snapshot: &AnalysisSnapshot| {
-        let diagnostics = snapshot.file(file).unwrap().result().diagnostics();
+    let assert_missing_prelude_name = |snapshot: &ProjectView| {
+        let diagnostics = snapshot
+            .module(file)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics();
         assert!(
             diagnostics.iter().any(|diagnostic| matches!(
                 &diagnostic.kind,
@@ -123,7 +128,11 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
         assert!(!scope.dependency_aliases.contains_key("std"), "{owner:?}");
     }
 
-    let target = snapshot.queries().definition_at(file, call).unwrap();
+    let target = snapshot
+        .queries()
+        .definition_at(file, call, &Default::default())
+        .unwrap()
+        .unwrap();
     let span = target.source_location().unwrap();
     let source = snapshot.source(span.file).unwrap();
     assert_eq!(source.name(), "kagari-core:///core/array.kgr");
@@ -132,7 +141,8 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     assert_eq!(
         snapshot
             .queries()
-            .documentation_at(file, call)
+            .documentation_at(file, call, &Default::default())
+            .unwrap()
             .unwrap()
             .declaration
             .id,
@@ -251,15 +261,27 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
         restored.source(prelude_file.id()).unwrap().text(),
         prelude_draft
     );
-    assert_eq!(restored.queries().definition_at(file, call), Some(target));
+    assert_eq!(
+        restored
+            .queries()
+            .definition_at(file, call, &Default::default())
+            .unwrap(),
+        Some(target)
+    );
     let contexts = workspace.analyze_files([file], &cancel).unwrap();
     contexts[0].snapshot.check_program(file, &cancel).unwrap();
     assert_eq!(
-        ContextAnalysis::common_definition(&contexts, file, call),
+        ContextAnalysis::common_definition(&contexts, file, call, &Default::default()).unwrap(),
         Some(span)
     );
     assert!(!workspace.refresh_declarations(&cancel).unwrap());
-    assert_eq!(snapshot.queries().definition_at(file, call), Some(target));
+    assert_eq!(
+        snapshot
+            .queries()
+            .definition_at(file, call, &Default::default())
+            .unwrap(),
+        Some(target)
+    );
 }
 
 #[test]
@@ -350,31 +372,44 @@ fn disjoint_members_navigate_to_their_selected_rules() {
         contexts[1].selection.as_ref().unwrap().family
     );
     assert!(
-        ContextAnalysis::common_definition(&contexts, id, edited.find("verify()").unwrap())
-            .is_none()
+        ContextAnalysis::common_definition(
+            &contexts,
+            id,
+            edited.find("verify()").unwrap(),
+            &Default::default()
+        )
+        .unwrap()
+        .is_none()
     );
-    let common =
-        ContextAnalysis::common_definition(&contexts, id, edited.find("run()").unwrap()).unwrap();
+    let common = ContextAnalysis::common_definition(
+        &contexts,
+        id,
+        edited.find("run()").unwrap(),
+        &Default::default(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(common.file, id);
     assert_eq!(common.range.start, edited.rfind("run()").unwrap());
     assert_ne!(
         contexts[0]
             .snapshot
-            .file(id)
+            .module(id)
             .unwrap()
             .declarations()
             .analysis_id(),
         contexts[1]
             .snapshot
-            .file(id)
+            .module(id)
             .unwrap()
             .declarations()
             .analysis_id()
     );
-    let definition_file = |snapshot: &AnalysisSnapshot, file, offset| {
+    let definition_file = |snapshot: &ProjectView, file, offset| {
         snapshot
             .queries()
-            .definition_at(file, offset)
+            .definition_at(file, offset, &Default::default())
+            .unwrap()
             .unwrap()
             .source_location()
             .unwrap()
@@ -504,9 +539,14 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     let cancel = CancellationToken::default();
     let mut without_scope = EditorWorkspace::from_disk(&project.0, &cancel).unwrap();
     let denied = without_scope.analyze(&cancel).unwrap();
-    let assert_denied = |snapshot: &AnalysisSnapshot| {
+    let assert_denied = |snapshot: &ProjectView| {
         let player = snapshot.physical_sources().module(&player).unwrap().id();
-        let diagnostics = snapshot.file(player).unwrap().result().diagnostics();
+        let diagnostics = snapshot
+            .module(player)
+            .unwrap()
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics();
         assert!(
             diagnostics.iter().any(|diagnostic| matches!(
                 &diagnostic.kind,
@@ -560,13 +600,16 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
                 .is_none()
         );
     }
-    let file = checked.file(player_file).unwrap();
+    let file = checked.module(player_file).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let facts = file.result().facts();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let impl_id = facts
         .declarations
         .impl_identity(facts.lowered.module.headers.impls[0].id)
@@ -615,9 +658,10 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
     let player_file = overlaid.physical_sources().module(&player).unwrap().id();
     assert!(
         overlaid
-            .file(player_file)
+            .module(player_file)
             .unwrap()
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .is_empty()
     );
@@ -812,7 +856,8 @@ fn editor_refreshes_module_bindings_when_external_mod_declarations_change() {
     assert_eq!(retained.source(child_id).unwrap().text(), child_draft);
     let target = retained
         .queries()
-        .definition_at(main_id, call_offset)
+        .definition_at(main_id, call_offset, &Default::default())
+        .unwrap()
         .unwrap();
     let span = target.source_location().unwrap();
     assert_eq!(span.file, child_id);
@@ -852,7 +897,10 @@ fn editor_refreshes_module_bindings_when_external_mod_declarations_change() {
         child_draft
     );
     assert_eq!(
-        retained.queries().definition_at(main_id, call_offset),
+        retained
+            .queries()
+            .definition_at(main_id, call_offset, &Default::default())
+            .unwrap(),
         Some(target)
     );
 }

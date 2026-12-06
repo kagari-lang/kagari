@@ -17,7 +17,7 @@ use kagari_mir::{
     program::{VerifiedMirProgram, updates as mir_updates, verify_program},
     verify::{MirVerificationError, VerifiedMirModule, verify_mir},
 };
-use kagari_sema::{analysis::AnalysisDatabase, program::CheckedProgram};
+use kagari_sema::{db::SemanticDb, program::CheckedProgram};
 use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
 
 pub fn program_ok(text: &str) -> CheckedProgram {
@@ -36,7 +36,7 @@ fn checked_source(
     let root = sources
         .set("test.kg", text.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(capture(sources.snapshot()), &Default::default())
         .expect("analysis snapshot should succeed");
     snapshot

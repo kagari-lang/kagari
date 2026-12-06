@@ -1,12 +1,13 @@
 //! Run with `cargo run -p kagari --example source_queries --features stdlib`.
 
 use kagari_analyzer::AnalyzerQueries;
-use kagari_hir::hir::ids::{BodyOwner, HirOwner};
+use kagari_hir::hir::{ids::BodyOwner, nodes::BodyRoot};
 use kagari_sema::declarations::DeclarationId;
 use kagari_types::{
     names::NameNamespace,
     ty::{Ty, TyKind},
 };
+use std::error::Error;
 use {
     kagari_base::identity::ModuleIdentity,
     kagari_source::{
@@ -16,9 +17,8 @@ use {
 use {kagari_sema::typeck::const_budget::ConstLimits, kagari_syntax::parser::ParseLimits};
 
 use kagari::engine::KagariEngine;
-use std::sync::Arc;
 
-fn main() -> kagari::CompileResult<()> {
+fn main() -> Result<(), Box<dyn Error>> {
     let cancel = Default::default();
     let mut builder = KagariEngine::builder().unwrap();
     builder.install_standard_library(None, &cancel).unwrap();
@@ -46,11 +46,16 @@ fn main() -> kagari::CompileResult<()> {
     let source = engine.prepare_session_snapshot(&cancel)?;
     // Declaration discovery does not resolve bodies or evaluate constants.
     let headers = engine.declarations(source.clone(), &cancel)?;
-    let header = headers.file(file).expect("source declarations");
-    assert!(header.diagnostics().is_empty());
-    let variant = header
+    let header = headers.module(file).expect("source declarations");
+    assert!(
+        header
+            .signature_diagnostics(&Default::default())
+            .unwrap()
+            .is_empty()
+    );
+    let variant = headers
         .queries()
-        .member_at(text.find("Ready").expect("variant declaration"))
+        .declared_member_at(header, text.find("Ready").expect("variant declaration"))
         .expect("variant source identity");
     println!("variant {} -> {:?}", variant.name, variant.id);
     println!(
@@ -61,12 +66,11 @@ fn main() -> kagari::CompileResult<()> {
         "module name lookup: {:?}",
         header.names().items.lookup("Point", NameNamespace::Type)
     );
-    let signatures = engine.signatures(source.clone(), &cancel)?;
-    let signature = signatures.file(file).expect("source signatures");
-    assert!(signature.diagnostics().is_empty());
+    let signatures = &headers;
+    let signature = signatures.module(file).expect("source signatures");
+    assert!(signature.signature_diagnostics(&cancel)?.is_empty());
     let inspect = signature
-        .signatures()
-        .facts()
+        .signatures(&cancel)?
         .functions()
         .iter()
         .find(|f| f.name == "inspect")
@@ -81,20 +85,22 @@ fn main() -> kagari::CompileResult<()> {
     );
     let payload_point = text.find("Running(Point").expect("payload") + "Running(".len();
     assert_eq!(
-        signature
+        signatures
             .queries()
-            .definition_at(payload_point)
+            .signature_definition_at(signature, payload_point, &cancel)?
             .expect("checked signature target")
             .name,
         "Point"
     );
     println!(
         "enum payload type before body analysis: {:?}",
-        signature.queries().type_at(payload_point)
+        signatures
+            .queries()
+            .signature_type_at(signature, payload_point, &cancel)?
     );
     println!(
         "{} function signatures before body analysis",
-        signature.signatures().facts().functions().len()
+        signature.signatures(&cancel)?.functions().len()
     );
     let good = header
         .declarations()
@@ -104,113 +110,80 @@ fn main() -> kagari::CompileResult<()> {
     let DeclarationId::Definition(good) = &good.id else {
         panic!("function has a definition identity");
     };
-    let body = engine
-        .body(source.clone(), good, &cancel)?
-        .expect("function body");
-    assert_eq!(
-        body.lowered()
-            .module
-            .function_body(body.function())
-            .expect("selected script function body")
-            .owner(),
-        HirOwner::Body(BodyOwner::Function(body.function()))
-    );
+    let body = signature.body(good, &cancel)?.expect("function body");
+    assert!(matches!(body.body_owner(), BodyOwner::Function(_)));
+    assert!(matches!(body.root(), BodyRoot::Block(_)));
     assert!(body.diagnostics().is_empty());
     println!(
         "queried one body: {:?}",
-        body.queries()
-            .type_at(text.rfind("answer }").expect("reference"))
+        headers
+            .queries()
+            .body_type_at(&body, text.rfind("answer }").expect("reference"))
     );
     let snapshot = engine.analyze(source, &cancel)?;
-    let analysis = snapshot.file(file).expect("source belongs to snapshot");
+    let analysis = snapshot.module(file).expect("source belongs to snapshot");
+    let queries = snapshot
+        .queries()
+        .module(file, &cancel)?
+        .expect("source queries");
     assert_eq!(
-        analysis.queries().definition_at(payload_point),
-        signature.queries().definition_at(payload_point)
+        queries.definition_at(payload_point),
+        signatures
+            .queries()
+            .signature_definition_at(signature, payload_point, &cancel)?
     );
     let good_name = text.find("fn good").expect("function declaration") + "fn ".len();
     assert_eq!(
-        analysis
-            .queries()
+        queries
             .definition_at(good_name)
             .expect("declaration site")
             .id,
         kagari_sema::declarations::DeclarationId::Definition(good.clone())
     );
-    assert!(
-        analysis
-            .queries()
-            .definition_at(good_name - "fn ".len())
-            .is_none()
-    );
+    assert!(queries.definition_at(good_name - "fn ".len()).is_none());
     let local_name = text.find("val answer").expect("local declaration") + "val ".len();
     assert_eq!(
-        analysis
-            .queries()
-            .definition_at(local_name)
-            .expect("local site")
-            .name,
+        queries.definition_at(local_name).expect("local site").name,
         "answer"
     );
     let write_start = text.find("p.x = 2").expect("field write");
     assert_eq!(
-        analysis
-            .queries()
-            .definition_at(write_start)
-            .expect("receiver")
-            .name,
+        queries.definition_at(write_start).expect("receiver").name,
         "p"
     );
-    assert!(analysis.queries().definition_at(write_start + 1).is_none());
+    assert!(queries.definition_at(write_start + 1).is_none());
     assert_eq!(
-        analysis
-            .queries()
-            .definition_at(write_start + 2)
-            .expect("member")
-            .name,
+        queries.definition_at(write_start + 2).expect("member").name,
         "x"
     );
     let write_member = write_start + 2;
     assert!(
-        analysis
-            .queries()
-            .member_receiver_type(write_member)
-            .is_some(),
+        queries.member_receiver_type(write_member).is_some(),
         "field write receiver"
     );
     let broken_index = text.find("items[true].x").expect("invalid index") + "items[true].".len();
     assert_eq!(
-        analysis
-            .queries()
+        queries
             .definition_at(broken_index)
             .expect("known array element field")
             .name,
         "x"
     );
-    assert!(
-        analysis
-            .queries()
-            .member_receiver_type(broken_index)
-            .is_some()
-    );
+    assert!(queries.member_receiver_type(broken_index).is_some());
     let indexed_write =
         text.find("items[true].x =").expect("invalid indexed write") + "items[true].".len();
     assert_eq!(
-        analysis
-            .queries()
+        queries
             .definition_at(indexed_write)
             .expect("indexed write field")
             .name,
         "x"
     );
-    assert!(
-        analysis
-            .queries()
-            .member_receiver_type(indexed_write)
-            .is_some()
-    );
+    assert!(queries.member_receiver_type(indexed_write).is_some());
     assert_eq!(
         analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .filter(|diagnostic| matches!(
@@ -223,14 +196,13 @@ fn main() -> kagari::CompileResult<()> {
     );
     let readonly = text.find("p = Point").expect("readonly assignment");
     assert!(
-        analysis.queries().type_at(readonly).is_some(),
+        queries.type_at(readonly).is_some(),
         "known type survives write rejection"
     );
     let initializer_field =
         text.find("Point { x: 2").expect("struct initializer") + "Point { ".len();
     assert_eq!(
-        analysis
-            .queries()
+        queries
             .definition_at(initializer_field)
             .expect("checked initializer field")
             .name,
@@ -238,48 +210,37 @@ fn main() -> kagari::CompileResult<()> {
     );
     let index_member = text.find("missing[p.x]").expect("broken assignment") + "missing[p.".len();
     assert_eq!(
-        analysis
-            .queries()
+        queries
             .definition_at(index_member)
             .expect("independent index member")
             .name,
         "x"
     );
-    assert!(analysis.queries().type_at(index_member).is_some());
+    assert!(queries.type_at(index_member).is_some());
 
     let constructor_start = text.find("Mode::Running").expect("constructor reference");
     assert_eq!(
-        analysis
-            .queries()
+        queries
             .definition_at(constructor_start)
             .expect("enum owner")
             .name,
         "Mode"
     );
     assert!(
-        analysis
-            .queries()
+        queries
             .definition_at(constructor_start + "Mode".len())
             .is_none()
     );
-    let constructor = analysis
-        .queries()
+    let constructor = queries
         .definition_at(constructor_start + "Mode::".len())
         .expect("resolved variant target");
     println!("constructor {} -> {:?}", constructor.name, constructor.id);
-    let checked_signature = snapshot
-        .signature_snapshot()
-        .file(file)
-        .expect("signatures used to check this file");
-    assert!(Arc::ptr_eq(
-        checked_signature.signatures(),
-        analysis.signatures()
+    assert!(std::ptr::eq(
+        analysis.signatures(&cancel)?,
+        analysis.analyze(&cancel)?.facts().signatures.facts(),
     ));
     let offset = text.rfind("answer }").expect("reference offset");
-    let target = analysis
-        .queries()
-        .definition_at(offset)
-        .expect("resolved local");
+    let target = queries.definition_at(offset).expect("resolved local");
     let position = analysis
         .source()
         .position(
@@ -299,24 +260,19 @@ fn main() -> kagari::CompileResult<()> {
         target.name,
         target.id
     );
-    for binding in analysis.queries().visible_bindings(offset) {
+    for binding in queries.visible_bindings(offset) {
         println!("{}: {:?}", binding.declaration.name, binding.ty);
     }
-    let field = analysis
-        .queries()
+    let field = queries
         .definition_at(text.rfind("p.x").expect("field access") + 2)
         .expect("resolved field");
     println!("field {} -> {:?}", field.name, field.id);
     let annotation = text.find("p: Point").expect("type annotation") + 3;
-    let point_type = analysis
-        .queries()
+    let point_type = queries
         .definition_at(annotation)
         .expect("resolved annotation");
     println!("type {} -> {:?}", point_type.name, point_type.id);
-    let nominal = analysis
-        .queries()
-        .type_at(annotation)
-        .expect("nominal type fact");
+    let nominal = queries.type_at(annotation).expect("nominal type fact");
     let TyKind::Struct(definition) = nominal.kind() else {
         panic!("Point has a struct identity");
     };
@@ -326,13 +282,11 @@ fn main() -> kagari::CompileResult<()> {
     );
     assert!(definition.arguments.is_empty());
     println!("nominal type -> {nominal:?}");
-    let constraint = analysis
-        .queries()
+    let constraint = queries
         .definition_at(text.find("T: Show").expect("trait bound") + 3)
         .expect("resolved trait constraint");
     println!("constraint {} -> {:?}", constraint.name, constraint.id);
-    let method = analysis
-        .queries()
+    let method = queries
         .definition_at(text.find("value.show()").expect("generic method call") + "value.".len())
         .expect("nominal trait method target");
     println!("trait method {} -> {:?}", method.name, method.id);
@@ -340,7 +294,8 @@ fn main() -> kagari::CompileResult<()> {
         unreachable!("nominal method");
     };
     let contract = analysis
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .aggregates
         .trait_method(method_id)
@@ -350,8 +305,7 @@ fn main() -> kagari::CompileResult<()> {
         "checked method parameters: {:?}; result: {:?}",
         contract.params, contract.return_type
     );
-    let implementation = analysis
-        .queries()
+    let implementation = queries
         .definition_at(text.find("impl Show").expect("impl header") + 5)
         .expect("checked impl trait target");
     assert_eq!(implementation.id, constraint.id);
@@ -367,7 +321,7 @@ fn main() -> kagari::CompileResult<()> {
     )?;
     let edited = engine.analyze(engine.prepare_session_snapshot(&cancel)?, &cancel)?;
     assert!(edited.declaration(&target.id).is_none());
-    let old_facts = analysis.result().facts();
+    let old_facts = analysis.analyze(&Default::default()).unwrap().facts();
     let old_expr = old_facts
         .lowered
         .module
@@ -376,7 +330,12 @@ fn main() -> kagari::CompileResult<()> {
         .find(|(id, _)| old_facts.typed.type_table().expr_type(*id).is_some())
         .expect("typed expression")
         .0;
-    let new_facts = edited.file(file).expect("edited source").result().facts();
+    let new_facts = edited
+        .module(file)
+        .expect("edited source")
+        .analyze(&Default::default())
+        .unwrap()
+        .facts();
     assert_ne!(old_expr.arena(), new_facts.lowered.module.nodes.arena());
     assert!(new_facts.typed.type_table().expr_type(old_expr).is_none());
     assert!(edited.declaration(&field.id).is_some());
@@ -388,60 +347,57 @@ fn main() -> kagari::CompileResult<()> {
         SourceLayer::Overlay,
     )?;
     let ambiguous = engine.analyze(engine.prepare_session_snapshot(&cancel)?, &cancel)?;
-    let ambiguous_file = ambiguous.file(file).expect("edited source");
+    let ambiguous_file = ambiguous.module(file).expect("edited source");
+    let ambiguous_queries = ambiguous
+        .queries()
+        .module(file, &cancel)?
+        .expect("edited source queries");
     assert!(
         ambiguous_file
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .diagnostics()
             .iter()
             .any(|d| d.kind.code() == "KG_RESOLVE_DUPLICATE_DECLARATION")
     );
-    assert!(ambiguous_file.queries().definition_at(annotation).is_none());
-    assert!(ambiguous_file.queries().definition_at(offset).is_some());
-    assert_eq!(
-        analysis.queries().definition_at(annotation),
-        Some(point_type)
-    );
+    assert!(ambiguous_queries.definition_at(annotation).is_none());
+    assert!(ambiguous_queries.definition_at(offset).is_some());
+    assert_eq!(queries.definition_at(annotation), Some(point_type));
     println!(
         "type collision has no selected declaration; the good function and old snapshot remain queryable"
     );
     let applied_text = format!("{text}\r\nfn applied<T>(value: T<>) {{}}");
     engine.set_source(source_name, applied_text.clone(), SourceLayer::Overlay)?;
     let applied = engine.analyze(engine.prepare_session_snapshot(&cancel)?, &cancel)?;
-    let applied_file = applied.file(file).expect("edited source");
+    let applied_queries = applied
+        .queries()
+        .module(file, &cancel)?
+        .expect("edited source queries");
     let application = applied_text.find("T<>").expect("empty type application");
+    assert_eq!(applied_queries.type_at(application), Some(Ty::error()));
     assert_eq!(
-        applied_file.queries().type_at(application),
-        Some(Ty::error())
-    );
-    assert_eq!(
-        applied_file
-            .queries()
+        applied_queries
             .definition_at(application)
             .expect("known base binder")
             .name,
         "T"
     );
-    assert!(
-        applied_file
-            .queries()
-            .definition_at(application + 1)
-            .is_none()
-    );
-    assert_eq!(
-        applied_file.queries().type_at(application + 1),
-        Some(Ty::error())
-    );
+    assert!(applied_queries.definition_at(application + 1).is_none());
+    assert_eq!(applied_queries.type_at(application + 1), Some(Ty::error()));
     println!("invalid type application retains its binder target for navigation");
     let bounded = format!(
         "use std::hash::{{Hash}};\n{text}\r\nstruct Key<T: Eq + Hash> {{ val value: T }}\r\nfn invalid_key(value: Key<f32>) {{}}"
     );
     engine.set_source(source_name, bounded, SourceLayer::Overlay)?;
     let source = engine.prepare_session_snapshot(&cancel)?;
-    let bounded = engine.signatures(source.clone(), &cancel)?;
-    let signature = bounded.file(file).expect("signature query");
-    assert_eq!(signature.diagnostics().len(), 2);
-    for (diagnostic, expected_trait) in signature.diagnostics().iter().zip(["Eq", "Hash"]) {
+    let bounded = engine.declarations(source, &cancel)?;
+    let signature = bounded.module(file).expect("signature query");
+    assert_eq!(signature.signature_diagnostics(&cancel)?.len(), 2);
+    for (diagnostic, expected_trait) in signature
+        .signature_diagnostics(&cancel)?
+        .iter()
+        .zip(["Eq", "Hash"])
+    {
         let DiagnosticKind::GenericBoundNotSatisfied {
             type_name,
             trait_name,
@@ -452,7 +408,7 @@ fn main() -> kagari::CompileResult<()> {
         assert_eq!(type_name, "f32");
         assert_eq!(trait_name, expected_trait);
     }
-    let good_body = engine.body(source, good, &cancel)?.expect("good body");
+    let good_body = signature.body(good, &cancel)?.expect("good body");
     assert!(good_body.diagnostics().is_empty());
     println!(
         "applied generic bounds are checked by signatures; the neighboring good body stays queryable"
@@ -461,23 +417,23 @@ fn main() -> kagari::CompileResult<()> {
     let incomplete = "struct Damaged { val : i32, val intact: i32 } enum State { (i32), Ready }";
     engine.set_source(source_name, incomplete.into(), SourceLayer::Overlay)?;
     let headers = engine.declarations(engine.prepare_session_snapshot(&cancel)?, &cancel)?;
-    let header = headers.file(file).expect("incomplete declarations");
+    let header = headers.module(file).expect("incomplete declarations");
     assert!(
-        header
+        headers
             .queries()
-            .member_at(incomplete.find(": i32").unwrap())
+            .declared_member_at(header, incomplete.find(": i32").unwrap())
             .is_none()
     );
     assert!(
-        header
+        headers
             .queries()
-            .member_at(incomplete.find("(i32)").unwrap())
+            .declared_member_at(header, incomplete.find("(i32)").unwrap())
             .is_none()
     );
     assert_eq!(
-        header
+        headers
             .queries()
-            .member_at(incomplete.find("intact").unwrap())
+            .declared_member_at(header, incomplete.find("intact").unwrap())
             .unwrap()
             .name,
         "intact"

@@ -4,28 +4,39 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_hir::imports::{BindingOrigin, ImportKind};
+use kagari_sema::analysis::error::AnalysisError;
 use kagari_source::identity::FileId;
+use std::collections::hash_map::Entry;
 
 impl SnapshotQueries<'_> {
     /// Returns the unique selected target; dual-category import sites have no single answer.
-    pub fn source_target_at(&self, file: FileId, offset: usize) -> Option<NavigationTarget> {
-        let mut hits = self.source_targets_at(file, offset).into_iter();
-        let hit = hits.next()?;
-        hits.next().is_none().then_some(hit)
+    pub fn source_target_at(
+        &self,
+        file: FileId,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Option<NavigationTarget>, AnalysisError> {
+        let mut hits = self.source_targets_at(file, offset, cancel)?.into_iter();
+        Ok(hits.next().filter(|_| hits.next().is_none()))
     }
 
     /// Returns every selected category at the most specific physical source site.
     /// A named import can select both Type and Value, preserving each target's origins.
-    pub fn source_targets_at(&self, file: FileId, offset: usize) -> Vec<NavigationTarget> {
+    pub fn source_targets_at(
+        &self,
+        file: FileId,
+        offset: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<NavigationTarget>, AnalysisError> {
         let Some(analysis) = self.analysis_at(file, offset) else {
-            return vec![];
+            return Ok(vec![]);
         };
-        let facts = analysis.result().facts();
+        let facts = analysis.analyze(cancel)?.facts();
         let mut indexes = self.navigation.borrow_mut();
-        let navigation = indexes.entry(analysis.source().id()).or_insert_with(|| {
-            NavigationIndex::build(analysis, &CancellationToken::default())
-                .expect("uncancelled navigation")
-        });
+        let navigation = match indexes.entry(analysis.source().id()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(NavigationIndex::build(analysis, cancel)?),
+        };
         let sites = navigation
             .hits()
             .iter()
@@ -50,7 +61,7 @@ impl SnapshotQueries<'_> {
                     hits.push(NavigationTarget::from(hit));
                 }
             }
-            return hits;
+            return Ok(hits);
         }
 
         let Some(directive) = facts
@@ -65,9 +76,9 @@ impl SnapshotQueries<'_> {
             .min_by_key(|(_, span)| span.end - span.start)
             .map(|(directive, _)| directive)
         else {
-            return vec![];
+            return Ok(vec![]);
         };
-        directive
+        Ok(directive
             .resolution
             .targets()
             .map(|target| NavigationTarget {
@@ -78,6 +89,6 @@ impl SnapshotQueries<'_> {
                     ImportKind::Glob => BindingOrigin::GlobImport(directive.id),
                 }],
             })
-            .collect()
+            .collect())
     }
 }

@@ -242,7 +242,7 @@ mod tests {
         bytecode::lower_program_to_bytecode,
         source::{admission::CheckedCompilation, program::lower_program_to_mir},
     };
-    use kagari_sema::analysis::AnalysisDatabase;
+    use kagari_sema::db::SemanticDb;
     use kagari_source::source_database::{SourceDatabase, SourceLayer};
     use kagari_types::ty::TyKind;
 
@@ -263,7 +263,7 @@ mod tests {
                 SourceLayer::Base,
             )
             .unwrap();
-        let mut analysis = AnalysisDatabase::default();
+        let mut analysis = SemanticDb::default();
         let snapshot = analysis
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap();

@@ -15,7 +15,7 @@ use kagari_compiler::{
 };
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_runtime::reload::ReloadValidationError;
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer},
@@ -93,7 +93,7 @@ fn prepared_reload_preserves_abi_validation_and_the_previous_version_on_failure(
         let root = sources
             .set("reload", source.into(), SourceLayer::Base)
             .unwrap();
-        let mut analysis = AnalysisDatabase::default();
+        let mut analysis = SemanticDb::default();
         let checked = analysis
             .snapshot(sources.snapshot(), &Default::default())
             .unwrap()

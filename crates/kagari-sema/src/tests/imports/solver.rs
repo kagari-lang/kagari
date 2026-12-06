@@ -1,7 +1,4 @@
-use crate::{
-    analysis::{AnalysisDatabase, error::AnalysisError},
-    tests::imports::insert,
-};
+use crate::{analysis::error::AnalysisError, db::SemanticDb, tests::imports::insert};
 use kagari_base::cancellation::CancellationToken;
 use kagari_hir::imports::solver::{ImportSolveError, SolverLimits};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -14,9 +11,9 @@ fn failed_solves_preserve_retained_imports_and_allow_recovery() {
     let a = insert(&mut sources, "a", "pub use pkg::seed::*;");
     let b = insert(&mut sources, "b", "pub use pkg::a::value;");
     let old_input = sources.snapshot();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     let old = analysis
-        .declarations(old_input.clone(), &Default::default())
+        .snapshot(old_input.clone(), &Default::default())
         .unwrap();
     sources
         .set(
@@ -38,7 +35,7 @@ fn failed_solves_preserve_retained_imports_and_allow_recovery() {
     ] {
         analysis.import_solver_limits = Some(limits);
         assert!(matches!(
-            analysis.declarations(changed.clone(), &Default::default()),
+            analysis.snapshot(changed.clone(), &Default::default()),
             Err(AnalysisError::Imports(ImportSolveError::Exhausted { .. }))
         ));
     }
@@ -46,7 +43,7 @@ fn failed_solves_preserve_retained_imports_and_allow_recovery() {
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert!(matches!(
-        analysis.declarations(changed, &cancel),
+        analysis.snapshot(changed, &cancel),
         Err(AnalysisError::Cancelled)
     ));
     // Each named slot suppresses its local glob. Treating either temporary absence
@@ -73,20 +70,30 @@ fn failed_solves_preserve_retained_imports_and_allow_recovery() {
         )
         .unwrap();
     assert!(matches!(
-        analysis.declarations(sources.snapshot(), &Default::default()),
+        analysis.snapshot(sources.snapshot(), &Default::default()),
         Err(AnalysisError::Imports(
             ImportSolveError::NonConvergent { .. }
         ))
     ));
-    let retained = analysis
-        .declarations(old_input, &Default::default())
-        .unwrap();
+    let retained = analysis.snapshot(old_input, &Default::default()).unwrap();
     for snapshot in [&old, &retained] {
-        let seed_file = snapshot.file(seed).unwrap();
+        let seed_file = snapshot.module(seed).unwrap();
         assert_eq!(seed_file.source().text(), "pub fn value() {}");
-        assert!(snapshot.file(a).unwrap().diagnostics().is_empty());
-        let importer = snapshot.file(b).unwrap();
-        assert!(importer.diagnostics().is_empty());
+        assert!(
+            snapshot
+                .module(a)
+                .unwrap()
+                .signature_diagnostics(&Default::default())
+                .unwrap()
+                .is_empty()
+        );
+        let importer = snapshot.module(b).unwrap();
+        assert!(
+            importer
+                .signature_diagnostics(&Default::default())
+                .unwrap()
+                .is_empty()
+        );
         let dependencies = &importer.names().imports.dependencies;
         assert!(dependencies.contains(seed_file.source().module_identity()));
     }
@@ -98,7 +105,11 @@ fn failed_solves_preserve_retained_imports_and_allow_recovery() {
         )
         .unwrap();
     let recovered = analysis
-        .declarations(sources.snapshot(), &Default::default())
+        .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    assert!(recovered.files().all(|file| file.diagnostics().is_empty()));
+    assert!(recovered.modules().all(|file| {
+        file.signature_diagnostics(&Default::default())
+            .unwrap()
+            .is_empty()
+    }));
 }

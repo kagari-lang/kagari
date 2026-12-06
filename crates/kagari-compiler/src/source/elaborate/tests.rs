@@ -13,7 +13,7 @@ use crate::tests::standard::capture;
 use kagari_exec::abi::representation::{ValueType, semantic_representation};
 use kagari_mir::instruction::{CallTarget as MirCallTarget, Constant, Instruction};
 use kagari_sema::{
-    analysis::AnalysisDatabase, compile_input::body::bindings::BindingId, program::CheckedProgram,
+    compile_input::body::bindings::BindingId, db::SemanticDb, program::CheckedProgram,
     typeck::scalar::ScalarValue,
 };
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -28,7 +28,7 @@ fn checked(text: &str) -> CheckedProgram {
     let root = sources
         .set("elaborate.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut analysis = AnalysisDatabase::default();
+    let mut analysis = SemanticDb::default();
     analysis
         .snapshot(capture(sources.snapshot()), &Default::default())
         .unwrap()

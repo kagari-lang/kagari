@@ -1,5 +1,5 @@
 //! A qualified forwarding call must retain its trait and enclosing binders.
-use crate::{analysis::AnalysisDatabase, typeck::table::CallTarget};
+use crate::{db::SemanticDb, typeck::table::CallTarget};
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::ty::{GenericParam, Ty};
@@ -13,14 +13,17 @@ fn qualified_forwarding_call_retains_its_binders() {
     ));
     let id = source.id();
     let cancel = Default::default();
-    let snapshot = AnalysisDatabase::default()
+    let snapshot = SemanticDb::default()
         .snapshot(SourceSnapshot::single_file(source), &cancel)
         .unwrap();
-    let file = snapshot.file(id).unwrap();
+    let file = snapshot.module(id).unwrap();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     snapshot.check_program(id, &cancel).unwrap();
     let definitions = file.declarations();
@@ -40,7 +43,7 @@ fn qualified_forwarding_call_retains_its_binders() {
     let s = generic(owner.clone(), 0);
     let d = generic(owner.clone(), 1);
     let m = generic(child(&owner, DefinitionKind::Method, "route").clone(), 0);
-    let facts = file.result().facts();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let table = facts.typed.type_table();
     let (_, header, receiver, _, bounds, _) = table
         .signature_facts()

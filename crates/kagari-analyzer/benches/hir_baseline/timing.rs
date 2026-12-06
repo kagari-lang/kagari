@@ -2,9 +2,8 @@
 
 use kagari_analyzer::AnalyzerQueries;
 use kagari_sema::{
-    analysis::{
-        body::FunctionAnalysis, declarations::DeclarationSnapshot, eligibility::BodyEligibility,
-    },
+    analysis::eligibility::BodyEligibility,
+    db::{BodyView, ProjectView},
     declarations::DeclarationId,
 };
 use serde_json::{Map, Value, json};
@@ -12,7 +11,8 @@ use serde_json::{Map, Value, json};
 use crate::{
     report::measure,
     scenarios::{
-        Setup, State, edit_evidence, expected_type, lifecycle, verify_edit, verify_snapshot,
+        Setup, State, check_all_modules, edit_evidence, expected_type, lifecycle, verify_edit,
+        verify_snapshot,
     },
     workloads::Workload,
 };
@@ -50,9 +50,13 @@ fn row(name: &str, metrics: &[(&str, f64)], evidence: Value) -> Value {
     json!({"name": name, "metrics_ns": metrics, "evidence": evidence})
 }
 
-fn verify_declarations(snapshot: &DeclarationSnapshot) {
-    for file in snapshot.files() {
-        assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+fn verify_declarations(snapshot: &ProjectView) {
+    for file in snapshot.modules() {
+        assert!(
+            file.declaration_diagnostics().is_empty(),
+            "{:?}",
+            file.declaration_diagnostics()
+        );
     }
 }
 
@@ -62,27 +66,26 @@ fn staged(workload: &Workload, setup: &Setup) -> Value {
     let (declarations, decl_ns) = measure(|| {
         state
             .db
-            .declarations(state.captured.clone(), &Default::default())
+            .snapshot(state.captured.clone(), &Default::default())
     });
     let declarations = declarations.unwrap();
     verify_declarations(&declarations);
-    let (signatures, sig_ns) = measure(|| {
-        state
-            .db
-            .signatures(state.captured.clone(), &Default::default())
+    let (_, sig_ns) = measure(|| {
+        declarations
+            .module(state.ids[0])
+            .unwrap()
+            .signatures(&Default::default())
+            .unwrap();
     });
-    let signatures = signatures.unwrap();
-    for declaration in declarations.files() {
-        let file = signatures.file(declaration.source().id()).unwrap();
-        assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
-    }
-    let (snapshot, snapshot_ns) = measure(|| state.snapshot());
+    verify_signatures(&declarations);
+    let (_, snapshot_ns) = measure(|| check_all_modules(&declarations));
+    let snapshot = declarations;
     let summary = verify_snapshot(&snapshot, workload, &state.ids, false);
     let (checked, checked_ns) =
         measure(|| snapshot.check_program(state.ids[0], &Default::default()));
     let checked = checked.unwrap();
     let checked_modules = checked.modules().len();
-    let (_, drop_results) = measure(|| drop((checked, snapshot, signatures, declarations)));
+    let (_, drop_results) = measure(|| drop((checked, snapshot)));
     let (_, drop_database) = measure(|| drop(state.db));
     row(
         "staged",
@@ -95,7 +98,7 @@ fn staged(workload: &Workload, setup: &Setup) -> Value {
             ("drop_results", drop_results),
             ("drop_database", drop_database),
         ],
-        json!({"diagnostics": 0, "summary": summary, "checked_modules": checked_modules, "route": "one database: declarations -> signatures -> snapshot -> check_program"}),
+        json!({"diagnostics": 0, "summary": summary, "checked_modules": checked_modules, "route": "one project: snapshot -> signatures -> whole-module analysis -> check_program"}),
     )
 }
 
@@ -164,22 +167,32 @@ fn edited(name: &str, workload: &Workload, setup: &Setup) -> Value {
     )
 }
 
-fn verify_selected(result: &FunctionAnalysis, workload: &Workload, signature: bool) {
+fn verify_selected(
+    project: &ProjectView,
+    result: &BodyView<'_>,
+    workload: &Workload,
+    signature: bool,
+) {
     assert_eq!(result.eligibility(), BodyEligibility::Complete);
     assert!(
         result.diagnostics().is_empty(),
         "{:?}",
         result.diagnostics()
     );
-    let signatures = result.signature_snapshot();
-    for declaration in signatures.declaration_snapshot().files() {
-        let file = signatures.file(declaration.source().id()).unwrap();
-        assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
-    }
+    verify_signatures(project);
     assert_eq!(
-        result.queries().type_at(workload.query_offset),
+        project
+            .queries()
+            .body_type_at(result, workload.query_offset),
         Some(expected_type(signature))
     );
+}
+
+fn verify_signatures(project: &ProjectView) {
+    for module in project.modules() {
+        let diagnostics = module.signature_diagnostics(&Default::default()).unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
 }
 
 fn selected(name: &str, workload: &Workload, setup: &Setup) -> Value {
@@ -188,13 +201,13 @@ fn selected(name: &str, workload: &Workload, setup: &Setup) -> Value {
     let (declarations, preparation) = measure(|| {
         state
             .db
-            .declarations(state.captured.clone(), &Default::default())
+            .snapshot(state.captured.clone(), &Default::default())
     });
     let declarations = declarations.unwrap();
     verify_declarations(&declarations);
     let (owner, lookup) = measure(|| {
         let declaration = declarations
-            .file(state.ids[workload.query_index])
+            .module(state.ids[workload.query_index])
             .unwrap()
             .declarations()
             .iter()
@@ -205,15 +218,15 @@ fn selected(name: &str, workload: &Workload, setup: &Setup) -> Value {
         };
         owner.clone()
     });
-    // Retain only the canonical declaration name, not an accidental declaration snapshot alias.
-    drop(declarations);
     let (first, first_ns) = measure(|| {
-        state
-            .db
-            .body(state.captured.clone(), &owner, &Default::default())
+        declarations
+            .module(state.ids[workload.query_index])
+            .unwrap()
+            .body(&owner, &Default::default())
+            .unwrap()
+            .unwrap()
     });
-    let first = first.unwrap().unwrap();
-    verify_selected(&first, workload, false);
+    verify_selected(&declarations, &first, workload, false);
     let mut metrics = vec![
         ("install", install),
         ("declarations", preparation),
@@ -232,12 +245,27 @@ fn selected(name: &str, workload: &Workload, setup: &Setup) -> Value {
             let (_, edit) = measure(|| state.edit(workload, setup, true));
             metrics.push(("source_edit", edit));
         }
-        let (second, ns) = measure(|| {
-            state
-                .db
-                .body(state.captured.clone(), &owner, &Default::default())
+        let (edited, project_ns) = if signature {
+            let (project, ns) = measure(|| {
+                state
+                    .db
+                    .snapshot(state.captured.clone(), &Default::default())
+                    .unwrap()
+            });
+            (Some(project), ns)
+        } else {
+            (None, 0.0)
+        };
+        let project = edited.as_ref().unwrap_or(&declarations);
+        let (second, body_ns) = measure(|| {
+            project
+                .module(state.ids[workload.query_index])
+                .unwrap()
+                .body(&owner, &Default::default())
+                .unwrap()
+                .unwrap()
         });
-        let second = second.unwrap().unwrap();
+        let ns = body_ns + project_ns;
         metrics.push((
             if signature {
                 "edited_selected_body"
@@ -246,14 +274,14 @@ fn selected(name: &str, workload: &Workload, setup: &Setup) -> Value {
             },
             ns,
         ));
-        verify_selected(&second, workload, signature);
-        verify_selected(&first, workload, false);
+        verify_selected(project, &second, workload, signature);
+        verify_selected(&declarations, &first, workload, false);
         if signature {
             let id = state.ids[workload.edit_index];
-            let old_signatures = first.signature_snapshot();
-            let new_signatures = second.signature_snapshot();
-            let before = old_signatures.file(id).unwrap().source();
-            let after = new_signatures.file(id).unwrap().source();
+            let old_signatures = &declarations;
+            let new_signatures = project;
+            let before = old_signatures.module(id).unwrap().source();
+            let after = new_signatures.module(id).unwrap().source();
             assert_eq!(before.text(), workload.inputs[workload.edit_index].text);
             assert_eq!(after.text(), workload.replacement(true));
             assert_ne!(before.revision(), after.revision());

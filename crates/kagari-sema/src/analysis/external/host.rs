@@ -1,5 +1,5 @@
 use crate::{
-    analysis::{AnalysisDatabase, AnalysisSnapshot},
+    db::{ProjectView, SemanticDb},
     resolver::resolved::ResolvedName,
     tests::{authored_sources, with_foundation_sources, with_standard_sources},
     typeck::table::CallTarget,
@@ -14,7 +14,7 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
-fn analyze(text: &str, standard: bool) -> (AnalysisSnapshot, FileId) {
+fn analyze(text: &str, standard: bool) -> (ProjectView, FileId) {
     let inputs = authored_sources(
         &mut SourceDatabase::default(),
         [
@@ -38,7 +38,7 @@ fn analyze(text: &str, standard: bool) -> (AnalysisSnapshot, FileId) {
         with_foundation_sources(inputs)
     };
     (
-        AnalysisDatabase::default()
+        SemanticDb::default()
             .snapshot(inputs, &Default::default())
             .unwrap(),
         root,
@@ -69,11 +69,11 @@ fn host_and_opaque_receivers_keep_distinct_protocol_and_identity_rules() {
             .find(|file| file.module_identity().path_eq(&["compat"]))
             .unwrap()
             .id();
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(with_foundation_sources(sources), &cancel)
             .unwrap();
-        let file = snapshot.file(root).unwrap();
-        let diagnostics = file.result().diagnostics();
+        let file = snapshot.module(root).unwrap();
+        let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
         if host {
             assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
             assert!(diagnostics.iter().any(|d| matches!(
@@ -91,7 +91,7 @@ fn host_and_opaque_receivers_keep_distinct_protocol_and_identity_rules() {
         } else {
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
             snapshot.check_program(root, &cancel).unwrap();
-            let facts = file.result().facts();
+            let facts = file.analyze(&Default::default()).unwrap().facts();
             let header = facts
                 .declarations
                 .impl_identity(facts.lowered.module.headers.impls[0].id)
@@ -116,12 +116,12 @@ fn source_host_async_closure_retains_capture_and_await_types() {
         include_str!("../../../tests/fixtures/analysis/external/host_async.kgr"),
         false,
     );
-    let file = snapshot.file(root).unwrap();
-    let diagnostics = file.result().diagnostics();
+    let file = snapshot.module(root).unwrap();
+    let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     snapshot.check_program(root, &cancel).unwrap();
 
-    let facts = file.result().facts();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     let factory = facts
         .typed
         .signatures()
@@ -177,12 +177,15 @@ fn indexing_a_host_array_field_selects_the_array_protocol_not_the_host_owner() {
         include_str!("../../../tests/fixtures/analysis/external/host_client.kgr"),
         true,
     );
-    let file = snapshot.file(root).unwrap();
-    let facts = file.result().facts();
+    let file = snapshot.module(root).unwrap();
+    let facts = file.analyze(&Default::default()).unwrap().facts();
     assert!(
-        file.result().diagnostics().is_empty(),
+        file.analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty(),
         "{:?}",
-        file.result().diagnostics()
+        file.analyze(&Default::default()).unwrap().diagnostics()
     );
     snapshot.check_program(root, &Default::default()).unwrap();
     let (site, receiver) = facts
@@ -208,7 +211,12 @@ fn indexing_a_host_array_field_selects_the_array_protocol_not_the_host_owner() {
 
     let text = include_str!("../../../tests/fixtures/analysis/external/host_invalid.kgr");
     let (snapshot, root) = analyze(text, true);
-    let diagnostics = snapshot.file(root).unwrap().result().diagnostics();
+    let diagnostics = snapshot
+        .module(root)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics();
     assert!(diagnostics.iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidIndexTarget { type_name } if type_name == "Player")
         && d.span.is_some_and(|span| &text[span.start..span.end] == "player[0]")), "{diagnostics:?}");
 }

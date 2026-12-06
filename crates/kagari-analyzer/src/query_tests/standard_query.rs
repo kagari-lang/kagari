@@ -1,11 +1,12 @@
 use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use crate::query_tests::{
     fixture_module, native::insert_bindings, project_packages, set_fixture, with_foundation,
     with_standard_sources,
 };
 use kagari_types::{language::Protocol, ty::Ty};
 // Source query regressions, including native implementations and protocol views.
-use kagari_sema::{analysis::AnalysisDatabase, declarations::DeclarationId};
+use kagari_sema::{db::SemanticDb, declarations::DeclarationId};
 
 #[cfg(test)]
 mod tests {
@@ -20,7 +21,7 @@ mod tests {
         let file = sources
             .set("main.kgr", text.into(), SourceLayer::Base)
             .unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let old = db
             .snapshot(
                 with_standard_sources(sources.snapshot()),
@@ -28,7 +29,9 @@ mod tests {
             )
             .unwrap();
         let offset = text.find("text. ").unwrap() + 5;
-        let candidates = old.file(file).unwrap().queries().method_completions(offset);
+        let candidates = FileQueries::new(old.module(file).unwrap(), &Default::default())
+            .unwrap()
+            .method_completions(offset);
         assert!(candidates.iter().any(|item| item.name == "len"));
         sources
             .set(
@@ -44,7 +47,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            old.file(file).unwrap().queries().method_completions(offset),
+            FileQueries::new(old.module(file).unwrap(), &Default::default())
+                .unwrap()
+                .method_completions(offset),
             candidates
         );
     }
@@ -67,28 +72,39 @@ mod trait_tests {
             text,
         );
         let expected_file = insert_bindings(&mut sources);
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(
                 project_packages(sources.snapshot(), &[("pkg", "demo", "demo")]),
                 &Default::default(),
             )
             .unwrap();
-        let analysis = snapshot.file(file).unwrap();
+        let analysis = snapshot.module(file).unwrap();
         assert!(
-            analysis.result().diagnostics().is_empty(),
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{:?}",
-            analysis.result().diagnostics()
+            analysis.analyze(&Default::default()).unwrap().diagnostics()
         );
         for name in ["read", "fixed"] {
             let offset = text.find(&format!(".{name}(")).unwrap() + 1;
-            let api = snapshot.queries().documentation_at(file, offset).unwrap();
+            let api = snapshot
+                .queries()
+                .documentation_at(file, offset, &Default::default())
+                .unwrap()
+                .unwrap();
             assert_eq!(api.declaration.name, name);
             assert_eq!(api.documentation, format!("Native {name} contract."));
             assert_eq!(
                 api.declaration.source_location().unwrap().file,
                 expected_file
             );
-            let signature = analysis.queries().call_signature_at(offset).unwrap();
+            let signature = FileQueries::new(analysis, &Default::default())
+                .unwrap()
+                .call_signature_at(offset)
+                .unwrap();
             assert_eq!(signature.declaration, api.declaration.id.clone());
             assert!(signature.parameters.is_empty());
             assert_eq!(
@@ -105,17 +121,21 @@ mod trait_tests {
         let file = sources
             .set("untitled:traits.kgr", text.into(), SourceLayer::Overlay)
             .unwrap();
-        let snapshot = AnalysisDatabase::default()
+        let snapshot = SemanticDb::default()
             .snapshot(
                 with_standard_sources(sources.snapshot()),
                 &Default::default(),
             )
             .unwrap();
-        let analysis = snapshot.file(file).unwrap();
+        let analysis = snapshot.module(file).unwrap();
         assert!(
-            analysis.result().diagnostics().is_empty(),
+            analysis
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{:?}",
-            analysis.result().diagnostics()
+            analysis.analyze(&Default::default()).unwrap().diagnostics()
         );
         let queries = snapshot.queries();
         for (reference, name, docs) in [
@@ -127,8 +147,14 @@ mod trait_tests {
             ),
         ] {
             let offset = text.find(reference).unwrap();
-            let target = queries.definition_at(file, offset).unwrap();
-            let item = queries.documentation_at(file, offset).unwrap();
+            let target = queries
+                .definition_at(file, offset, &Default::default())
+                .unwrap()
+                .unwrap();
+            let item = queries
+                .documentation_at(file, offset, &Default::default())
+                .unwrap()
+                .unwrap();
             assert_eq!(item.declaration.id, target.id);
             assert!(item.documentation.starts_with(docs), "{item:?}");
             let location = target.source_location().unwrap();
@@ -139,13 +165,15 @@ mod trait_tests {
         }
         let user = snapshot
             .queries()
-            .documentation_at(file, text.find("get(7)").unwrap())
+            .documentation_at(file, text.find("get(7)").unwrap(), &Default::default())
+            .unwrap()
             .unwrap();
         assert_eq!(user.declaration.name, "get");
         assert_eq!(user.declaration.source_location().unwrap().file, file);
         assert!(user.documentation.is_empty());
         let iterator = analysis
-            .result()
+            .analyze(&Default::default())
+            .unwrap()
             .facts()
             .aggregates
             .trait_(&Protocol::Iterator.definition())
@@ -179,21 +207,21 @@ mod interpolation_queries {
         let file = sources
             .set("queries.kgr", text.into(), SourceLayer::Base)
             .unwrap();
-        let mut db = AnalysisDatabase::default();
+        let mut db = SemanticDb::default();
         let old = db
             .snapshot(with_foundation(sources.snapshot()), &Default::default())
             .unwrap();
         let offset = text.find("{value}").unwrap() + 1;
-        let original = old
-            .file(file)
+        let original = FileQueries::new(old.module(file).unwrap(), &Default::default())
             .unwrap()
-            .queries()
             .definition_at(offset)
             .unwrap()
             .clone();
         assert_eq!(original.name, "value");
         assert_eq!(
-            old.file(file).unwrap().queries().type_at(offset),
+            FileQueries::new(old.module(file).unwrap(), &Default::default())
+                .unwrap()
+                .type_at(offset),
             Some(Ty::builtin(kagari_types::scalar::BuiltinType::I32))
         );
         let prefix = "// shifted 😀\r\n";
@@ -207,10 +235,8 @@ mod interpolation_queries {
         let new = db
             .snapshot(with_foundation(sources.snapshot()), &Default::default())
             .unwrap();
-        let moved = new
-            .file(file)
+        let moved = FileQueries::new(new.module(file).unwrap(), &Default::default())
             .unwrap()
-            .queries()
             .definition_at(offset + prefix.len())
             .unwrap();
         assert_eq!(
@@ -218,7 +244,9 @@ mod interpolation_queries {
             original.source_location().unwrap().range.start + prefix.len()
         );
         assert_eq!(
-            old.file(file).unwrap().queries().definition_at(offset),
+            FileQueries::new(old.module(file).unwrap(), &Default::default())
+                .unwrap()
+                .definition_at(offset),
             Some(&original)
         );
     }

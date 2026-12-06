@@ -1,5 +1,5 @@
 use crate::{
-    analysis::AnalysisDatabase,
+    db::SemanticDb,
     tests::{authored_sources, with_foundation_sources},
 };
 use kagari_source::{
@@ -21,18 +21,19 @@ fn capture(documents: &mut SourceDatabase, trait_source: &str, alias: &str) -> S
 fn authored_host_impl_uses_the_importing_packages_selected_name() {
     let cancel = Default::default();
     let mut documents = SourceDatabase::default();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let health = include_str!("../../../tests/fixtures/native/health.kgr");
     for alias in ["rules", "health_api"] {
         let source = capture(&mut documents, health, alias);
         let snapshot = db.snapshot(source, &cancel).unwrap();
         let file = snapshot
-            .files()
+            .modules()
             .find(|file| file.source().module_identity().package().as_str() == "acme-game")
             .unwrap();
         if alias != "rules" {
             assert!(
-                file.result()
+                file.analyze(&Default::default())
+                    .unwrap()
                     .diagnostics()
                     .iter()
                     .any(|diagnostic| matches!(
@@ -40,15 +41,18 @@ fn authored_host_impl_uses_the_importing_packages_selected_name() {
                         DiagnosticKind::UnknownName { name } if name == "rules"
                     )),
                 "{:?}",
-                file.result().diagnostics()
+                file.analyze(&Default::default()).unwrap().diagnostics()
             );
             continue;
         }
-        let facts = file.result().facts();
+        let facts = file.analyze(&Default::default()).unwrap().facts();
         assert!(
-            file.result().diagnostics().is_empty(),
+            file.analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{:?}",
-            file.result().diagnostics()
+            file.analyze(&Default::default()).unwrap().diagnostics()
         );
         let implementation = facts
             .declarations
@@ -69,7 +73,7 @@ fn authored_host_impl_uses_the_importing_packages_selected_name() {
 #[test]
 fn source_host_impl_checks_visibility_and_the_selected_trait_contract() {
     let mut docs = SourceDatabase::default();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     for (text, reason) in [
         (
             include_str!("../../../tests/fixtures/native/health_return.kgr"),
@@ -91,19 +95,23 @@ fn source_host_impl_checks_visibility_and_the_selected_trait_contract() {
         let sources = capture(&mut docs, text, "rules");
         let snapshot = db.snapshot(sources, &Default::default()).unwrap();
         let owner = snapshot
-            .files()
+            .modules()
             .find(|file| file.source().module_identity().package().as_str() == "health_api")
             .unwrap();
         assert!(
-            owner.result().diagnostics().is_empty(),
+            owner
+                .analyze(&Default::default())
+                .unwrap()
+                .diagnostics()
+                .is_empty(),
             "{:?}",
-            owner.result().diagnostics()
+            owner.analyze(&Default::default()).unwrap().diagnostics()
         );
         let host = snapshot
-            .files()
+            .modules()
             .find(|file| file.source().module_identity().package().as_str() == "acme-game")
             .unwrap();
-        let diagnostics = host.result().diagnostics();
+        let diagnostics = host.analyze(&Default::default()).unwrap().diagnostics();
         let [diagnostic] = diagnostics else {
             panic!("one Host impl diagnostic: {diagnostics:?}")
         };

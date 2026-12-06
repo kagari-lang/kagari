@@ -1,6 +1,7 @@
 use crate::AnalyzerQueries;
+use crate::file::FileQueries;
 use kagari_hir::imports::scope::NameResolution;
-use kagari_sema::analysis::AnalysisDatabase;
+use kagari_sema::db::SemanticDb;
 use kagari_sema::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
     declarations::DeclarationId,
@@ -45,17 +46,18 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
             let file = sources
                 .set("collision.kgr", text.clone(), SourceLayer::Base)
                 .unwrap();
-            let mut db = AnalysisDatabase::default();
+            let mut db = SemanticDb::default();
             let headers = db
-                .declarations(sources.snapshot(), &Default::default())
+                .snapshot(sources.snapshot(), &Default::default())
                 .unwrap();
-            let header = headers.file(file).unwrap();
+            let header = headers.module(file).unwrap();
             assert_eq!(
                 header.names().items.lookup("Clash", namespace),
                 Some(NameResolution::Ambiguous)
             );
             let duplicates = header
-                .diagnostics()
+                .signature_diagnostics(&Default::default())
+                .unwrap()
                 .iter()
                 .filter(|d| d.kind.code() == "KG_RESOLVE_DUPLICATE_DECLARATION")
                 .collect::<Vec<_>>();
@@ -72,36 +74,46 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
             let snapshot = db
                 .snapshot(sources.snapshot(), &Default::default())
                 .unwrap();
-            let analysis = snapshot.file(file).unwrap();
+            let analysis = snapshot.module(file).unwrap();
             let annotation = text.find("x: Clash").unwrap() + 3;
-            assert_eq!(analysis.queries().type_at(annotation), Some(Ty::error()));
-            assert!(analysis.queries().definition_at(annotation).is_none());
+            assert_eq!(
+                FileQueries::new(analysis, &Default::default())
+                    .unwrap()
+                    .type_at(annotation),
+                Some(Ty::error())
+            );
             assert!(
-                analysis
-                    .queries()
+                FileQueries::new(analysis, &Default::default())
+                    .unwrap()
+                    .definition_at(annotation)
+                    .is_none()
+            );
+            assert!(
+                FileQueries::new(analysis, &Default::default())
+                    .unwrap()
                     .definition_at(text.find("{ Clash();").unwrap() + 2)
                     .is_none()
             );
             assert!(
-                analysis
-                    .queries()
+                FileQueries::new(analysis, &Default::default())
+                    .unwrap()
                     .definition_at(text.find("{ Clash;").unwrap() + 2)
                     .is_none()
             );
             assert!(
-                analysis
-                    .queries()
+                FileQueries::new(analysis, &Default::default())
+                    .unwrap()
                     .definition_at(text.find("Clash::Ready").unwrap())
                     .is_none()
             );
             assert!(
-                analysis
-                    .queries()
+                FileQueries::new(analysis, &Default::default())
+                    .unwrap()
                     .definition_at(text.find("T: Clash").unwrap() + 3)
                     .is_none()
             );
-            let diagnostics = analysis.result().diagnostics();
-            let facts = analysis.result().facts();
+            let diagnostics = analysis.analyze(&Default::default()).unwrap().diagnostics();
+            let facts = analysis.analyze(&Default::default()).unwrap().facts();
             let valid = facts
                 .aggregates
                 .structures()
@@ -153,11 +165,25 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
             );
             let good_use = text.rfind(" x }").unwrap() + 1;
             assert_eq!(
-                analysis.queries().type_at(good_use),
+                FileQueries::new(analysis, &Default::default())
+                    .unwrap()
+                    .type_at(good_use),
                 Some(Ty::builtin(BuiltinType::I32))
             );
-            assert!(analysis.queries().definition_at(good_use).is_some());
-            assert!(analysis.result().clone().into_codegen().is_err());
+            assert!(
+                FileQueries::new(analysis, &Default::default())
+                    .unwrap()
+                    .definition_at(good_use)
+                    .is_some()
+            );
+            assert!(
+                analysis
+                    .analyze(&Default::default())
+                    .unwrap()
+                    .clone()
+                    .into_codegen()
+                    .is_err()
+            );
         }
     }
 }
@@ -169,13 +195,14 @@ fn introducing_and_removing_a_type_collision_updates_selected_body_types() {
     let file = sources
         .set("edit.kgr", text.into(), SourceLayer::Base)
         .unwrap();
-    let mut db = AnalysisDatabase::default();
+    let mut db = SemanticDb::default();
     let old = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    let analysis = old.file(file).unwrap();
+    let analysis = old.module(file).unwrap();
     let DeclarationId::Definition(owner) = &analysis
-        .result()
+        .analyze(&Default::default())
+        .unwrap()
         .facts()
         .declarations
         .iter()
@@ -185,8 +212,13 @@ fn introducing_and_removing_a_type_collision_updates_selected_body_types() {
     else {
         panic!("function definition");
     };
-    let original = db
-        .body(sources.snapshot(), owner, &Default::default())
+    let original_project = db
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let original = original_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(original.diagnostics().is_empty());
@@ -197,28 +229,41 @@ fn introducing_and_removing_a_type_collision_updates_selected_body_types() {
             SourceLayer::Overlay,
         )
         .unwrap();
-    let broken = db
-        .body(sources.snapshot(), owner, &Default::default())
+    let broken_project = db
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let broken = broken_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(
-        broken.queries().type_at(text.find("-> Event").unwrap() + 3),
+        broken_project
+            .queries()
+            .body_type_at(&broken, text.find("-> Event").unwrap() + 3),
         Some(Ty::error())
     );
     assert!(
-        db.declarations(sources.snapshot(), &Default::default())
+        db.snapshot(sources.snapshot(), &Default::default())
             .unwrap()
-            .file(file)
+            .module(file)
             .unwrap()
-            .diagnostics()
+            .signature_diagnostics(&Default::default())
+            .unwrap()
             .iter()
             .any(|d| d.kind.code() == "KG_RESOLVE_DUPLICATE_DECLARATION")
     );
     sources
         .set("edit.kgr", text.into(), SourceLayer::Overlay)
         .unwrap();
-    let repaired = db
-        .body(sources.snapshot(), owner, &Default::default())
+    let repaired_project = db
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let repaired = repaired_project
+        .module_by_identity((owner).module())
+        .expect("selected module")
+        .body(owner, &Default::default())
         .unwrap()
         .unwrap();
     assert!(
@@ -227,18 +272,24 @@ fn introducing_and_removing_a_type_collision_updates_selected_body_types() {
         repaired.diagnostics()
     );
     assert_eq!(
-        repaired
+        repaired_project
             .queries()
-            .type_at(text.find("Event::Ready").unwrap()),
-        original
+            .body_type_at(&repaired, text.find("Event::Ready").unwrap()),
+        original_project
             .queries()
-            .type_at(text.find("Event::Ready").unwrap())
+            .body_type_at(&original, text.find("Event::Ready").unwrap())
     );
     assert!(
-        analysis
-            .queries()
+        FileQueries::new(analysis, &Default::default())
+            .unwrap()
             .definition_at(text.find("Event::Ready").unwrap() + "Event::".len())
             .is_some()
     );
-    assert!(analysis.result().diagnostics().is_empty());
+    assert!(
+        analysis
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
 }
