@@ -5,7 +5,7 @@ use crate::{
     typeck::{
         BodyTypeEnv,
         body::BodyChecker,
-        inference,
+        generic_match,
         members::MethodTraitScope,
         trait_solver::BODY_SEARCH_LIMITS,
         ty::{self, TypeContext, resolve_type_in},
@@ -81,7 +81,7 @@ impl BodyChecker<'_> {
                 .chain(inputs)
             {
                 if !actual.is_never()
-                    && inference::infer(
+                    && generic_match::infer(
                         pattern,
                         &actual,
                         &contract.generic_params,
@@ -199,7 +199,7 @@ impl BodyChecker<'_> {
         {
             self.constrain_types(&result, expected);
         }
-        Some(self.solver.resolve(&self_ty))
+        Some(self.inference.deep_resolve(&self_ty))
     }
 
     /// Select a qualified application after resolving (or contextually inferring)

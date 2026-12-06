@@ -128,7 +128,7 @@ impl BodyChecker<'_> {
                 .unwrap_or_else(|| self.inference_variable(expr_id, 2))
         };
         if !completes && returns.is_empty() {
-            self.solver.defer_never(&result);
+            self.inference.defer_never(&result);
             if matches!((result).kind(), TyKind::Unknown) {
                 result = Ty::builtin(BuiltinType::Never);
             }

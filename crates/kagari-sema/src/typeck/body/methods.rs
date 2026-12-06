@@ -7,7 +7,7 @@ use crate::{
     typeck::{
         BodyTypeEnv, applications, associated_consts,
         body::BodyChecker,
-        completion, inference, members,
+        completion, generic_match, members,
         queries::SemaQueries,
         table::{
             CallTarget, ResolvedAssociatedConst, ResolvedInterfaceCoercion,
@@ -286,13 +286,13 @@ impl<'a> BodyChecker<'a> {
         );
         self.seed_explicit_arguments(callee, &explicit_parameters, &mut substitution);
         if let Some(expected) = expected
-            && inference::infer(
+            && generic_match::infer(
                 &function.return_type,
                 expected,
                 &function.generic_params,
                 &mut substitution,
                 self.cancel,
-                Some(inference::Context {
+                Some(generic_match::Context {
                     aggregates: self.aggregates,
                     assumptions: &env.generic_bounds,
                 }),
@@ -706,13 +706,13 @@ impl<'a> BodyChecker<'a> {
             .substitute(&substitution)
             .with_associated_types(interface, &self_ty);
         if let Some(expected) = expected
-            && inference::infer(
+            && generic_match::infer(
                 &return_pattern,
                 expected,
                 method_generics,
                 &mut substitution,
                 self.cancel,
-                Some(inference::Context {
+                Some(generic_match::Context {
                     aggregates: self.aggregates,
                     assumptions: &env.generic_bounds,
                 }),

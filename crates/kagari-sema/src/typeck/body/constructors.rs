@@ -8,7 +8,7 @@ use crate::{
     typeck::{
         BodyTypeEnv, applications,
         body::BodyChecker,
-        completion, inference,
+        completion, generic_match,
         queries::SemaQueries,
         table::{ResolvedEnumConstructor, ResolvedStructInit},
         ty::{TypeContext, display_type, resolve_type_in},
@@ -450,7 +450,7 @@ impl<'a> BodyChecker<'a> {
                         .allows(member.owner.module(), self.lowered.source.module_identity())
             });
             let expected = parameter.map(|member| {
-                self.solver.resolve(
+                self.inference.deep_resolve(
                     &member
                         .ty
                         .argument_context(&substitution, &struct_def.generic_params),
@@ -475,13 +475,13 @@ impl<'a> BodyChecker<'a> {
             }
             if field_completes
                 && let Some(parameter) = parameter
-                && inference::infer(
+                && generic_match::infer(
                     &parameter.ty,
                     &actual,
                     &struct_def.generic_params,
                     &mut substitution,
                     self.cancel,
-                    Some(inference::Context {
+                    Some(generic_match::Context {
                         aggregates: self.aggregates,
                         assumptions: &env.generic_bounds,
                     }),
@@ -502,10 +502,9 @@ impl<'a> BodyChecker<'a> {
                 .collect(),
         });
         let base_ty = if let Some(base) = base {
-            let expected =
-                self.normalize_header(&self.solver.resolve(
-                    &template.argument_context(&substitution, &struct_def.generic_params),
-                ));
+            let expected = self.normalize_header(&self.inference.deep_resolve(
+                &template.argument_context(&substitution, &struct_def.generic_params),
+            ));
             let actual = self.infer_expr_type_expected(base, env, Some(&expected));
             let actual = self.normalize_header(&actual);
             let Ok(base_completes) = completion::expr_can_complete(
@@ -520,7 +519,7 @@ impl<'a> BodyChecker<'a> {
             completes &= base_completes;
             if base_completes {
                 self.constrain_types(&expected, &actual);
-                if inference::infer(
+                if generic_match::infer(
                     &template,
                     &actual,
                     &struct_def.generic_params,
@@ -541,8 +540,9 @@ impl<'a> BodyChecker<'a> {
             // An early update slot is not a produced argument. Preserve known
             // members, but let the existing termination suppression handle an
             // entirely unconstrained binder as it does without update slots.
-            substitution
-                .retain(|_, ty| !matches!((self.solver.resolve(ty)).kind(), TyKind::Infer(_)));
+            substitution.retain(|_, ty| {
+                !matches!((self.inference.deep_resolve(ty)).kind(), TyKind::Infer(_))
+            });
         }
         let arguments = self.finish_inferred_arguments(
             &mut substitution,
@@ -557,7 +557,7 @@ impl<'a> BodyChecker<'a> {
             arguments,
         });
         let result = if base.is_some() {
-            self.normalize_header(&self.solver.resolve(&result))
+            self.normalize_header(&self.inference.deep_resolve(&result))
         } else {
             result
         };
@@ -673,8 +673,8 @@ impl<'a> BodyChecker<'a> {
         expected: &Ty,
         actual: &Ty,
     ) {
-        let expected = self.normalize_header(&self.solver.resolve(expected));
-        let actual = self.normalize_header(&self.solver.resolve(actual));
+        let expected = self.normalize_header(&self.inference.deep_resolve(expected));
+        let actual = self.normalize_header(&self.inference.deep_resolve(actual));
         if matches!(
             (actual).kind(),
             TyKind::Unknown | TyKind::Error | TyKind::Infer(_)

@@ -1117,6 +1117,16 @@ consult the memo. Replay checks cancellation and depth and debits the cold
 query's checks; neither the memo nor its assumption snapshot is published with
 checked facts. Lexical extension-trait discovery is separate.
 
+Body-local [inference slots](../../crates/kagari-sema/src/typeck/inference.rs)
+retain stable expression-role and type-hole IDs across solving rounds. Aliased
+variables share an unbound representative or an occurs-checked solution.
+Equality constraints retain independent compatible bindings after a mismatch;
+projections can compare equal after substitution but are not injective. The
+[callee binder matcher](../../crates/kagari-sema/src/typeck/generic_match.rs)
+infers declared type arguments, not these temporary variables. The final
+checked pass still owns diagnostics and prevents unresolved variables from
+entering checked facts.
+
 **Reuse is narrower than retention.** An old view keeps its exact HIR, source maps
 and coordinates after an edit or cache eviction. A new view always prepares its own
 graph and declaration sites. Bounded caches can avoid some work without carrying source-bound semantic

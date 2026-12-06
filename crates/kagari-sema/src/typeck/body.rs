@@ -10,9 +10,9 @@ use crate::{
     typeck::{
         BodyTypeEnv, TopLevelTypeIndex, TypeIndexes, applications, completion,
         diagnostics::expr_diagnostic_span,
+        inference::InferenceTable,
         queries::BorrowedSema,
         scalar::ScalarValue,
-        solver::Solver,
         state::TypeCheckState,
         trait_solver::{BODY_SEARCH_LIMITS, TraitSolver},
         ty::{TypeContext, resolve_type_in},
@@ -74,7 +74,7 @@ struct LoopValue {
 /// Per-function/constant semantic traversal state borrowing prepared catalogs.
 ///
 /// The checker reads lowered nodes and resolved names, updates the body environment,
-/// and writes diagnostics plus semantic facts through `TypeCheckState`. `Solver` holds temporary inference
+/// and writes diagnostics plus semantic facts through `TypeCheckState`. `InferenceTable` holds temporary inference
 /// variables; solving/recheck state must be sealed before publishing the table.
 /// Loop and closure stacks keep expected/result types separate from outer returns.
 /// Ordinary node visits share a 64-visit cancellation batch. Long searches and
@@ -111,7 +111,7 @@ pub(crate) struct BodyChecker<'a> {
     /// Nested closure return observations, separate from the enclosing function.
     closure_returns: Vec<Vec<Ty>>,
     /// Body-local variables and constraints, never a reusable signature object.
-    solver: Solver,
+    inference: InferenceTable,
     /// Whether the current traversal is accumulating/solving body constraints.
     solving: bool,
     body_inference: bool,
@@ -198,7 +198,7 @@ impl<'a> BodyChecker<'a> {
             loop_results: Vec::new(),
             inference_depth: 0,
             closure_returns: Vec::new(),
-            solver: Default::default(),
+            inference: Default::default(),
             solving: false,
             body_inference: false,
             explicit_arguments: Default::default(),

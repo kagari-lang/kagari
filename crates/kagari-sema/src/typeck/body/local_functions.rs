@@ -2,7 +2,7 @@
 
 use crate::{
     resolver::resolved::ResolvedName,
-    typeck::{BodyTypeEnv, body::BodyChecker, inference, table::CallTarget},
+    typeck::{BodyTypeEnv, body::BodyChecker, generic_match, table::CallTarget},
     types::{TyExt, TypeSubstitution},
 };
 use kagari_hir::hir::{
@@ -45,13 +45,13 @@ impl BodyChecker<'_> {
         let mut substitution = TypeSubstitution::default();
         self.seed_explicit_arguments(site, &function.generic_params, &mut substitution);
         if let Some(expected) = expected {
-            inference::infer(
+            generic_match::infer(
                 &template,
                 expected,
                 &function.generic_params,
                 &mut substitution,
                 self.cancel,
-                Some(inference::Context {
+                Some(generic_match::Context {
                     aggregates: self.aggregates,
                     assumptions: &env.generic_bounds,
                 }),

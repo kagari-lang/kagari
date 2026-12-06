@@ -6,7 +6,7 @@ use crate::{
     typeck::{
         BodyTypeEnv,
         body::BodyChecker,
-        completion, inference,
+        completion, generic_match,
         ty::{TypeContext, display_type, resolve_type_in},
     },
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
@@ -33,7 +33,7 @@ impl BodyChecker<'_> {
     /// Compatibility is diagnosed by the final checking pass, not this constraint pass.
     pub(super) fn constrain_types(&mut self, left: &Ty, right: &Ty) {
         if !self.stopped {
-            self.stopped = self.solver.constrain(left, right, self.cancel).is_err();
+            self.stopped = self.inference.equate(left, right, self.cancel).is_err();
         }
     }
 
@@ -159,7 +159,7 @@ impl BodyChecker<'_> {
             }
             match self.lowered.module.type_ref(ty).kind {
                 TypeKind::Named(path) if path.single_name() == Some("_") => {
-                    let inferred = self.solver.annotation_hole(ty);
+                    let inferred = self.inference.annotation_hole(ty);
                     self.type_table.inference_holes.insert(
                         ty,
                         if self.solving {
@@ -209,9 +209,11 @@ impl BodyChecker<'_> {
         let mut visited = HashSet::default();
         let mut checks = 0;
         while let Some((actual, interface, depth)) = pending.pop() {
-            let actual = self.solver.resolve(&actual);
-            let TyKind::Trait(interface) =
-                self.solver.resolve(&Ty::interface(interface)).into_kind()
+            let actual = self.inference.deep_resolve(&actual);
+            let TyKind::Trait(interface) = self
+                .inference
+                .deep_resolve(&Ty::interface(interface))
+                .into_kind()
             else {
                 unreachable!("trait inference obligation");
             };
@@ -238,7 +240,7 @@ impl BodyChecker<'_> {
                         Ty::interface(interface.clone()),
                     ),
                 ] {
-                    if inference::infer(
+                    if generic_match::infer(
                         &pattern,
                         &supplied,
                         &implementation.generic_params,
@@ -341,7 +343,7 @@ impl BodyChecker<'_> {
             if self.cancelled() {
                 return Ty::unknown();
             }
-            let revision = self.solver.revision;
+            let revision = self.inference.revision;
             *env = initial_env.clone();
             self.type_table.restore_checkpoint(owner, &checkpoint);
             self.diagnostics.truncate(diagnostic_start);
@@ -350,22 +352,22 @@ impl BodyChecker<'_> {
             if self.cancelled() {
                 return Ty::unknown();
             }
-            if self.solver.revision == revision {
-                if self.solver.apply_numeric_defaults() {
+            if self.inference.revision == revision {
+                if self.inference.apply_numeric_defaults() {
                     continue;
                 }
                 // The enclosing error type is a fallback, never an equality
                 // constraint on an independently inferred source error.
                 for (source, target) in &self.propagation_defaults {
-                    if let TyKind::Infer(_) = self.solver.resolve(source).kind() {
+                    if let TyKind::Infer(_) = self.inference.deep_resolve(source).kind() {
                         self.stopped = self.stopped
-                            || self.solver.constrain(source, target, self.cancel).is_err();
+                            || self.inference.equate(source, target, self.cancel).is_err();
                     }
                 }
-                if self.solver.revision != revision {
+                if self.inference.revision != revision {
                     continue;
                 }
-                if self.solver.apply_never_defaults() {
+                if self.inference.apply_never_defaults() {
                     continue;
                 }
                 converged = true;
@@ -392,20 +394,20 @@ impl BodyChecker<'_> {
         if !self.body_inference {
             return Ty::unknown();
         }
-        let variable = self.solver.variable(site, slot);
-        self.solver.resolve(&variable)
+        let variable = self.inference.variable(site, slot);
+        self.inference.deep_resolve(&variable)
     }
 
     pub(super) fn expression_context(&mut self, site: ExprId, expected: Option<&Ty>) -> Option<Ty> {
         if !self.body_inference {
             return expected.cloned();
         }
-        let variable = self.solver.variable(site, 0);
+        let variable = self.inference.variable(site, 0);
         if let Some(expected) = expected {
             self.constrain_types(&variable, expected);
-            return Some(self.solver.resolve(expected));
+            return Some(self.inference.deep_resolve(expected));
         }
-        let inferred = self.solver.resolve(&variable);
+        let inferred = self.inference.deep_resolve(&variable);
         (!matches!((inferred).kind(), TyKind::Infer(_))).then(|| inference_hint(&inferred))
     }
 
@@ -421,7 +423,7 @@ impl BodyChecker<'_> {
         if ty.is_never()
             && let Some(expected) = expected
         {
-            self.solver.defer_never(expected);
+            self.inference.defer_never(expected);
         }
         let completes = completion::expr_can_complete(
             &self.lowered.module,
@@ -435,15 +437,15 @@ impl BodyChecker<'_> {
             false
         });
         if completes {
-            let variable = self.solver.variable(site, 0);
+            let variable = self.inference.variable(site, 0);
             self.stopped =
-                self.stopped || self.solver.constrain(&variable, &ty, self.cancel).is_err();
+                self.stopped || self.inference.equate(&variable, &ty, self.cancel).is_err();
             if let Some(expected) = expected {
                 self.stopped =
-                    self.stopped || self.solver.constrain(expected, &ty, self.cancel).is_err();
+                    self.stopped || self.inference.equate(expected, &ty, self.cancel).is_err();
             }
         }
-        let resolved = self.solver.resolve(&ty);
+        let resolved = self.inference.deep_resolve(&ty);
         if !self.solving && resolved.has_infer() {
             if completes {
                 self.diagnostics.push(

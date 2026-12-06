@@ -5,7 +5,7 @@ use crate::{
         CatalogView,
         implementations::{ImplementationSearchError, ImplementationSearchLimits},
     },
-    typeck::{GenericBounds, inference},
+    typeck::{GenericBounds, generic_match},
     types::{NominalTyExt, TyExt, TypeSubstitution},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -41,7 +41,7 @@ impl CatalogView<'_> {
                 continue;
             }
             let mut substitution = TypeSubstitution::default();
-            inference::infer(
+            generic_match::infer(
                 &implementation.for_type,
                 ty,
                 &implementation.generic_params,

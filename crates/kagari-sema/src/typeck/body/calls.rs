@@ -10,7 +10,7 @@ use crate::{
     typeck::{
         BodyTypeEnv, GenericBounds,
         body::BodyChecker,
-        completion, inference, members,
+        completion, generic_match, members,
         queries::SemaQueries,
         table::CallTarget,
         trait_solver::BODY_SEARCH_LIMITS,
@@ -253,13 +253,13 @@ impl<'a> BodyChecker<'a> {
         self.seed_callable_context(callee, function.generic_params(), bounds, &mut substitution);
         self.seed_explicit_arguments(callee, &explicit_parameters, &mut substitution);
         if let Some(expected) = expected
-            && inference::infer(
+            && generic_match::infer(
                 function.return_type(),
                 expected,
                 function.generic_params(),
                 &mut substitution,
                 self.cancel,
-                Some(inference::Context {
+                Some(generic_match::Context {
                     aggregates: self.aggregates,
                     assumptions: &env.generic_bounds,
                 }),
@@ -295,8 +295,9 @@ impl<'a> BodyChecker<'a> {
                 // A terminating argument produces no callable to specialize.
                 // Keep concrete constraints from other inputs, but discard fresh
                 // placeholders that were introduced only for callback context.
-                substitution
-                    .retain(|_, ty| !matches!((self.solver.resolve(ty)).kind(), TyKind::Infer(_)));
+                substitution.retain(|_, ty| {
+                    !matches!((self.inference.deep_resolve(ty)).kind(), TyKind::Infer(_))
+                });
             }
         }
         let type_arguments = self.finish_inferred_arguments(
@@ -562,7 +563,7 @@ impl<'a> BodyChecker<'a> {
                 if let Some(inferred) = substitution.get(parameter) {
                     self.constrain_types(&variable, inferred);
                 }
-                let inferred = self.solver.resolve(&variable);
+                let inferred = self.inference.deep_resolve(&variable);
                 substitution.insert(parameter.clone(), inferred);
             }
             let inferred = substitution.get(parameter);
@@ -677,18 +678,18 @@ impl<'a> BodyChecker<'a> {
             if completes && let Some(parameter) = parameter.as_ref() {
                 let context = parameter.argument_context(substitution, generics);
                 self.stopped =
-                    self.stopped || self.solver.constrain(&context, &ty, self.cancel).is_err();
+                    self.stopped || self.inference.equate(&context, &ty, self.cancel).is_err();
             }
             if completes
                 && !generics.is_empty()
                 && let Some(parameter) = parameter
-                && inference::infer(
+                && generic_match::infer(
                     &parameter,
                     &ty,
                     generics,
                     substitution,
                     self.cancel,
-                    Some(inference::Context {
+                    Some(generic_match::Context {
                         aggregates: self.aggregates,
                         assumptions: &env.generic_bounds,
                     }),
@@ -707,13 +708,13 @@ impl<'a> BodyChecker<'a> {
                 if let Some(signature) = signature {
                     let context = callable.argument_context(substitution, generics);
                     self.constrain_types(&context, &signature);
-                    let _ = inference::infer(
+                    let _ = generic_match::infer(
                         &callable,
                         &signature,
                         generics,
                         substitution,
                         self.cancel,
-                        Some(inference::Context {
+                        Some(generic_match::Context {
                             aggregates: self.aggregates,
                             assumptions: &env.generic_bounds,
                         }),

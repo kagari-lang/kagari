@@ -65,12 +65,12 @@ pub mod native_contracts;
 pub(crate) mod supertraits;
 
 pub mod constraints;
-pub(crate) mod inference;
+pub(crate) mod generic_match;
+mod inference;
 pub mod members;
 pub(crate) mod queries;
 pub mod scalar;
 
-mod solver;
 mod state;
 pub(crate) mod trait_solver;
 

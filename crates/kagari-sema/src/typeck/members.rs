@@ -5,7 +5,7 @@ use crate::{
         CatalogView, InherentMethodSignature, implementations::ImplementationSearchLimits,
     },
     language::semantics::{self as traits, ProtocolSemantics},
-    typeck::{GenericBounds, inference},
+    typeck::{GenericBounds, generic_match},
     types::{TyExt, TypeSubstitution},
 };
 use kagari_base::{
@@ -27,7 +27,7 @@ pub(crate) fn inherent_substitution(
     cancel: &CancellationToken,
 ) -> Option<TypeSubstitution> {
     let mut substitution = TypeSubstitution::default();
-    inference::infer(
+    generic_match::infer(
         &method.owner,
         receiver,
         &method.function.generic_params,

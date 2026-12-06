@@ -202,7 +202,7 @@ impl BodyChecker<'_> {
                 );
             } else {
                 self.stopped =
-                    self.stopped || self.solver.constrain(&found, &result, self.cancel).is_err();
+                    self.stopped || self.inference.equate(&found, &result, self.cancel).is_err();
                 if !result.is_unresolved() {
                     self.refine_standard_tail(expr, &result, &mut arm_env);
                 }

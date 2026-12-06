@@ -1,7 +1,7 @@
 //! Infer numeric literal types from context and validate their representable values.
 //! Scalar facts preserve checked literal values for constant evaluation and lowering.
 
-use crate::typeck::{body::BodyChecker, scalar::ScalarValue};
+use crate::typeck::{body::BodyChecker, inference::InferVarKind, scalar::ScalarValue};
 use kagari_hir::hir::{
     expr::literal::{Literal, LiteralKind},
     ids::ExprId,
@@ -11,7 +11,6 @@ use kagari_source::{
     literal,
 };
 use kagari_types::{
-    scalar::BuiltinType,
     surface as standard_surface,
     ty::{Ty, TyKind},
 };
@@ -26,21 +25,23 @@ impl BodyChecker<'_> {
     ) -> Ty {
         let (_, suffix) = literal::numeric_literal_parts(&literal.text);
         let suffix = suffix.and_then(standard_surface::builtin_type);
-        let fallback = if literal.kind == LiteralKind::Float {
-            BuiltinType::F64
+        let kind = if literal.kind == LiteralKind::Float {
+            InferVarKind::Float
         } else {
-            BuiltinType::I32
+            InferVarKind::Int
         };
         let ty = if let Some(suffix) = suffix {
             Ty::builtin(suffix)
         } else if self.body_inference {
-            let variable = self.solver.numeric_variable(site, fallback);
+            let variable = self.inference.numeric_variable(site, kind);
             if let Some(expected) = expected {
                 self.constrain_types(&variable, expected);
             }
-            self.solver.resolve(&variable)
+            self.inference.deep_resolve(&variable)
         } else {
-            expected.cloned().unwrap_or(Ty::builtin(fallback))
+            expected
+                .cloned()
+                .unwrap_or_else(|| Ty::builtin(kind.fallback().expect("numeric literal kind")))
         };
         if self.solving && matches!((ty).kind(), TyKind::Infer(_)) {
             return ty;

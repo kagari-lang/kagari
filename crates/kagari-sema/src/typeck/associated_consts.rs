@@ -5,7 +5,7 @@ use crate::{
     aggregates::{CatalogView, InherentConstSignature},
     declarations::Declarations,
     typeck::{
-        inference,
+        generic_match,
         members::MemberQuery,
         queries::SemaQueries,
         state::TypeCheckState,
@@ -150,7 +150,7 @@ pub(super) fn select_inherent<'a>(
             continue;
         }
         let mut substitution = TypeSubstitution::default();
-        inference::infer(
+        generic_match::infer(
             &item.owner,
             query.receiver,
             &item.generic_params,

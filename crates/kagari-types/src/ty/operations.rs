@@ -129,7 +129,9 @@ impl Ty {
         output.pop().expect("root result")
     }
 
-    fn for_each_child<'a>(&'a self, mut visit: impl FnMut(&'a Ty)) {
+    /// Borrows direct children in the same order as [`Self::map_children`],
+    /// without rebuilding this type or descending into the children.
+    pub fn for_each_child<'a>(&'a self, mut visit: impl FnMut(&'a Ty)) {
         fn nominal<'a>(ty: &'a NominalTy, visit: &mut impl FnMut(&'a Ty)) {
             ty.associated_types.values().for_each(&mut *visit);
             ty.arguments.iter().for_each(visit);

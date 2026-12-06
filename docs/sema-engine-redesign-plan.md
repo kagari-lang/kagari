@@ -1,6 +1,6 @@
 # Sema Engine Architecture Redesign Plan (`SE01`–`SE04`)
 
-**Status:** `SE01` and `SE02` implemented and locally validated; `SE03`–`SE04` queued.
+**Status:** `SE01`–`SE03` implemented and locally validated; `SE04` queued.
 Full workspace tests and exhaustive matrices remain CI-only.
 Prerequisite milestone: `FA01`–`FA06` complete (`f66cff432`, cumulative reference).
 Frozen pre-`SE01` parent baseline: `089370cb8`. Attribute each following phase
@@ -43,9 +43,8 @@ core semantic-checking algorithms executed before handing `CheckedProgram` to
    pass) even when zero unresolved `Infer` variables exist, calling recursive
    [`completion::expr_can_complete`](../crates/kagari-sema/src/typeck/completion.rs)
    on every expression on every round.
-   [`Solver`](../crates/kagari-sema/src/typeck/solver.rs) lacks Union-Find path
-   compression and allocates two temporary `Vec<Ty>`s in `constrain` on every
-   structural match.
+   Before `SE03`, `Solver` lacked Union-Find path compression and allocated two
+   temporary `Vec<Ty>`s in `constrain` on every structural match.
 
 ### Prior art and differing assumptions
 
@@ -790,101 +789,98 @@ images were regenerated. Workspace tests and exhaustive matrices remain CI-only.
 
 ### Objective
 
-Replace [`Solver`](../crates/kagari-sema/src/typeck/solver.rs) internals with a
-path-compressing Union-Find `InferenceTable` and lower-allocation `equate`
-(removing the two temporary `Vec<Ty>` allocations per structural match), clean
-up the confusing `typeck/{inference,solver}.rs` file names, and retain
-`solve_root`'s final checked pass (`self.solving = false`) so every final-only
-diagnostic stays untouched.
+Replace the old substitution table with a path-compressing `InferenceTable`
+and lower-allocation `equate`. Keep the checked pass and diagnostic publication
+in `solve_root`; removing body passes belongs to `SE04`.
 
-### Required Data Structures (`crates/kagari-sema/src/typeck/inference.rs`)
+### Ownership and invariants
 
-Rename existing [`typeck/inference.rs`](../crates/kagari-sema/src/typeck/inference.rs)
-(callee generic-argument structural matching) to `typeck/generic_match.rs`, and
-replace [`typeck/solver.rs`](../crates/kagari-sema/src/typeck/solver.rs) with
-`InferenceTable` in `typeck/inference.rs`:
+[`InferenceTable`](../crates/kagari-sema/src/typeck/inference.rs) owns one body's
+stable `InferVar(u32)` slots. Expression roles stay `usize` (call, propagation
+and closure roles may exceed 255); annotation holes key by `TypeRefId`.
+Representatives are unbound or carry an occurs-checked solution. Rank determines
+link direction, not the merged kind or deferred `never` bit. An unbound
+representative shares its `Ty::infer` handle; finding an existing variable does
+not allocate a handle. Path compression and site allocation do not increment
+`revision`; unions and bindings do. Numeric and `never` defaults scan the slots
+without sorting. Every class gets at most one default, independent of rank.
+Integer and float classes have one fixed default each (`i32`, `f64`), so the table
+needs no per-variable fallback field. The driver still orders numeric defaults,
+propagation residual defaults, and then `never` defaults.
 
-```rust
-/// Typed body-local inference variable index (matches `TyKind::Infer(u32)`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct InferVar(pub u32);
+[`equate`](../crates/kagari-sema/src/typeck/inference/equate.rs) compresses outer
+variable links and queues direct child pairs on a `SmallVec`. It preserves the
+old push order and LIFO traversal, and polls cancellation while checking
+work. For `(?U, ?T, ?T)` vs. `(bool, i32, i64)`, the last member binds `?T` to
+`i64`, the middle member conflicts, and the first still binds `?U` to `bool`.
+`Unknown` and `Error` are recovery types, not constraints. Binding a structured
+type checks for the canonical root through links and through other bindings.
+Projections can compare equal after substitution, but cannot bind their children.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum InferVarKind {
-    General,
-    Int { fallback: BuiltinType },   // default i32; admits integer builtins only
-    Float { fallback: BuiltinType }, // default f64; admits f32 | f64 only
-}
+[`deep_resolve`](../crates/kagari-sema/src/typeck/inference/resolve.rs) returns
+inference-free types directly. Otherwise its read-only iterative walk follows
+rank-bounded parent chains and rebuilds only changed children, sharing an expanded
+binding within that walk. This avoids whole-type retry passes and does not hide
+mutation in readers. [`Ty::for_each_child`](../crates/kagari-types/src/ty/operations.rs)
+borrows direct children in reconstruction order. The separate
+[`generic_match`](../crates/kagari-sema/src/typeck/generic_match.rs) module retains
+callee binder matching, not temporary body-local equality classes.
 
-/// 16-byte Union-Find slot.
-#[derive(Debug, Clone)]
-enum VarSlot {
-    Unbound { kind: InferVarKind, rank: u8 },
-    /// Path-compressed parent pointer inside Union-Find.
-    Link(InferVar),
-    /// Concrete or structured type (occurs-checked at bind time).
-    Resolved(Ty),
-}
+Rust's [`rustc_infer` variable storage and probes at `5f4effd579`](https://github.com/rust-lang/rust/blob/5f4effd579500175af844241eb179e756190f1e7/compiler/rustc_infer/src/infer/type_variable.rs)
+separate equality classes from their known/unknown values, with separate integer
+and float tables in [`infer/mod.rs`](https://github.com/rust-lang/rust/blob/5f4effd579500175af844241eb179e756190f1e7/compiler/rustc_infer/src/infer/mod.rs).
+Kagari uses one ranked table and merges numeric restrictions into the class.
+It does not borrow Rust's snapshots, universe or subtype bookkeeping: Kagari
+retains compatible facts after a conflict and diagnoses it in the checked pass.
 
-#[derive(Default)]
-pub(crate) struct InferenceTable {
-    /// Indexed by `InferVar(u32)` — O(1) lookup, path compression on `find_root`.
-    slots: Vec<VarSlot>,
-    /// Stable `(ExprId, slot)` -> `InferVar` map used by `solve_root`.
-    /// NOTE: `slot` MUST remain `usize` (or a typed `InferRole` enum with `usize` index) —
-    /// call arguments use `1024 + index`, propagation uses `2048`/`2049`, and closure
-    /// params use `128 + index`, so NEVER truncate to `u8`!
-    site_vars: HashMap<(ExprId, usize), InferVar>,
-    hole_vars: HashMap<TypeRefId, InferVar>,
-    /// Unbound vars eligible for deferred `never` fallback (in creation order; no sort needed).
-    diverging: Vec<InferVar>,
-    /// Monotonic counter incremented ONLY when a real unification/binding occurs.
-    pub revision: usize,
-}
-```
+### SE03 local acceptance
 
-**Required `InferenceTable` invariants:**
+Frozen `38b3635ec` (`SE02`) comparison: `uv run python scripts/benchmark_hir.py
+--size 96 --runs 5 --baseline target/se03-parent --output target/se03-candidate`.
+Windows 11 build 26300 x64, Intel Family 6 Model 151, 24 logical CPUs, Rust
+1.100.0 (`0ef1bc386`), release profile, default Cargo parallelism and no extra
+benchmark features. Cargo reused its build cache; build time is excluded. Five
+serial AB/BA process pairs, one timing warmup, fresh scenario databases and
+uncontrolled OS caches. The same frozen runners also executed
+`--workload many_small_functions --size 384` directly in both timing and memory
+modes. Inputs and semantic evidence matched. Median times and paired ratios:
 
-- **`shallow_resolve(&mut self, ty: &Ty) -> Ty`:** O(1) amortized via
-  `find_root` path compression; inspects only outer `TyKind::Infer(id)` without
-  allocating or walking children.
-- **`deep_resolve(&mut self, ty: &Ty) -> Ty`:** O(1) skip when
-  `!ty.has_infer()`; recursively resolves children in one pass (no
-  `for _ in 0..=self.bindings.len()` outer retry loop).
-- **Lower-allocation `equate(&mut self, a: &Ty, b: &Ty, cancel: &CancellationToken)` preserving LIFO & partial-success recovery:**
-  - Directly match `(a.kind(), b.kind())` and push child `&Ty` pairs onto a
-    reusable `SmallVec<[(Ty, Ty); 8]>` worklist — **eliminating the two
-    temporary `Vec<Ty>` allocations per structural match** previously created
-    by `map_children` (note: `SmallVec` may still spill to heap on deeply
-    nested types).
-  - **Preserve exact LIFO order and continue-on-conflict recovery contract:**
-    Existing [`Solver::constrain`](../crates/kagari-sema/src/typeck/solver.rs#L128-L186)
-    pops pairs LIFO (`pending.pop()`), retains already-committed compatible
-    bindings on conflict, and continues processing remaining pairs
-    (`compatible = false; continue;`). Add an explicit migration test for
-    `(?U, ?T, ?T)` vs `(bool, i32, i64)` asserting `compatible == false`,
-    `?T == i64`, AND `?U == bool` (locking down both LIFO order and
-    post-conflict continuation in one witness).
-  - Unifying two `Unbound` vars merges their `InferVarKind` (`General` + `Int`
-    → `Int`; `Int` + `Float` → conflict; `Int` + `Int` → rank-based union) in
-    O(1) via `VarSlot::Link`.
-  - **Canonical-root recovery & occurs-check rules:** always resolve both sides
-    through `find_root` first; preserve exact existing handling of recovery
-    types (`Unknown` / `Error`) and run occurs-check on the canonical root
-    whenever `rhs.has_infer()` before setting `VarSlot::Resolved(rhs)`.
-  - Numeric/never default application iterates `0..self.slots.len()` in
-    creation order (deterministic, zero temporary `Vec` + `sort`).
+| Route | SE02 | SE03 | Paired ratio |
+| --- | ---: | ---: | ---: |
+| `plain/96` cold snapshot | 264.07 ms | 259.52 ms | 0.983 |
+| `generic/96` cold snapshot | 275.26 ms | 269.06 ms | 0.990 |
+| `dependency_edit/96` cold snapshot | 142.24 ms | 142.94 ms | 1.013 |
+| `dependency_edit/96` cold selected body | 38.44 ms | 37.71 ms | 0.981 |
+| `many_small_functions/384` cold snapshot | 199.40 ms | 197.47 ms | 0.984 |
 
-### Execution Logic (`SE03`)
+Do not infer a general speedup from these small time changes. Through the two
+live snapshots, allocation requests fell by 1.7%–2.2% across the four workloads;
+measured peak live requested bytes were unchanged. For example, `generic/96`
+went from 4,432,051 to 4,333,044 requests and `many_small_functions/384` from
+3,320,940 to 3,255,586. As in the SE02 follow-up, individual teardown blocks
+were noisy and are not evidence of a body-checking regression.
 
-1. Rename `typeck/inference.rs` → `typeck/generic_match.rs`, implement
-   `InferenceTable` (Union-Find + lower-allocation LIFO `equate`) in
-   `typeck/inference.rs`, and delete `typeck/solver.rs`.
-2. Wire `BodyChecker` to `InferenceTable` while keeping `solve_root`'s final
-   checked pass intact (`self.solving = false`), and add the `(?U, ?T, ?T)` vs
-   `(bool, i32, i64)` migration test.
-3. Run all local gates, image `--check`, `--mixed-only`, and record `SE03`
-   attributable benchmarks against `SE02` (Section 7).
+Separate instrumented release builds counted `solve_root` iterations in one
+correctness-only run of each benchmark suite. Totals were unchanged:
+`generic/96` 1,492, `dependency_edit/96` 3,240, and
+`many_small_functions/384` 3,480. A temporary counting-allocator probe built
+both kernels in one release example. With the tables and inputs prepared
+outside the measurement, 2,048 equalities of six-element tuples of arrays
+(inference elements versus `i32`) made 165,888 vs. zero requests inside equality;
+2,048 equal scalar pairs made 2,048 vs. zero. Three process runs gave identical
+counts, and both kernels produced the same nested solutions and binding counts.
+The worklist can still spill for wider input. The slot measured 16 bytes on this
+host; neither probe counts table preparation as part of `equate` or measures
+whole-frontend speed.
+
+The old solver passed the LIFO, alias/default, and projection migration
+witnesses before replacement. Seventy focused Sema cases passed after the switch,
+including indirect occurs checks, non-progressing compression, cancellation,
+and recovery facts; 13 Analyzer, Compiler, and SDK cases passed for selected
+body, elaboration, inference diagnostics and propagation. Structure, Rust
+formatting, workspace Clippy, whitespace, feature boundaries, mixed source-free
+loading, and Core/Std image consistency passed. No tracked artifacts were
+regenerated. Full workspace tests and exhaustive matrices remain CI-only.
 
 ---
 
@@ -1034,9 +1030,8 @@ compatibility aliases).
 
 ### Track B — Standalone Mechanical Naming Cleanups (Separate Small PRs)
 
-(Note: `typeck/inference.rs` → `typeck/generic_match.rs` and `typeck/solver.rs`
-→ `typeck/inference.rs` remain attached to `SE03` because `SE03` replaces those
-files directly.)
+The callee matcher rename and the old solver removal landed in `SE03` and
+are not part of this backlog.
 
 | Current location & name | Ambiguity / collision | Target name |
 | --- | --- | --- |

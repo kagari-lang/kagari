@@ -78,8 +78,8 @@ impl<'a> BodyChecker<'a> {
                 let initializer_ty =
                     self.infer_expr_with_coercion(*initializer, env, annotation.as_ref());
                 let local_ty = self
-                    .solver
-                    .resolve(&annotation.unwrap_or_else(|| initializer_ty.clone()));
+                    .inference
+                    .deep_resolve(&annotation.unwrap_or_else(|| initializer_ty.clone()));
                 let local_ty = self
                     .diverging_pattern_context(*pattern, &local_ty)
                     .unwrap_or(local_ty);

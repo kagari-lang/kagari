@@ -7,7 +7,7 @@ use crate::{
     typeck::{
         BodyTypeEnv,
         body::BodyChecker,
-        completion, inference,
+        completion, generic_match,
         table::{CallTarget, ResolvedCall, propagation::ResolvedPropagation},
     },
     types::{NominalTyExt, TyExt, TypeSubstitution},
@@ -129,7 +129,7 @@ impl BodyChecker<'_> {
             .associated_types
             .insert(residual_id.clone(), residual.clone());
         self.constrain_declared_bound(&ty, &requested, env);
-        let ty = self.solver.resolve(&ty);
+        let ty = self.inference.deep_resolve(&ty);
         let Some((interface, _)) = self.select_operator(
             &ty,
             self.aggregates.language_trait(Protocol::Try).unwrap(),
@@ -138,7 +138,7 @@ impl BodyChecker<'_> {
             if !ty.is_unresolved() {
                 self.propagation_bound_error(site, &ty, "Try".into());
             }
-            return self.solver.resolve(&output);
+            return self.inference.deep_resolve(&output);
         };
         let projection_interface = interface.clone();
         let mut outputs = Vec::new();
@@ -156,7 +156,7 @@ impl BodyChecker<'_> {
                     }))
                 });
             self.constrain_types(&fallback, &value);
-            outputs.push(self.solver.resolve(&value));
+            outputs.push(self.inference.deep_resolve(&value));
         }
         let output = outputs[0].clone();
         let residual = outputs[1].clone();
@@ -170,11 +170,15 @@ impl BodyChecker<'_> {
         requested.arguments.push(residual.clone());
         self.constrain_declared_bound(&target, &requested, env);
         self.defer_residual_conversions(&target, &requested);
-        let requested = match self.solver.resolve(&Ty::interface(requested)).into_kind() {
+        let requested = match self
+            .inference
+            .deep_resolve(&Ty::interface(requested))
+            .into_kind()
+        {
             TyKind::Trait(interface) => interface,
             _ => unreachable!(),
         };
-        let target = self.solver.resolve(&target);
+        let target = self.inference.deep_resolve(&target);
         let Some((residual_interface, _)) = self.select_operator(&target, requested.clone(), env)
         else {
             if !residual.is_unresolved() && !target.is_unresolved() {
@@ -292,7 +296,7 @@ impl BodyChecker<'_> {
                     &Ty::interface(interface.clone()),
                 ),
             ] {
-                if inference::infer(
+                if generic_match::infer(
                     pattern,
                     actual,
                     &implementation.generic_params,
@@ -385,7 +389,7 @@ impl BodyChecker<'_> {
             .filter_map(|implementation| {
                 self.cancel.check().ok()?;
                 let mut substitution = TypeSubstitution::default();
-                inference::infer(
+                generic_match::infer(
                     &implementation.for_type,
                     receiver,
                     &implementation.generic_params,
