@@ -33,6 +33,121 @@ It includes all 19 original/forms timings and arithmetic machine-code attributio
 [BO13-BO16](#bo13-bo16-scalar-loops-windows-2026-10-27) records the preceding bytecode
 improvement. Earlier i7 measurements below remain revision-specific evidence.
 
+## SY01 trivia-boundary experiments, Windows 2026-12-06
+
+Neither prototype replaced the eager `Lexical` boundary map. Lazy scanning removed
+an extra parse pass but repeatedly scanned the same trivia bytes on reads. A
+compact table recorded at most one exception per trivia gap while packing lexical
+starts and kinds, replacing repeated hash entries with sorted non-overlapping
+ranges. Binary search removed source rescans but made lookups more expensive when
+many gaps had entries. No public API or syntax contract changed.
+
+The baseline was `f66cff432`, with the same temporary driver source compiled into
+both images of each comparison. Windows 11 build 26300, x64 MSVC, Intel family 6
+model 151 (24 logical CPUs), rustc 1.100.0 (`0ef1bc386`), workspace release profile,
+default features and Cargo parallelism. `uv run python scripts/benchmark_ast.py
+--runs 7 --baseline-executable <frozen-image>` ran seven alternating process pairs,
+with a warmed allocator and source and a fresh parse per iteration. Builds, the
+retained-span probe and separate allocation processes did not overlap timing.
+Each paired ratio is the median of per-pair candidate/baseline ratios. Retained
+bytes are requested bytes, not RSS. These are two comparisons against the same
+production implementation, not a direct lazy-versus-compact comparison.
+
+| Workload | `parse_drop` lazy / base | `parse_drop` compact / base | Retained bytes: base / lazy / compact |
+| --- | ---: | ---: | ---: |
+| medium | 0.924 | 1.000 | 271,625 / 271,577 / 271,593 |
+| large | 0.917 | 0.928 | 4,813,834 / 4,813,786 / 4,813,802 |
+| trivia | 0.871 | 0.884 | 293,145 / 274,649 / 277,737 |
+| syntax_corpus | 0.853 | 0.924 | 96,888 / 88,632 / 91,428 |
+
+Compact `large` timing had 18.5% baseline process spread; the `trivia` row had
+7.0% baseline and 4.3% candidate spread. `trivia` parse-to-structural-HIR ratios
+were 0.939 (lazy) and 0.925 (compact); neither run measured full compilation or
+editor requests. Each memory lifecycle released all parser-owned allocations,
+including when an inline-module view outlived the root.
+
+The read probe timed `full_span()` on two preselected adjacent function nodes,
+with setup excluded and arguments and results passed through `black_box`. Gaps
+were LF, a trailing line comment followed by CRLF and a short Unicode block
+comment, or a newline-free block comment surrounded by spaces. The compact probe
+also placed the ordinary gap between 2,048 copies of `fn pad() {}` with that same
+gap on either side. Seven alternating process pairs each used three warmup and
+eleven calibrated batches. The numbers below are process medians in nanoseconds
+for the two reads together; repeated reads of the same pair are a hot-cache probe,
+not typical editor latency.
+
+| Gap | Eager / lazy (ns per pair) | Eager / compact (ns per pair) |
+| --- | ---: | ---: |
+| LF | 10.80 / 16.46 | 10.97 / 4.58 |
+| Ordinary | 21.91 / 36.35 | 21.87 / 7.90 |
+| Block comment, 1 KiB | 21.72 / 907.79 | 21.85 / 7.87 |
+| Block comment, 16 KiB | 21.57 / 13,751.37 | 21.74 / 7.87 |
+| Block comment, 256 KiB | 21.69 / 221,524.22 | 21.71 / 7.54 |
+| Block comment, 1 MiB | 21.58 / 882,743.75 | 21.77 / 7.54 |
+| Ordinary gap in dense file | Not sampled | 22.26 / 51.04 |
+
+Both temporary differential drivers matched 6,412 span records byte-for-byte.
+They compared root full extents and every physical descendant's kind, body and
+full span across the 12 syntax corpus files, 11 fuzz seeds, and generated bare-CR,
+trivia-only and wide-offset inline-module cases. Each source ran with default
+limits, a zero diagnostic budget, and a tree depth limit of four. The candidates
+were discarded: lazy rescanning grew with gap byte length, and the compact table
+regressed ordinary reads in the dense case despite improving the two-function
+case. The current map keeps expected constant-time lookups without rescanning.
+
+## SY02 recovery frames and path storage, Windows 2026-12-06
+
+Same Windows x64, rustc, release profile, default features/parallelism and
+resident-source setup as SY01 above. SY02a compares `f66cff432` plus the trait
+member-recovery slot repair against the same tree with parser-local recovery
+scratch. SY02b compares the accepted SY02a code with `PathExpr` inlined in `Expr`,
+without a different borrowed view. Both used `uv run python scripts/benchmark_ast.py
+--runs 7 --baseline-executable <frozen-image>`, then repeated seven alternating
+process pairs using both frozen executables. Builds and diagnostic probes were
+outside timing. Memory results come from separate, repeatable lifecycles that
+fully release after drop, including the retained inline-module route.
+
+| Workload | SY02a `parse_drop` C/B, first / repeat | SY02b `parse_drop` C/B, first / repeat |
+| --- | ---: | ---: |
+| small | 0.973 / 1.008 | 0.976 / 0.960 |
+| medium | 1.033 / 0.974 | 0.964 / 0.988 |
+| large | 0.969 / 0.963 | 0.972 / 0.962 |
+| trivia | 0.987 / 0.984 | 0.966 / 0.955 |
+| syntax_corpus | 1.004 / 0.978 | 0.953 / 0.978 |
+| recovery | 0.972 / 0.995 | 1.018 / 0.996 |
+| limits | 0.957 / 0.987 | 1.076 / 1.068 |
+| declarations | 0.977 / 0.968 | 1.020 / 1.034 |
+
+The compact `SY02a` frame measures 24 bytes on x64; the watermark does not need
+narrowing to fit that layout. `large` shows a modest repeated
+parse/drop improvement. Allocation request counts are unchanged except `limits`
+(53 to 54), where the scratch buffer adds a request while retained bytes fall
+from 3,726 to 3,678. Other retained-byte rows are unchanged. `large`
+parse-to-structural-HIR C/B was 0.985 and 0.999; no lowering gain is claimed.
+
+For `SY02b`, temporary per-parse counters at `parse_path_or_struct`'s outer
+`Box<PathExpr>` construction (run via `cargo bench --locked -p kagari-hir --bench
+ast_baseline -- --check`) counted 16,384 single-name paths on `large` and 180
+single-name plus 13 segmented paths on the 12-file corpus. Counts exclude the
+boxes inside a path; no instrumented image was timed. Directly inlining the
+same `PathExpr` removed exactly 16,384 of 81,952 requests on `large` and 193 of
+1,851 on the corpus, reducing retained bytes by 262,144 and 3,088 respectively.
+`large` peak bytes are unchanged. Candidate and baseline layout probes gave
+identical sizes:
+
+| Target | `Expr` | `Required<Expr>` | `ListEntry<Expr>` | `ExprView` | `NodeRef` | `BlockExpr` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Windows x64 MSVC | 16 | 16 | 24 | 24 | 24 | 64 |
+| `wasm32-unknown-unknown` | 12 | 12 | 20 | 12 | 12 | 48 |
+
+The wasm row is compile-time Rust `size_of` evidence from emitted LLVM IR, not a
+WebAssembly timing run. Both `SY02b` timing runs trend slower on `limits` and
+`declarations`, which allocate no expression path boxes. Candidate process
+spreads are 35.6% and 41.1% for `limits` and 11.4% and 50.0% for `declarations`;
+no cause or precise regression magnitude is established. The measured allocation
+and retention improvement and small storage-only diff justify retaining SY02b.
+No repeatable parse-to-HIR, full compilation or LSP speedup was established.
+
 ## Single-run HIR frontend, macOS
 
 HC01–HC04 remove retained source analysis reuse. Compare baseline `2f73c4cce` with the

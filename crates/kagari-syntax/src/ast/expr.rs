@@ -25,7 +25,7 @@ use crate::ast::{
 #[derive(Debug)]
 pub enum Expr {
     BlockExpr(Box<BlockExpr>),
-    PathExpr(Box<PathExpr>),
+    PathExpr(PathExpr),
     Literal(Literal),
     ParenExpr(Box<ParenExpr>),
     PrefixExpr(Box<PrefixExpr>),

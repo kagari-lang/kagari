@@ -25,7 +25,7 @@ impl Parser<'_> {
         });
         let where_clause = self.parse_where_clause();
         let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedStructBodyStart);
-        let members = self.parse_members(false);
+        let members = self.parse_members(TraitDef::MEMBERS_FIELD, false);
         let close = self.expect(TokenKind::RBrace, DiagnosticKind::ExpectedBlockEnd);
         let site = self.end(mark);
         TraitDef {
@@ -59,7 +59,7 @@ impl Parser<'_> {
         let target = self.parse_type_ref().node;
         let where_clause = self.parse_where_clause();
         let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedStructBodyStart);
-        let members = self.parse_members(true);
+        let members = self.parse_members(ImplBlock::MEMBERS_FIELD, true);
         let close = self.expect(TokenKind::RBrace, DiagnosticKind::ExpectedBlockEnd);
         let site = self.end(mark);
         ImplBlock {
@@ -76,10 +76,10 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_members(&mut self, implementation: bool) -> Vec<Member> {
+    fn parse_members(&mut self, field: u16, allow_visibility: bool) -> Vec<Member> {
         let mut members = Vec::new();
         while !self.at_any(&[TokenKind::RBrace, TokenKind::Eof]) && self.continue_parsing() {
-            self.position(7, members.len());
+            self.position(field, members.len());
             let before = self.cursor();
             let member = match self.attributed_item_kind() {
                 Some(TokenKind::TypeKw) => {
@@ -91,7 +91,7 @@ impl Parser<'_> {
                     Member::Error(self.parse_static().site)
                 }
                 Some(TokenKind::AsyncKw | TokenKind::FnKw) => {
-                    Member::MethodDef(Box::new(self.parse_method(implementation)))
+                    Member::MethodDef(Box::new(self.parse_method(allow_visibility)))
                 }
                 _ => {
                     self.error_here(DiagnosticKind::ExpectedFunctionKeyword);

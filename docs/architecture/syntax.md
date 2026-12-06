@@ -77,6 +77,9 @@ Required<T> = Present(T) | Missing { at: UTF-8 byte offset }
 ```
 
 Boxed recursive alternatives keep ordinary Rust ownership and bounded enum sizes.
+`Expr` stores `PathExpr` inline: a single name needs no path box, while segmented,
+applied and qualified paths keep their existing typed boxes. Borrowed path access
+and traversal retain the same grammar fields.
 Large optional clauses are boxed so an absent `where` clause or trait application
 does not reserve its full payload in every node. Immutable separated lists retain
 boxed slices; temporary parser builders use vectors. Attached attributes use a
@@ -357,6 +360,9 @@ budget still accepts valid source. Each construction frame accumulates maximum
 child depth, including names/signatures and iterative expression wrappers. Sibling
 width does not consume nesting. A limit stops further growth; it does not promise
 that already completed outer recovery wrappers fit the exact threshold.
+The parser shares scratch space for unexpected input. Each frame can coalesce
+only its own tail, moves that tail into its recovery record on close, and drops
+it on abandonment. Published snapshots retain recovery records, not scratch space.
 
 If an expression wrapper is abandoned after reading children, its operator or
 postfix suffix is retained only in the root's unparsed suffix. The parser restores

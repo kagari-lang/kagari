@@ -60,7 +60,7 @@ struct RecoveryFrame {
     field: u16,
     entry: u32,
     part: RecoveryPart,
-    unexpected: Vec<Unexpected>,
+    unexpected_start: usize,
     deepest_child: usize,
 }
 
@@ -72,6 +72,8 @@ pub(crate) struct Parser<'a> {
     pub(crate) modules: Vec<Option<ModuleBody>>,
     recoveries: Vec<Recovery>,
     frames: Vec<RecoveryFrame>,
+    // Each open frame owns a suffix while it is the innermost frame.
+    unexpected: Vec<Unexpected>,
     limits: ParseLimits,
     nesting: usize,
     stopped: Option<usize>,
@@ -96,6 +98,7 @@ impl<'a> Parser<'a> {
             modules: Vec::new(),
             recoveries: Vec::new(),
             frames: Vec::new(),
+            unexpected: Vec::new(),
             limits,
             nesting: 0,
             stopped: None,
@@ -108,6 +111,8 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn finish(self, root: ModuleId) -> ParsedFile {
         assert!(self.frames.is_empty(), "closed grammar recovery scopes");
+        debug_assert!(self.unexpected.is_empty());
+
         ParsedFile {
             source: self.source.clone(),
 
@@ -137,7 +142,7 @@ impl<'a> Parser<'a> {
             field: 0,
             entry: 0,
             part: RecoveryPart::Element,
-            unexpected: Vec::new(),
+            unexpected_start: self.unexpected.len(),
             deepest_child: child_depth,
         });
         mark
@@ -156,12 +161,12 @@ impl<'a> Parser<'a> {
             first: mark.first,
             end: end as u32,
         };
-        if frame.unexpected.is_empty() {
+        if frame.unexpected_start == self.unexpected.len() {
             site
         } else {
             self.recoveries.push(Recovery {
                 site,
-                unexpected: frame.unexpected,
+                unexpected: self.unexpected.drain(frame.unexpected_start..).collect(),
             });
             SyntaxSite {
                 first: self
@@ -201,7 +206,8 @@ impl<'a> Parser<'a> {
 
     pub(crate) fn abandon(&mut self, mark: Mark, suffix: usize) {
         assert_eq!(mark.frame + 1, self.frames.len());
-        self.frames.pop();
+        let frame = self.frames.pop().expect("open grammar recovery scope");
+        self.unexpected.truncate(frame.unexpected_start);
         self.stopped = Some(self.stopped.map_or(suffix, |first| first.min(suffix)));
         // Discarded reads belong exclusively to the root's unparsed suffix.
         // Enclosing sites and rejected entries must end at the retained cursor.
@@ -219,8 +225,8 @@ impl<'a> Parser<'a> {
         if first >= end {
             return;
         }
-        let frame = self.frames.last_mut().expect("unexpected input owner");
-        if let Some(previous) = frame.unexpected.last_mut()
+        let frame = self.frames.last().expect("unexpected input owner");
+        if let Some(previous) = self.unexpected[frame.unexpected_start..].last_mut()
             && previous.field == frame.field
             && previous.entry == frame.entry
             && previous.part == frame.part
@@ -228,7 +234,7 @@ impl<'a> Parser<'a> {
         {
             previous.end = end as u32;
         } else {
-            frame.unexpected.push(Unexpected {
+            self.unexpected.push(Unexpected {
                 field: frame.field,
                 entry: frame.entry,
                 part: frame.part,
@@ -550,5 +556,46 @@ impl<'a> Parser<'a> {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kagari_base::cancellation::CancellationToken;
+    use kagari_source::source::SourceFile;
+
+    use crate::{ast::site::SyntaxSite, lexer::lex, lexical::Lexical, parser::ParseLimits};
+
+    use super::Parser;
+
+    #[test]
+    fn nested_recovery_owns_only_its_frame_tail() {
+        let source = SourceFile::new("adjacent-errors", ")]}");
+        let cancel = CancellationToken::default();
+        let text = source.text();
+        let lexical = Lexical::new(text, lex(text), &cancel).unwrap();
+        let mut parser = Parser::new(&source, lexical, ParseLimits::default(), cancel);
+
+        let parent = parser.begin();
+        parser.bump_as_error();
+        let child = parser.begin();
+        parser.bump_as_error();
+        let child = parser.end(child);
+
+        let suffix = parser.cursor();
+        let abandoned = parser.begin();
+        parser.bump_as_error();
+        parser.abandon(abandoned, suffix);
+        parser.finish_remaining_tokens();
+        let parent = parser.end(parent);
+
+        let contents = |site: SyntaxSite| {
+            site.records(&parser.recoveries)
+                .iter()
+                .map(|record| (record.field, record.first, record.end))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(contents(child), [(0, 1, 2)]);
+        assert_eq!(contents(parent), [(0, 0, 1), (u16::MAX, 2, 4)]);
     }
 }

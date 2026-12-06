@@ -246,6 +246,11 @@ and platform acceptance remain in CI; HIR redesign is not activated.
 
 ### Typed AST performance follow-up
 
+The [syntax optimization plan](syntax-optimization-plan.md) records the `SY01`
+decision to keep the eager trivia map, and the measured `SY02` changes to share
+parser recovery scratch and inline expression paths. Later optimizations remain
+queued behind their measurement gates.
+
 The [Windows diagnostic study](performance-baseline.md#current-typed-ast-diagnostics-windows-2026-11-05)
 compares current typed syntax with itself. A one-entry inline list builder saved
 only about 3% of parse allocation requests on generated functions, with unchanged

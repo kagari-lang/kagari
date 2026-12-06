@@ -494,6 +494,7 @@ node!(
         supertraits: Option<Supertraits>,
         where_clause: Option<Box<WhereClause>>,
         open: Required<Token<tokens::LBrace>>,
+        #[recovery_slot(MEMBERS_FIELD)]
         members: Vec<Member>,
         close: Required<Token<tokens::RBrace>>,
     }
@@ -529,6 +530,7 @@ node!(
         target: Required<TypeSyntax>,
         where_clause: Option<Box<WhereClause>>,
         open: Required<Token<tokens::LBrace>>,
+        #[recovery_slot(MEMBERS_FIELD)]
         members: Vec<Member>,
         close: Required<Token<tokens::RBrace>>,
     }

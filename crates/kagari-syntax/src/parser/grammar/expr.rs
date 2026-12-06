@@ -572,7 +572,7 @@ impl Parser<'_> {
         } else {
             Built {
                 node: match path.node {
-                    Required::Present(path) => Required::Present(Expr::PathExpr(Box::new(path))),
+                    Required::Present(path) => Required::Present(Expr::PathExpr(path)),
                     Required::Missing { at } => Required::Missing { at },
                 },
                 depth: path.depth,

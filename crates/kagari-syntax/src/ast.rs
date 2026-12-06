@@ -38,13 +38,19 @@
 //! Examples explain syntax shape, not successful name resolution or typing.
 
 macro_rules! node {
-    ($(#[$meta:meta])* $name:ident { $($field:ident: $ty:ty),* $(,)? }) => {
+    (
+        $(#[$meta:meta])* $name:ident {
+            $($(#[recovery_slot($slot:ident)])? $field:ident: $ty:ty),* $(,)?
+        }
+    ) => {
         $(#[$meta])*
         #[derive(Debug)]
         pub struct $name {
             pub(crate) site: $crate::ast::site::SyntaxSite,
             $(pub $field: $ty,)*
         }
+
+        node!(@slots $name [$($field),*] [$($($slot = $field,)?)*]);
 
         impl $crate::ast::borrow::NodeData for $name {
             fn site(&self) -> $crate::ast::site::SyntaxSite {
@@ -73,6 +79,19 @@ macro_rules! node {
             }
         }
     };
+    (@slots $name:ident $fields:tt []) => {};
+    (@slots $name:ident $fields:tt [$($slot:ident = $field:ident,)+]) => {
+        impl $name {
+            $(pub(crate) const $slot: u16 = node!(@index $fields $field);)+
+        }
+    };
+    (@index [$($field:ident),*] $selected:ident) => {{
+        // Discriminants follow the same field list as traversal.
+        #[allow(dead_code, non_camel_case_types)]
+        #[repr(u16)]
+        enum Field { $($field),* }
+        Field::$selected as u16
+    }};
 }
 
 macro_rules! group {
