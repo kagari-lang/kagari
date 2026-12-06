@@ -1,5 +1,5 @@
-use super::{collect_module_abi, const_abi_value};
-use crate::source::lower::support::lower_scalar;
+use super::const_abi_value;
+use crate::source::lower::{module_contract, support::lower_scalar};
 use crate::tests::common::compilation;
 use crate::tests::standard::capture;
 use kagari_base::identity::DefinitionKind;
@@ -149,7 +149,8 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
             .check_program(declared.source().id(), &Default::default())
             .unwrap();
         let input = compilation(&program);
-        let abi = collect_module_abi(input.module(input.root()).unwrap()).unwrap();
+        let abi =
+            module_contract(input.module(input.root()).unwrap(), &Default::default()).unwrap();
         assert!(!abi.public_items.iter().any(|item| {
             matches!(item, PublicItem::Type(ty) if matches!(ty.name.as_str(), "Ref" | "RefMut"))
         }));
@@ -197,6 +198,8 @@ fn installed_native_declarations_keep_public_representation_and_payload_contract
                         .unwrap()
                         .facts()
                         .aggregates
+                        .scope(&Default::default())
+                        .unwrap()
                         .native_type(&native)
                         .is_some()
                 );
@@ -293,7 +296,7 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
             .unwrap();
         let input = compilation(&program);
         let checked = input.module(input.root()).unwrap();
-        let module = collect_module_abi(checked).unwrap();
+        let module = module_contract(checked, &Default::default()).unwrap();
         if declared.source().module_identity() == &Protocol::From.module() {
             // The declaration of TryInto retains Self::Error even though its blanket
             // implementation returns the destination's TryFrom::Error.
@@ -357,7 +360,8 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
             let record =
                 abi::trait_contract(owner, &module.public_items, &module.trait_contracts, &id)
                     .expect("lowered source trait");
-            let source = root.facts().aggregates.trait_(&id).unwrap();
+            let catalog = root.facts().aggregates.scope(&Default::default()).unwrap();
+            let source = catalog.trait_(&id).unwrap();
             assert_eq!(record.generic_params.len(), source.generic_params.len());
             assert_eq!(record.methods.len(), source.methods.len());
             for (slot, method) in source.methods.iter().enumerate() {
@@ -437,7 +441,8 @@ fn every_installed_callable_and_public_contract_passes_portable_validation() {
             .check_program(declared.source().id(), &Default::default())
             .unwrap();
         let input = compilation(&program);
-        let abi = collect_module_abi(input.module(input.root()).unwrap()).unwrap();
+        let abi =
+            module_contract(input.module(input.root()).unwrap(), &Default::default()).unwrap();
         let identity = declared.source().module_identity();
         named_verify::validate(
             &abi.named_declarations,

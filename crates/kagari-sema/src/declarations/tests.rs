@@ -3,6 +3,7 @@ use crate::{db::SemanticDb, tests::authored_sources};
 use kagari_base::identity::DefinitionKind;
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::names::NameNamespace;
+use std::sync::Arc;
 
 #[test]
 fn portable_type_lookup_requires_a_source_visible_declaration() {
@@ -43,6 +44,18 @@ fn portable_type_lookup_requires_a_source_visible_declaration() {
         .unwrap()
         .facts()
         .declarations;
+    let signed = file.signature_declarations(&cancel).unwrap();
+    let function = signed
+        .top_level(
+            file.source().module_identity(),
+            DefinitionKind::Function,
+            "identity",
+        )
+        .unwrap();
+    let body = file.body(function, &cancel).unwrap().unwrap();
+    for bound in [declarations, body.declarations()] {
+        assert!(Arc::ptr_eq(&signed.module, &bound.module));
+    }
     let imported = declarations.imported_types();
     let definitions = declarations;
     let hidden = snapshot

@@ -244,7 +244,7 @@ impl FunctionLowerer<'_, '_> {
                         continue;
                     }
                     let field_ref = self.aggregate_field_ref(&declaration, expected)?;
-                    let signature = self.environment.aggregates().field(&declaration).ok_or(
+                    let signature = self.catalog.field(&declaration).ok_or(
                         MirLoweringError::MissingBinding("struct pattern field signature"),
                     )?;
                     let TyKind::Struct(owner) = expected.kind() else {

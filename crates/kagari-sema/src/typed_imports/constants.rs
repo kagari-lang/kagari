@@ -1,7 +1,7 @@
 //! Canonical imported constant facts, never initializer syntax or alias-based identities.
 
 use crate::{
-    aggregates::AggregateCatalog,
+    aggregates::CatalogView,
     db::signatures::SignedModule,
     declarations::{Declaration, DeclarationId},
     resolver::resolved::ResolvedName,
@@ -39,7 +39,7 @@ impl ImportedConstants {
         modules: &HashMap<FileId, &SignedModule>,
         checked: &HashMap<FileId, OwnerConstants>,
         names: &DeclarationNames,
-        aggregates: &AggregateCatalog,
+        aggregates: &CatalogView<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut result = Self::default();

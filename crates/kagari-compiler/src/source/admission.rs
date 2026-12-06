@@ -101,7 +101,9 @@ impl<'a> CheckedModule<'a> {
                 ));
             }
         }
-        let contains = program.definition_scope_from(analysis);
+        let contains = program
+            .definition_scope_from(analysis, cancel)
+            .map_err(|_| AdmissionError::Cancelled)?;
         let provider = ProviderEvidence::admit(analysis, evidence, &contains, cancel)?;
         let provenance = update::collect(analysis, budget)
             .and_then(|record| {

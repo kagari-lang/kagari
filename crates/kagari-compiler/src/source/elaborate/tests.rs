@@ -358,11 +358,12 @@ fn main() -> i32 {
                     arguments,
                     ..
                 } => {
-                    let selected = input
+                    let catalog = input
                         .environment()
                         .aggregates()
-                        .trait_method(method)
+                        .scope(&Default::default())
                         .unwrap();
+                    let selected = catalog.trait_method(method).unwrap();
                     assert_eq!(selected.name, "read");
                     assert_eq!(selected.owner, interface.declaration);
                     assert_eq!(operand_spellings, ["value", "3"]);

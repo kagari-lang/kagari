@@ -105,7 +105,8 @@ fn closed_tuple_bridge_does_not_root_caller_private_layout_in_provider() {
         .position(|module| module.source().module_identity().path_eq(&["provider"]))
         .unwrap();
     let options = MirLoweringOptions::default();
-    let mut scheduler = Scheduler::new(&input, root_identity, &options, RequestQueue::new(&input));
+    let mut scheduler =
+        Scheduler::new(&input, root_identity, &options, RequestQueue::new(&input)).unwrap();
     scheduler.process_pending().unwrap();
     let before = scheduler.states[provider_index].usage;
     scheduler
@@ -300,7 +301,8 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
         arity: 3.try_into().unwrap(),
     });
     let options = MirLoweringOptions::default();
-    let mut scheduler = Scheduler::new(&input, input.root(), &options, RequestQueue::new(&input));
+    let mut scheduler =
+        Scheduler::new(&input, input.root(), &options, RequestQueue::new(&input)).unwrap();
     scheduler.close().unwrap();
     let requests = DemandRequests {
         functions: vec![closed.clone()],

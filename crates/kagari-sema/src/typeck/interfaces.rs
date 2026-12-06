@@ -2,7 +2,7 @@
 
 use crate::{
     DiagnosticBuffer,
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchError},
+    aggregates::{CatalogView, implementations::ImplementationSearchError},
     declarations::Declarations,
     typeck::GenericBounds,
     types::{TyExt, TypeSubstitution},
@@ -14,7 +14,7 @@ use kagari_types::ty::{NominalTy, Ty, TyKind};
 pub(super) fn validate_type(
     ty: &Ty,
     declarations: &Declarations,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     span: Span,
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
@@ -63,7 +63,7 @@ pub(super) fn validate_type(
     }
 }
 
-impl AggregateCatalog {
+impl CatalogView<'_> {
     /// Explain why an applied trait cannot erase its receiver, or admit its whole surface.
     ///
     /// Static trait references remain legal. This checks all associated outputs,

@@ -3,7 +3,7 @@
 use super::applications;
 use crate::{
     DiagnosticBuffer,
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
+    aggregates::{CatalogView, implementations::ImplementationSearchLimits},
     declarations::Declarations,
     types::{NominalTyExt, TyExt, TypeSubstitution},
 };
@@ -18,7 +18,7 @@ use {
 pub(super) fn validate(
     lowered: &LoweredModule,
     declarations: &Declarations,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) {

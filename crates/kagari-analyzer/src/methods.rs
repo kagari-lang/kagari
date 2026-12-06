@@ -53,18 +53,21 @@ impl FileQueries<'_> {
             .map(|(_, bounds)| bounds)
             .unwrap_or(&empty);
         let cancel = CancellationToken::default();
+        let Ok(catalog) = facts.aggregates.scope(&cancel) else {
+            return Vec::new();
+        };
         let query = members::MemberQuery {
-            aggregates: &facts.aggregates,
+            aggregates: &catalog,
             receiver: &receiver,
             assumptions,
             cancel: &cancel,
         };
         let mut candidates = Vec::new();
         let mut inherent_names = HashSet::new();
-        for method in facts.aggregates.inherent_methods() {
+        for method in catalog.inherent_methods() {
             let function = &method.function;
             let Some(mut substitution) = members::inherent_method_substitution(
-                &facts.aggregates,
+                &catalog,
                 method,
                 &receiver,
                 facts.lowered.source.module_identity(),
@@ -79,9 +82,7 @@ impl FileQueries<'_> {
                     .entry(parameter.identity())
                     .or_insert(Ty::unknown());
             }
-            let expected = facts
-                .aggregates
-                .normalize_type(&parameter.ty.substitute(&substitution));
+            let expected = catalog.normalize_type(&parameter.ty.substitute(&substitution));
             if expected.conflicts_with(&receiver)
                 || !query.bounds_allow(&function.bounds, &substitution, None, true)
             {
@@ -93,15 +94,14 @@ impl FileQueries<'_> {
             });
         }
         let scope = query.method_trait_scope(&facts.names.imports);
-        for interface in members::interfaces(&facts.aggregates, &receiver, assumptions, &cancel) {
+        for interface in members::interfaces(&catalog, &receiver, assumptions, &cancel) {
             if !scope.allows(&interface.declaration) {
                 continue;
             }
-            let Some(contract) = facts.aggregates.trait_(&interface.declaration) else {
+            let Some(contract) = catalog.trait_(&interface.declaration) else {
                 continue;
             };
-            let implementation = facts
-                .aggregates
+            let implementation = catalog
                 .concrete_interface_implementation(
                     &interface,
                     &receiver,
@@ -114,7 +114,7 @@ impl FileQueries<'_> {
                 )
                 .ok()
                 .flatten()
-                .and_then(|(id, _)| facts.aggregates.implementation_signature(&id));
+                .and_then(|(id, _)| catalog.implementation_signature(&id));
             for method in &contract.methods {
                 if inherent_names.contains(&method.name)
                     || !method.params.first().is_some_and(|p| p.name == "self")

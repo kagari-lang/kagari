@@ -44,8 +44,8 @@ impl SemanticDb {
         ] {
             hash.update(&(limit as u64).to_le_bytes());
         }
-        cancel.check()?;
         let fingerprint = hash.finalize().to_hex().to_string();
+        cancel.check()?;
         let _ = self.environment_fingerprint.set(fingerprint.clone());
         Ok(fingerprint)
     }

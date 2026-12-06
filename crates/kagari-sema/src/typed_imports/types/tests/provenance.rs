@@ -36,10 +36,10 @@ fn inherited_trait_surfaces_follow_edits_without_becoming_explicit_imports() {
         );
     }
     let old_root = old.module(root).unwrap();
-    let old_types = &old_root
+    let old_types = old_root
         .signature_declarations(&Default::default())
         .unwrap()
-        .imported_types;
+        .imported_types();
     let (parent_id, old_parent) = old_types
         .nominal_types
         .iter()
@@ -93,10 +93,10 @@ fn inherited_trait_surfaces_follow_edits_without_becoming_explicit_imports() {
         assert_eq!(before.revision(), after.revision());
     }
     let current_root = current.module(root).unwrap();
-    let current_types = &current_root
+    let current_types = current_root
         .signature_declarations(&Default::default())
         .unwrap()
-        .imported_types;
+        .imported_types();
     let current_parent = current_types.nominal_types.get(parent_id).unwrap();
     assert!(
         current_types

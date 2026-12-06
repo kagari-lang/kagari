@@ -5,7 +5,10 @@ use super::{
 };
 use crate::{
     AnalysisResult, DiagnosticBuffer,
-    aggregates::{AggregateCatalog, implementations::overlap::ImplementationOverlapIndex},
+    aggregates::{
+        AggregateCatalog, CatalogBuilder, CatalogView,
+        implementations::overlap::ImplementationOverlapIndex,
+    },
     analysis::error::AnalysisError,
     declarations::Declarations,
     language::items as language_items,
@@ -18,7 +21,7 @@ use crate::{
         diagnostics::anchor_items,
         supertraits::validate,
     },
-    typed_imports::types::{ImportedTypes, PureTypeSurfaces, TypeCatalog},
+    typed_imports::types::{ImportedTypes, PureTypeSurfaces, WorkspaceTypeSurfaces},
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -90,7 +93,7 @@ impl SignedModule {
     /// Validates signature contracts that require all modules' aggregate declarations to exist.
     fn completed_signatures(
         &self,
-        aggregates: &AggregateCatalog,
+        aggregates: &CatalogView<'_>,
         overlaps: &mut ImplementationOverlapIndex<'_>,
         cancel: &CancellationToken,
     ) -> Result<Option<Arc<AnalysisResult<ModuleSignatures>>>, Cancelled> {
@@ -155,8 +158,7 @@ impl DeclaredModule {
         contracts: Option<&CallableContracts>,
         cancel: &CancellationToken,
     ) -> Result<SignedModule, DefinitionReferenceError> {
-        let mut declarations = self.declarations.clone();
-        declarations.imported_types = imported_types;
+        let mut declarations = self.declarations.with_imported_types(imported_types);
         let signatures = Arc::new(
             check_signatures(&self.lowered, &declarations, contracts, cancel)
                 .map_err(|_| DefinitionReferenceError::Cancelled)?,
@@ -184,10 +186,15 @@ pub(super) fn prepare_signatures(
     cache: Option<WorkspaceCache>,
     cancel: &CancellationToken,
 ) -> Result<(SignatureFacts, Option<PureSignatures>), AnalysisError> {
-    let catalog = TypeCatalog::new(declared.values().map(|file| &file.header));
     let mut cache = cache;
-    let cached = match cache.as_ref().and_then(WorkspaceCache::signatures) {
-        Some(pure) if catalog.restore_surfaces(&pure.types, cancel)? => {
+    let replay = cache.as_ref().and_then(WorkspaceCache::signatures);
+    let (surfaces, restored) = WorkspaceTypeSurfaces::prepare(
+        declared.values().map(|file| &file.header),
+        replay.as_ref().map(|pure| &pure.types),
+        cancel,
+    )?;
+    let cached = match replay {
+        Some(pure) if restored => {
             #[cfg(test)]
             cache.as_ref().unwrap().count_type_surfaces();
             Some(pure)
@@ -203,7 +210,7 @@ pub(super) fn prepare_signatures(
     let mut pending = (cache.is_some() && cached.is_none())
         .then(|| -> Result<PureSignatures, Cancelled> {
             Ok(PureSignatures {
-                types: catalog.pure_surfaces(cancel)?,
+                types: surfaces.pure_surfaces(cancel)?,
                 functions: HashMap::default(),
             })
         })
@@ -211,7 +218,7 @@ pub(super) fn prepare_signatures(
     let mut imported_types = HashMap::default();
     for (id, file) in declared.iter() {
         cancel.check()?;
-        imported_types.insert(*id, catalog.bindings(file.header.names.facts(), cancel)?);
+        imported_types.insert(*id, surfaces.bindings(file.header.names.facts(), cancel)?);
     }
     let mut files = BTreeMap::new();
     let mut budget = graph.catalog.remaining_declarations();
@@ -243,23 +250,26 @@ pub(super) fn prepare_signatures(
         }
         files.insert(*id, signed);
     }
-    let mut aggregates = AggregateCatalog::default();
+    let mut builder = CatalogBuilder::default();
     for file in files.values() {
-        aggregates.add_module(
+        builder.add_module(
             &file.lowered,
             &file.declarations,
             file.signatures.facts(),
             cancel,
         )?;
     }
+    let aggregates = builder.finish(graph, cancel)?;
+    let workspace = aggregates.scope(cancel)?;
     let mut overlaps = ImplementationOverlapIndex::default();
     for file in files.values() {
-        overlaps.add_module(file.lowered(), file.declarations(), &aggregates, cancel)?;
+        overlaps.add_module(file.lowered(), file.declarations(), &workspace, cancel)?;
     }
     let mut shared_valid = true;
     for (id, file) in &mut files {
-        let visible = aggregates.for_module(file.source().module_identity(), graph, cancel)?;
-        if let Some(signatures) = file.completed_signatures(&visible, &mut overlaps, cancel)? {
+        let visible = aggregates.for_module(file.source().module_identity(), cancel)?;
+        let catalog = visible.scope(cancel)?;
+        if let Some(signatures) = file.completed_signatures(&catalog, &mut overlaps, cancel)? {
             file.signatures = signatures;
         }
         let declaration = &declared[id];

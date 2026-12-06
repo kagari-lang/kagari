@@ -287,7 +287,10 @@ fn project_signature(
     typed: &TypedFunction,
     cancel: &CancellationToken,
 ) -> Result<FnDecl, SourceInputError> {
-    let catalog = &module.aggregates;
+    let catalog = module
+        .aggregates
+        .scope(cancel)
+        .map_err(|_| SourceInputError::Cancelled)?;
     let method = catalog.trait_method(declaration);
     if header.kind == FunctionKind::TraitMethod && method.is_none() {
         return Err(SourceInputError::InvalidModule(

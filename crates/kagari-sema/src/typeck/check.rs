@@ -7,7 +7,7 @@ use crate::semantic::selection::BodySelection;
 use crate::tests::cancellation::body_compute_checkpoint;
 use crate::{
     AnalysisResult,
-    aggregates::{AggregateCatalog, traits::MethodSignature},
+    aggregates::{CatalogView, traits::MethodSignature},
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
     semantic::{
@@ -480,7 +480,7 @@ pub(crate) fn check_signatures(
 pub(crate) fn prepare_body_signatures(
     signatures: &ModuleSignatures,
     _declarations: &Declarations,
-    aggregates: &AggregateCatalog,
+    aggregates: &CatalogView<'_>,
     cancel: &CancellationToken,
 ) -> Result<Arc<BodySignatures>, Cancelled> {
     cancel.check()?;
@@ -1140,7 +1140,7 @@ pub(super) struct MethodComparison<'a> {
     pub receiver: &'a Ty,
     pub trait_owner: &'a DefinitionId,
     pub trait_arguments: &'a [Ty],
-    pub catalog: &'a AggregateCatalog,
+    pub catalog: &'a CatalogView<'a>,
     pub span: Span,
 }
 

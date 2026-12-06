@@ -2,7 +2,7 @@
 
 use crate::{
     aggregates::{
-        AggregateCatalog,
+        CatalogView,
         implementations::{ImplementationSearchLimits, ImplementationSignature},
     },
     typeck::{GenericBounds, table::match_implementation},
@@ -13,27 +13,29 @@ use kagari_types::ty::{NominalTy, Ty};
 #[cfg(test)]
 mod tests;
 
-impl AggregateCatalog {
+impl<'a> CatalogView<'a> {
     /// Match the declared receiver without discharging its bounds. Recursive
     /// searches use this projection while retaining their own search budget.
     pub(crate) fn declared_implementation_pattern(
         &self,
         interface: &NominalTy,
         receiver: &Ty,
-    ) -> Option<(&ImplementationSignature, TypeSubstitution)> {
-        let mut candidates = self.implementations().filter_map(|implementation| {
-            let substitution = match_implementation(
-                &implementation.trait_type,
-                interface,
-                &implementation.for_type,
-                receiver,
-                &implementation.generic_params,
-            )?;
-            if !implementation.accepts_receiver(receiver, &substitution) {
-                return None;
-            }
-            Some((implementation, substitution))
-        });
+    ) -> Option<(&'a ImplementationSignature, TypeSubstitution)> {
+        let mut candidates = self
+            .trait_implementations(&interface.declaration, Some(receiver))
+            .filter_map(|implementation| {
+                let substitution = match_implementation(
+                    &implementation.trait_type,
+                    interface,
+                    &implementation.for_type,
+                    receiver,
+                    &implementation.generic_params,
+                )?;
+                if !implementation.accepts_receiver(receiver, &substitution) {
+                    return None;
+                }
+                Some((implementation, substitution))
+            });
         let selected = candidates.next()?;
         candidates.next().is_none().then_some(selected)
     }
@@ -46,7 +48,7 @@ impl AggregateCatalog {
         interface: &NominalTy,
         receiver: &Ty,
         bounds: &GenericBounds,
-    ) -> Option<(&ImplementationSignature, TypeSubstitution)> {
+    ) -> Option<(&'a ImplementationSignature, TypeSubstitution)> {
         let (implementation, substitution) =
             self.declared_implementation_pattern(interface, receiver)?;
         let (selected, _) = self

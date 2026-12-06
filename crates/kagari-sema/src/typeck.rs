@@ -23,7 +23,7 @@ use crate::semantic::selection::BodySelection;
 use crate::typeck::diagnostics::{AnchoredDiagnostic, ItemAnchor};
 use crate::{
     AnalysisResult,
-    aggregates::AggregateCatalog,
+    aggregates::CatalogView,
     db::semantic_cache::BodyReuse,
     declarations::Declarations,
     semantic::signatures::{BodySignatures, TypedFunction, TypedFunctionBuffer},
@@ -110,7 +110,7 @@ pub(crate) struct TopLevelTypeIndex {
 /// Borrowed semantic catalogs and lookup indexes shared by a body checker.
 #[derive(Clone, Copy)]
 pub(crate) struct TypeIndexes<'a> {
-    pub(crate) aggregates: &'a AggregateCatalog,
+    pub(crate) aggregates: &'a CatalogView<'a>,
     pub(crate) imported_functions: &'a ImportedFunctions,
     pub(crate) declarations: &'a Declarations,
     pub(crate) cancel: &'a CancellationToken,
@@ -136,8 +136,8 @@ pub(crate) struct BodyInputs<'a> {
     pub imported_constants: &'a ImportedConstants,
     /// Source-matched constant prerequisites, prepared once for the body environment.
     pub constants: Option<&'a CheckedConstants>,
-    /// Visible nominal, trait and implementation contracts.
-    pub aggregates: &'a AggregateCatalog,
+    /// Scope acquired once for this pass and reused by its body checkers.
+    pub aggregates: &'a CatalogView<'a>,
     /// Optional detached body cache for the proven semantic environment.
     pub body_reuse: Option<BodyReuse<'a>>,
 }

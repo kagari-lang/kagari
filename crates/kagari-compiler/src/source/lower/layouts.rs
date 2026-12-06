@@ -41,9 +41,8 @@ impl Layouts {
         if !self.seeded {
             // Seed in exact definition order so hash iteration cannot change
             // executable layout slots.
-            let mut structures: Vec<_> = module
-                .environment()
-                .aggregates()
+            let catalog = planner.module_catalog;
+            let mut structures: Vec<_> = catalog
                 .structures()
                 .filter(|s| s.generic_params.is_empty())
                 .collect();
@@ -62,9 +61,7 @@ impl Layouts {
                         .unwrap_or_default(),
                 ));
             }
-            let mut enumerations: Vec<_> = module
-                .environment()
-                .aggregates()
+            let mut enumerations: Vec<_> = catalog
                 .enumerations()
                 .filter(|item| {
                     item.generic_params.is_empty()
@@ -92,9 +89,7 @@ impl Layouts {
             }
             {
                 self.scope.extend(
-                    module
-                        .environment()
-                        .aggregates()
+                    catalog
                         .enumerations()
                         .filter(|item| item.id.module() == module.source().module_identity())
                         .flat_map(|enumeration| {
@@ -197,6 +192,9 @@ impl Layouts {
         self.bridges = bridges.len();
         self.native_targets = planner.native_targets.len();
         self.interface_instances = planner.interface_instances.len();
+        // Reuse a defining scope across adjacent layouts without pinning a row
+        // for every module visited by the worklist.
+        let mut defining_scope = None;
         while let Some((mut ty, span)) = pending.pop_front() {
             planner.check()?;
             if !ty.is_concrete()
@@ -213,16 +211,35 @@ impl Layouts {
                     .with_span(span),
                 ));
             }
-            let parameters = match ty.kind() {
-                TyKind::Struct(nominal) if !ty.is_concrete() => planner
-                    .aggregate_catalog(&nominal.declaration)
-                    .structure(&nominal.declaration)
-                    .map(|template| template.generic_params.clone()),
-                TyKind::Enum(nominal) if !ty.is_concrete() => planner
-                    .aggregate_catalog(&nominal.declaration)
-                    .enumeration(&nominal.declaration)
-                    .map(|template| template.generic_params.clone()),
+            let catalog = match ty.kind() {
+                TyKind::Struct(nominal) | TyKind::Enum(nominal) => {
+                    let owner = nominal.declaration.module();
+                    if defining_scope
+                        .as_ref()
+                        .is_none_or(|(module, _)| module != owner)
+                    {
+                        drop(defining_scope.take());
+                        defining_scope = Some((
+                            owner.clone(),
+                            planner.definition_catalog(&nominal.declaration)?,
+                        ));
+                    }
+                    defining_scope.as_ref().map(|(_, scoped)| scoped.view())
+                }
                 _ => None,
+            };
+            let parameters = if ty.is_concrete() {
+                None
+            } else {
+                match ty.kind() {
+                    TyKind::Struct(nominal) => catalog
+                        .and_then(|view| view.structure(&nominal.declaration))
+                        .map(|template| template.generic_params.clone()),
+                    TyKind::Enum(nominal) => catalog
+                        .and_then(|view| view.enumeration(&nominal.declaration))
+                        .map(|template| template.generic_params.clone()),
+                    _ => None,
+                }
             };
             if let Some(parameters) = parameters {
                 let (mut nominal, complete) = match ty.into_kind() {
@@ -257,9 +274,8 @@ impl Layouts {
                     planner.host_types.insert(id);
                 }
                 TyKind::Struct(nominal) => {
-                    let template = planner
-                        .aggregate_catalog(&nominal.declaration)
-                        .structure(&nominal.declaration)
+                    let template = catalog
+                        .and_then(|view| view.structure(&nominal.declaration))
                         .ok_or(MirLoweringError::MissingBinding("struct layout template"))?;
                     if template.generic_params.len() != nominal.arguments.len() {
                         return Err(MirLoweringError::MissingBinding(
@@ -299,9 +315,8 @@ impl Layouts {
                     pending.extend(nominal.arguments.into_iter().map(|ty| (ty, span)));
                 }
                 TyKind::Enum(nominal) => {
-                    let template = planner
-                        .aggregate_catalog(&nominal.declaration)
-                        .enumeration(&nominal.declaration)
+                    let template = catalog
+                        .and_then(|view| view.enumeration(&nominal.declaration))
                         .ok_or(MirLoweringError::MissingBinding("enum layout template"))?;
                     if template.generic_params.len() != nominal.arguments.len() {
                         return Err(MirLoweringError::MissingBinding(

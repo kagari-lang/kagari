@@ -414,13 +414,13 @@ impl<'a> BodyChecker<'a> {
             PatternBound::Path(path) => path.single_name().and_then(|name| {
                 let target = self
                     .declarations
-                    .names
+                    .names()
                     .lookup(name, NameNamespace::Value)?
                     .target()?;
                 match project_name(
                     &self.names.catalog,
                     &target,
-                    self.declarations.names.source_unit(),
+                    self.declarations.names().source_unit(),
                 )? {
                     ResolvedName::Const(id) => self.const_values?.get(&id).cloned(),
                     _ => None,

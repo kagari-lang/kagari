@@ -15,6 +15,7 @@ use crate::source::elaborate::{
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_hir::hir::{expr::ExprKind, ids::ExprId};
 use kagari_sema::{
+    aggregates::CatalogView,
     compile_input::{
         body::{BodyRoot, CheckedBodyInput, bindings::BindingId, flow::BodyCompletion},
         environment::CheckedEnvironment,
@@ -28,6 +29,7 @@ use kagari_types::ty::Ty;
 pub(in crate::source) struct Builder<'a, 'c> {
     input: CheckedBodyInput<'a>,
     environment: CheckedEnvironment<'a>,
+    catalog: &'c CatalogView<'a>,
     completion: BodyCompletion<'a>,
     cancel: &'c CancellationToken,
     body: CheckedBody,
@@ -36,11 +38,13 @@ pub(in crate::source) struct Builder<'a, 'c> {
 impl<'a, 'c> Builder<'a, 'c> {
     pub(in crate::source) fn new(
         input: CheckedBodyInput<'a>,
+        catalog: &'c CatalogView<'a>,
         cancel: &'c CancellationToken,
     ) -> Result<Self, ElaborationError> {
         let mut builder = Self {
             input,
             environment: input.environment(),
+            catalog,
             completion: input.completion(),
             cancel,
             body: CheckedBody {

@@ -3,7 +3,7 @@ use super::{ApplicationContext, REQUIREMENT_LIMITS, check_requirement, validate}
 use crate::{
     DiagnosticBuffer,
     aggregates::{
-        AggregateCatalog,
+        CatalogView,
         implementations::{ImplementationSearchContext, ImplementationSearchError},
     },
     declarations::Declarations,
@@ -26,7 +26,7 @@ pub(super) fn check(
     module: &Module,
     declarations: &Declarations,
     signatures: &ModuleSignatures,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) {
@@ -127,7 +127,7 @@ struct Checker<'a> {
     module: &'a Module,
     table: &'a SignatureFacts,
     declarations: &'a Declarations,
-    catalog: &'a AggregateCatalog,
+    catalog: &'a CatalogView<'a>,
     diagnostics: &'a mut DiagnosticBuffer,
     cancel: &'a CancellationToken,
 }

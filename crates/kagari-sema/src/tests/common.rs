@@ -1,7 +1,7 @@
 use crate::semantic::selection::BodySelection;
 use crate::{
     AnalysisResult, DiagnosticBuffer,
-    aggregates::AggregateCatalog,
+    aggregates::CatalogBuilder,
     declarations::Declarations,
     resolver::resolved::ResolvedNames,
     semantic::body::ModuleFacts,
@@ -57,8 +57,7 @@ pub fn check_module(lowered: &LoweredModule, names: &ResolvedNames) -> AnalysisR
         lowered,
         &Default::default(),
     )
-    .unwrap()
-    .with_bindings(lowered, &names, &Default::default());
+    .unwrap();
     let mut signatures =
         check_signatures(lowered, &declarations, None, &Default::default()).unwrap();
     let mut budget = names.catalog.remaining_declarations();
@@ -70,8 +69,8 @@ pub fn check_module(lowered: &LoweredModule, names: &ResolvedNames) -> AnalysisR
         &Default::default(),
     )
     .unwrap();
-    let mut aggregates = AggregateCatalog::default();
-    aggregates
+    let mut builder = CatalogBuilder::default();
+    builder
         .add_module(
             lowered,
             &declarations,
@@ -79,6 +78,8 @@ pub fn check_module(lowered: &LoweredModule, names: &ResolvedNames) -> AnalysisR
             &Default::default(),
         )
         .unwrap();
+    let catalog = builder.finish_standalone(&Default::default()).unwrap();
+    let aggregates = catalog.scope(&Default::default()).unwrap();
     let mut diagnostics = DiagnosticBuffer::new();
     validate_signatures(
         lowered,
@@ -89,6 +90,7 @@ pub fn check_module(lowered: &LoweredModule, names: &ResolvedNames) -> AnalysisR
         &Default::default(),
     );
     signatures.diagnostics.extend(diagnostics);
+    let declarations = declarations.with_bindings(lowered, &names, &Default::default());
     check_bodies_controlled(
         lowered,
         &names,

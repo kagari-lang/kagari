@@ -34,11 +34,7 @@ pub fn impl_headers_overlap(
         (left_receiver, left_arguments),
         (right_receiver, right_arguments),
     ] {
-        let mut budget = ShapeBudget::new();
-        if once(receiver)
-            .chain(arguments)
-            .any(|ty| budget.visit(ty, 1, None).is_err())
-        {
+        if validate_overlap_header_shape(receiver, arguments, None).is_err() {
             return true;
         }
     }
@@ -53,6 +49,25 @@ pub fn impl_headers_overlap(
         }
     }
     true
+}
+
+/// Checks the same combined receiver-and-arguments shape budget as overlap matching.
+/// An invalid or oversized header cannot be pruned by its receiver constructor.
+///
+/// # Errors
+///
+/// Returns a shape error or caller cancellation; only a successful check
+/// permits constructor-based disjointness pruning.
+pub fn validate_overlap_header_shape(
+    receiver: &Ty,
+    arguments: &[Ty],
+    cancel: Option<&CancellationToken>,
+) -> Result<(), TypeTransformError> {
+    let mut budget = ShapeBudget::new();
+    for ty in once(receiver).chain(arguments) {
+        budget.visit(ty, 1, cancel)?;
+    }
+    Ok(())
 }
 
 /// The actual checked header, independently of its declaration/executable source.

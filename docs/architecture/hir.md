@@ -628,7 +628,9 @@ shares one counter across ordinary statement/expression visits, polling every 64
 visits, and retains an observed stop flag. Solver cancellation also sets that flag.
 `finish` rejects stopped work before any recovery placeholder can escape as a
 returned fact. Trait candidate/depth limits, inference rounds and constant budgets
-still count every semantic step independently of polling.
+remain independent of polling. Explicit implementation search charges each visible
+candidate probed in the relevant trait/receiver buckets before matching, not unrelated
+buckets. Intrinsic, projection and depth budgets still apply.
 
 Declaration identity forwarding polls at the ID leaf instead of repeating the
 same read in both enclosing records and their branch. Mapping still validates
@@ -1093,6 +1095,17 @@ results are retained in that view. A selected-body query prepares its own result
 functions may need lexical ancestor scopes and runtime static initializers, but not
 unrelated ordinary function checks. Batches share constant prerequisites across their
 selected modules. See [constant preparation](hir-flow.md#8-how-body-prerequisites-are-prepared).
+
+Signature preparation freezes declaration contracts and candidate indexes in one
+workspace [aggregate catalog](../../crates/kagari-sema/src/aggregates.rs). A retained
+module carries a visibility specification, not a reachability row. One cancellable
+`CatalogView` acquires the row for a checking pass and reuses it across its lookups.
+Modules in the same strongly connected component share a row; sorted and dense
+rows share a 1 MiB cache budget per catalog. Active and oversized uncached rows
+are pass-owned, not part of that cache budget. Declaration-only queries do not
+build this graph index. Canonical inherent methods are borrowed from the catalog,
+not copied into each importer. Whole-module and selected-body facts share the
+prepared module declarations but have distinct analysis-owned binding identities.
 
 **Reuse is narrower than retention.** An old view keeps its exact HIR, source maps
 and coordinates after an edit or cache eviction. A new view always prepares its own

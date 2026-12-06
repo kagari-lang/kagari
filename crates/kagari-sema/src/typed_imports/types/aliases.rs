@@ -1,11 +1,11 @@
 //! Declaration-scoped alias preparation shared by every importer in a snapshot.
 
+use super::TypeCatalogDraft;
 use crate::{
     db::declarations::DeclaredModule,
     declarations::{DeclarationId, Declarations},
     resolver::resolved::ResolvedName,
     typeck::{GenericBounds, aliases},
-    typed_imports::types::TypeCatalog,
     types::{NamedGenericParam, TyExt, TypeSubstitution},
 };
 use kagari_base::{
@@ -68,17 +68,17 @@ impl CanonicalAlias {
     }
 }
 
-impl TypeCatalog<'_> {
-    pub(super) fn prepare_aliases(&self, cancel: &CancellationToken) -> Result<(), Cancelled> {
+impl TypeCatalogDraft<'_> {
+    pub(super) fn prepare_aliases(&mut self, cancel: &CancellationToken) -> Result<(), Cancelled> {
         let mut owners = HashMap::default();
-        for module in self.modules.values() {
+        for &module in self.data.modules.values() {
             for alias in &module.lowered.module.headers.type_aliases {
                 cancel.check()?;
                 if let Some(id) = module
                     .declarations
                     .definition(ResolvedName::TypeAlias(alias.id))
                 {
-                    owners.insert(id.clone(), (*module, alias));
+                    owners.insert(id.clone(), (module, alias));
                 }
             }
         }
@@ -118,7 +118,7 @@ impl TypeCatalog<'_> {
         }
         for (id, &(module, alias)) in &owners {
             if !admitted.contains(&id) {
-                self.aliases.borrow_mut().insert(id.clone(), CanonicalAlias {
+                self.data.aliases.insert(id.clone(), CanonicalAlias {
                     parameters: module.declarations.parameters_of(id),
                     target: Ty::error(),
                     bounds: Default::default(),
@@ -135,14 +135,14 @@ impl TypeCatalog<'_> {
     }
 
     fn prepare_alias(
-        &self,
+        &mut self,
         id: DefinitionId,
         owners: &HashMap<DefinitionId, (&DeclaredModule, &TypeAlias)>,
         active: &mut HashSet<DefinitionId>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         cancel.check()?;
-        if self.aliases.borrow().contains_key(&id) {
+        if self.data.aliases.contains_key(&id) {
             return Ok(());
         }
         let Some(&(module, alias)) = owners.get(&id) else {
@@ -175,8 +175,8 @@ impl TypeCatalog<'_> {
                 if let Some(dependency) = dependency {
                     self.prepare_alias(dependency.clone(), owners, active, cancel)?;
                     if let Some(error) = self
+                        .data
                         .aliases
-                        .borrow()
                         .get(&dependency)
                         .and_then(|alias| alias.error.as_ref())
                     {
@@ -191,13 +191,14 @@ impl TypeCatalog<'_> {
                 }
             }
             if result.error.is_none() {
-                let mut declarations = module.declarations.clone();
-                declarations.imported_types = self.bindings(module.names.facts(), cancel)?;
+                let declarations = module
+                    .declarations
+                    .with_imported_types(self.data.bindings(module.names.facts(), cancel)?);
                 result = aliases::prepare(&module.lowered, alias, &declarations, cancel);
             }
             active.remove(&id);
         }
-        self.aliases.borrow_mut().insert(id, result);
+        self.data.aliases.insert(id, result);
         Ok(())
     }
 
@@ -217,7 +218,7 @@ impl TypeCatalog<'_> {
         if !matches!(source.item, SourceItem::TypeAlias(_)) {
             return None;
         }
-        let owner = self.modules.get(&source.unit.file)?;
+        let owner = self.data.modules.get(&source.unit.file)?;
         if !source
             .unit
             .matches(&owner.lowered, &owner.names.facts.catalog)
@@ -242,7 +243,7 @@ impl TypeCatalog<'_> {
         else {
             return true;
         };
-        let Some(owner) = self.modules.get(&source.unit.file) else {
+        let Some(owner) = self.data.modules.get(&source.unit.file) else {
             return false;
         };
         if !source

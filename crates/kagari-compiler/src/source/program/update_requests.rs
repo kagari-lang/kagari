@@ -25,7 +25,7 @@ use kagari_exec::{
 };
 use kagari_mir::verify::VerifiedMirModule;
 use kagari_sema::{
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
+    aggregates::{CatalogView, implementations::ImplementationSearchLimits},
     types::{TyExt, TypeSubstitution},
 };
 use kagari_types::ty::{Ty, TyKind, substitution::TypeTransformError};
@@ -274,7 +274,7 @@ impl RequestQueue {
     pub fn apply(
         &mut self,
         batch: DemandRequests,
-        catalog: &AggregateCatalog,
+        catalog: &CatalogView<'_>,
         root: &ModuleIdentity,
         cancel: &CancellationToken,
     ) -> Result<bool, MirLoweringError> {
@@ -305,7 +305,7 @@ impl RequestQueue {
     fn interface(
         &mut self,
         request: InterfaceRequest,
-        catalog: &AggregateCatalog,
+        catalog: &CatalogView<'_>,
         root: &ModuleIdentity,
         cancel: &CancellationToken,
     ) -> Result<bool, MirLoweringError> {

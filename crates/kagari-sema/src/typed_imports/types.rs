@@ -14,7 +14,7 @@ use kagari_hir::{
 };
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 
-use std::{cell::RefCell, collections::BTreeMap};
+use std::collections::BTreeMap;
 use {
     kagari_base::{
         cancellation::{CancellationToken, Cancelled},
@@ -64,11 +64,17 @@ pub struct ImportedTypes {
     pub(crate) aliases: HashMap<DefinitionId, aliases::CanonicalAlias>,
 }
 
-/// Borrowed declaration-stage modules and a lazily prepared shared nominal surface cache.
-pub(crate) struct TypeCatalog<'a> {
+/// Complete type surfaces tied to the exact declaration-stage modules of one workspace.
+pub(crate) struct WorkspaceTypeSurfaces<'a>(TypeSurfaceData<'a>);
+
+struct TypeCatalogDraft<'a> {
+    data: TypeSurfaceData<'a>,
+}
+
+struct TypeSurfaceData<'a> {
     modules: HashMap<FileId, &'a DeclaredModule>,
-    surfaces: RefCell<Option<HashMap<DefinitionId, ImportedType>>>,
-    aliases: RefCell<HashMap<DefinitionId, aliases::CanonicalAlias>>,
+    surfaces: HashMap<DefinitionId, ImportedType>,
+    aliases: HashMap<DefinitionId, aliases::CanonicalAlias>,
 }
 
 /// Refined import data independent of declaration/navigation records.
@@ -78,16 +84,34 @@ pub(crate) struct PureTypeSurfaces {
     supertraits: HashMap<DefinitionId, Vec<NominalTy>>,
 }
 
-impl<'a> TypeCatalog<'a> {
-    pub(crate) fn new(modules: impl IntoIterator<Item = &'a DeclaredModule>) -> Self {
-        Self {
-            surfaces: Default::default(),
-            aliases: Default::default(),
-            modules: modules
-                .into_iter()
-                .map(|m| (m.lowered.source.id(), m))
-                .collect(),
+impl<'a> WorkspaceTypeSurfaces<'a> {
+    /// Builds a complete snapshot. The second result reports whether replay bound
+    /// successfully to the current declaration inventory.
+    pub(crate) fn prepare(
+        modules: impl IntoIterator<Item = &'a DeclaredModule>,
+        replay: Option<&PureTypeSurfaces>,
+        cancel: &CancellationToken,
+    ) -> Result<(Self, bool), Cancelled> {
+        cancel.check()?;
+        let mut draft = TypeCatalogDraft {
+            data: TypeSurfaceData {
+                modules: modules
+                    .into_iter()
+                    .map(|module| (module.lowered.source.id(), module))
+                    .collect(),
+                surfaces: HashMap::default(),
+                aliases: HashMap::default(),
+            },
+        };
+        let restored = match replay {
+            Some(pure) => draft.restore_surfaces(pure, cancel)?,
+            None => false,
+        };
+        if !restored {
+            draft.prepare_surfaces(cancel)?;
         }
+        cancel.check()?;
+        Ok((Self(draft.data), restored))
     }
 
     /// Projects reachable type/variant declarations and required parent trait surfaces for an importer.
@@ -96,9 +120,39 @@ impl<'a> TypeCatalog<'a> {
         names: &DeclarationNames,
         cancel: &CancellationToken,
     ) -> Result<ImportedTypes, Cancelled> {
-        self.prepare_surfaces(cancel)?;
+        self.0.bindings(names, cancel)
+    }
+
+    pub(crate) fn pure_surfaces(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<PureTypeSurfaces, Cancelled> {
+        let supertraits = self
+            .0
+            .surfaces
+            .iter()
+            .map(|(id, surface)| {
+                cancel.check()?;
+                Ok((id.clone(), surface.supertraits.clone()))
+            })
+            .collect::<Result<_, Cancelled>>()?;
+        let aliases = self.0.aliases.clone();
+        cancel.check()?;
+        Ok(PureTypeSurfaces {
+            aliases,
+            supertraits,
+        })
+    }
+}
+
+impl TypeSurfaceData<'_> {
+    fn bindings(
+        &self,
+        names: &DeclarationNames,
+        cancel: &CancellationToken,
+    ) -> Result<ImportedTypes, Cancelled> {
         let mut result = ImportedTypes {
-            aliases: self.aliases.borrow().clone(),
+            aliases: self.aliases.clone(),
             ..Default::default()
         };
         for source in names.catalog.reachable_sources(&names.items, cancel)? {
@@ -119,7 +173,6 @@ impl<'a> TypeCatalog<'a> {
                 result.variants.insert(id.clone(), declaration.clone());
             }
         }
-        let cache = self.surfaces.borrow();
         let mut pending = result
             .resolutions
             .values()
@@ -129,13 +182,11 @@ impl<'a> TypeCatalog<'a> {
             })
             .collect::<Vec<_>>();
         // Local projections must observe the same refined generation as imports,
-        // including during alias preparation when the alias cache is partial.
+        // including during alias preparation when the draft has only some aliases.
         if let Some(unit) = names.items.source_unit() {
             pending.extend(
-                cache
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|cache| cache.iter())
+                self.surfaces
+                    .iter()
                     .filter(|(_, surface)| &surface.id.unit == unit)
                     .map(|(id, _)| id.clone()),
             );
@@ -145,7 +196,7 @@ impl<'a> TypeCatalog<'a> {
             if result.nominal_types.contains_key(&id) {
                 continue;
             }
-            let Some(item) = cache.as_ref().and_then(|cache| cache.get(&id)) else {
+            let Some(item) = self.surfaces.get(&id) else {
                 continue;
             };
             pending.extend(
@@ -192,7 +243,6 @@ impl<'a> TypeCatalog<'a> {
                     declaration,
                     ty: self
                         .aliases
-                        .borrow()
                         .get(identity)
                         .map_or(Ty::error(), |alias| alias.target.clone()),
                     trait_methods: Vec::new(),
@@ -204,18 +254,15 @@ impl<'a> TypeCatalog<'a> {
         let Some(surface) = Self::surface(module, source) else {
             return Ok(None);
         };
-        let imported = self
-            .surfaces
-            .borrow()
-            .as_ref()
-            .and_then(|cache| {
-                cache.get(module.declarations.definition(match item {
-                    SourceItem::Struct(id) => ResolvedName::Struct(id),
-                    SourceItem::Enum(id) => ResolvedName::Enum(id),
-                    SourceItem::Trait(id) => ResolvedName::Trait(id),
-                    _ => return None,
-                })?)
+        let imported = module
+            .declarations
+            .definition(match item {
+                SourceItem::Struct(id) => ResolvedName::Struct(id),
+                SourceItem::Enum(id) => ResolvedName::Enum(id),
+                SourceItem::Trait(id) => ResolvedName::Trait(id),
+                _ => return Ok(Some(surface)),
             })
+            .and_then(|id| self.surfaces.get(id))
             .cloned();
         Ok(Some(imported.unwrap_or(surface)))
     }
@@ -313,13 +360,15 @@ impl<'a> TypeCatalog<'a> {
             },
         })
     }
+}
 
+impl TypeCatalogDraft<'_> {
     fn initial_surfaces(
         &self,
         cancel: &CancellationToken,
     ) -> Result<HashMap<DefinitionId, ImportedType>, Cancelled> {
         let mut initial = HashMap::default();
-        for module in self.modules.values() {
+        for module in self.data.modules.values() {
             cancel.check()?;
             let Some(unit) = module.declarations.source_unit(&module.lowered) else {
                 continue;
@@ -330,7 +379,7 @@ impl<'a> TypeCatalog<'a> {
                     unit,
                     item: SourceItem::Trait(item.id),
                 };
-                if let Some(surface) = Self::surface(module, source) {
+                if let Some(surface) = TypeSurfaceData::surface(module, source) {
                     let TyKind::Trait(ty) = surface.ty.kind() else {
                         unreachable!("trait surface");
                     };
@@ -341,8 +390,8 @@ impl<'a> TypeCatalog<'a> {
         Ok(initial)
     }
 
-    pub(crate) fn restore_surfaces(
-        &self,
+    fn restore_surfaces(
+        &mut self,
         pure: &PureTypeSurfaces,
         cancel: &CancellationToken,
     ) -> Result<bool, Cancelled> {
@@ -358,7 +407,7 @@ impl<'a> TypeCatalog<'a> {
             surface.supertraits.clone_from(parents);
         }
         let mut aliases = 0;
-        for module in self.modules.values() {
+        for module in self.data.modules.values() {
             for alias in &module.lowered.module.headers.type_aliases {
                 cancel.check()?;
                 let Some(id) = module
@@ -376,50 +425,25 @@ impl<'a> TypeCatalog<'a> {
         if aliases != pure.aliases.len() {
             return Ok(false);
         }
-        *self.aliases.borrow_mut() = pure.aliases.clone();
-        *self.surfaces.borrow_mut() = Some(surfaces);
+        self.data.aliases = pure.aliases.clone();
+        self.data.surfaces = surfaces;
         Ok(true)
     }
 
-    pub(crate) fn pure_surfaces(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<PureTypeSurfaces, Cancelled> {
-        self.prepare_surfaces(cancel)?;
-        let supertraits = self
-            .surfaces
-            .borrow()
-            .as_ref()
-            .expect("prepared surfaces")
-            .iter()
-            .map(|(id, surface)| {
-                cancel.check()?;
-                Ok((id.clone(), surface.supertraits.clone()))
-            })
-            .collect::<Result<_, Cancelled>>()?;
-        Ok(PureTypeSurfaces {
-            aliases: self.aliases.borrow().clone(),
-            supertraits,
-        })
-    }
-
-    fn prepare_surfaces(&self, cancel: &CancellationToken) -> Result<(), Cancelled> {
-        if self.surfaces.borrow().is_some() {
-            return Ok(());
-        }
-        *self.surfaces.borrow_mut() = Some(self.initial_surfaces(cancel)?);
+    fn prepare_surfaces(&mut self, cancel: &CancellationToken) -> Result<(), Cancelled> {
+        self.data.surfaces = self.initial_surfaces(cancel)?;
         self.prepare_aliases(cancel)?;
         // Alias targets can project inherited members, while parent arguments
         // can contain aliases. Refine both against the preceding surface rather
         // than permanently caching failures from an incomplete dependency view.
         for _ in 0..64 {
-            let previous_aliases = self.aliases.borrow().clone();
-            let previous = self.surfaces.borrow().as_ref().unwrap().clone();
-            let mut next = previous.clone();
-            for module in self.modules.values() {
+            let previous_aliases = self.data.aliases.clone();
+            let mut next = self.data.surfaces.clone();
+            for module in self.data.modules.values() {
                 cancel.check()?;
-                let mut declarations = module.declarations.clone();
-                declarations.imported_types = self.bindings(module.names.facts(), cancel)?;
+                let declarations = module
+                    .declarations
+                    .with_imported_types(self.data.bindings(module.names.facts(), cancel)?);
                 for item in &module.lowered.module.headers.traits {
                     let Some(id) = declarations.definition(ResolvedName::Trait(item.id)) else {
                         continue;
@@ -434,15 +458,15 @@ impl<'a> TypeCatalog<'a> {
                     }
                 }
             }
-            let unchanged = next == previous;
-            *self.surfaces.borrow_mut() = Some(next);
-            self.aliases.borrow_mut().clear();
+            let unchanged = next == self.data.surfaces;
+            self.data.surfaces = next;
+            self.data.aliases.clear();
             self.prepare_aliases(cancel)?;
-            if unchanged && *self.aliases.borrow() == previous_aliases {
+            if unchanged && self.data.aliases == previous_aliases {
                 return Ok(());
             }
         }
-        for alias in self.aliases.borrow_mut().values_mut() {
+        for alias in self.data.aliases.values_mut() {
             alias.target = Ty::error();
             alias.error = Some(
                 "alias and supertrait dependencies did not converge within 64 refinement rounds"

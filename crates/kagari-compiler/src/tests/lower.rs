@@ -36,7 +36,7 @@ fn lower_budgeted_root(
         .check()
         .map_err(|_| MirLoweringError::Cancelled)?;
     let input = compilation(program);
-    let inputs = ModuleLoweringInputs::new(&input);
+    let inputs = ModuleLoweringInputs::new(&input, &options.cancel)?;
     let mut state =
         ModuleLowering::initialize(input.module(input.root()).unwrap(), &inputs, options)?;
     state.process(&Default::default(), &inputs, options)?;

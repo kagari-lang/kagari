@@ -86,13 +86,16 @@ fn definitions_are_module_owned_but_bindings_are_analysis_and_body_owned() {
         first_owner,
     ));
     assert!(independent_program.source_module(first_unit).is_none());
-    assert!(first_program.definition_scope_from(first_owner)(owner));
+    assert!(first_program
+        .definition_scope_from(first_owner, &cancel)
+        .unwrap()(owner));
     assert!(!first_program
-        .definition_scope_from(independent_module.checked_analysis())(
-        owner
-    ));
+        .definition_scope_from(independent_module.checked_analysis(), &cancel)
+        .unwrap()(owner));
     let cloned_owner = (*first_owner).clone();
-    assert!(!first_program.definition_scope_from(&cloned_owner)(owner));
+    assert!(!first_program
+        .definition_scope_from(&cloned_owner, &cancel)
+        .unwrap()(owner));
     let body_key = |module: &CheckedSourceModule<'_>| {
         let function = module
             .headers()

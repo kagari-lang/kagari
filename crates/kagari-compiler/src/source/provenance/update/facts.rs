@@ -34,6 +34,12 @@ impl BodyBuilder {
                     .imported_functions
                     .get(&name)
                     .map(|function| &function.site)
+                    .or_else(|| {
+                        module
+                            .aggregates
+                            .inherent_method_by_id(id)
+                            .map(|method| &method.site)
+                    })
                     .or_else(|| module.imported_constants.get(id).map(|item| &item.site))
                     .or_else(|| module.imported_statics.get(id).map(|item| &item.site))
                     .or_else(|| {

@@ -9,7 +9,7 @@ mod tests;
 use crate::aggregates::traits::TraitSignature;
 use crate::{
     DiagnosticBuffer,
-    aggregates::{AggregateCatalog, EnumSignature},
+    aggregates::{CatalogView, EnumSignature},
     declarations::{DeclarationId, Declarations},
     resolver::resolved::ResolvedName,
 };
@@ -135,7 +135,7 @@ pub(crate) fn derive_failure_origin(actual: &mut EnumSignature) {
 pub(crate) fn validate_shapes(
     lowered: &LoweredModule,
     declarations: &Declarations,
-    aggregates: &AggregateCatalog,
+    aggregates: &CatalogView<'_>,
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) {
@@ -160,7 +160,7 @@ pub(crate) fn validate_shapes(
             }));
         }
     }
-    for (role, id) in &declarations.language_items {
+    for (role, id) in declarations.language_items() {
         if cancel.check().is_err() {
             return;
         }

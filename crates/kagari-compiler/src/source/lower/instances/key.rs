@@ -3,7 +3,7 @@ use super::{Instance, MirLoweringOptions, instantiate, unresolved_type};
 use crate::source::lower::MirLoweringError;
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::exec_types::{ConcreteFunctionIdentity, GeneratedEntry};
-use kagari_sema::aggregates::AggregateCatalog;
+use kagari_sema::aggregates::CatalogView;
 use kagari_types::ty::{Ty, TyKind};
 
 use std::sync::Arc;
@@ -37,7 +37,7 @@ impl Instance {
 
     pub(in crate::source::lower) fn lower(
         &self,
-        catalog: &AggregateCatalog,
+        catalog: &CatalogView<'_>,
         options: &MirLoweringOptions,
         span: Span,
     ) -> Result<ConcreteFunctionIdentity, MirLoweringError> {

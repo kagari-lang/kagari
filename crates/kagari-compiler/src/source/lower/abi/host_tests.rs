@@ -1,4 +1,3 @@
-use super::collect_module_abi;
 use crate::tests::{common::compilation_with, provider, standard::capture};
 use crate::{
     bytecode::lower_program_to_bytecode,
@@ -8,7 +7,7 @@ use crate::{
             elaborate,
             model::{CheckedExprKind, CheckedPlaceKind},
         },
-        lower::MirLoweringError,
+        lower::{MirLoweringError, module_contract},
         program::{SourceProgramError, lower_program_to_mir},
     },
 };
@@ -246,7 +245,7 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
         .iter()
         .find(|module| module.source().module_identity() == &provider_owner)
         .unwrap();
-    let abi = collect_module_abi(provider).unwrap();
+    let abi = module_contract(provider, &Default::default()).unwrap();
     let [PublicItem::Type(ty)] = abi.public_items.as_slice() else {
         panic!("external type ABI")
     };

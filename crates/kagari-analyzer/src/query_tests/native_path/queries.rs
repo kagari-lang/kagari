@@ -51,8 +51,7 @@ fn host_methods_keep_checked_receiver_targets_and_offline_documentation() {
             target.signature.implementation,
             FunctionImplementation::Native
         );
-        let identity = method.clone();
-        assert_eq!(target.declaration, identity);
+        assert_eq!(target.declaration, &method);
         assert_eq!(target.signature.params.len(), 2);
         let start = PROVIDER.find("fn add(").unwrap() + "fn ".len();
         assert_eq!(
@@ -106,7 +105,10 @@ fn host_methods_keep_checked_receiver_targets_and_offline_documentation() {
             .unwrap()
             .call_signature_at(offset)
             .unwrap();
-        assert_eq!(signature.declaration, DeclarationId::Definition(identity));
+        assert_eq!(
+            signature.declaration,
+            DeclarationId::Definition(method.clone())
+        );
         assert_eq!(
             signature.parameters,
             [("amount".into(), Ty::builtin(BuiltinType::I32))]

@@ -1,7 +1,7 @@
 //! Language protocols have declaration identities and ordinary trait contracts.
 
 use crate::{
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
+    aggregates::{CatalogView, implementations::ImplementationSearchLimits},
     builtin::surface,
     typeck::GenericBounds,
     types::TyExt,
@@ -19,14 +19,14 @@ use std::collections::BTreeMap;
 /// HIR type views of compiler-recognized protocols whose declarations remain ordinary traits.
 pub trait ProtocolSemantics {
     /// Builds the protocol's canonical nominal identity before applying arguments.
-    fn nominal(self, catalog: &AggregateCatalog) -> Option<NominalTy>;
+    fn nominal(self, catalog: &CatalogView<'_>) -> Option<NominalTy>;
 
     /// Applies intrinsic receiver-dependent arguments and associated outputs.
-    fn intrinsic_view(self, catalog: &AggregateCatalog, receiver: &Ty) -> Option<NominalTy>;
+    fn intrinsic_view(self, catalog: &CatalogView<'_>, receiver: &Ty) -> Option<NominalTy>;
 }
 
 impl ProtocolSemantics for Protocol {
-    fn nominal(self, catalog: &AggregateCatalog) -> Option<NominalTy> {
+    fn nominal(self, catalog: &CatalogView<'_>) -> Option<NominalTy> {
         Some(NominalTy {
             declaration: catalog.protocol(self)?.clone(),
             arguments: vec![],
@@ -34,7 +34,7 @@ impl ProtocolSemantics for Protocol {
         })
     }
 
-    fn intrinsic_view(self, catalog: &AggregateCatalog, receiver: &Ty) -> Option<NominalTy> {
+    fn intrinsic_view(self, catalog: &CatalogView<'_>, receiver: &Ty) -> Option<NominalTy> {
         let mut view = self.nominal(catalog)?;
         if self.binary_operator() {
             view.arguments.push(receiver.clone());
@@ -174,7 +174,7 @@ pub fn intrinsic_output(interface: &NominalTy, receiver: &Ty) -> Option<Ty> {
 pub fn intrinsic_applies(
     interface: &NominalTy,
     receiver: &Ty,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
 ) -> bool {
     applies(interface, receiver, catalog, bounds, true)
@@ -183,7 +183,7 @@ pub fn intrinsic_applies(
 pub(crate) fn intrinsic_applies_bounded(
     interface: &NominalTy,
     receiver: &Ty,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
 ) -> bool {
     applies(interface, receiver, catalog, bounds, false)
@@ -192,7 +192,7 @@ pub(crate) fn intrinsic_applies_bounded(
 fn applies(
     interface: &NominalTy,
     receiver: &Ty,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
     search: bool,
 ) -> bool {
@@ -220,7 +220,7 @@ pub(crate) fn intrinsic_shape_applies(
     kind: Protocol,
     interface: &NominalTy,
     receiver: &Ty,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
 ) -> bool {
     applied_shape(kind, interface, receiver, catalog, || {
@@ -232,7 +232,7 @@ fn applied_shape(
     kind: Protocol,
     interface: &NominalTy,
     receiver: &Ty,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     holds: impl FnOnce() -> bool,
 ) -> bool {
     if kind == Protocol::From {
@@ -257,7 +257,7 @@ fn applied_shape(
 }
 
 /// Builds the ordinary Ordering type, optionally wrapped in the registered Option type.
-pub fn ordering_type(catalog: &AggregateCatalog, optional: bool) -> Ty {
+pub fn ordering_type(catalog: &CatalogView<'_>, optional: bool) -> Ty {
     let Some(ordering) = catalog
         .language_enum(&binding::ordering_declaration())
         .cloned()
@@ -290,7 +290,7 @@ pub fn ordering_type(catalog: &AggregateCatalog, optional: bool) -> Ty {
 pub fn intrinsic_holds(
     protocol: Protocol,
     ty: &Ty,
-    catalog: Option<&AggregateCatalog>,
+    catalog: Option<&CatalogView<'_>>,
     bounds: &GenericBounds,
 ) -> bool {
     if LangRole::from_protocol(protocol).is_none() {
@@ -331,7 +331,7 @@ pub fn intrinsic_holds(
 fn intrinsic_shape_holds(
     protocol: Protocol,
     ty: &Ty,
-    catalog: Option<&AggregateCatalog>,
+    catalog: Option<&CatalogView<'_>>,
     bounds: &GenericBounds,
 ) -> bool {
     if LangRole::from_protocol(protocol).is_none()
@@ -434,7 +434,7 @@ fn intrinsic_shape_holds(
 pub fn iteration_outputs(
     kind: Protocol,
     receiver: &Ty,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
 ) -> Option<BTreeMap<DefinitionId, Ty>> {
     iteration_output_types(kind, receiver, catalog, bounds, true)
@@ -443,7 +443,7 @@ pub fn iteration_outputs(
 pub(crate) fn assumed_iteration_outputs(
     kind: Protocol,
     receiver: &Ty,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
 ) -> Option<BTreeMap<DefinitionId, Ty>> {
     iteration_output_types(kind, receiver, catalog, bounds, false)
@@ -452,7 +452,7 @@ pub(crate) fn assumed_iteration_outputs(
 fn iteration_output_types(
     kind: Protocol,
     receiver: &Ty,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
     search: bool,
 ) -> Option<BTreeMap<DefinitionId, Ty>> {
@@ -552,7 +552,7 @@ fn iteration_output_types(
 pub(crate) fn iteration_view_outputs(
     kind: Protocol,
     receiver: &Ty,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     inherited: &[NominalTy],
 ) -> Option<BTreeMap<DefinitionId, Ty>> {
     if let Some(parent) = inherited
@@ -576,7 +576,7 @@ pub(crate) fn iteration_view_outputs(
 }
 
 fn iterable_outputs(
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     receiver: &Ty,
     item: Ty,
 ) -> Option<BTreeMap<DefinitionId, Ty>> {
@@ -603,7 +603,7 @@ pub(crate) fn iteration_outputs_match(
 
 /// Identity Iterable's proof obligation, for recursive searches using one budget.
 pub fn iterator_requirement(
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     interface: &NominalTy,
     receiver: &Ty,
 ) -> Option<NominalTy> {

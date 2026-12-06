@@ -135,17 +135,8 @@ impl FunctionLowerer<'_, '_> {
         field: &DefinitionId,
         receiver: &Ty,
     ) -> Result<AggregateFieldRef, MirLoweringError> {
-        let field = self
-            .environment
-            .aggregates()
-            .field(field)
-            .expect("checked field contract");
-        if self
-            .environment
-            .aggregates()
-            .native_type(&field.owner)
-            .is_some()
-        {
+        let field = self.catalog.field(field).expect("checked field contract");
+        if self.catalog.native_type(&field.owner).is_some() {
             return Err(MirLoweringError::UnsupportedExpr(
                 "Native type field access requires runtime field adapters",
             ));

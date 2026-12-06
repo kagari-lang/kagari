@@ -241,15 +241,18 @@ fn checked_type_export(
                 arity: u32::try_from(alias.parameters.len()).map_err(|_| invalid())?,
             });
         }
-        let target = module.aggregates.normalize_type(&alias.target);
-        let target = module.aggregates.canonical_value_type(&target);
+        let catalog = module
+            .aggregates
+            .scope(cancel)
+            .map_err(|_| ProgramCheckError::Cancelled)?;
+        let target = catalog.canonical_value_type(&catalog.normalize_type(&alias.target));
         if !target.is_concrete() {
             return Err(invalid());
         }
         target
             .visit_definition_ids(
                 &mut |id| {
-                    if module.aggregates.includes_module(id.module()) && program.declares(id) {
+                    if catalog.includes_module(id.module()) && program.declares(id) {
                         Ok(())
                     } else {
                         Err(DefinitionReferenceError::InvalidContract)

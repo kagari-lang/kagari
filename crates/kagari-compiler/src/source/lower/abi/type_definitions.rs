@@ -10,16 +10,17 @@ use crate::source::{
 };
 use kagari_exec::declarations::{FieldDef, TypeDeclaration, TypeDef, TypeDefKind};
 use kagari_hir::hir::item::Item;
-use kagari_sema::resolver::resolved::ResolvedName;
+use kagari_sema::{aggregates::CatalogView, resolver::resolved::ResolvedName};
 use kagari_types::{declaration::VariantDef, visibility::Visibility};
 
 pub(super) fn lower(
     module: &CheckedModule<'_>,
+    catalog: &CatalogView<'_>,
     item: Item,
 ) -> Result<(Visibility, TypeDeclaration), MirLoweringError> {
     let headers = module.headers();
     let environment = module.environment();
-    let catalog = environment.aggregates();
+
     let identity = |name| {
         environment
             .definition(name)
@@ -47,7 +48,7 @@ pub(super) fn lower(
                             host_policy: None,
                             visibility: field.visibility,
                             name: field.name.clone(),
-                            ty: abi_type(module, &field.ty),
+                            ty: abi_type(catalog, &field.ty),
                             mutable: field.writeability.is_var(),
                         })
                         .collect(),
@@ -80,7 +81,7 @@ pub(super) fn lower(
                             payload: variant
                                 .payload
                                 .iter()
-                                .map(|ty| abi_type(module, ty))
+                                .map(|ty| abi_type(catalog, ty))
                                 .collect(),
                         })
                         .collect(),

@@ -4,7 +4,7 @@
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 use crate::{
     aggregates::{
-        AggregateCatalog, ModuleIndexes,
+        CatalogView, ModuleBuilder,
         traits::{MethodDefault, MethodSignature},
     },
     declarations::Declarations,
@@ -28,7 +28,7 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 /// Cancellation or resource exhaustion during bounded trait implementation search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +42,7 @@ pub enum ImplementationSearchError {
 /// Explicit candidate/depth limits for one implementation lookup.
 #[derive(Debug, Clone, Copy)]
 pub struct ImplementationSearchLimits {
-    /// Maximum candidate checks, including recursive requirements.
+    /// Maximum visible bucket inspections and other bounded proof work, including recursive requirements.
     pub max_checks: usize,
     /// Maximum nested implementation requirements.
     pub max_depth: usize,
@@ -122,7 +122,8 @@ impl<'a> SearchBudget<'a> {
         })
     }
 
-    fn check_candidate(&mut self) -> Result<(), ImplementationSearchError> {
+    // The shared counter also bounds intrinsic proofs and projection rewrites.
+    fn charge_check(&mut self) -> Result<(), ImplementationSearchError> {
         #[cfg(test)]
         checkpoint(Checkpoint::TraitCandidates);
         self.cancel
@@ -175,7 +176,7 @@ struct ApplicationScan<'a> {
     output_mismatches: usize,
 }
 
-impl AggregateCatalog {
+impl<'a> CatalogView<'a> {
     /// Additional protocol semantics, independent of the package orphan check.
     pub fn standard_override_error(
         &self,
@@ -224,10 +225,11 @@ impl AggregateCatalog {
             } else {
                 Protocol::Iterator
             };
-            if self.implementations().any(|candidate| {
-                Some(&candidate.trait_type.declaration) == self.protocol(other)
-                    && possibly_overlapping_impls(&candidate.for_type, &implementation.for_type)
-            }) {
+            if let Some(other) = self.protocol(other)
+                && self.trait_implementations(other, None).any(|candidate| {
+                    possibly_overlapping_impls(&candidate.for_type, &implementation.for_type)
+                })
+            {
                 return Some("Iterator already supplies identity Iterable");
             }
         }
@@ -296,7 +298,7 @@ impl AggregateCatalog {
         visiting: &mut HashSet<(NominalTy, Ty)>,
         budget: &mut SearchBudget<'_>,
     ) -> Result<bool, ImplementationSearchError> {
-        budget.check_candidate()?;
+        budget.charge_check()?;
         let interface = protocol.nominal(self);
         if interface
             .as_ref()
@@ -343,19 +345,28 @@ impl AggregateCatalog {
                     | TyKind::Struct(_)
                     | TyKind::Enum(_)
             ) {
-                for implementation in self.implementations() {
-                    if let Some(interface) = &interface
-                        && self
+                if let Some(interface) = &interface {
+                    for candidate in
+                        self.implementation_candidates(&interface.declaration, ty, budget.cancel)
+                    {
+                        let implementation =
+                            candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
+                        if self
                             .check_implementation(implementation, interface, ty, visiting, budget)?
                             .is_exact()
-                    {
-                        return Ok(true);
+                        {
+                            return Ok(true);
+                        }
                     }
                 }
                 if matches!(protocol, Protocol::Eq | Protocol::Hash)
                     && let Some(equality) = Protocol::PartialEq.nominal(self)
                 {
-                    for implementation in self.implementations() {
+                    for candidate in
+                        self.implementation_candidates(&equality.declaration, ty, budget.cancel)
+                    {
+                        let implementation =
+                            candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
                         if self
                             .check_implementation(implementation, &equality, ty, visiting, budget)?
                             .is_exact()
@@ -458,7 +469,7 @@ impl AggregateCatalog {
                     .cloned();
             }
             let mut matches =
-                trait_impls(self, &interface.declaration).filter_map(|implementation| {
+                trait_impls(self, &interface.declaration, receiver).filter_map(|implementation| {
                     let substitution = match_implementation(
                         &implementation.trait_type,
                         interface,
@@ -472,15 +483,9 @@ impl AggregateCatalog {
             matches.next().is_none().then_some(result)
         })
     }
-
-    /// Visits recorded implementation contracts in definition-key order.
-    pub fn implementations(&self) -> impl Iterator<Item = &ImplementationSignature> {
-        self.visible_modules()
-            .flat_map(|(_, module)| module.implementations.values().map(Arc::as_ref))
-    }
 }
 
-impl ModuleIndexes {
+impl ModuleBuilder {
     pub(super) fn add_implementations(
         &mut self,
         declarations: &Declarations,
@@ -502,7 +507,7 @@ impl ModuleIndexes {
             }
             self.implementations.insert(
                 id.clone(),
-                Arc::new(ImplementationSignature {
+                ImplementationSignature {
                     associated_type_families: signatures
                         .signature_facts()
                         .associated_type_families
@@ -532,14 +537,14 @@ impl ModuleIndexes {
                     bounds: bounds.clone(),
                     methods: method_identities,
                     default_placements: declarations.implicit_methods(id).collect(),
-                }),
+                },
             );
         }
         Ok(())
     }
 }
 
-impl AggregateCatalog {
+impl<'a> CatalogView<'a> {
     /// Finds a unique matching method and implementation arguments, including ordinary defaults.
     /// Returns `None` for no matching method or ambiguity.
     ///
@@ -567,11 +572,11 @@ impl AggregateCatalog {
 
     /// Select an explicit method or the ordinary impl-owned placement of its default.
     /// Script and Native defaults use the same selection and applied impl environment.
-    pub fn implementation_method_target<'a>(
+    pub fn implementation_method_target<'implementation>(
         &self,
-        implementation: &'a ImplementationSignature,
+        implementation: &'implementation ImplementationSignature,
         method: &DefinitionId,
-    ) -> Option<&'a DefinitionId> {
+    ) -> Option<&'implementation DefinitionId> {
         self.implementation_signature(&implementation.id)?;
         let signature = self.trait_method(method)?;
         if signature.owner != implementation.trait_type.declaration {
@@ -593,7 +598,7 @@ impl AggregateCatalog {
     pub fn default_method(
         &self,
         target: &DefinitionId,
-    ) -> Option<(&ImplementationSignature, &MethodSignature)> {
+    ) -> Option<(&'a ImplementationSignature, &'a MethodSignature)> {
         let implementation = self.implementation_signature(target.parent()?)?;
         let method = implementation
             .default_placements
@@ -903,7 +908,10 @@ impl AggregateCatalog {
         budget: &mut SearchBudget<'_>,
     ) -> Result<ApplicationScan<'_>, ImplementationSearchError> {
         let mut applications = ApplicationScan::default();
-        for implementation in self.implementations() {
+        for candidate in
+            self.implementation_candidates(&interface.declaration, receiver, budget.cancel)
+        {
+            let implementation = candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
             match self.check_implementation(
                 implementation,
                 interface,
@@ -999,7 +1007,7 @@ impl AggregateCatalog {
         visiting: &mut HashSet<(NominalTy, Ty)>,
         budget: &mut SearchBudget<'_>,
     ) -> Result<ImplementationMatch, ImplementationSearchError> {
-        budget.check_candidate()?;
+        budget.charge_check()?;
         // Canonicalization changes nested value types, never the root trait or
         // its arity. Reject impossible headers before cloning/expanding types,
         // but after charging this candidate so limits and cancellation stay exact.
@@ -1090,16 +1098,6 @@ fn occurs_in_constructor(parameter: &Ty, ty: &Ty) -> bool {
 mod forwarding;
 pub(crate) mod overlap;
 mod projections;
-
-impl AggregateCatalog {
-    /// Borrows one recorded implementation by canonical identity.
-    pub fn implementation_signature(&self, id: &DefinitionId) -> Option<&ImplementationSignature> {
-        self.module_indexes(id.module())?
-            .implementations
-            .get(id)
-            .map(Arc::as_ref)
-    }
-}
 
 #[cfg(test)]
 mod tests;

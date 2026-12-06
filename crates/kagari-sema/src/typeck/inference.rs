@@ -3,7 +3,7 @@
 //! applied signature and repeated occurrences after collecting substitutions.
 
 use crate::{
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
+    aggregates::{CatalogView, implementations::ImplementationSearchLimits},
     typeck::{GenericBounds, members},
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
@@ -14,7 +14,7 @@ use kagari_types::ty::{NominalTy, Ty, TyKind};
 /// passes None: finding a substitution does not authorize receiver conversion.
 #[derive(Clone, Copy)]
 pub(crate) struct Context<'a> {
-    pub aggregates: &'a AggregateCatalog,
+    pub aggregates: &'a CatalogView<'a>,
     pub assumptions: &'a GenericBounds,
 }
 
@@ -241,7 +241,7 @@ mod tests {
         root.child(kind, name, 0).unwrap()
     }
 
-    fn foundation_interface(catalog: &AggregateCatalog, name: &str) -> NominalTy {
+    fn foundation_interface(catalog: &CatalogView<'_>, name: &str) -> NominalTy {
         NominalTy {
             declaration: catalog
                 .traits()
@@ -288,10 +288,12 @@ mod tests {
             },
             name: "T".into(),
         };
-        let mut expected = foundation_interface(&facts.facts().aggregates, "Set");
+        let cancel = CancellationToken::default();
+        let catalog = facts.facts().aggregates.scope(&cancel).unwrap();
+        let mut expected = foundation_interface(&catalog, "Set");
         expected.arguments = vec![parameter.as_type()];
         let integer = Ty::builtin(BuiltinType::I32);
-        let mut writable = foundation_interface(&facts.facts().aggregates, "MutableSet");
+        let mut writable = foundation_interface(&catalog, "MutableSet");
         writable.arguments = vec![integer.clone()];
         {
             let actual = Ty::interface(writable);
@@ -302,9 +304,9 @@ mod tests {
                 &actual,
                 std::slice::from_ref(&parameter),
                 &mut substitution,
-                &Default::default(),
+                &cancel,
                 Some(Context {
-                    aggregates: &facts.facts().aggregates,
+                    aggregates: &catalog,
                     assumptions: &Default::default(),
                 }),
             )

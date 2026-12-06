@@ -1,12 +1,9 @@
 //! Compile intrinsic protocol evidence into ordinary verified interface call bridges.
 
-use crate::source::{
-    admission::CheckedModule,
-    lower::{
-        MirLoweringError,
-        debug::capture_origin,
-        instances::{InstancePlanner, InterfaceBridgeRequest, tuple_bridges::bare_tuple_protocol},
-    },
+use crate::source::lower::{
+    MirLoweringError,
+    debug::capture_origin,
+    instances::{InstancePlanner, InterfaceBridgeRequest, tuple_bridges::bare_tuple_protocol},
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
@@ -69,14 +66,12 @@ impl InterfaceBridges {
     pub fn prepare(
         &self,
         planner: &mut InstancePlanner<'_>,
-        module: &CheckedModule<'_>,
     ) -> Result<Option<PreparedBridge>, MirLoweringError> {
         let Some(request) = planner.interface_bridges.get(self.processed).cloned() else {
             return Ok(None);
         };
-        let contract = module
-            .environment()
-            .aggregates()
+        let contract = planner
+            .module_catalog
             .trait_(&request.interface.declaration)
             .ok_or(MirLoweringError::MissingBinding("interface bridge trait"))?;
         let mut methods = Vec::new();
@@ -96,7 +91,6 @@ impl InterfaceBridges {
     pub fn emit(
         &mut self,
         planner: &mut InstancePlanner<'_>,
-        module: &CheckedModule<'_>,
         abi: &mut ModuleContract,
         functions: &[MirFunction],
         classifications: &mut Vec<(ConcreteFunctionIdentity, BodyClassification)>,
@@ -115,9 +109,8 @@ impl InterfaceBridges {
             ref interface,
             span,
         } = request;
-        let contract = module
-            .environment()
-            .aggregates()
+        let contract = planner
+            .module_catalog
             .trait_(&interface.declaration)
             .ok_or(MirLoweringError::MissingBinding("interface bridge trait"))?;
         let mut methods = Vec::new();

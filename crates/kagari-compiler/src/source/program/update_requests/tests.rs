@@ -172,13 +172,13 @@ fn contract_batches_materialize_all_five_products_without_specializing_shared_bo
     let module = input.module(input.root()).unwrap();
     let owner = input.root();
     let mut queue = RequestQueue::new(&input);
+    let options = MirLoweringOptions::default();
+    let inputs = ModuleLoweringInputs::new(&input, &cancel).unwrap();
     assert!(
         queue
-            .apply(batch, module.environment().aggregates(), owner, &cancel)
+            .apply(batch, inputs.catalog(), owner, &cancel)
             .unwrap()
     );
-    let options = MirLoweringOptions::default();
-    let inputs = ModuleLoweringInputs::new(&input);
     let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
     state
         .process(queue.module(owner).unwrap(), &inputs, &options)
@@ -317,7 +317,7 @@ fn shared_receiver_and_method_binder_identity_remains_exact() {
     let input = compilation(&checked);
     let module = input.module(input.root()).unwrap();
     let options = MirLoweringOptions::default();
-    let inputs = ModuleLoweringInputs::new(&input);
+    let inputs = ModuleLoweringInputs::new(&input, &options.cancel).unwrap();
     let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
     state.process(&requests, &inputs, &options).unwrap();
     let lowered = state.snapshot(&inputs, &options).unwrap();

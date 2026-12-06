@@ -28,7 +28,10 @@ impl<'a> ModuleLowering<'a> {
         Self::check_owner(module, inputs)?;
         #[cfg(test)]
         crate::source::work_metrics::initialize();
-        let mut planner = InstancePlanner::new(module, available, inputs, Default::default());
+        let scoped = inputs.scope_module(module, &available.cancel)?;
+        let catalog = scoped.view();
+        let mut planner =
+            InstancePlanner::new(module, available, inputs, catalog, Default::default());
         planner.check()?;
         seed(module, &mut planner)?;
         Ok(Self {
@@ -37,7 +40,7 @@ impl<'a> ModuleLowering<'a> {
             functions: Vec::new(),
             layouts: Default::default(),
             bridges: Default::default(),
-            abi: abi::collect_module_abi(module)?,
+            abi: abi::collect_module_abi(module, catalog)?,
             classifications: Vec::new(),
             source_bodies: Vec::new(),
             failed: false,
@@ -62,8 +65,14 @@ impl<'a> ModuleLowering<'a> {
         self.check_budget(available)?;
         let module = self.owner;
         Self::check_owner(module, inputs)?;
-        let mut planner =
-            InstancePlanner::new(module, available, inputs, mem::take(&mut self.instances));
+        let scoped = inputs.scope_module(module, &available.cancel)?;
+        let mut planner = InstancePlanner::new(
+            module,
+            available,
+            inputs,
+            scoped.view(),
+            mem::take(&mut self.instances),
+        );
         let result = self.process_pending(module, requests, &mut planner);
         self.instances = planner.into_state();
         if let Err(error) = result {
@@ -100,7 +109,7 @@ impl<'a> ModuleLowering<'a> {
             self.drain_bodies(planner)?;
             self.layouts
                 .collect(module, planner, &self.functions, &self.bridges.functions)?;
-            let Some(bridge) = self.bridges.prepare(planner, module)? else {
+            let Some(bridge) = self.bridges.prepare(planner)? else {
                 break;
             };
             // Preparing shared bridge evidence can admit bodies, tables and layouts.
@@ -108,7 +117,6 @@ impl<'a> ModuleLowering<'a> {
             self.drain_bodies(planner)?;
             self.bridges.emit(
                 planner,
-                module,
                 &mut self.abi,
                 &self.functions,
                 &mut self.classifications,
@@ -148,12 +156,14 @@ impl<'a> ModuleLowering<'a> {
             } else {
                 None
             };
+            let scoped = planner.source_catalog(origin)?;
+            let catalog = scoped.view();
             let function = if instance.callable.is_some() {
-                function::lower_callable(origin, instance, planner)?
+                function::lower_callable(origin, catalog, instance, planner)?
             } else if instance.protocol.is_some() {
-                function::lower_protocol(origin, instance, planner)?
+                function::lower_protocol(origin, catalog, instance, planner)?
             } else if let Some(closure) = instance.closure {
-                function::lower_closure(origin, closure, instance, planner)?
+                function::lower_closure(origin, catalog, closure, instance, planner)?
             } else {
                 match instance.body {
                     InstanceBody::Function(id) => {
@@ -163,10 +173,10 @@ impl<'a> ModuleLowering<'a> {
                             .iter()
                             .find(|function| function.id == id)
                             .ok_or(MirLoweringError::MissingTypedFunction(id))?;
-                        function::lower_function(origin, function, instance, planner)?
+                        function::lower_function(origin, catalog, function, instance, planner)?
                     }
                     InstanceBody::Static(id) => {
-                        statics::lower_initializer(origin, id, instance, planner)?
+                        statics::lower_initializer(origin, catalog, id, instance, planner)?
                     }
                     InstanceBody::Protocol(_) => {
                         return Err(MirLoweringError::MissingBinding("protocol helper recipe"));
@@ -322,9 +332,8 @@ fn seed(
             )?;
         }
     }
-    let mut implementations: Vec<_> = module
-        .environment()
-        .aggregates()
+    let mut implementations: Vec<_> = planner
+        .module_catalog
         .implementations()
         .filter(|item| {
             item.id.module() == module.source().module_identity() && item.generic_params.is_empty()

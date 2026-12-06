@@ -1,7 +1,9 @@
 //! Trait method/associated-item contracts and bounded applied supertrait expansion.
 
 use crate::{
-    aggregates::{AggregateCatalog, ModuleIndexes, implementations::ImplementationSearchError},
+    aggregates::{
+        CatalogView, ModuleIndexes, implementations::ImplementationSearchError, indexed_items,
+    },
     declarations::{Declaration, DeclarationId, Declarations},
     language::items::conversion,
     resolver::resolved::ResolvedName,
@@ -106,7 +108,7 @@ pub struct AssociatedConstSignature {
     pub initializer: Option<DefinitionId>,
 }
 
-impl AggregateCatalog {
+impl CatalogView<'_> {
     /// Applied inheritance closure, preserving declaration identities and substitutions.
     /// Repeated paths to the same applied trait are deduplicated; declaration
     /// cycles and expanding paths fail before reaching a body or backend.
@@ -362,15 +364,14 @@ pub fn trait_inheritance_closure(
     Ok(result)
 }
 
-impl AggregateCatalog {
+impl<'a> CatalogView<'a> {
     /// Visits trait contracts in definition-key order.
-    pub fn traits(&self) -> impl Iterator<Item = &TraitSignature> {
-        self.visible_modules()
-            .flat_map(|(_, module)| module.traits.values().map(Arc::as_ref))
+    pub fn traits(&self) -> impl Iterator<Item = &'a TraitSignature> {
+        indexed_items(self.visible_modules(), |module| &module.traits)
     }
 
     /// Borrows a trait contract by canonical identity, or `None` if absent.
-    pub fn trait_(&self, id: &DefinitionId) -> Option<&TraitSignature> {
+    pub fn trait_(&self, id: &DefinitionId) -> Option<&'a TraitSignature> {
         self.module_indexes(id.module())?
             .traits
             .get(id)
@@ -378,7 +379,7 @@ impl AggregateCatalog {
     }
 
     /// Finds a method through the trait-owner/slot reverse index.
-    pub fn trait_method(&self, id: &DefinitionId) -> Option<&MethodSignature> {
+    pub fn trait_method(&self, id: &DefinitionId) -> Option<&'a MethodSignature> {
         let (owner, slot) = self.module_indexes(id.module())?.methods.get(id)?;
         self.trait_(owner)?
             .methods

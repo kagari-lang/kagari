@@ -2,7 +2,7 @@
 
 use crate::{
     CheckedAnalysis, DiagnosticBuffer,
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchError},
+    aggregates::{CatalogView, implementations::ImplementationSearchError},
     declarations::{DeclarationId, Declarations},
     semantic::signatures::TypedFunction,
     typeck::{
@@ -34,7 +34,7 @@ mod tests;
 fn validate_type_access(
     ty: &Ty,
     declarations: &Declarations,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     cancel: &CancellationToken,
 ) -> Result<(), DefinitionReferenceError> {
     let type_head = |id| {
@@ -139,6 +139,34 @@ impl CheckedAnalysis {
         ty: &Ty,
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
+        self.provider_type_validator(cancel)?(ty)
+    }
+
+    /// Opens a single checked source scope for a batch of provider-supplied types.
+    /// Each call has the same checks as [`Self::validate_provider_type`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `Cancelled` if opening the scope is interrupted. The validator
+    /// reports cancellation or an invalid type on each call.
+    pub fn provider_type_validator<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> Result<impl Fn(&Ty) -> Result<(), DefinitionReferenceError> + 'a, DefinitionReferenceError>
+    {
+        let catalog = self
+            .aggregates
+            .scope(cancel)
+            .map_err(|_| DefinitionReferenceError::Cancelled)?;
+        Ok(move |ty: &Ty| self.validate_provider_type_in(ty, &catalog, cancel))
+    }
+
+    fn validate_provider_type_in(
+        &self,
+        ty: &Ty,
+        catalog: &CatalogView<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
         cancel
             .check()
             .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -149,12 +177,12 @@ impl CheckedAnalysis {
         if !shape_valid {
             return Err(DefinitionReferenceError::InvalidContract);
         }
-        validate_type_access(ty, &self.declarations, &self.aggregates, cancel)?;
+        validate_type_access(ty, &self.declarations, catalog, cancel)?;
         let mut diagnostics = DiagnosticBuffer::default();
         applications::validate(
             ApplicationContext {
                 declarations: Some(&self.declarations),
-                catalog: &self.aggregates,
+                catalog,
                 receiver: None,
             },
             ty,
@@ -193,6 +221,7 @@ pub enum NativeProofError {
 /// Only written bounds are available for the enclosing trait's `Self`.
 pub struct NativeProofs<'a> {
     module: &'a CheckedAnalysis,
+    catalog: CatalogView<'a>,
     signature: &'a TypedFunction,
     self_owner: Option<&'a DefinitionId>,
     params: HashSet<(DefinitionId, usize)>,
@@ -210,12 +239,14 @@ impl<'a> NativeProofs<'a> {
         span: Span,
         cancel: &'a CancellationToken,
     ) -> Result<Self, NativeProofError> {
-        cancel.check().map_err(|_| NativeProofError::Cancelled)?;
-        let catalog = &module.aggregates;
+        let catalog = module
+            .aggregates
+            .scope(cancel)
+            .map_err(|_| NativeProofError::Cancelled)?;
         let self_owner = catalog
             .trait_method(declaration)
             .map(|method| &method.owner);
-        let (self_identity, available) = proof_scope(catalog, signature, self_owner);
+        let (self_identity, available) = proof_scope(&catalog, signature, self_owner);
         let params = signature
             .generic_params
             .iter()
@@ -225,6 +256,7 @@ impl<'a> NativeProofs<'a> {
         cancel.check().map_err(|_| NativeProofError::Cancelled)?;
         Ok(Self {
             module,
+            catalog,
             signature,
             self_owner,
             params,
@@ -255,7 +287,7 @@ impl<'a> NativeProofs<'a> {
         let TyKind::Trait(interface_ty) = interface.kind() else {
             return Err(invalid());
         };
-        let catalog = &self.module.aggregates;
+        let catalog = &self.catalog;
         let contract = catalog
             .trait_(&interface_ty.declaration)
             .ok_or_else(invalid)?;
@@ -341,7 +373,7 @@ impl<'a> NativeProofs<'a> {
         if !valid {
             return Err(NativeProofError::InvalidApplication(Vec::new()));
         }
-        let catalog = &self.module.aggregates;
+        let catalog = &self.catalog;
         validate_type_access(ty, &self.module.declarations, catalog, self.cancel).map_err(
             |error| match error {
                 DefinitionReferenceError::Cancelled => NativeProofError::Cancelled,
@@ -385,7 +417,7 @@ impl<'a> NativeProofs<'a> {
         let result = applications::validate_requirements(
             ApplicationContext {
                 declarations: Some(&self.module.declarations),
-                catalog: &self.module.aggregates,
+                catalog: &self.catalog,
                 receiver,
             },
             bounds,
@@ -414,7 +446,7 @@ fn proof_result(diagnostics: DiagnosticBuffer) -> Result<(), NativeProofError> {
 }
 
 fn proof_scope(
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     signature: &TypedFunction,
     self_owner: Option<&DefinitionId>,
 ) -> (TypeSubstitution, GenericBounds) {

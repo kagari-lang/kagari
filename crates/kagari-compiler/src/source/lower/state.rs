@@ -17,7 +17,8 @@ use kagari_mir::{
     instruction::{Instruction, MirValue, Terminator},
 };
 use kagari_sema::{
-    compile_input::{body::bindings::BindingId, environment::CheckedEnvironment},
+    aggregates::CatalogView,
+    compile_input::body::bindings::BindingId,
     semantic::signatures::{TypedFunction, TypedParameter},
     typeck::GenericBounds,
 };
@@ -55,7 +56,7 @@ pub(crate) struct LoopScope {
 }
 
 pub(crate) struct FunctionLowerer<'a, 'p> {
-    pub(crate) environment: CheckedEnvironment<'a>,
+    pub(crate) catalog: &'p CatalogView<'a>,
     pub(crate) source: &'a SourceFile,
     /// Generated adapters have no authored operation tree.
     pub(crate) body: Option<CheckedBody>,
@@ -77,6 +78,7 @@ pub(crate) struct FunctionLowerer<'a, 'p> {
 impl<'a, 'p> FunctionLowerer<'a, 'p> {
     pub(crate) fn new(
         module: &'a CheckedModule<'a>,
+        catalog: &'p CatalogView<'a>,
         signature: &LoweringSignature,
         body: Option<CheckedBody>,
         instance: Instance,
@@ -192,7 +194,7 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         let implementation_bounds =
             planner.implementation_bounds(scope_bounds, &instance.substitution)?;
         Ok(Self {
-            environment: module.environment(),
+            catalog,
             source: module.source(),
             body,
             instance,

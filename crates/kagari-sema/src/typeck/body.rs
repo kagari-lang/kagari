@@ -3,7 +3,7 @@
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 use crate::{
-    aggregates::AggregateCatalog,
+    aggregates::CatalogView,
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
     semantic::signatures::BodySignatures,
@@ -81,7 +81,7 @@ struct LoopValue {
 /// Once cancellation is observed, `stopped` prevents more inference work. Callers
 /// must consume the checker with `finish` before accepting its temporary facts.
 pub(crate) struct BodyChecker<'a> {
-    aggregates: &'a AggregateCatalog,
+    aggregates: &'a CatalogView<'a>,
     imported_functions: &'a ImportedFunctions,
     declarations: &'a Declarations,
     cancel: &'a CancellationToken,

@@ -2,7 +2,7 @@
 
 use crate::source::{
     admission::CheckedModule,
-    elaborate::elaborate,
+    elaborate::build::Builder,
     lower::{
         MirLoweringError,
         instances::{Instance, InstancePlanner},
@@ -15,9 +15,15 @@ use kagari_hir::hir::{
     writeability::Writeability,
 };
 use kagari_mir::{function::MirFunction, instruction::Terminator};
-use kagari_sema::{compile_input::body::BodyRoot, resolver::resolved::ResolvedName};
+use kagari_sema::{
+    aggregates::CatalogView, compile_input::body::BodyRoot, resolver::resolved::ResolvedName,
+};
 
-pub(super) fn static_contract(module: &CheckedModule<'_>, id: StaticId) -> StaticContract {
+pub(super) fn static_contract(
+    module: &CheckedModule<'_>,
+    catalog: &CatalogView<'_>,
+    id: StaticId,
+) -> StaticContract {
     let item = &module.headers().statics[id.index()];
     let environment = module.environment();
     let ty = environment
@@ -31,7 +37,7 @@ pub(super) fn static_contract(module: &CheckedModule<'_>, id: StaticId) -> Stati
         declaration: declaration.clone(),
         supplier: module.source().module_identity().clone(),
         name: item.name.clone(),
-        ty: environment.aggregates().canonical_value_type(ty),
+        ty: catalog.canonical_value_type(ty),
         mutable: item.writeability == Writeability::Var,
         visibility: item.visibility,
     }
@@ -39,6 +45,7 @@ pub(super) fn static_contract(module: &CheckedModule<'_>, id: StaticId) -> Stati
 
 pub(super) fn lower_initializer<'a>(
     module: &'a CheckedModule<'a>,
+    catalog: &CatalogView<'a>,
     id: StaticId,
     instance: Instance,
     planner: &mut InstancePlanner<'a>,
@@ -60,8 +67,9 @@ pub(super) fn lower_initializer<'a>(
             "static initializer expression root",
         ));
     };
-    let body = elaborate(input, &planner.options.cancel)?;
-    let mut lowerer = FunctionLowerer::new(module, &signature, Some(body), instance, planner)?;
+    let body = Builder::new(input, catalog, &planner.options.cancel)?.finish()?;
+    let mut lowerer =
+        FunctionLowerer::new(module, catalog, &signature, Some(body), instance, planner)?;
     let value = lowerer.lower_expr(root)?;
     if !lowerer.current_block_terminated() {
         lowerer.set_terminator(Terminator::Return(Some(value)));

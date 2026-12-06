@@ -8,7 +8,7 @@ use super::{
     views::{DiagnosticView, ProjectData},
 };
 use crate::{
-    AnalysisResult, AnalyzedModule, aggregates::AggregateCatalog, analysis::error::AnalysisError,
+    AnalysisResult, AnalyzedModule, aggregates::CatalogBuilder, analysis::error::AnalysisError,
     resolver::resolve::BodyResolver, typeck::check::prepare_body_signatures,
 };
 use kagari_base::cancellation::CancellationToken;
@@ -54,8 +54,8 @@ pub(crate) fn recover_invalid_identity(
     let declared = declare_analysis(lowered, Default::default(), Default::default(), &cancel)?;
     let prepared =
         declared.check_signatures(Default::default(), &mut Default::default(), None, &cancel)?;
-    let mut aggregates = AggregateCatalog::default();
-    aggregates
+    let mut builder = CatalogBuilder::default();
+    builder
         .add_module(
             &prepared.lowered,
             &prepared.declarations,
@@ -63,10 +63,12 @@ pub(crate) fn recover_invalid_identity(
             &cancel,
         )
         .expect("uncancelled recovery signatures");
+    let aggregates = builder.finish_standalone(&cancel)?;
+    let catalog = aggregates.scope(&cancel)?;
     let body_signatures = prepare_body_signatures(
         prepared.signatures.facts(),
         &prepared.declarations,
-        &aggregates,
+        &catalog,
         &cancel,
     )?;
     let resolver =

@@ -240,13 +240,10 @@ impl<'a> BodyChecker<'a> {
         }
         let candidates = self
             .queries()
-            .inherent_methods(&receiver_ty)
-            .filter(|(method, _)| method.function.name == name)
-            .filter_map(|(method, may_match)| {
-                self.cancel.check().ok()?;
-                if !may_match {
-                    return None;
-                }
+            .inherent_methods(&receiver_ty, self.cancel)
+            .filter_map(Result::ok)
+            .filter(|method| method.function.name == name)
+            .filter_map(|method| {
                 let function = method.function.clone();
                 let substitution = members::inherent_method_substitution(
                     self.aggregates,

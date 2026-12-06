@@ -16,6 +16,7 @@ use kagari_types::{
     scalar::{BuiltinType, IntegerType},
     ty::{Ty, TyKind},
 };
+use std::time::Instant;
 
 fn query(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
     db.snapshot(
@@ -64,6 +65,69 @@ fn provider_projection_rejects_nested_recovery_in_a_signature_snapshot() {
                 "unresolved callable signature"
             ))
         ));
+    }
+}
+
+#[test]
+fn retained_chain_analysis_reuses_visibility_rows() {
+    const COUNT: usize = 24;
+    let packages: Vec<_> = (0..COUNT).map(|i| format!("chain{i:02}")).collect();
+    let aliases: Vec<_> = packages
+        .windows(2)
+        .map(|pair| (pair[0].as_str(), "next", pair[1].as_str()))
+        .collect();
+    let files = packages.iter().enumerate().map(|(i, package)| {
+        let text = if i + 1 == COUNT {
+            "pub fn witness() -> bool { true }"
+        } else {
+            "use next::entry::witness as dependency; pub fn witness() -> bool { dependency() }"
+        };
+        (package.as_str(), "entry", text)
+    });
+    let cancel = CancellationToken::default();
+    let sources = authored_sources(&mut SourceDatabase::default(), files, &aliases);
+    let project = SemanticDb::default().snapshot(sources, &cancel).unwrap();
+    let modules: Vec<_> = packages
+        .iter()
+        .map(|package| ModuleIdentity::new(package.as_str(), ["entry"]).unwrap())
+        .collect();
+    let files: Vec<_> = modules
+        .iter()
+        .map(|module| project.module_graph().node(module).unwrap().file)
+        .collect();
+    let started = Instant::now();
+    let signatures = project.signature_facts(&cancel).unwrap();
+    let preparation = started.elapsed();
+    assert_eq!(signatures.aggregates.reachability_stats().2, COUNT);
+    project
+        .analyze_modules(files.iter().copied(), &cancel)
+        .unwrap();
+    let retained: Vec<_> = files
+        .iter()
+        .map(|file| {
+            let analysis = project.module(*file).unwrap().analyze(&cancel).unwrap();
+            assert!(
+                analysis.diagnostics().is_empty(),
+                "{:?}",
+                analysis.diagnostics()
+            );
+            analysis.facts()
+        })
+        .collect();
+    let (bytes, rows, materializations) = retained[0].aggregates.reachability_stats();
+    assert!((1..=1024 * 1024).contains(&bytes));
+    assert_eq!((rows, materializations), (COUNT, COUNT));
+    eprintln!(
+        "{COUNT}-module chain: {preparation:?} signature preparation, {bytes} cached row bytes, {materializations} materializations"
+    );
+    for (i, analysis) in retained.into_iter().enumerate() {
+        let catalog = analysis.aggregates.scope(&cancel).unwrap();
+        assert!(catalog.includes_module(&modules[COUNT - 1]));
+        assert_eq!(catalog.includes_module(&modules[0]), i == 0);
+        assert_eq!(
+            analysis.aggregates.reachability_stats(),
+            (bytes, rows, materializations)
+        );
     }
 }
 
@@ -761,21 +825,15 @@ fn selected_environment_prepares_local_and_visible_constant_owners() {
         signatures.module_graph().node(&identity).unwrap().file
     };
     let [client, values, members, hidden] = ["client", "values", "members", "hidden"].map(file_id);
-    let graph = signatures.module_graph();
     let signatures = signatures.signature_facts(&cancel).unwrap();
     let selected = signatures
-        .body_environments(
-            &[client].into_iter().collect(),
-            graph,
-            Default::default(),
-            &cancel,
-        )
+        .body_environments(&[client].into_iter().collect(), Default::default(), &cancel)
         .unwrap();
     assert_eq!(selected.len(), 1);
     let environment = &selected[&client];
     assert_eq!(
         signatures.files[&client]
-            .required_constant_owners(&environment.aggregates, &cancel)
+            .required_constant_owners(&environment.aggregates.scope(&cancel).unwrap(), &cancel)
             .unwrap(),
         [client, values, members].into_iter().collect(),
     );
@@ -802,7 +860,6 @@ fn selected_environment_prepares_local_and_visible_constant_owners() {
     let full = signatures
         .body_environments(
             &signatures.files.keys().copied().collect(),
-            graph,
             Default::default(),
             &cancel,
         )

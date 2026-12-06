@@ -9,13 +9,16 @@ use kagari_exec::{
     exec_types::named::{AliasContract, ImplementationContract, NamedContract, NamedDeclaration},
 };
 use kagari_hir::hir::item::Item;
-use kagari_sema::resolver::resolved::ResolvedName;
+use kagari_sema::{aggregates::CatalogView, resolver::resolved::ResolvedName};
 use kagari_types::{ty::Ty, visibility::Visibility};
 
-pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
+pub(super) fn collect(
+    module: &CheckedModule<'_>,
+    catalog: &CatalogView<'_>,
+) -> Vec<NamedDeclaration> {
     let headers = module.headers();
     let environment = module.environment();
-    let catalog = environment.aggregates();
+
     let declarations = environment.declarations();
     let definition = |name| {
         environment
@@ -45,7 +48,7 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
                     module.source().text()[span.start..span.end].to_owned()
                 }),
             contract: NamedContract::Function(
-                function_abi(module, function).expect("admitted function contract"),
+                function_abi(module, catalog, function).expect("admitted function contract"),
             ),
         });
     }
@@ -59,7 +62,7 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
             ambiguous_local_body: None,
             contract: NamedContract::Constant(ConstDef {
                 name: item.name.clone(),
-                ty: abi_type(module, constant.ty),
+                ty: abi_type(catalog, constant.ty),
                 value: const_abi_value(constant.value),
             }),
         });
@@ -78,7 +81,7 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
                 name: alias.name.clone(),
                 generic_params: abi_parameters(&template.parameters),
                 bounds: checked_bounds(catalog, &template.bounds),
-                target: abi_type(module, &template.target),
+                target: abi_type(catalog, &template.target),
             }),
         });
     }
@@ -93,7 +96,7 @@ pub(super) fn collect(module: &CheckedModule<'_>) -> Vec<NamedDeclaration> {
             contract: NamedContract::Implementation(ImplementationContract {
                 generic_params: abi_parameters(&implementation.generic_params),
                 bounds: checked_bounds(catalog, &implementation.bounds),
-                receiver: abi_type(module, implementation.receiver),
+                receiver: abi_type(catalog, implementation.receiver),
                 trait_type: implementation
                     .interface
                     .map(|interface| Ty::interface(constraint_abi(catalog, interface.clone()))),

@@ -1,7 +1,7 @@
 //! Imported call contracts are projections of independently checked signatures.
 
 use crate::{
-    aggregates::AggregateCatalog, db::signatures::SignedModule, declarations::Declaration,
+    aggregates::InherentMethodSignature, db::signatures::SignedModule, declarations::Declaration,
     resolver::resolved::ResolvedName, semantic::signatures::TypedFunction,
 };
 use kagari_hir::{
@@ -13,7 +13,7 @@ use kagari_hir::{
 use {
     kagari_base::{
         cancellation::{CancellationToken, Cancelled},
-        identity::definition::DefinitionId,
+        identity::{DefinitionKind, definition::DefinitionId},
     },
     kagari_source::identity::FileId,
 };
@@ -31,27 +31,45 @@ pub struct ImportedFunction {
     pub signature: TypedFunction,
 }
 
-/// Foreign callable facts keyed by semantic definition identity.
+/// A source callable borrowed from either lexical import facts or the inherent method catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceFunction<'a> {
+    /// Qualified source address in the defining lowering, independent of aliases.
+    pub id: SourceDeclRef,
+    /// Canonical semantic identity of the checked callable.
+    pub declaration: &'a DefinitionId,
+    /// Original declaration site in this snapshot.
+    pub site: &'a Declaration,
+    /// Declared contract, before substitutions at an individual call site.
+    pub signature: &'a TypedFunction,
+}
+
+impl<'a> From<&'a ImportedFunction> for SourceFunction<'a> {
+    fn from(function: &'a ImportedFunction) -> Self {
+        Self {
+            id: function.id,
+            declaration: &function.declaration,
+            site: &function.site,
+            signature: &function.signature,
+        }
+    }
+}
+
+impl<'a> From<&'a InherentMethodSignature> for SourceFunction<'a> {
+    fn from(method: &'a InherentMethodSignature) -> Self {
+        Self {
+            id: method.id,
+            declaration: &method.declaration,
+            site: &method.site,
+            signature: &method.function,
+        }
+    }
+}
+
+/// Foreign non-method callable facts keyed by semantic definition identity.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ImportedFunctions {
     functions: HashMap<DefinitionId, ImportedFunction>,
-    methods: HashMap<DefinitionId, ImportedFunction>,
-}
-
-impl ImportedFunctions {
-    pub(crate) fn include_inherent_methods(&mut self, aggregates: &AggregateCatalog) {
-        for method in aggregates.inherent_methods() {
-            self.methods.insert(
-                method.declaration.clone(),
-                ImportedFunction {
-                    id: method.id,
-                    declaration: method.declaration.clone(),
-                    site: method.site.clone(),
-                    signature: method.function.clone(),
-                },
-            );
-        }
-    }
 }
 
 /// Borrowed prepared modules used to project checked signatures into importer environments.
@@ -105,18 +123,23 @@ impl<'a> FunctionCatalog<'a> {
         {
             return Ok(None);
         }
+        let Some(declaration) = module
+            .declarations
+            .definition(ResolvedName::Function(function))
+        else {
+            return Ok(None);
+        };
+        // Associated namespaces also enumerate inherent methods. Their checked
+        // contracts live in the aggregate catalog, even when imported by name.
+        if declaration.kind() == Some(DefinitionKind::Method) {
+            return Ok(None);
+        }
         let Some(signature) = module
             .signatures
             .facts
             .functions
             .iter()
             .find(|f| f.id == function)
-        else {
-            return Ok(None);
-        };
-        let Some(declaration) = module
-            .declarations
-            .definition(ResolvedName::Function(function))
         else {
             return Ok(None);
         };
@@ -134,12 +157,12 @@ impl<'a> FunctionCatalog<'a> {
 }
 
 impl ImportedFunctions {
-    /// Finds an inherent/imported callable by semantic definition identity, or `None` if not projected.
+    /// Finds a projected foreign non-method callable by semantic definition identity.
     pub fn target(&self, id: &DefinitionId) -> Option<&ImportedFunction> {
-        self.methods.get(id).or_else(|| self.functions.get(id))
+        self.functions.get(id)
     }
 
-    /// Finds a projected source callable; non-source resolver names return `None`.
+    /// Finds a projected foreign non-method callable selected by lexical resolution.
     pub fn get(&self, name: &ResolvedName) -> Option<&ImportedFunction> {
         match name {
             ResolvedName::Definition(id) => self.functions.get(id),

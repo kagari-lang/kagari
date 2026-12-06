@@ -1,6 +1,6 @@
 use crate::source::{
     admission::CheckedModule,
-    elaborate::{build::Builder, elaborate},
+    elaborate::build::Builder,
     lower::{
         MirLoweringError,
         instances::{Instance, InstancePlanner},
@@ -19,6 +19,7 @@ use kagari_mir::{
     instruction::{Instruction, Terminator},
 };
 use kagari_sema::{
+    aggregates::CatalogView,
     compile_input::body::{BodyRoot, bindings::BindingId},
     language::semantics::{ProtocolSemantics, callable_signature, ordering_type},
 };
@@ -42,6 +43,7 @@ fn completed_output(future: &Ty) -> Result<Ty, MirLoweringError> {
 
 pub(crate) fn lower_callable<'a>(
     module: &'a CheckedModule<'a>,
+    catalog: &CatalogView<'a>,
     instance: Instance,
     planner: &mut InstancePlanner<'a>,
 ) -> Result<MirFunction, MirLoweringError> {
@@ -59,7 +61,7 @@ pub(crate) fn lower_callable<'a>(
         params: Default::default(),
         return_type: *result,
     };
-    let mut lowerer = FunctionLowerer::new(module, &typed, None, instance, planner)?;
+    let mut lowerer = FunctionLowerer::new(module, catalog, &typed, None, instance, planner)?;
     lowerer.function.name = typed.name;
     lowerer.function.debug.source_span = body.span;
     let mut values = Vec::new();
@@ -132,6 +134,7 @@ pub(crate) fn lower_callable<'a>(
 
 pub(crate) fn lower_protocol<'a>(
     module: &'a CheckedModule<'a>,
+    catalog: &CatalogView<'a>,
     instance: Instance,
     planner: &mut InstancePlanner<'a>,
 ) -> Result<MirFunction, MirLoweringError> {
@@ -212,7 +215,7 @@ pub(crate) fn lower_protocol<'a>(
         },
     };
 
-    let mut lowerer = FunctionLowerer::new(module, &typed, None, instance, planner)?;
+    let mut lowerer = FunctionLowerer::new(module, catalog, &typed, None, instance, planner)?;
     let member_name = match protocol {
         Protocol::Iterable => "iter",
         Protocol::Iterator => "next",
@@ -358,6 +361,7 @@ pub(crate) fn lower_protocol<'a>(
 
 pub(crate) fn lower_function<'a>(
     module: &'a CheckedModule<'a>,
+    catalog: &CatalogView<'a>,
     function: &Function,
     instance: Instance,
     planner: &mut InstancePlanner<'a>,
@@ -382,10 +386,11 @@ pub(crate) fn lower_function<'a>(
     let body = if is_factory {
         None
     } else {
-        Some(elaborate(input, &planner.options.cancel)?)
+        Some(Builder::new(input, catalog, &planner.options.cancel)?.finish()?)
     };
     let mut lowerer = FunctionLowerer::new(
         module,
+        catalog,
         &LoweringSignature::from(&typed),
         body,
         instance,
@@ -414,6 +419,7 @@ pub(crate) fn lower_function<'a>(
 
 pub(crate) fn lower_closure<'a>(
     module: &'a CheckedModule<'a>,
+    catalog: &CatalogView<'a>,
     closure: ExprId,
     instance: Instance,
     planner: &mut InstancePlanner<'a>,
@@ -424,7 +430,7 @@ pub(crate) fn lower_closure<'a>(
         .and_then(|owner| module.body_for(owner))
         .and_then(|body| body.closure(closure))
         .ok_or(MirLoweringError::MissingBinding("admitted nested callable"))?;
-    let builder = Builder::new(input, &planner.options.cancel)?;
+    let builder = Builder::new(input, catalog, &planner.options.cancel)?;
     let callable = builder
         .callable()
         .cloned()
@@ -467,7 +473,7 @@ pub(crate) fn lower_closure<'a>(
     } else {
         Some(builder.finish()?)
     };
-    let mut lowerer = FunctionLowerer::new(module, &typed, expanded, instance, planner)?;
+    let mut lowerer = FunctionLowerer::new(module, catalog, &typed, expanded, instance, planner)?;
     lowerer.function.name = typed.name;
     lowerer.mark_resume();
     lowerer.function.debug.source_span = callable.span;

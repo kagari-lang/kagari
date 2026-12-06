@@ -2,7 +2,7 @@
 
 use crate::{
     DiagnosticBuffer,
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchLimits},
+    aggregates::{CatalogView, implementations::ImplementationSearchLimits},
     declarations::Declarations,
     typeck::{
         applications,
@@ -55,7 +55,7 @@ pub(crate) fn trait_supertrait_surface(
 pub(crate) fn validate(
     lowered: &LoweredModule,
     declarations: &Declarations,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) {

@@ -1,0 +1,170 @@
+use super::{CatalogView, ImplementationSignature, MemberRef, PoolRange, checked, type_head};
+use crate::aggregates::{AggregateCatalog, CatalogBuilder};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{GenericParam, NominalTy, Ty},
+};
+use std::mem::size_of;
+
+fn id(module: &str, kind: DefinitionKind, name: &str) -> DefinitionId {
+    DefinitionId::root(ModuleIdentity::root(module))
+        .unwrap()
+        .child(kind, name, 0)
+        .unwrap()
+}
+
+fn nominal(declaration: DefinitionId) -> NominalTy {
+    NominalTy {
+        declaration,
+        arguments: Vec::new(),
+        associated_types: Default::default(),
+    }
+}
+
+fn implementation(
+    id: DefinitionId,
+    interface: &NominalTy,
+    for_type: Ty,
+) -> ImplementationSignature {
+    ImplementationSignature {
+        id,
+        trait_type: interface.clone(),
+        for_type,
+        associated_type_families: Default::default(),
+        generic_params: Vec::new(),
+        bounds: Default::default(),
+        methods: Default::default(),
+        default_placements: Default::default(),
+    }
+}
+
+fn snapshot(
+    implementations: impl IntoIterator<Item = ImplementationSignature>,
+    modules: impl IntoIterator<Item = ModuleIdentity>,
+    cancel: &CancellationToken,
+) -> AggregateCatalog {
+    let mut builder = CatalogBuilder {
+        module_ids: modules.into_iter().collect(),
+        ..Default::default()
+    };
+    for item in implementations {
+        let id = item.id.clone();
+        let module = id.module().clone();
+        builder.module_ids.insert(module.clone());
+        builder
+            .modules
+            .entry(module)
+            .or_default()
+            .implementations
+            .insert(id, item);
+    }
+    builder.finish_standalone(cancel).unwrap()
+}
+
+#[test]
+fn candidate_buckets_merge_wildcard_and_exact_in_canonical_order() {
+    assert_eq!(size_of::<MemberRef<ImplementationSignature>>(), 8);
+    assert_eq!(size_of::<PoolRange>(), 8);
+    let required = nominal(id("trait", DefinitionKind::Trait, "Marker"));
+    let foreign = nominal(id("trait", DefinitionKind::Trait, "Foreign"));
+    let [a, b, c, d, e] =
+        ["a", "b", "c", "d", "e"].map(|module| id(module, DefinitionKind::Impl, ""));
+    let int = Ty::builtin(BuiltinType::I32);
+    let boolean = Ty::builtin(BuiltinType::Bool);
+    let open = Ty::parameter(GenericParam {
+        owner: (&b).into(),
+        position: 0,
+    });
+    let cancel = CancellationToken::default();
+    let catalog = snapshot(
+        [
+            implementation(e.clone(), &foreign, int.clone()),
+            implementation(d.clone(), &required, int.clone()),
+            implementation(c.clone(), &required, boolean),
+            implementation(b.clone(), &required, open.clone()),
+            implementation(a.clone(), &required, int.clone()),
+        ],
+        [],
+        &cancel,
+    );
+    let view = catalog.scope(&cancel).unwrap();
+    let select = |view: &CatalogView<'_>, receiver: &Ty| {
+        view.implementation_candidates(&required.declaration, receiver, &cancel)
+            .map(|candidate| candidate.unwrap().id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(select(&view, &int), [a.clone(), b.clone(), d.clone()]);
+    assert_eq!(select(&view, &open), [a, b, c, d.clone()]);
+    let selected = catalog.for_module(d.module(), &cancel).unwrap();
+    assert_eq!(select(&selected.scope(&cancel).unwrap(), &int), [d]);
+}
+
+#[test]
+fn candidate_skips_poll_cancellation_before_dereferencing_hidden_rows() {
+    let required = nominal(id("trait", DefinitionKind::Trait, "Marker"));
+    let receiver = Ty::builtin(BuiltinType::I32);
+    let root = ModuleIdentity::root("viewer");
+    let cancel = CancellationToken::default();
+    let catalog = snapshot(
+        ["a", "b", "c"].map(|module| {
+            implementation(
+                id(module, DefinitionKind::Impl, ""),
+                &required,
+                receiver.clone(),
+            )
+        }),
+        [root.clone()],
+        &cancel,
+    );
+    let selected = catalog.for_module(&root, &cancel).unwrap();
+    let view = selected.scope(&cancel).unwrap();
+    assert!(
+        view.implementation_candidates(&required.declaration, &receiver, &cancel)
+            .next()
+            .is_none()
+    );
+
+    let mut polls = 0;
+    {
+        let indexes = &view.indexes.candidates;
+        let refs = indexes.trait_refs(&required.declaration, type_head(&receiver));
+        let mut candidates = checked(&indexes.implementations, refs, &view.filter, || {
+            polls += 1;
+            if polls == 2 {
+                cancel.cancel();
+            }
+            cancel.check()
+        });
+        assert!(matches!(candidates.next(), Some(Err(Cancelled))));
+        assert!(candidates.next().is_none());
+    }
+    assert_eq!(polls, 2);
+}
+
+#[test]
+fn failed_trait_receiver_canonicalization_keeps_other_raw_heads_eligible() {
+    let required = nominal(id("trait", DefinitionKind::Trait, "Marker"));
+    let candidate = Ty::interface(nominal(id("trait", DefinitionKind::Trait, "UnavailableA")));
+    let receiver = Ty::interface(nominal(id("trait", DefinitionKind::Trait, "UnavailableB")));
+    let cancel = CancellationToken::default();
+    let key = id("impl", DefinitionKind::Impl, "");
+    let catalog = snapshot(
+        [implementation(key.clone(), &required, candidate)],
+        [],
+        &cancel,
+    );
+    let view = catalog.scope(&cancel).unwrap();
+    assert_eq!(view.canonical_value_type(&receiver), Ty::error());
+    assert_eq!(
+        view.implementation_candidates(&required.declaration, &receiver, &cancel)
+            .next()
+            .unwrap()
+            .unwrap()
+            .id,
+        key
+    );
+}

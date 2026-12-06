@@ -174,7 +174,8 @@ fn builtin_arrays_type_check_without_installed_library_declarations() {
 
 #[test]
 fn intrinsic_equality_without_providers_does_not_fabricate_nominal_views() {
-    let catalog = AggregateCatalog::default();
+    let aggregates = AggregateCatalog::default();
+    let catalog = aggregates.scope(&CancellationToken::default()).unwrap();
     let bounds = Default::default();
     let integer = Ty::builtin(BuiltinType::I32);
     let float = Ty::builtin(BuiltinType::F64);

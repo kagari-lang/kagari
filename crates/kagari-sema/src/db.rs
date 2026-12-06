@@ -31,7 +31,7 @@ use kagari_source::{
 use kagari_syntax::parser::ParseLimits;
 use semantic_cache::SemanticCache;
 use source_cache::SourceCache;
-use std::{cell::OnceCell, sync::Arc};
+use std::sync::{Arc, OnceLock};
 
 const DEFAULT_MAX_SEMANTIC_DIAGNOSTICS: usize = 1_000;
 
@@ -48,7 +48,7 @@ pub struct SemanticDb {
     inline_ids: HashMap<(FileId, String), FileId>,
     source_cache: SourceCache,
     semantic_cache: SemanticCache,
-    environment_fingerprint: OnceCell<String>,
+    environment_fingerprint: OnceLock<String>,
 }
 
 impl Default for SemanticDb {
@@ -71,7 +71,7 @@ impl SemanticDb {
             inline_ids: HashMap::default(),
             source_cache: SourceCache::default(),
             semantic_cache: SemanticCache::default(),
-            environment_fingerprint: OnceCell::new(),
+            environment_fingerprint: OnceLock::new(),
         })
     }
 

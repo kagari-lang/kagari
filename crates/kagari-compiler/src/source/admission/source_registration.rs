@@ -26,6 +26,7 @@ use kagari_hir::{
 };
 use kagari_sema::{
     CheckedAnalysis,
+    aggregates::CatalogView,
     compile_input::native::AuthoredNative,
     resolver::resolved::ResolvedName,
     typeck::{GenericBounds, native_contracts::NativeProofError},
@@ -52,14 +53,18 @@ impl ProviderEvidence {
         contains: &impl Fn(&DefinitionId) -> bool,
         cancel: &CancellationToken,
     ) -> Result<Self, AdmissionError> {
+        let catalog = module
+            .aggregates
+            .scope(cancel)
+            .map_err(|_| AdmissionError::Cancelled)?;
         let Some(provider) = provider else {
-            match_schemas(module, Vec::new(), cancel)?;
+            match_schemas(module, &catalog, Vec::new(), cancel)?;
             match_callables(module, Vec::new(), cancel)?;
-            match_storage(module, Vec::new(), cancel)?;
+            match_storage(module, &catalog, Vec::new(), cancel)?;
             return Ok(Self::default());
         };
         let records = project_records(module, provider, contains, cancel)?;
-        let host_schemas = match_schemas(module, records.host_schemas, cancel)?;
+        let host_schemas = match_schemas(module, &catalog, records.host_schemas, cancel)?;
         match_paths(
             &host_schemas,
             &records.host_paths,
@@ -67,7 +72,7 @@ impl ProviderEvidence {
             cancel,
         )?;
         let natives = match_callables(module, records.native_declarations, cancel)?;
-        match_storage(module, records.native_storage, cancel)?;
+        match_storage(module, &catalog, records.native_storage, cancel)?;
         Ok(Self {
             host_schemas,
             host_paths: records.host_paths,
@@ -134,6 +139,7 @@ fn validate_native_records(
 
 fn match_storage(
     module: &CheckedAnalysis,
+    catalog: &CatalogView<'_>,
     storage: Vec<TypeDeclaration>,
     cancel: &CancellationToken,
 ) -> Result<(), AdmissionError> {
@@ -167,7 +173,7 @@ fn match_storage(
         let ty = by_id
             .remove(id)
             .ok_or_else(|| AdmissionError::MissingNativeStorage(id.clone()))?;
-        validate_storage(module, declaration, id, &ty, cancel)?;
+        validate_storage(module, catalog, declaration, id, &ty, cancel)?;
     }
     if !by_id.is_empty() {
         return Err(AdmissionError::InvalidModule(
@@ -179,14 +185,14 @@ fn match_storage(
 
 fn validate_storage(
     module: &CheckedAnalysis,
+    catalog: &CatalogView<'_>,
     declaration: &NativeTypeDeclaration,
     id: &DefinitionId,
     ty: &TypeDef,
     cancel: &CancellationToken,
 ) -> Result<(), AdmissionError> {
     let source = &module.lowered.source;
-    let checked = module
-        .aggregates
+    let checked = catalog
         .native_type(id)
         .filter(|signature| !signature.is_host)
         .ok_or(AdmissionError::InvalidModule(
@@ -217,7 +223,7 @@ fn validate_storage(
                 expected.owner != actual.owner || expected.position != actual.position
             })
         || !type_definition_valid(ty, id, cancel)
-        || ty.bounds != storage_bounds(module, &checked.bounds, cancel)?
+        || ty.bounds != storage_bounds(catalog, &checked.bounds, cancel)?
     {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         return Err(AdmissionError::InvalidModule(
@@ -228,11 +234,10 @@ fn validate_storage(
 }
 
 fn storage_bounds(
-    module: &CheckedAnalysis,
+    catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
     cancel: &CancellationToken,
 ) -> Result<Vec<GenericBound>, AdmissionError> {
-    let catalog = &module.aggregates;
     let bounds = bounds
         .iter()
         .filter(|(_, constraints)| !constraints.is_empty())
@@ -251,6 +256,7 @@ fn storage_bounds(
 
 fn match_schemas(
     module: &CheckedAnalysis,
+    catalog: &CatalogView<'_>,
     schemas: Vec<TypeDeclaration>,
     cancel: &CancellationToken,
 ) -> Result<Vec<TypeDeclaration>, AdmissionError> {
@@ -277,8 +283,7 @@ fn match_schemas(
         let schema = by_id
             .remove(id)
             .ok_or_else(|| AdmissionError::MissingHostSchema(id.clone()))?;
-        let checked = module
-            .aggregates
+        let checked = catalog
             .native_type(id)
             .filter(|signature| signature.is_host)
             .ok_or(AdmissionError::InvalidModule(
@@ -312,9 +317,7 @@ fn match_schemas(
                         || field.mutable != checked.writeability.is_var()
                         || checked.ty.is_unresolved()
                         || field.ty
-                            != module.aggregates.canonical_value_type(
-                                &module.aggregates.normalize_type(&checked.ty),
-                            )
+                            != catalog.canonical_value_type(&catalog.normalize_type(&checked.ty))
                 })
         {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;

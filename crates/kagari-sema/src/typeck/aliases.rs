@@ -2,7 +2,7 @@
 
 use crate::{
     DiagnosticBuffer,
-    aggregates::{AggregateCatalog, implementations::ImplementationSearchError},
+    aggregates::{CatalogView, implementations::ImplementationSearchError},
     declarations::Declarations,
     resolver::resolved::ResolvedName,
     typeck::{
@@ -214,7 +214,7 @@ pub(super) struct AliasValidation<'a> {
     pub lowered: &'a LoweredModule,
     pub declarations: &'a Declarations,
     pub table: &'a dyn TypeReferenceFacts,
-    pub catalog: &'a AggregateCatalog,
+    pub catalog: &'a CatalogView<'a>,
     pub cancel: &'a CancellationToken,
 }
 

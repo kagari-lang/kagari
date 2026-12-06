@@ -12,7 +12,14 @@ use kagari_types::{
 };
 
 use crate::{
-    aggregates::{implementations::ImplementationSignature, traits::TraitSignature},
+    aggregates::{
+        candidates::{CandidateBuilder, CandidateIndexes},
+        implementations::ImplementationSignature,
+        reachability::{
+            ActiveModuleFilter, GraphId, ModuleIdx, ReachabilityOracle, VisibilitySpec,
+        },
+        traits::TraitSignature,
+    },
     declarations::{Declaration, DeclarationId, Declarations},
     language::{items::derive_failure_origin, semantics as builtin_traits},
     resolver::resolved::ResolvedName,
@@ -26,15 +33,20 @@ use kagari_hir::{
     lower::LoweredModule,
 };
 use std::{
+    borrow::Borrow,
     collections::{BTreeMap, BTreeSet},
     fmt,
-    sync::Arc,
+    num::NonZeroU32,
+    sync::{Arc, LazyLock},
 };
 
+mod candidates;
+mod convenience;
 pub mod implementations;
 mod interfaces;
 mod native;
 pub mod protocols;
+mod reachability;
 mod relationships;
 pub mod traits;
 
@@ -204,18 +216,59 @@ pub struct EnumSignature {
 /// ```text
 /// catalog.fields[y_id] = (point_id, 1)  →  catalog.structures[point_id].fields[1]
 /// ```
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct AggregateCatalog {
     indexes: Arc<CatalogIndexes>,
-    /// `None` denotes the workspace catalog, not an empty module view.
-    reachable: Option<Arc<BTreeSet<ModuleIdentity>>>,
+    reachability: Arc<ReachabilityOracle>,
+    visibility: VisibilitySpec,
 }
 
-#[derive(Clone, Default)]
+/// Pass-scoped queries over frozen signatures and one active visibility filter.
+/// Returned signature references borrow the catalog, not the scoped filter.
+pub struct CatalogView<'a> {
+    indexes: &'a CatalogIndexes,
+    filter: ActiveModuleFilter<'a>,
+}
+
+/// Mutable signature collection before the graph-bound catalog is frozen.
+#[derive(Default)]
+pub(crate) struct CatalogBuilder {
+    language_items: BTreeMap<LangRole, DefinitionId>,
+    modules: BTreeMap<ModuleIdentity, ModuleBuilder>,
+    // Standalone recovery has no ModuleGraph to supply modules without contracts.
+    module_ids: BTreeSet<ModuleIdentity>,
+}
+
 struct CatalogIndexes {
+    graph_id: GraphId,
     /// Language role → registered definition ID. Views still gate the declaration lookup.
     language_items: BTreeMap<LangRole, DefinitionId>,
-    modules: BTreeMap<ModuleIdentity, ModuleIndexes>,
+    // Dense graph-ordinal directory; graph-only modules do not allocate maps.
+    module_slots: Box<[Option<NonZeroU32>]>,
+    modules: Box<[(ModuleIdentity, ModuleIndexes)]>,
+    candidates: CandidateIndexes,
+}
+
+impl CatalogIndexes {
+    fn module_entry(&self, ordinal: ModuleIdx) -> Option<&(ModuleIdentity, ModuleIndexes)> {
+        let slot = self.module_slots[ordinal.offset()]?.get() as usize - 1;
+        Some(&self.modules[slot])
+    }
+}
+
+#[derive(Default)]
+struct ModuleBuilder {
+    indexes: ModuleIndexes,
+    implementations: BTreeMap<DefinitionId, ImplementationSignature>,
+    inherent_methods: BTreeMap<DefinitionId, InherentMethodSignature>,
+    inherent_consts: BTreeMap<DefinitionId, InherentConstSignature>,
+}
+
+fn indexed_items<'a, T: 'a>(
+    modules: impl Iterator<Item = (&'a ModuleIdentity, &'a ModuleIndexes)>,
+    items: fn(&ModuleIndexes) -> &BTreeMap<DefinitionId, Arc<T>>,
+) -> impl Iterator<Item = &'a T> {
+    modules.flat_map(move |(_, module)| items(module).values().map(Arc::as_ref))
 }
 
 /// Indexes are partitioned by defining module, including inherent members whose
@@ -228,13 +281,10 @@ struct ModuleIndexes {
     implementation_constants: BTreeMap<DefinitionId, BTreeMap<DefinitionId, DefinitionId>>,
     /// Trait ID → trait signature, including its declared members and parent traits.
     traits: BTreeMap<DefinitionId, Arc<TraitSignature>>,
-    /// Trait impl ID → implemented trait, receiver type pattern, bounds and member mappings.
-    implementations: BTreeMap<DefinitionId, Arc<ImplementationSignature>>,
+
     /// Trait method ID → (trait ID, index in the trait's `methods` list).
     methods: BTreeMap<DefinitionId, (DefinitionId, usize)>,
-    /// Inherent method ID → receiver type and method signature.
-    inherent_methods: BTreeMap<DefinitionId, Arc<InherentMethodSignature>>,
-    inherent_consts: BTreeMap<DefinitionId, Arc<InherentConstSignature>>,
+
     /// Native type ID → declared type signature and fields.
     native_types: BTreeMap<DefinitionId, Arc<NativeTypeSignature>>,
     /// Struct ID → struct signature with fields in declaration order.
@@ -247,12 +297,42 @@ struct ModuleIndexes {
     variants: BTreeMap<DefinitionId, (DefinitionId, usize)>,
 }
 
+static UNCANCELLED: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::default);
+
+impl Default for AggregateCatalog {
+    fn default() -> Self {
+        CatalogBuilder::default()
+            .finish_standalone(&UNCANCELLED)
+            .expect("uncancelled empty catalog")
+    }
+}
+
 impl PartialEq for AggregateCatalog {
     fn eq(&self, other: &Self) -> bool {
-        self.reachable == other.reachable
+        if Arc::ptr_eq(&self.indexes, &other.indexes) && self.visibility == other.visibility {
+            return true;
+        }
+        if self.indexes.language_items != other.indexes.language_items {
+            return false;
+        }
+        let left = self.scope_uncancelled();
+        let right = other.scope_uncancelled();
+        // Compare the actual identity sets, including reachable modules without
+        // signatures. Graph IDs and the shape of nested specs are not observable.
+        let same_selection = match (
+            left.filter.restricted_modules(),
+            right.filter.restricted_modules(),
+        ) {
+            (None, None) => true,
+            (Some(left), Some(right)) => left.eq(right),
+            _ => false,
+        };
+        same_selection
             && (Arc::ptr_eq(&self.indexes, &other.indexes)
-                || (self.indexes.language_items == other.indexes.language_items
-                    && self.visible_modules().eq(other.visible_modules())))
+                || (left.visible_modules().eq(right.visible_modules())
+                    && left.implementations().eq(right.implementations())
+                    && left.inherent_methods().eq(right.inherent_methods())
+                    && left.inherent_consts().eq(right.inherent_consts())))
     }
 }
 
@@ -261,30 +341,82 @@ impl Eq for AggregateCatalog {}
 impl fmt::Debug for AggregateCatalog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AggregateCatalog")
-            .field("reachable", &self.reachable)
+            .field("visibility", &self.visibility)
             .finish_non_exhaustive()
     }
 }
 
 impl AggregateCatalog {
-    fn module_indexes(&self, module: &ModuleIdentity) -> Option<&ModuleIndexes> {
-        if self.reachable.is_some() && !self.includes_module(module) {
-            return None;
-        }
-        self.indexes.modules.get(module)
+    /// Borrows the frozen catalog and acquires its membership filter for one pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Cancelled` if the caller cancelled acquisition.
+    pub fn scope(&self, cancel: &CancellationToken) -> Result<CatalogView<'_>, Cancelled> {
+        assert_eq!(self.indexes.graph_id, self.reachability.graph_id());
+        Ok(CatalogView {
+            indexes: &self.indexes,
+            filter: self.reachability.scope(&self.visibility, cancel)?,
+        })
     }
 
-    fn visible_modules(&self) -> impl Iterator<Item = (&ModuleIdentity, &ModuleIndexes)> {
-        let all = self
-            .reachable
-            .is_none()
-            .then(|| self.indexes.modules.iter());
-        all.into_iter().flatten().chain(
-            self.reachable
-                .iter()
-                .flat_map(|modules| modules.iter())
-                .filter_map(|module| self.indexes.modules.get_key_value(module)),
-        )
+    /// Shares the frozen signatures and narrows visibility within their graph.
+    pub(crate) fn for_module(
+        &self,
+        root: &ModuleIdentity,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        cancel.check()?;
+        Ok(Self {
+            indexes: self.indexes.clone(),
+            reachability: self.reachability.clone(),
+            visibility: self.reachability.for_module(&self.visibility, root),
+        })
+    }
+
+    fn scope_uncancelled(&self) -> CatalogView<'_> {
+        self.scope(&UNCANCELLED).expect("uncancelled catalog query")
+    }
+
+    /// Returns `(charged_cache_bytes, cached_scc_rows, completed_scc_row_builds)`
+    /// for the shared oracle. Cache bytes exclude evicted rows still held by
+    /// active scopes, transient rows, and cache index overhead. Build counts
+    /// include completed uncached SCC rows, but not intersection results.
+    #[cfg(test)]
+    pub(crate) fn reachability_stats(&self) -> (usize, usize, usize) {
+        self.reachability.cache_stats()
+    }
+}
+
+impl<'a> CatalogView<'a> {
+    fn module_indexes(&self, module: &ModuleIdentity) -> Option<&'a ModuleIndexes> {
+        let ordinal = self.filter.visible_ordinal(module)?;
+        self.indexes.module_entry(ordinal).map(|(_, module)| module)
+    }
+
+    fn visible_modules(&self) -> impl Iterator<Item = (&'a ModuleIdentity, &'a ModuleIndexes)> {
+        Self::modules_with(self.indexes, &self.filter)
+    }
+
+    fn into_visible_modules(self) -> impl Iterator<Item = (&'a ModuleIdentity, &'a ModuleIndexes)> {
+        Self::modules_with(self.indexes, self.filter)
+    }
+
+    fn modules_with<F: Borrow<ActiveModuleFilter<'a>>>(
+        indexes: &'a CatalogIndexes,
+        filter: F,
+    ) -> impl Iterator<Item = (&'a ModuleIdentity, &'a ModuleIndexes)> + use<'a, F> {
+        let restricted = ActiveModuleFilter::restricted_ordinals(filter);
+        let all = restricted.is_none().then(|| indexes.modules.iter());
+        all.into_iter()
+            .flatten()
+            .chain(
+                restricted
+                    .into_iter()
+                    .flatten()
+                    .filter_map(move |ordinal| indexes.module_entry(ordinal)),
+            )
+            .map(|(id, module)| (id, module))
     }
 
     /// Returns the installed declaration for a supported language protocol, or `None` if its role/trait is absent.
@@ -297,7 +429,7 @@ impl AggregateCatalog {
         })
     }
 
-    pub(crate) fn protocol(&self, protocol: Protocol) -> Option<&DefinitionId> {
+    pub(crate) fn protocol(&self, protocol: Protocol) -> Option<&'a DefinitionId> {
         self.indexes
             .language_items
             .get(&LangRole::from_protocol(protocol)?)
@@ -308,7 +440,7 @@ impl AggregateCatalog {
         &self,
         owner: &DefinitionId,
         name: &str,
-    ) -> Option<&DefinitionId> {
+    ) -> Option<&'a DefinitionId> {
         self.trait_(owner)?
             .associated_types
             .keys()
@@ -316,12 +448,11 @@ impl AggregateCatalog {
     }
 
     pub(crate) fn includes_module(&self, module: &ModuleIdentity) -> bool {
-        self.reachable
-            .as_ref()
-            .is_some_and(|reachable| reachable.contains(module))
+        // Unrestricted indexes are not a root's explicit definition scope.
+        !self.filter.is_all() && self.filter.contains(module)
     }
 
-    pub(crate) fn language_enum(&self, name: &DefinitionId) -> Option<&DefinitionId> {
+    pub(crate) fn language_enum(&self, name: &DefinitionId) -> Option<&'a DefinitionId> {
         self.module_indexes(name.module())?
             .enumerations
             .get_key_value(name)
@@ -337,7 +468,9 @@ impl AggregateCatalog {
     ) -> bool {
         builtin_traits::intrinsic_applies(interface, ty, self, bounds)
     }
+}
 
+impl CatalogBuilder {
     pub(crate) fn add_module(
         &mut self,
         lowered: &LoweredModule,
@@ -349,60 +482,83 @@ impl AggregateCatalog {
         let Some(unit) = declarations.source_unit(lowered) else {
             return Ok(());
         };
-        assert!(
-            self.reachable.is_none(),
-            "only build workspace aggregate indexes"
-        );
-        let indexes = Arc::make_mut(&mut self.indexes);
-        indexes.language_items.extend(
+        self.language_items.extend(
             declarations
-                .language_items
+                .language_items()
                 .iter()
                 .map(|(role, id)| (*role, id.clone())),
         );
         let identity = lowered.source.module_identity();
-        let module = indexes.modules.entry(identity.clone()).or_default();
+        let module = self.modules.entry(identity.clone()).or_default();
         module.add_signatures(lowered, unit, declarations, signatures, cancel)?;
         if module.is_empty() {
-            indexes.modules.remove(identity);
+            self.modules.remove(identity);
         }
+        self.module_ids.insert(identity.clone());
         Ok(())
     }
 
-    /// Shares the stored signatures and selects the root's transitive import closure.
-    pub(crate) fn for_module(
-        &self,
-        root: &ModuleIdentity,
+    /// Freezes the indexes and binds visibility to the snapshot's import graph.
+    pub(crate) fn finish(
+        self,
         graph: &ModuleGraph,
         cancel: &CancellationToken,
-    ) -> Result<Self, Cancelled> {
-        let mut reachable = BTreeSet::new();
-        let mut pending = vec![root];
-        while let Some(module) = pending.pop() {
+    ) -> Result<AggregateCatalog, Cancelled> {
+        let reachability = ReachabilityOracle::new(graph, cancel)?;
+        self.freeze(reachability, cancel)
+    }
+
+    /// Freezes recovered or synthetic inputs without importing any other module.
+    pub(crate) fn finish_standalone(
+        self,
+        cancel: &CancellationToken,
+    ) -> Result<AggregateCatalog, Cancelled> {
+        let reachability = ReachabilityOracle::standalone(&self.module_ids, cancel)?;
+        self.freeze(reachability, cancel)
+    }
+
+    fn freeze(
+        self,
+        reachability: ReachabilityOracle,
+        cancel: &CancellationToken,
+    ) -> Result<AggregateCatalog, Cancelled> {
+        let visibility = reachability.all();
+        let mut candidates = CandidateBuilder::default();
+        let mut module_slots = vec![None; reachability.module_count()];
+        let mut modules = Vec::with_capacity(self.modules.len());
+        for (id, module) in self.modules {
             cancel.check()?;
-            if let Some(node) = graph.node(module)
-                && reachable.insert(module.clone())
-            {
-                pending.extend(node.dependencies());
-            }
+            let ordinal = reachability
+                .ordinal(&id)
+                .expect("catalog module belongs to its graph");
+            let indexes = candidates.add_module(ordinal, module, cancel)?;
+            modules.push((id, indexes));
+            let slot = u32::try_from(modules.len()).expect("module index exceeds u32");
+            module_slots[ordinal.offset()] = NonZeroU32::new(slot);
         }
-        if let Some(parent) = &self.reachable {
-            reachable.retain(|module| parent.contains(module));
-        }
+        let candidates = candidates.freeze(cancel)?;
         cancel.check()?;
-        Ok(Self {
-            indexes: self.indexes.clone(),
-            reachable: Some(Arc::new(reachable)),
+        let indexes = CatalogIndexes {
+            graph_id: reachability.graph_id(),
+            language_items: self.language_items,
+            module_slots: module_slots.into_boxed_slice(),
+            modules: modules.into_boxed_slice(),
+            candidates,
+        };
+        Ok(AggregateCatalog {
+            indexes: Arc::new(indexes),
+            reachability: Arc::new(reachability),
+            visibility,
         })
     }
 }
 
-impl ModuleIndexes {
+impl ModuleBuilder {
     fn is_empty(&self) -> bool {
-        self.native_types.is_empty()
-            && self.structures.is_empty()
-            && self.enumerations.is_empty()
-            && self.traits.is_empty()
+        self.indexes.native_types.is_empty()
+            && self.indexes.structures.is_empty()
+            && self.indexes.enumerations.is_empty()
+            && self.indexes.traits.is_empty()
             && self.implementations.is_empty()
             && self.inherent_consts.is_empty()
             && self.inherent_methods.is_empty()
@@ -426,7 +582,7 @@ impl ModuleIndexes {
             };
             let fields =
                 self.collect_fields(&item.fields, id.clone(), declarations, signatures, cancel)?;
-            self.native_types.insert(
+            self.indexes.native_types.insert(
                 id.clone(),
                 Arc::new(NativeTypeSignature {
                     id: id.clone(),
@@ -456,7 +612,7 @@ impl ModuleIndexes {
                 signatures,
                 cancel,
             )?;
-            self.structures.insert(
+            self.indexes.structures.insert(
                 id.clone(),
                 Arc::new(StructSignature {
                     id: id.clone(),
@@ -499,7 +655,8 @@ impl ModuleIndexes {
                             .clone(),
                     );
                 }
-                self.variants
+                self.indexes
+                    .variants
                     .insert(variant_id.clone(), (id.clone(), variants.len()));
                 variants.push(VariantSignature {
                     reports_failure: false,
@@ -525,9 +682,12 @@ impl ModuleIndexes {
             if enumeration.visibility == Visibility::Public {
                 derive_failure_origin(&mut signature);
             }
-            self.enumerations.insert(id.clone(), Arc::new(signature));
+            self.indexes
+                .enumerations
+                .insert(id.clone(), Arc::new(signature));
         }
-        self.add_traits(lowered, declarations, signatures, cancel)?;
+        self.indexes
+            .add_traits(lowered, declarations, signatures, cancel)?;
         self.add_implementations(declarations, signatures, cancel)?;
         for implementation in &lowered.module.headers.impls {
             let Some(owner) = declarations.impl_identity(implementation.id) else {
@@ -556,7 +716,8 @@ impl ModuleIndexes {
                     ))
                 })
                 .collect();
-            self.implementation_constants
+            self.indexes
+                .implementation_constants
                 .insert(owner.clone(), constants);
         }
         for implementation in &lowered.module.headers.impls {
@@ -587,7 +748,7 @@ impl ModuleIndexes {
                 };
                 self.inherent_consts.insert(
                     key.clone(),
-                    Arc::new(InherentConstSignature {
+                    InherentConstSignature {
                         source: SourceDeclRef {
                             unit,
                             item: SourceItem::Const(id),
@@ -607,7 +768,7 @@ impl ModuleIndexes {
                             signatures.signature_facts(),
                         ),
                         visibility: lowered.module.constant(id).visibility,
-                    }),
+                    },
                 );
             }
             for method in &implementation.methods {
@@ -639,7 +800,7 @@ impl ModuleIndexes {
                 };
                 self.inherent_methods.insert(
                     declaration.clone(),
-                    Arc::new(InherentMethodSignature {
+                    InherentMethodSignature {
                         id: SourceDeclRef {
                             unit,
                             item: SourceItem::Function(method.function),
@@ -649,7 +810,7 @@ impl ModuleIndexes {
                         owner: owner.clone(),
                         visibility: lowered_function.visibility,
                         function: function.clone(),
-                    }),
+                    },
                 );
             }
         }
@@ -673,7 +834,8 @@ impl ModuleIndexes {
             let DeclarationId::Definition(ref id) = declaration.id else {
                 continue;
             };
-            self.fields
+            self.indexes
+                .fields
                 .insert(id.clone(), (owner.clone(), result.len()));
             result.push(FieldSignature {
                 id: id.clone(),
@@ -693,15 +855,15 @@ impl ModuleIndexes {
     }
 }
 
-impl AggregateCatalog {
+impl<'a> CatalogView<'a> {
     /// Visits Native type interfaces, including declaration-only inputs.
-    pub fn native_types(&self) -> impl Iterator<Item = &NativeTypeSignature> {
+    pub fn native_types(&self) -> impl Iterator<Item = &'a NativeTypeSignature> {
         self.visible_modules()
             .flat_map(|(_, module)| module.native_types.values().map(Arc::as_ref))
     }
 
     /// Borrows a Native type contract by canonical definition identity.
-    pub fn native_type(&self, id: &DefinitionId) -> Option<&NativeTypeSignature> {
+    pub fn native_type(&self, id: &DefinitionId) -> Option<&'a NativeTypeSignature> {
         self.module_indexes(id.module())?
             .native_types
             .get(id)
@@ -713,7 +875,7 @@ impl AggregateCatalog {
         &self,
         implementation: &DefinitionId,
         member: &DefinitionId,
-    ) -> Option<&DefinitionId> {
+    ) -> Option<&'a DefinitionId> {
         self.module_indexes(implementation.module())?
             .implementation_constants
             .get(implementation)
@@ -726,40 +888,13 @@ impl AggregateCatalog {
             })
     }
 
-    /// Inherent constant definitions reachable from this module; access still requires visibility and a matching receiver.
-    pub(crate) fn inherent_consts(
-        &self,
-    ) -> impl Iterator<Item = (&DefinitionId, &InherentConstSignature)> {
-        self.visible_modules()
-            .flat_map(|(_, module)| &module.inherent_consts)
-            .map(|(id, item)| (id, item.as_ref()))
-    }
-
-    /// Original declaration site of a directly selected inherent constant.
-    pub fn inherent_const_site(&self, id: DefinitionId) -> Option<&Declaration> {
-        Some(
-            &self
-                .module_indexes(id.module())?
-                .inherent_consts
-                .get(&id)?
-                .site,
-        )
-    }
-
-    /// Visits inherent method contracts in definition-key order.
-    pub fn inherent_methods(&self) -> impl Iterator<Item = &InherentMethodSignature> {
-        self.visible_modules()
-            .flat_map(|(_, module)| module.inherent_methods.values().map(Arc::as_ref))
-    }
-
     /// Visits enum contracts in definition-key order.
-    pub fn enumerations(&self) -> impl Iterator<Item = &EnumSignature> {
-        self.visible_modules()
-            .flat_map(|(_, module)| module.enumerations.values().map(Arc::as_ref))
+    pub fn enumerations(&self) -> impl Iterator<Item = &'a EnumSignature> {
+        indexed_items(self.visible_modules(), |module| &module.enumerations)
     }
 
     /// Borrows an enum contract, or `None` if the definition is not in this catalog.
-    pub fn enumeration(&self, id: &DefinitionId) -> Option<&EnumSignature> {
+    pub fn enumeration(&self, id: &DefinitionId) -> Option<&'a EnumSignature> {
         self.module_indexes(id.module())?
             .enumerations
             .get(id)
@@ -767,7 +902,7 @@ impl AggregateCatalog {
     }
 
     /// Finds a canonical variant through its owner/slot reverse index.
-    pub fn variant(&self, id: &DefinitionId) -> Option<&VariantSignature> {
+    pub fn variant(&self, id: &DefinitionId) -> Option<&'a VariantSignature> {
         let (owner, slot) = self.module_indexes(id.module())?.variants.get(id)?;
         self.enumeration(owner)?
             .variants
@@ -776,13 +911,12 @@ impl AggregateCatalog {
     }
 
     /// Visits struct contracts in definition-key order.
-    pub fn structures(&self) -> impl Iterator<Item = &StructSignature> {
-        self.visible_modules()
-            .flat_map(|(_, module)| module.structures.values().map(Arc::as_ref))
+    pub fn structures(&self) -> impl Iterator<Item = &'a StructSignature> {
+        indexed_items(self.visible_modules(), |module| &module.structures)
     }
 
     /// Borrows a struct contract, or `None` if the definition is not in this catalog.
-    pub fn structure(&self, id: &DefinitionId) -> Option<&StructSignature> {
+    pub fn structure(&self, id: &DefinitionId) -> Option<&'a StructSignature> {
         self.module_indexes(id.module())?
             .structures
             .get(id)
@@ -790,7 +924,7 @@ impl AggregateCatalog {
     }
 
     /// Finds a canonical field through its owner/slot reverse index.
-    pub fn field(&self, id: &DefinitionId) -> Option<&FieldSignature> {
+    pub fn field(&self, id: &DefinitionId) -> Option<&'a FieldSignature> {
         let (owner, slot) = self.module_indexes(id.module())?.fields.get(id)?;
         let fields = if let Some(structure) = self.structure(owner) {
             &structure.fields

@@ -1,8 +1,9 @@
 use crate::source::{
     admission::{CheckedCompilation, CheckedModule},
     lower::{
-        MirLoweringError, ModuleLoweringInputs,
+        MirLoweringError, ModuleLoweringInputs, ScopedCatalog,
         instances::{lexical_sites::LexicalSites, state::InstanceState},
+        scope_module_catalog,
     },
 };
 use kagari_base::{
@@ -28,9 +29,7 @@ use kagari_hir::hir::{
 };
 use kagari_mir::{ids::InstanceId, passes::PassOptions};
 use kagari_sema::{
-    aggregates::{
-        AggregateCatalog, implementations::ImplementationSearchLimits, traits::MethodDefault,
-    },
+    aggregates::{CatalogView, implementations::ImplementationSearchLimits, traits::MethodDefault},
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
     semantic::signatures::{FunctionImplementation, TypedFunction},
@@ -200,7 +199,8 @@ pub(super) struct InstancePlanner<'a> {
     module: &'a CheckedModule<'a>,
     // A default body's spans belong to its trait, not its impl-owned placement.
     pub span_origin: ModuleIdentity,
-    pub catalog: &'a AggregateCatalog,
+    pub catalog: &'a CatalogView<'a>,
+    pub module_catalog: &'a CatalogView<'a>,
     compilation: &'a CheckedCompilation<'a>,
     native_declarations: &'a HashMap<DefinitionId, NativeDeclaration>,
     pub options: &'a MirLoweringOptions,
@@ -287,10 +287,12 @@ impl<'a> InstancePlanner<'a> {
         module: &'a CheckedModule<'a>,
         options: &'a MirLoweringOptions,
         inputs: &'a ModuleLoweringInputs<'a>,
+        module_catalog: &'a CatalogView<'a>,
         state: InstanceState,
     ) -> Self {
         Self {
-            catalog: inputs.catalog,
+            catalog: inputs.catalog(),
+            module_catalog,
             compilation: inputs.compilation,
             span_origin: module.source().module_identity().clone(),
             native_declarations: &inputs.native_declarations,
@@ -349,10 +351,24 @@ impl<'a> InstancePlanner<'a> {
         self.source_module(&instance.origin)
     }
 
-    pub fn aggregate_catalog(&self, declaration: &DefinitionId) -> &'a AggregateCatalog {
-        self.declaration_module(declaration)
-            .map(|module| module.environment().aggregates())
-            .unwrap_or(self.catalog)
+    pub fn source_catalog(
+        &self,
+        module: &'a CheckedModule<'_>,
+    ) -> Result<ScopedCatalog<'a>, MirLoweringError> {
+        if ptr::eq(module, self.module) {
+            return Ok(ScopedCatalog::Borrowed(self.module_catalog));
+        }
+        scope_module_catalog(module, self.compilation, self.catalog, &self.options.cancel)
+    }
+
+    pub fn definition_catalog(
+        &self,
+        declaration: &DefinitionId,
+    ) -> Result<ScopedCatalog<'a>, MirLoweringError> {
+        match self.declaration_module(declaration) {
+            Some(module) => self.source_catalog(module),
+            None => Ok(ScopedCatalog::Borrowed(self.catalog)),
+        }
     }
 
     pub fn enqueue_protocol(

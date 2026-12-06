@@ -3,8 +3,11 @@
 //! so downstream lowering need not repeat overload or generic argument selection.
 
 use crate::{
-    aggregates::implementations::{
-        ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+    aggregates::{
+        InherentMethodSignature,
+        implementations::{
+            ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+        },
     },
     callable::{AppliedCallSignature, CallableSignature},
     language::semantics as traits,
@@ -17,7 +20,7 @@ use crate::{
         table::CallTarget,
         ty::{TypeContext, resolve_path_reference},
     },
-    typed_imports::{functions::ImportedFunction, types::aliases::resolved_alias},
+    typed_imports::{functions::SourceFunction, types::aliases::resolved_alias},
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
 use kagari_hir::hir::{
@@ -43,8 +46,21 @@ impl<'a> BodyChecker<'a> {
         if let Some(imported) = self
             .names
             .expr_resolution(callee)
-            .and_then(|name| self.imported_functions.get(&name))
-            .or_else(|| self.associated_function(callee))
+            .and_then(|name| {
+                let ResolvedName::Definition(id) = name else {
+                    return None;
+                };
+                // The lexical resolution above already checked access to this identity.
+                self.imported_functions
+                    .target(&id)
+                    .map(SourceFunction::from)
+                    .or_else(|| {
+                        self.aggregates
+                            .inherent_method_by_id(&id)
+                            .map(SourceFunction::from)
+                    })
+            })
+            .or_else(|| self.associated_function(callee).map(SourceFunction::from))
         {
             let local = imported.id.unit.matches(self.lowered, &self.names.catalog);
             self.type_table.insert_call(
@@ -57,7 +73,7 @@ impl<'a> BodyChecker<'a> {
                 None,
             );
             return self.infer_checked_function_call(
-                &imported.signature,
+                imported.signature,
                 call_expr,
                 callee,
                 args,
@@ -164,7 +180,10 @@ impl<'a> BodyChecker<'a> {
 
     /// Resolve associated functions from checked impl members when a primitive
     /// owner or local type has no imported callable name. Lexical bindings win.
-    pub(super) fn associated_function(&self, callee: ExprId) -> Option<&'a ImportedFunction> {
+    pub(super) fn associated_function(
+        &self,
+        callee: ExprId,
+    ) -> Option<&'a InherentMethodSignature> {
         if self.names.expr_resolution(callee).is_some() || self.associated_owner_shadowed(callee) {
             return None;
         }
@@ -195,19 +214,24 @@ impl<'a> BodyChecker<'a> {
         if ty.is_unresolved() {
             return None;
         }
-        let mut methods = self.aggregates.inherent_methods().filter(|method| {
-            members::inherent_substitution(self.aggregates, method, &ty, self.cancel).is_some()
-                && method.function.name == member
-                && method.visibility.allows(
+        let mut selected = None;
+        for method in self.aggregates.inherent_methods_for(&ty, self.cancel) {
+            let method = method.ok()?;
+            if method.function.name != member
+                || !method.visibility.allows(
                     method.declaration.module(),
                     self.lowered.source.module_identity(),
                 )
-        });
-        let method = methods.next()?;
-        if methods.next().is_some() {
-            return None;
+                || members::inherent_substitution(self.aggregates, method, &ty, self.cancel)
+                    .is_none()
+            {
+                continue;
+            }
+            if selected.replace(method).is_some() {
+                return None;
+            }
         }
-        self.imported_functions.target(&method.declaration)
+        selected
     }
 
     pub(super) fn infer_checked_function_call(
@@ -318,10 +342,7 @@ impl<'a> BodyChecker<'a> {
                 .clone(),
             _ => return None,
         };
-        let method = self
-            .aggregates
-            .inherent_methods()
-            .find(|method| method.declaration == declaration)?;
+        let method = self.aggregates.inherent_method_by_id(&declaration)?;
         members::inherent_substitution(self.aggregates, method, &alias.target, self.cancel)
     }
 

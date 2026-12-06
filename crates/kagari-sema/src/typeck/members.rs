@@ -2,7 +2,7 @@
 
 use crate::{
     aggregates::{
-        AggregateCatalog, InherentMethodSignature, implementations::ImplementationSearchLimits,
+        CatalogView, InherentMethodSignature, implementations::ImplementationSearchLimits,
     },
     language::semantics::{self as traits, ProtocolSemantics},
     typeck::{GenericBounds, inference},
@@ -21,7 +21,7 @@ use kagari_types::{
 
 /// Inference alone does not prove that an impl owns this receiver.
 pub(crate) fn inherent_substitution(
-    aggregates: &AggregateCatalog,
+    aggregates: &CatalogView<'_>,
     method: &InherentMethodSignature,
     receiver: &Ty,
     cancel: &CancellationToken,
@@ -44,7 +44,7 @@ pub(crate) fn inherent_substitution(
 /// Enumerates declared, assumed and intrinsic interfaces for this receiver.
 /// No call is selected or admitted.
 pub fn interfaces(
-    aggregates: &AggregateCatalog,
+    aggregates: &CatalogView<'_>,
     ty: &Ty,
     assumptions: &GenericBounds,
     cancel: &CancellationToken,
@@ -77,7 +77,7 @@ pub fn interfaces(
 /// Matches an instance method's receiver and visibility in the requesting module.
 /// Generic arguments and bounds are checked separately after candidate selection.
 pub fn inherent_method_substitution(
-    aggregates: &AggregateCatalog,
+    aggregates: &CatalogView<'_>,
     method: &InherentMethodSignature,
     receiver: &Ty,
     importer: &ModuleIdentity,
@@ -97,7 +97,7 @@ pub fn inherent_method_substitution(
     inherent_substitution(aggregates, method, receiver, cancel)
 }
 
-fn add_iterator_view(aggregates: &AggregateCatalog, receiver: &Ty, views: &mut Vec<NominalTy>) {
+fn add_iterator_view(aggregates: &CatalogView<'_>, receiver: &Ty, views: &mut Vec<NominalTy>) {
     for kind in [Protocol::Iterator, Protocol::Iterable] {
         if matches!(
             (receiver).kind(),
@@ -172,7 +172,7 @@ fn add_iterator_view(aggregates: &AggregateCatalog, receiver: &Ty, views: &mut V
 /// Semantic receiver and constraint environment shared by member consumers.
 /// Incomplete candidates never constitute positive checking evidence.
 pub struct MemberQuery<'a> {
-    pub aggregates: &'a AggregateCatalog,
+    pub aggregates: &'a CatalogView<'a>,
     pub receiver: &'a Ty,
     pub assumptions: &'a GenericBounds,
     pub cancel: &'a CancellationToken,

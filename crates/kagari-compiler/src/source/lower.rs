@@ -8,7 +8,7 @@ use crate::source::{
     },
 };
 use kagari_base::{
-    cancellation::CancellationToken,
+    cancellation::{CancellationToken, Cancelled},
     identity::{
         definition::{DefinitionId, DefinitionIdError},
         references::DefinitionReferenceError,
@@ -27,7 +27,7 @@ use kagari_mir::{
     passes::optimize,
     verify::{MirVerificationError, MirVerificationErrorKind, VerifiedMirModule},
 };
-use kagari_sema::aggregates::{AggregateCatalog, implementations::ImplementationSearchError};
+use kagari_sema::aggregates::{CatalogView, implementations::ImplementationSearchError};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use std::collections::HashMap;
 
@@ -77,6 +77,12 @@ impl MirLoweringError {
     }
 }
 
+impl From<Cancelled> for MirLoweringError {
+    fn from(_: Cancelled) -> Self {
+        Self::Cancelled
+    }
+}
+
 impl From<ElaborationError> for MirLoweringError {
     fn from(error: ElaborationError) -> Self {
         match error {
@@ -123,28 +129,78 @@ impl From<DefinitionReferenceError> for MirLoweringError {
 /// states are tied to the checked module that supplied their facts.
 pub(crate) struct ModuleLoweringInputs<'a> {
     compilation: &'a CheckedCompilation<'a>,
-    catalog: &'a AggregateCatalog,
+    catalog: CatalogView<'a>,
     native_declarations: HashMap<DefinitionId, NativeDeclaration>,
 }
 
 impl<'a> ModuleLoweringInputs<'a> {
-    pub fn new(compilation: &'a CheckedCompilation<'a>) -> Self {
-        let modules = compilation.modules();
+    pub fn new(
+        compilation: &'a CheckedCompilation<'a>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, MirLoweringError> {
         let catalog = compilation
             .module(compilation.root())
             .expect("checked root module")
             .environment()
-            .aggregates();
-        let native_declarations = modules
-            .iter()
-            .flat_map(abi::native_declarations)
-            .map(|item| (item.declaration.clone(), item))
-            .collect();
-        Self {
+            .aggregates()
+            .scope(cancel)?;
+        let mut native_declarations = HashMap::new();
+        for module in compilation.modules() {
+            let scoped = scope_module_catalog(module, compilation, &catalog, cancel)?;
+            native_declarations.extend(
+                abi::native_declarations(module, scoped.view())
+                    .into_iter()
+                    .map(|item| (item.declaration.clone(), item)),
+            );
+        }
+        Ok(Self {
             native_declarations,
             compilation,
             catalog,
+        })
+    }
+
+    pub fn catalog(&self) -> &CatalogView<'a> {
+        &self.catalog
+    }
+
+    fn scope_module<'b>(
+        &'b self,
+        module: &'b CheckedModule<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<ScopedCatalog<'b>, MirLoweringError> {
+        scope_module_catalog(module, self.compilation, &self.catalog, cancel)
+    }
+}
+
+// Reuse the root or the current module's row; other scopes are held only by
+// the operation that needs the declaration environment.
+enum ScopedCatalog<'a> {
+    Borrowed(&'a CatalogView<'a>),
+    Owned(CatalogView<'a>),
+}
+
+impl<'a> ScopedCatalog<'a> {
+    fn view(&self) -> &CatalogView<'a> {
+        match self {
+            Self::Borrowed(catalog) => catalog,
+            Self::Owned(catalog) => catalog,
         }
+    }
+}
+
+fn scope_module_catalog<'a>(
+    module: &'a CheckedModule<'_>,
+    compilation: &CheckedCompilation<'_>,
+    root: &'a CatalogView<'a>,
+    cancel: &CancellationToken,
+) -> Result<ScopedCatalog<'a>, MirLoweringError> {
+    if module.source().module_identity() == compilation.root() {
+        Ok(ScopedCatalog::Borrowed(root))
+    } else {
+        Ok(ScopedCatalog::Owned(
+            module.environment().aggregates().scope(cancel)?,
+        ))
     }
 }
 
@@ -206,7 +262,8 @@ pub fn module_contract(
     cancel: &CancellationToken,
 ) -> Result<ModuleContract, MirLoweringError> {
     cancel.check().map_err(|_| MirLoweringError::Cancelled)?;
-    let contract = abi::collect_module_abi(module)?;
+    let catalog = module.environment().aggregates().scope(cancel)?;
+    let contract = abi::collect_module_abi(module, &catalog)?;
     cancel.check().map_err(|_| MirLoweringError::Cancelled)?;
     Ok(contract)
 }

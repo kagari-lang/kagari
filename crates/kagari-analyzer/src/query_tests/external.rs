@@ -173,7 +173,7 @@ fn offline_native_queries_retain_real_declarations_and_complete_script_origins()
         .unwrap();
     assert!(docs.documentation.contains("offline executable binding"));
     assert!(docs.written_signature.contains("native fn new"));
-    assert_eq!(docs.declaration, new.site);
+    assert_eq!(&docs.declaration, new.site);
 
     let echo = queries
         .call_signature_at(CLIENT.find("echo(true)").unwrap())

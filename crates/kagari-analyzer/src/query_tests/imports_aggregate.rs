@@ -1,6 +1,7 @@
 use crate::AnalyzerQueries;
 use crate::file::FileQueries;
 use crate::query_tests::imports_tests::{analyze, insert};
+use kagari_base::span::Span;
 use kagari_sema::{db::SemanticDb, resolver::resolved::project_name};
 use kagari_types::{
     scalar::BuiltinType,
@@ -98,36 +99,47 @@ fn imported_struct_initializers_and_nested_mutations_use_nominal_fields() {
 #[test]
 fn imported_inherent_method_navigation_uses_its_source_declaration() {
     let mut db = SourceDatabase::default();
-    let model = insert(
-        &mut db,
-        "model",
-        "pub struct Data { val value: i32 } impl Data { pub fn read(self) -> i32 { self.value } } pub fn make() -> Data { Data { value: 42 } }",
-    );
-    let text = "use pkg::model::make; fn main() -> i32 { make().read() }";
+    let model_text = "pub struct Data { val value: i32 } impl Data { pub fn read<T>(self, value: T) -> T { value } } pub fn make() -> Data { Data { value: 42 } }";
+    let model = insert(&mut db, "model", model_text);
+    let text = "use pkg::model::make; use pkg::model::Data::read as direct; fn main() -> i32 { make().read(42) } fn explicit() -> bool { direct(make(), true) }";
     let root = insert(&mut db, "root", text);
     let snapshot = analyze(&db);
-    let at = text.find("read()").unwrap();
-    assert_eq!(
-        snapshot
-            .queries()
-            .definition_at(root, at, &Default::default())
-            .unwrap()
-            .unwrap()
-            .source_location()
-            .unwrap()
-            .file,
-        model
-    );
-    assert_eq!(
-        FileQueries::new(snapshot.module(root).unwrap(), &Default::default())
-            .unwrap()
-            .source_function_at(at)
-            .unwrap()
-            .id
-            .unit
-            .file,
-        model
-    );
+    let cancel = Default::default();
+    let file = snapshot.module(root).unwrap();
+    let diagnostics = file.analyze(&cancel).unwrap().diagnostics();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let queries = FileQueries::new(file, &cancel).unwrap();
+    let editor = snapshot.queries();
+    let start = model_text.find("read<T>").unwrap();
+    let location = snapshot
+        .source(model)
+        .unwrap()
+        .span(Span::new(start, start + "read".len()));
+    for (spelling, result, explicit_receiver) in [
+        ("read(42)", BuiltinType::I32, false),
+        ("direct(make()", BuiltinType::Bool, true),
+    ] {
+        let at = text.find(spelling).unwrap();
+        let definition = editor.definition_at(root, at, &cancel).unwrap().unwrap();
+        assert_eq!(definition.source_location(), location);
+        let function = queries.source_function_at(at).unwrap();
+        assert_eq!(function.id.unit.file, model);
+        assert_eq!(function.site, definition);
+        let signature = queries.call_signature_at(at).unwrap();
+        assert_eq!(signature.declaration, definition.id);
+        assert_eq!(signature.result, Ty::builtin(result));
+        let params = if explicit_receiver {
+            let ((name, ty), rest) = signature.parameters.split_first().unwrap();
+            assert_eq!(name, "self");
+            assert!(
+                matches!(ty.kind(), TyKind::Struct(data) if data.declaration.module().path_eq(&["model"]))
+            );
+            rest
+        } else {
+            &signature.parameters
+        };
+        assert_eq!(params, [("value".to_owned(), Ty::builtin(result))]);
+    }
 }
 
 #[test]

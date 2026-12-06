@@ -31,7 +31,7 @@ impl InstancePlanner<'_> {
                     span,
                 )));
             }
-            let contract = static_contract(module, item.id);
+            let contract = static_contract(module, self.module_catalog, item.id);
             let key = InstanceKey {
                 generated: None,
                 declaration: contract.declaration.clone(),
@@ -102,7 +102,8 @@ impl InstancePlanner<'_> {
             .iter()
             .position(|item| item.id == id)
             .ok_or(MirLoweringError::MissingBinding("static initializer index"))?;
-        let contract = static_contract(supplier, id);
+        let scoped = self.source_catalog(supplier)?;
+        let contract = static_contract(supplier, scoped.view(), id);
         let span = supplier
             .declaration_span(Item::Static(id))
             .expect("admitted static span");

@@ -500,7 +500,7 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
         optimization: Some(Default::default()),
         ..Default::default()
     };
-    let inputs = ModuleLoweringInputs::new(&input);
+    let inputs = ModuleLoweringInputs::new(&input, &options.cancel).unwrap();
     let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
     state
         .process(&Default::default(), &inputs, &options)

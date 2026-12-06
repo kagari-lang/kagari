@@ -1,14 +1,14 @@
 //! Independent language-required shapes, checked against actual semantic declarations.
 
 use super::projection;
-use crate::aggregates::{AggregateCatalog, traits::TraitSignature};
+use crate::aggregates::{CatalogView, traits::TraitSignature};
 use kagari_types::language::{Protocol, comparison, requirements};
 
 /// Relationship IDs must name supplied declarations with the required forward
 /// signature. Merely interning matching paths in a definition table is not proof.
 pub(super) fn conversion_targets_valid(
     actual: &TraitSignature,
-    aggregates: &AggregateCatalog,
+    aggregates: &CatalogView<'_>,
 ) -> bool {
     let Some(relationship) = &actual.conversion_adapter else {
         return true;

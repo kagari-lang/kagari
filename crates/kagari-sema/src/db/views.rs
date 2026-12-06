@@ -118,12 +118,8 @@ impl ProjectData {
             return Ok(());
         }
         let signatures = self.signature_facts(cancel)?;
-        let mut environments = signatures.body_environments(
-            &selected,
-            &self.graph,
-            self.inputs.const_limits(),
-            cancel,
-        )?;
+        let mut environments =
+            signatures.body_environments(&selected, self.inputs.const_limits(), cancel)?;
         let mut completed = Vec::with_capacity(selected.len());
         for id in selected {
             cancel.check()?;

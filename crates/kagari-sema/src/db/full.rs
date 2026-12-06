@@ -30,11 +30,9 @@ fn analyze_prepared(
     } = environment;
     let lowered = &prepared.lowered;
     let names = resolver.finish(BodySelection::All)?;
-    let declarations = prepared
-        .declarations
-        .clone()
-        .with_bindings(lowered, &names, cancel);
+    let declarations = prepared.declarations.with_bindings(lowered, &names, cancel);
     let signatures = prepared.signatures.clone();
+    let catalog = aggregates.scope(cancel)?;
     let typed = check_bodies_controlled(
         lowered,
         &names,
@@ -48,7 +46,7 @@ fn analyze_prepared(
             imported_statics: &imported_statics,
             imported_constants: &imported_constants,
             constants: constants.as_deref(),
-            aggregates: &aggregates,
+            aggregates: &catalog,
             body_reuse,
         },
         cancel,

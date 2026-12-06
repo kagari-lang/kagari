@@ -1,5 +1,6 @@
 use crate::aggregates::implementations::*;
 use crate::{
+    aggregates::{AggregateCatalog, CatalogBuilder, ModuleBuilder},
     db::SemanticDb,
     tests::{common, with_foundation_sources},
 };
@@ -16,26 +17,38 @@ fn definition(kind: DefinitionKind, name: &str) -> DefinitionId {
 }
 
 fn with_implementations(
-    base: &AggregateCatalog,
+    base: &CatalogView<'_>,
     implementations: impl IntoIterator<Item = ImplementationSignature>,
+    cancel: &CancellationToken,
 ) -> AggregateCatalog {
-    let mut catalog = base.clone();
-    let indexes = Arc::make_mut(&mut catalog.indexes);
-    let reachable = Arc::make_mut(catalog.reachable.as_mut().unwrap());
-    for module in indexes.modules.values_mut() {
-        module.implementations.clear();
-    }
+    let mut builder = CatalogBuilder {
+        language_items: base.indexes.language_items.clone(),
+        modules: base
+            .visible_modules()
+            .map(|(id, indexes)| {
+                (
+                    id.clone(),
+                    ModuleBuilder {
+                        indexes: indexes.clone(),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect(),
+        ..CatalogBuilder::default()
+    };
+    builder.module_ids.extend(builder.modules.keys().cloned());
     for implementation in implementations {
         let id = implementation.id.clone();
-        reachable.insert(id.module().clone());
-        indexes
+        builder.module_ids.insert(id.module().clone());
+        builder
             .modules
             .entry(id.module().clone())
             .or_default()
             .implementations
-            .insert(id, Arc::new(implementation));
+            .insert(id, implementation);
     }
-    catalog
+    builder.finish_standalone(cancel).unwrap()
 }
 
 #[test]
@@ -46,7 +59,9 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         .into_checked()
         .unwrap();
 
-    let base = &checked.aggregates;
+    let cancel = CancellationToken::default();
+    let fresh_cancel = CancellationToken::default();
+    let base = &checked.aggregates.scope(&cancel).unwrap();
     let contract = base
         .traits()
         .find(|t| t.declaration.name == "Marker")
@@ -77,11 +92,10 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         methods: [(method.clone(), target.clone())].into(),
         default_placements: Default::default(),
     };
-    let catalog = with_implementations(base, [signature.clone()]);
+    let snapshot = with_implementations(base, [signature.clone()], &cancel);
+    let catalog = snapshot.scope(&cancel).unwrap();
     let actual = Ty::builtin(BuiltinType::I32);
     let required = applied(actual.clone());
-    let cancel = CancellationToken::default();
-    let fresh_cancel = CancellationToken::default();
     let assumptions = GenericBounds::default();
     let search = |max_checks, max_depth, cancel| ImplementationSearchContext {
         assumptions: &assumptions,
@@ -91,31 +105,43 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         },
         cancel,
     };
-    for impossible in [
-        NominalTy {
-            declaration: definition(DefinitionKind::Trait, "Other"),
-            ..required.clone()
-        },
-        NominalTy {
-            arguments: Vec::new(),
-            ..required.clone()
-        },
+    let concrete_catalog = with_implementations(
+        base,
+        [ImplementationSignature {
+            trait_type: required.clone(),
+            for_type: actual.clone(),
+            generic_params: Vec::new(),
+            ..signature.clone()
+        }],
+        &cancel,
+    );
+    let concrete = concrete_catalog.scope(&cancel).unwrap();
+    let other = NominalTy {
+        declaration: definition(DefinitionKind::Trait, "Other"),
+        ..required.clone()
+    };
+    let arity_mismatch = NominalTy {
+        arguments: Vec::new(),
+        ..required.clone()
+    };
+    for (interface, receiver) in [
+        (&other, &actual),
+        (&required, &Ty::builtin(BuiltinType::Bool)),
     ] {
-        // Even an impossible header consumes its candidate work before rejection.
-        for (checks, expected) in [
-            (0, Err(ImplementationSearchError::LimitExceeded)),
-            (1, Ok(0)),
-        ] {
-            assert_eq!(
-                catalog.implementation_count_bounded(
-                    &impossible,
-                    &actual,
-                    search(checks, 4, &cancel),
-                ),
-                expected
-            );
-        }
+        assert_eq!(
+            concrete.implementation_count_bounded(interface, receiver, search(0, 4, &cancel)),
+            Ok(0)
+        );
     }
+    // A candidate with the same trait and receiver head charges before rejecting arity.
+    assert_eq!(
+        concrete.implementation_count_bounded(&arity_mismatch, &actual, search(0, 4, &cancel)),
+        Err(ImplementationSearchError::LimitExceeded)
+    );
+    assert_eq!(
+        concrete.implementation_count_bounded(&arity_mismatch, &actual, search(1, 4, &cancel)),
+        Ok(0)
+    );
     assert_eq!(
         catalog.implementation_count_bounded(&required, &actual, search(1, 4, &cancel),),
         Ok(1)
@@ -133,8 +159,18 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         Err(ImplementationSearchError::LimitExceeded)
     );
     // A caller can hold a contract from another view even if only the trait is reachable here.
-    let mut trait_only = catalog.clone();
-    assert!(Arc::make_mut(trait_only.reachable.as_mut().unwrap()).remove(owner.module()));
+    let trait_only = AggregateCatalog {
+        visibility: snapshot
+            .reachability
+            .trim_for_test(
+                &snapshot.visibility,
+                |module| module != owner.module(),
+                &cancel,
+            )
+            .unwrap(),
+        ..snapshot.clone()
+    };
+    let trait_only = trait_only.scope(&cancel).unwrap();
     assert!(trait_only.trait_method(&method).is_some());
     let implementation = catalog.implementation_signature(&owner).unwrap();
     assert_eq!(
@@ -156,6 +192,7 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         Err(ImplementationSearchError::Cancelled)
     );
     let empty = AggregateCatalog::default();
+    let empty = empty.scope(&fresh_cancel).unwrap();
     assert_eq!(
         empty.implementation_count_bounded(&required, &actual, search(0, 0, &cancel),),
         Err(ImplementationSearchError::Cancelled)
@@ -193,7 +230,9 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
                 ..signature.clone()
             },
         ],
+        &fresh_cancel,
     );
+    let ambiguous = ambiguous.scope(&fresh_cancel).unwrap();
     for (checks, count) in [
         (1, Err(ImplementationSearchError::LimitExceeded)),
         (2, Ok(2)),
@@ -229,12 +268,31 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
     let member = marker
         .child(DefinitionKind::AssociatedType, "Output", 0)
         .unwrap();
+    let projected = Ty::new(TyKind::Projection {
+        arguments: Vec::new(),
+        receiver: Box::new(actual.clone()),
+        interface: Box::new(NominalTy {
+            associated_types: [(member.clone(), actual.clone())].into(),
+            ..required.clone()
+        }),
+        member: member.clone(),
+    });
+    // One projection rewrite and one wildcard candidate are charged separately.
+    assert_eq!(
+        catalog.proves_requirement(&required, &projected, search(1, 4, &fresh_cancel)),
+        Err(ImplementationSearchError::LimitExceeded)
+    );
+    assert_eq!(
+        catalog.proves_requirement(&required, &projected, search(2, 4, &fresh_cancel)),
+        Ok(true)
+    );
     incomplete
         .trait_type
         .associated_types
         .insert(member, unbound.as_type());
     incomplete.generic_params.push(unbound);
-    let incomplete_catalog = with_implementations(base, [incomplete]);
+    let incomplete_catalog = with_implementations(base, [incomplete], &fresh_cancel);
+    let incomplete_catalog = incomplete_catalog.scope(&fresh_cancel).unwrap();
     assert_eq!(
         incomplete_catalog.implementation_count_bounded(
             &required,
@@ -276,7 +334,8 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
         methods: Default::default(),
         default_placements: Default::default(),
     };
-    let catalog = with_implementations(base, [chained, next_signature]);
+    let catalog = with_implementations(base, [chained, next_signature], &fresh_cancel);
+    let catalog = catalog.scope(&fresh_cancel).unwrap();
     assert_eq!(
         catalog.implementation_count_bounded(&required, &actual, search(100, 0, &fresh_cancel),),
         Err(ImplementationSearchError::LimitExceeded)
@@ -297,7 +356,9 @@ fn bounded_trait_search_reuses_generic_matching_and_stops_growth() {
     let catalog = with_implementations(
         base,
         [catalog.implementation_signature(&owner).unwrap().clone()],
+        &fresh_cancel,
     );
+    let catalog = catalog.scope(&fresh_cancel).unwrap();
     let open = Ty::parameter(GenericParam {
         owner: definition(DefinitionKind::Function, "caller").into(),
         position: 0,
@@ -378,7 +439,7 @@ impl Iterator for Cursor {
         analyzed.diagnostics()
     );
     let facts = analyzed.facts();
-    let catalog = &facts.aggregates;
+    let catalog = &facts.aggregates.scope(&cancel).unwrap();
     let iterator = Protocol::Iterator.nominal(catalog).unwrap();
     let iterable = Protocol::Iterable.nominal(catalog).unwrap();
     let implementation = catalog
@@ -389,7 +450,6 @@ impl Iterator for Cursor {
         })
         .unwrap();
     let receiver = &implementation.for_type;
-    let candidates = catalog.implementations().count();
     let assumptions = GenericBounds::default();
     let search = |max_checks, max_depth| ImplementationSearchContext {
         assumptions: &assumptions,
@@ -402,19 +462,30 @@ impl Iterator for Cursor {
     let count = |required: &NominalTy, checks, depth| {
         catalog.implementation_count_bounded(required, receiver, search(checks, depth))
     };
-    // A direct Iterator lookup needs one scan; Iterable also needs to prove Iterator.
-    assert_eq!(count(&iterator, candidates, 0), Ok(1));
-    for checks in [candidates - 1, candidates, 2 * candidates - 1] {
-        assert_eq!(
-            count(&iterable, checks, 1),
-            Err(ImplementationSearchError::LimitExceeded)
-        );
-    }
+    // Iterable has no explicit bucket here, but proving Iterator spends one
+    // check and one level of depth. Direct Iterator spends a check without nesting.
+    assert_eq!(count(&iterator, 1, 0), Ok(1));
     assert_eq!(
-        count(&iterable, 2 * candidates, 0),
+        count(&iterable, 0, 1),
         Err(ImplementationSearchError::LimitExceeded)
     );
-    assert_eq!(count(&iterable, 2 * candidates, 1), Ok(1));
+    assert_eq!(
+        count(&iterable, 1, 0),
+        Err(ImplementationSearchError::LimitExceeded)
+    );
+    assert_eq!(count(&iterable, 1, 1), Ok(1));
+
+    let equality = Protocol::PartialEq.nominal(catalog).unwrap();
+    let int = Ty::builtin(BuiltinType::I32);
+    // A primitive has no explicit equality candidate, but the intrinsic still charges.
+    assert_eq!(
+        catalog.implementation_count_bounded(&equality, &int, search(0, 1)),
+        Err(ImplementationSearchError::LimitExceeded)
+    );
+    assert_eq!(
+        catalog.implementation_count_bounded(&equality, &int, search(1, 1)),
+        Ok(1)
+    );
 
     let item = catalog
         .associated_member(&iterable.declaration, "Item")
@@ -429,17 +500,17 @@ impl Iterator for Cursor {
     constrained
         .associated_types
         .insert(iter.clone(), receiver.clone());
-    assert_eq!(count(&constrained, 2 * candidates, 1), Ok(1));
+    assert_eq!(count(&constrained, 1, 1), Ok(1));
     let mut wrong_item = constrained.clone();
     wrong_item
         .associated_types
         .insert(item.clone(), Ty::builtin(BuiltinType::Bool));
-    assert_eq!(count(&wrong_item, 2 * candidates, 1), Ok(0));
+    assert_eq!(count(&wrong_item, 1, 1), Ok(0));
     let mut wrong_iter = constrained.clone();
     wrong_iter
         .associated_types
         .insert(iter.clone(), Ty::builtin(BuiltinType::I32));
-    assert_eq!(count(&wrong_iter, candidates, 0), Ok(0));
+    assert_eq!(count(&wrong_iter, 0, 0), Ok(0));
 
     let iterator_item = catalog
         .associated_member(&iterator.declaration, "Item")
@@ -450,9 +521,18 @@ impl Iterator for Cursor {
         .trait_type
         .associated_types
         .insert(iterator_item.clone(), Ty::builtin(BuiltinType::Bool));
-    let ambiguous = with_implementations(catalog, [implementation.clone(), conflicting.clone()]);
+    let ambiguous = with_implementations(
+        catalog,
+        [implementation.clone(), conflicting.clone()],
+        &cancel,
+    );
+    let ambiguous = ambiguous.scope(&cancel).unwrap();
     assert_eq!(
-        ambiguous.implementation_count_bounded(&constrained, receiver, search(4, 1)),
+        ambiguous.implementation_count_bounded(&constrained, receiver, search(1, 1)),
+        Err(ImplementationSearchError::LimitExceeded)
+    );
+    assert_eq!(
+        ambiguous.implementation_count_bounded(&constrained, receiver, search(2, 1)),
         Ok(0),
         "an Item constraint cannot select between competing Iterator implementations"
     );
@@ -466,7 +546,7 @@ impl Iterator for Cursor {
             receiver,
             ImplementationSearchContext {
                 assumptions: &assumptions,
-                ..search(candidates, 0)
+                ..search(0, 0)
             },
         ),
         Ok(1),
@@ -495,25 +575,27 @@ impl Iterator for Cursor {
     let both = with_implementations(
         catalog,
         [implementation.clone(), conflicting, explicit_iterable],
+        &cancel,
     );
-    let candidates = both.implementations().count();
+    let both = both.scope(&cancel).unwrap();
+
     wrong_item.associated_types.remove(iter);
     assert_eq!(
-        both.proves_requirement(&wrong_item, &mixed, search(2 * candidates, 1)),
+        both.proves_requirement(&wrong_item, &mixed, search(1, 1)),
         Ok(false),
         "the explicit Iterable's i32 output cannot be replaced by Iterator's bool output"
     );
     assert_eq!(
-        both.implementation_count_bounded(&wrong_item, &mixed, search(candidates, 0)),
+        both.implementation_count_bounded(&wrong_item, &mixed, search(1, 0)),
         Ok(0),
         "the explicit mismatch does not trigger a nested Iterator scan"
     );
     assert_eq!(
-        both.implementation_count_bounded(&constrained, &mixed, search(candidates, 0)),
+        both.implementation_count_bounded(&constrained, &mixed, search(1, 0)),
         Ok(1)
     );
     assert_eq!(
-        both.implementation_count_bounded(&bool_iterator, &mixed, search(candidates, 0)),
+        both.implementation_count_bounded(&bool_iterator, &mixed, search(1, 0)),
         Ok(1)
     );
 }

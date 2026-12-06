@@ -17,7 +17,7 @@ use kagari_mir::{
     function::MirModule,
     program::{ProgramError, ProgramErrorKind},
 };
-use kagari_sema::aggregates::AggregateCatalog;
+
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 
 #[cfg(test)]
@@ -36,7 +36,7 @@ pub(super) struct ProgramSnapshot {
 
 pub(super) struct Scheduler<'a> {
     modules: &'a [CheckedModule<'a>],
-    catalog: &'a AggregateCatalog,
+
     root: &'a ModuleIdentity,
     options: &'a MirLoweringOptions,
     inputs: ModuleLoweringInputs<'a>,
@@ -51,23 +51,18 @@ impl<'a> Scheduler<'a> {
         root: &'a ModuleIdentity,
         options: &'a MirLoweringOptions,
         requests: RequestQueue,
-    ) -> Self {
-        let modules = compilation.modules();
-        let catalog = compilation
-            .module(compilation.root())
-            .expect("checked root")
-            .environment()
-            .aggregates();
-        Self {
-            modules,
-            catalog,
+    ) -> Result<Self, SourceProgramError> {
+        let inputs = ModuleLoweringInputs::new(compilation, &options.cancel)
+            .map_err(|error| lowering_error(root, error, options))?;
+        Ok(Self {
+            modules: compilation.modules(),
             root,
             options,
-            inputs: ModuleLoweringInputs::new(compilation),
+            inputs,
             states: Vec::new(),
             requests,
             discovery: Discovery::default(),
-        }
+        })
     }
 
     /// Reach a product fixed point without making candidates or rescanning old MIR.
@@ -151,7 +146,12 @@ impl<'a> Scheduler<'a> {
 
     pub fn apply(&mut self, batch: DemandRequests) -> Result<bool, SourceProgramError> {
         self.requests
-            .apply(batch, self.catalog, self.root, &self.options.cancel)
+            .apply(
+                batch,
+                self.inputs.catalog(),
+                self.root,
+                &self.options.cancel,
+            )
             .map_err(|error| lowering_error(self.root, error, self.options))
     }
 

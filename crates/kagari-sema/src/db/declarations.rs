@@ -176,8 +176,8 @@ pub(crate) fn declare_analysis(
             &mut names.diagnostics,
             cancel,
         )?;
-        declarations.language_items =
-            language_items::collect(&lowered, &declarations, &mut names.diagnostics);
+        let items = language_items::collect(&lowered, &declarations, &mut names.diagnostics);
+        declarations.set_language_items(items);
     }
     Ok(DeclaredModule {
         lowered,

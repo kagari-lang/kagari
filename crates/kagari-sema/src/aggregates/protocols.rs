@@ -1,7 +1,7 @@
 //! Checked implicit protocol applications, independent of executable planning.
 use crate::{
     aggregates::{
-        AggregateCatalog,
+        CatalogView,
         implementations::{ImplementationSearchError, ImplementationSearchLimits},
     },
     types::{TyExt, TypeSubstitution},
@@ -23,7 +23,7 @@ pub struct ImplicitProtocolApplication {
     pub signature: Signature,
 }
 
-impl AggregateCatalog {
+impl CatalogView<'_> {
     /// Checks an implicit protocol requirement against the receiver/interface and supplies its applied signature.
     ///
     /// # Errors

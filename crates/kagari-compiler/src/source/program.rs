@@ -125,7 +125,7 @@ pub fn lower_program_with_demands(
             .layout(ty)
             .map_err(|error| scheduler::lowering_error(&root, error, options))?;
     }
-    let mut scheduler = Scheduler::new(program, &root, options, requests);
+    let mut scheduler = Scheduler::new(program, &root, options, requests)?;
     let inputs = CandidateInputs {
         root: &root,
         options,

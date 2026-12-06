@@ -133,14 +133,12 @@ impl Builder<'_, '_> {
                 )?
                 .clone();
             let contract = self.require(
-                self.environment.aggregates().variant(&variant),
+                self.catalog.variant(&variant),
                 Some(span),
                 "missing variant contract",
             )?;
             let owner = self.require(
-                self.environment
-                    .aggregates()
-                    .enumeration(&enumeration.enumeration),
+                self.catalog.enumeration(&enumeration.enumeration),
                 Some(span),
                 "missing enum contract",
             )?;

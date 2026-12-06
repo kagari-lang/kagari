@@ -2,7 +2,11 @@
 
 use crate::{
     DiagnosticBuffer,
-    aggregates::{AggregateCatalog, implementations::ImplementationSignature},
+    aggregates::{
+        CatalogView,
+        candidates::{TypeHead, merge_by, type_head},
+        implementations::ImplementationSignature,
+    },
     declarations::Declarations,
 };
 use kagari_base::{
@@ -15,8 +19,14 @@ use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     identity::FileSpan,
 };
-use kagari_types::ty::matching::impl_headers_overlap;
-use std::collections::{BTreeMap, btree_map::Entry};
+use kagari_types::ty::{
+    matching::{impl_headers_overlap, validate_overlap_header_shape},
+    substitution::TypeTransformError,
+};
+use std::collections::{BTreeMap, HashMap, btree_map::Entry};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Default)]
 pub(crate) struct ImplementationOverlapIndex<'a> {
@@ -25,14 +35,22 @@ pub(crate) struct ImplementationOverlapIndex<'a> {
 
 #[derive(Default)]
 struct TraitCandidates<'a> {
-    providers: BTreeMap<&'a ModuleIdentity, Vec<Candidate<'a>>>,
+    providers: BTreeMap<&'a ModuleIdentity, ProviderCandidates<'a>>,
     // A present entry records all comparisons between these providers: listed
     // pairs overlap; all remaining pairs are disjoint.
     pairs: BTreeMap<[&'a ModuleIdentity; 2], Vec<[usize; 2]>>,
 }
 
+#[derive(Default)]
+struct ProviderCandidates<'a> {
+    rows: Vec<Candidate<'a>>,
+    by_head: HashMap<TypeHead, Vec<usize>>,
+    wildcard: Vec<usize>,
+}
+
 struct Candidate<'a> {
     implementation: &'a ImplementationSignature,
+    head: Option<TypeHead>,
     local_span: Span,
     defining_span: Option<FileSpan>,
 }
@@ -42,7 +60,7 @@ impl<'a> ImplementationOverlapIndex<'a> {
         &mut self,
         lowered: &LoweredModule,
         declarations: &Declarations,
-        aggregates: &'a AggregateCatalog,
+        aggregates: &CatalogView<'a>,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         cancel.check()?;
@@ -68,6 +86,7 @@ impl<'a> ImplementationOverlapIndex<'a> {
                     implementation,
                     local_span,
                     defining_span: lowered.source.span(local_span),
+                    head: overlap_head(implementation, cancel)?,
                 });
         }
         Ok(())
@@ -75,7 +94,7 @@ impl<'a> ImplementationOverlapIndex<'a> {
 
     pub(crate) fn diagnose(
         &mut self,
-        visible: &AggregateCatalog,
+        visible: &CatalogView<'_>,
         source_span: impl Fn(Span) -> Option<FileSpan>,
         diagnostics: &mut DiagnosticBuffer,
         cancel: &CancellationToken,
@@ -91,7 +110,7 @@ impl<'a> ImplementationOverlapIndex<'a> {
 impl TraitCandidates<'_> {
     fn diagnose(
         &mut self,
-        visible: &AggregateCatalog,
+        visible: &CatalogView<'_>,
         source_span: &impl Fn(Span) -> Option<FileSpan>,
         diagnostics: &mut DiagnosticBuffer,
         cancel: &CancellationToken,
@@ -112,28 +131,60 @@ impl TraitCandidates<'_> {
                 for &[left, right] in overlaps.iter() {
                     cancel.check()?;
                     diagnostics.push(overlap_diagnostic(
-                        &previous[left],
-                        &candidates[right],
+                        &previous.rows[left],
+                        &candidates.rows[right],
                         source_span,
                     ));
                 }
             }
-            reachable.push((provider, candidates.as_slice()));
+            reachable.push((provider, candidates));
         }
         Ok(())
     }
 }
 
+fn overlap_head(
+    implementation: &ImplementationSignature,
+    cancel: &CancellationToken,
+) -> Result<Option<TypeHead>, Cancelled> {
+    let Some(head) = type_head(&implementation.for_type) else {
+        return Ok(None);
+    };
+    match validate_overlap_header_shape(
+        &implementation.for_type,
+        &implementation.trait_type.arguments,
+        Some(cancel),
+    ) {
+        Ok(()) => Ok(Some(head)),
+        Err(TypeTransformError::Cancelled) => Err(Cancelled),
+        // Invalid shapes also return conservative overlap in the owning predicate.
+        Err(_) => Ok(None),
+    }
+}
+
+impl<'a> ProviderCandidates<'a> {
+    fn push(&mut self, candidate: Candidate<'a>) {
+        let index = self.rows.len();
+        if let Some(head) = &candidate.head {
+            self.by_head.entry(head.clone()).or_default().push(index);
+        } else {
+            self.wildcard.push(index);
+        }
+        self.rows.push(candidate);
+    }
+}
+
 fn compare(
-    previous: &[Candidate<'_>],
-    current: &[Candidate<'_>],
+    previous: &ProviderCandidates<'_>,
+    current: &ProviderCandidates<'_>,
     cancel: &CancellationToken,
 ) -> Result<Vec<[usize; 2]>, Cancelled> {
     let mut overlaps = Vec::new();
-    for (right, second) in current.iter().enumerate() {
-        for (left, first) in previous.iter().enumerate() {
+    for (right, second) in current.rows.iter().enumerate() {
+        cancel.check()?;
+        let mut compare_left = |left: usize| -> Result<(), Cancelled> {
             cancel.check()?;
-            let a = first.implementation;
+            let a = previous.rows[left].implementation;
             let b = second.implementation;
             if impl_headers_overlap(
                 &a.for_type,
@@ -142,6 +193,19 @@ fn compare(
                 &b.trait_type.arguments,
             ) {
                 overlaps.push([left, right]);
+            }
+            Ok(())
+        };
+        if let Some(head) = &second.head {
+            let exact = previous.by_head.get(head).map_or(&[][..], Vec::as_slice);
+            // Both lists are in provider order. Merging here preserves
+            // (right, left) diagnostic order without a post-sort.
+            for left in merge_by(exact, &previous.wildcard, |index| *index) {
+                compare_left(left)?;
+            }
+        } else {
+            for left in 0..previous.rows.len() {
+                compare_left(left)?;
             }
         }
     }

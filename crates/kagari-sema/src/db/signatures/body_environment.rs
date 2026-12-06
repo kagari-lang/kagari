@@ -1,7 +1,7 @@
 //! Current resolver environments and their per-owner constant prerequisites.
 
 use crate::{
-    aggregates::AggregateCatalog,
+    aggregates::{AggregateCatalog, CatalogView},
     analysis::error::AnalysisError,
     db::{
         semantic_cache::{BodyReuse, Fingerprint, SemanticHash, WorkspaceCache},
@@ -25,7 +25,7 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::ids::BodyOwner,
-    imports::{ModuleGraph, SourceItem},
+    imports::SourceItem,
 };
 use kagari_source::identity::FileId;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ use std::sync::Arc;
 impl SignedModule {
     pub(super) fn required_constant_owners(
         &self,
-        aggregates: &AggregateCatalog,
+        aggregates: &CatalogView<'_>,
         cancel: &CancellationToken,
     ) -> Result<HashSet<FileId>, Cancelled> {
         let mut owners = HashSet::default();
@@ -95,7 +95,7 @@ impl SignatureFacts {
     pub(in crate::db) fn body_environments(
         &self,
         selected: &HashSet<FileId>,
-        graph: &ModuleGraph,
+
         const_limits: ConstLimits,
         cancel: &CancellationToken,
     ) -> Result<HashMap<FileId, BodyEnvironment<'_>>, AnalysisError> {
@@ -106,15 +106,16 @@ impl SignatureFacts {
         for id in selected {
             cancel.check()?;
             let file = &self.files[id];
-            let aggregates =
-                self.aggregates
-                    .for_module(file.source().module_identity(), graph, cancel)?;
-            let dependencies = file.required_constant_owners(&aggregates, cancel)?;
+            let aggregates = self
+                .aggregates
+                .for_module(file.source().module_identity(), cancel)?;
+            let catalog = aggregates.scope(cancel)?;
+            let dependencies = file.required_constant_owners(&catalog, cancel)?;
             owners.extend(dependencies.iter().copied());
             required.insert(*id, dependencies);
             visible.insert(*id, aggregates);
         }
-        let catalog = FunctionCatalog::new(self.files.values());
+        let functions = FunctionCatalog::new(self.files.values());
         let modules = self.files.iter().map(|(id, file)| (*id, file)).collect();
         let mut owner_keys = HashMap::default();
         let mut checked = HashMap::default();
@@ -145,19 +146,18 @@ impl SignatureFacts {
             }
             let aggregates = match visible.remove(id) {
                 Some(aggregates) => aggregates,
-                None => {
-                    self.aggregates
-                        .for_module(record.source().module_identity(), graph, cancel)?
-                }
+                None => self
+                    .aggregates
+                    .for_module(record.source().module_identity(), cancel)?,
             };
-            let mut imported_functions = catalog.bindings(&record.names.facts, cancel)?;
-            imported_functions.include_inherent_methods(&aggregates);
+            let catalog = aggregates.scope(cancel)?;
+            let imported_functions = functions.bindings(&record.names.facts, cancel)?;
             let imported_statics =
                 ImportedStatics::bindings(&modules, &record.names.facts, cancel)?;
             let signatures = prepare_body_signatures(
                 record.signatures.facts(),
                 &record.declarations,
-                &aggregates,
+                &catalog,
                 cancel,
             )?;
             let resolver =
@@ -167,7 +167,7 @@ impl SignatureFacts {
                 signatures,
                 imported_functions,
                 imported_statics,
-                aggregates,
+                aggregates: aggregates.clone(),
                 imported_constants: Default::default(),
                 constants: None,
                 body_reuse: None,
@@ -182,7 +182,8 @@ impl SignatureFacts {
                 owner_keys.insert(*id, key.expect("restored owner key"));
                 restored
             } else {
-                let constants = environment.check_constants(record, const_limits, cancel)?;
+                let constants =
+                    environment.check_constants(record, &catalog, const_limits, cancel)?;
                 if let Some((cache, key)) = self.cache.as_ref().zip(key)
                     && let Some(pure) = PureConstants::detach(record, &constants, cancel)?
                 {
@@ -200,11 +201,12 @@ impl SignatureFacts {
             }
         }
         for (id, environment) in &mut result {
+            let catalog = environment.aggregates.scope(cancel)?;
             environment.imported_constants = ImportedConstants::bindings(
                 &modules,
                 &checked,
                 &self.files[id].names.facts,
-                &environment.aggregates,
+                &catalog,
                 cancel,
             )?;
             if let Some(cache) = &self.cache
@@ -238,6 +240,7 @@ impl BodyEnvironment<'_> {
     fn check_constants(
         &self,
         record: &SignedModule,
+        catalog: &CatalogView<'_>,
         const_limits: ConstLimits,
         cancel: &CancellationToken,
     ) -> Result<CheckedConstants, Cancelled> {
@@ -256,7 +259,7 @@ impl BodyEnvironment<'_> {
                 imported_statics: &self.imported_statics,
                 imported_constants: &self.imported_constants,
                 constants: None,
-                aggregates: &self.aggregates,
+                aggregates: catalog,
                 body_reuse: None,
             },
             cancel,

@@ -2,7 +2,7 @@
 
 use crate::{
     aggregates::{
-        AggregateCatalog, EnumSignature, InherentConstSignature, InherentMethodSignature,
+        CatalogView, EnumSignature, InherentConstSignature, InherentMethodSignature,
         StructSignature, implementations::ImplementationSignature, traits::TraitSignature,
     },
     declarations::Declarations,
@@ -11,12 +11,12 @@ use crate::{
     typeck::scalar::ScalarValue,
     typed_imports::{constants::ImportedConstants, functions::ImportedFunctions},
 };
-use kagari_base::identity::definition::DefinitionId;
-use kagari_hir::{collections::HashMap, hir::ids::ConstId};
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::definition::DefinitionId,
 };
+use kagari_hir::{collections::HashMap, hir::ids::ConstId};
+use kagari_types::ty::Ty;
 
 /// Read contracts from a prepared module view without searching or choosing an implementation.
 /// The catalog already scopes reachability; callers own lexical imports, visibility checks,
@@ -35,17 +35,19 @@ pub(super) trait SemaQueries<'a>: Copy {
     fn inherent_methods(
         self,
         receiver: &Ty,
-    ) -> impl Iterator<Item = (&'a InherentMethodSignature, bool)>;
+        cancel: &'a CancellationToken,
+    ) -> impl Iterator<Item = Result<&'a InherentMethodSignature, Cancelled>>;
 
     fn inherent_consts(
         self,
         receiver: &Ty,
-    ) -> impl Iterator<Item = (&'a DefinitionId, &'a InherentConstSignature, bool)>;
+        cancel: &'a CancellationToken,
+    ) -> impl Iterator<Item = Result<(&'a DefinitionId, &'a InherentConstSignature), Cancelled>>;
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct BorrowedSema<'a> {
-    pub(super) aggregates: &'a AggregateCatalog,
+    pub(super) aggregates: &'a CatalogView<'a>,
     pub(super) declarations: &'a Declarations,
     pub(super) signatures: &'a BodySignatures,
     pub(super) imported_functions: &'a ImportedFunctions,
@@ -61,6 +63,11 @@ impl<'a> SemaQueries<'a> for BorrowedSema<'a> {
         self.imported_functions
             .target(id)
             .map(|item| &item.signature)
+            .or_else(|| {
+                self.aggregates
+                    .inherent_method_by_id(id)
+                    .map(|method| &method.function)
+            })
     }
 
     fn const_value(self, id: &DefinitionId) -> Option<&'a ScalarValue> {
@@ -82,19 +89,13 @@ impl<'a> SemaQueries<'a> for BorrowedSema<'a> {
         self.aggregates.trait_(id)
     }
 
-    /// Only reject provably different primitive heads. Generics and projections can
-    /// acquire a new head during matching, which remains the caller's responsibility.
+    /// Receiver buckets preserve open/recovery heads; selection is still checked by the caller.
     fn inherent_methods(
         self,
         receiver: &Ty,
-    ) -> impl Iterator<Item = (&'a InherentMethodSignature, bool)> {
-        let primitive = primitive_head(receiver);
-        self.aggregates.inherent_methods().map(move |method| {
-            let may_match = primitive
-                .zip(primitive_head(&method.owner))
-                .is_none_or(|(a, b)| a == b);
-            (method, may_match)
-        })
+        cancel: &'a CancellationToken,
+    ) -> impl Iterator<Item = Result<&'a InherentMethodSignature, Cancelled>> {
+        self.aggregates.inherent_methods_for(receiver, cancel)
     }
 
     /// Includes hidden candidates so the checker can distinguish missing from inaccessible.
@@ -102,30 +103,18 @@ impl<'a> SemaQueries<'a> for BorrowedSema<'a> {
     fn inherent_consts(
         self,
         receiver: &Ty,
-    ) -> impl Iterator<Item = (&'a DefinitionId, &'a InherentConstSignature, bool)> {
-        let primitive = primitive_head(receiver);
-        self.aggregates.inherent_consts().map(move |(id, item)| {
-            let may_match = primitive
-                .zip(primitive_head(&item.owner))
-                .is_none_or(|(a, b)| a == b);
-            (id, item, may_match)
-        })
+        cancel: &'a CancellationToken,
+    ) -> impl Iterator<Item = Result<(&'a DefinitionId, &'a InherentConstSignature), Cancelled>>
+    {
+        self.aggregates.inherent_consts_for(receiver, cancel)
     }
 }
 
-/// Borrow the reachable contracts for one trait, in existing catalog order.
+/// Borrow raw receiver candidates for unbudgeted projection matching.
 pub(crate) fn trait_impls<'a>(
-    catalog: &'a AggregateCatalog,
-    id: &'a DefinitionId,
-) -> impl Iterator<Item = &'a ImplementationSignature> {
-    catalog
-        .implementations()
-        .filter(move |implementation| &implementation.trait_type.declaration == id)
-}
-
-fn primitive_head(ty: &Ty) -> Option<BuiltinType> {
-    match ty.kind() {
-        TyKind::Builtin(kind) => Some(*kind),
-        _ => None,
-    }
+    catalog: &'a CatalogView<'a>,
+    id: &DefinitionId,
+    receiver: &Ty,
+) -> impl Iterator<Item = &'a ImplementationSignature> + use<'a> {
+    catalog.trait_implementations(id, Some(receiver))
 }

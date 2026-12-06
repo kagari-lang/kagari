@@ -2,7 +2,7 @@
 
 use crate::{
     aggregates::{
-        AggregateCatalog,
+        CatalogView,
         implementations::{ImplementationSearchError, ImplementationSearchLimits},
     },
     typeck::{GenericBounds, inference},
@@ -11,7 +11,7 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 
-impl AggregateCatalog {
+impl CatalogView<'_> {
     /// Enumerate declared applications and their parents. Intrinsic operator
     /// availability is not an implicit conversion to an interface value.
     pub(crate) fn declared_interfaces(

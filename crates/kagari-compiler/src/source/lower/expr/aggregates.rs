@@ -138,9 +138,12 @@ impl FunctionLowerer<'_, '_> {
                 .collect();
             for declaration in base_fields {
                 let field = self.aggregate_field_ref(&declaration, &receiver)?;
-                let signature = self.environment.aggregates().field(&declaration).ok_or(
-                    MirLoweringError::MissingBinding("checked struct update field"),
-                )?;
+                let signature =
+                    self.catalog
+                        .field(&declaration)
+                        .ok_or(MirLoweringError::MissingBinding(
+                            "checked struct update field",
+                        ))?;
                 let ty = signature.ty.substitute(&substitution);
                 let value = self.alloc_temp(self.value_type(&ty)?);
                 let semantic = self.semantic_type(&ty)?;

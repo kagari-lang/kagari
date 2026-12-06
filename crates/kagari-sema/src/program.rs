@@ -15,7 +15,7 @@ use {
 
 use {
     crate::{CheckedAnalysis, analysis::error::AnalysisError, db::ProjectView},
-    kagari_base::cancellation::CancellationToken,
+    kagari_base::cancellation::{CancellationToken, Cancelled},
     kagari_hir::imports::{ModuleOrderError, SourceDeclRef, SourceUnit},
     std::ptr,
 };
@@ -113,15 +113,25 @@ impl CheckedProgram {
     ///
     /// A separately owned analysis, even a clone for the same source unit, is not a
     /// member. The definition must belong to the member's reachable module scope.
+    ///
+    /// Returns `Cancelled` if preparing the scope is cancelled.
     pub fn definition_scope_from<'a>(
         &'a self,
         owner: &'a CheckedAnalysis,
-    ) -> impl Fn(&DefinitionId) -> bool + 'a {
+        cancel: &CancellationToken,
+    ) -> Result<impl Fn(&DefinitionId) -> bool + 'a, Cancelled> {
         let member = self
             .by_file
             .get(&owner.lowered.source.id())
             .is_some_and(|&index| ptr::eq(&self.modules[index], owner));
-        move |id| member && owner.aggregates.includes_module(id.module()) && self.declares(id)
+        let catalog = member.then(|| owner.aggregates.scope(cancel)).transpose()?;
+        cancel.check()?;
+        Ok(move |id: &DefinitionId| {
+            catalog
+                .as_ref()
+                .is_some_and(|view| view.includes_module(id.module()))
+                && self.declares(id)
+        })
     }
 
     fn declares(&self, id: &DefinitionId) -> bool {

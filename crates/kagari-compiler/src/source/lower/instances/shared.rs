@@ -7,7 +7,7 @@ use crate::source::lower::{
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::call_contracts::{generic::GenericBody, interface::TypeNormalization};
 use kagari_sema::{
-    aggregates::AggregateCatalog,
+    aggregates::CatalogView,
     resolver::resolved::ResolvedName,
     typeck::GenericBounds,
     types::{NominalTyExt, TyExt, TypeSubstitution},
@@ -400,7 +400,7 @@ impl Instance {
     pub(crate) fn shared_body(
         &self,
         source_bounds: &GenericBounds,
-        catalog: &AggregateCatalog,
+        catalog: &CatalogView<'_>,
     ) -> Option<GenericBody> {
         let parameters: Vec<_> = self
             .key

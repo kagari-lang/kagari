@@ -141,7 +141,9 @@ impl<'a> CheckedSourceModule<'a> {
         cancel.check().map_err(|_| SourceInputError::Cancelled)?;
         let mut modules = Vec::with_capacity(program.modules().len());
         for module in program.modules() {
-            let contains = program.definition_scope_from(module);
+            let contains = program
+                .definition_scope_from(module, cancel)
+                .map_err(|_| SourceInputError::Cancelled)?;
             modules.push(Self::check(module, &contains, cancel)?);
         }
         cancel.check().map_err(|_| SourceInputError::Cancelled)?;

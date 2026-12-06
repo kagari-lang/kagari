@@ -71,7 +71,11 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
         file.analyze(&Default::default()).unwrap().diagnostics()
     );
     let authoring_catalog = file.analyze(&Default::default()).unwrap().clone();
-    let catalog = &authoring_catalog.facts().aggregates;
+    let catalog = authoring_catalog
+        .facts()
+        .aggregates
+        .scope(&Default::default())
+        .unwrap();
     let implementation = catalog
         .implementations()
         .find(|item| {

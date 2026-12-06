@@ -2,7 +2,7 @@
 
 use crate::{
     DiagnosticBuffer,
-    aggregates::{AggregateCatalog, InherentConstSignature},
+    aggregates::{CatalogView, InherentConstSignature},
     declarations::Declarations,
     typeck::{
         inference,
@@ -144,9 +144,9 @@ pub(super) fn select_inherent<'a>(
 ) -> Result<Option<(DefinitionId, &'a InherentConstSignature)>, &'static str> {
     let mut selected = None;
     let mut hidden = false;
-    for (id, item, may_match) in candidates.inherent_consts(query.receiver) {
-        query.cancel.check().map_err(|_| "selection cancelled")?;
-        if !may_match || item.site.name != name {
+    for candidate in candidates.inherent_consts(query.receiver, query.cancel) {
+        let (id, item) = candidate.map_err(|_| "selection cancelled")?;
+        if item.site.name != name {
             continue;
         }
         let mut substitution = TypeSubstitution::default();
@@ -187,7 +187,7 @@ pub(super) fn select_inherent<'a>(
 pub(crate) fn validate(
     lowered: &LoweredModule,
     declarations: &Declarations,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     table: &SignatureFacts,
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,

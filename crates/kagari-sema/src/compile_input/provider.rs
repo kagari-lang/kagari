@@ -1,7 +1,7 @@
 //! Callback-free provider records projected from ordinary checked signatures.
 
 use crate::{
-    aggregates::{AggregateCatalog, FieldSignature},
+    aggregates::{CatalogView, FieldSignature},
     compile_input::{
         declarations::ImplementationInput,
         native::{authored_native, project_declared_signature},
@@ -113,17 +113,16 @@ pub fn project_provider_modules(
         .into_iter()
         .map(|file| {
             let visible = aggregates
-                .for_module(
-                    file.source().module_identity(),
-                    snapshot.module_graph(),
-                    cancel,
-                )
+                .for_module(file.source().module_identity(), cancel)
+                .map_err(|_| SourceInputError::Cancelled)?;
+            let catalog = visible
+                .scope(cancel)
                 .map_err(|_| SourceInputError::Cancelled)?;
             Projection {
                 file: &signatures.files[&file.source().id()],
                 graph,
                 signatures,
-                catalog: &visible,
+                catalog: &catalog,
                 cancel,
             }
             .module()
@@ -135,7 +134,7 @@ struct Projection<'a, 'p> {
     file: &'a SignedModule,
     graph: &'a ModuleGraph,
     signatures: &'a SignatureFacts,
-    catalog: &'p AggregateCatalog,
+    catalog: &'p CatalogView<'p>,
     cancel: &'p CancellationToken,
 }
 

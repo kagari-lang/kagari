@@ -79,7 +79,7 @@ fn authored_foundation_roles_and_forwarders_control_application() {
                 .unwrap()
                 .facts()
                 .declarations
-                .language_items
+                .language_items()
                 .len()
         })
         .sum::<usize>();

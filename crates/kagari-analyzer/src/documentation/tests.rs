@@ -405,7 +405,7 @@ fn authored_native_docs_and_navigation_keep_snapshot_owned_locations() {
             target.signature.implementation,
             FunctionImplementation::Native
         );
-        assert_eq!(target.declaration, echo);
+        assert_eq!(target.declaration, &echo);
         let docs = queries
             .documentation_at(root, offset, &Default::default())
             .unwrap()

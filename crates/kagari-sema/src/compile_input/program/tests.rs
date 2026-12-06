@@ -419,7 +419,7 @@ fn checked_bodies_keep_owner_arena_and_completion_evidence_together() {
     // A separate analysis of the same lowering must not accept a key to these facts.
     let cancel = CancellationToken::default();
     let root = program.root();
-    let contains = program.definition_scope_from(root);
+    let contains = program.definition_scope_from(root, &cancel).unwrap();
     let mut rechecked = root.to_unverified();
     rechecked.declarations =
         rechecked

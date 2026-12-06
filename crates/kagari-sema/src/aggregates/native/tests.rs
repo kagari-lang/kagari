@@ -171,22 +171,20 @@ fn algorithm_trait_names_are_ordinary_user_contracts() {
         .clone();
     let definitions = &authoring_facts.facts().declarations;
     let facts = authoring_facts.facts();
-    let implementation = facts
-        .aggregates
+    let catalog = facts.aggregates.scope(&Default::default()).unwrap();
+    let implementation = catalog
         .implementations()
         .find(|item| item.id.module() == facts.lowered.source.module_identity())
         .unwrap();
     let interface = &implementation.trait_type;
     assert!(Protocol::from_definition(&interface.declaration).is_none());
     assert!(
-        facts
-            .aggregates
+        catalog
             .declared_implementation(interface, &implementation.for_type, &Default::default())
             .is_some()
     );
     assert!(
-        facts
-            .aggregates
+        catalog
             .concrete_interface_implementation(
                 interface,
                 &implementation.for_type,
@@ -203,8 +201,7 @@ fn algorithm_trait_names_are_ordinary_user_contracts() {
     let mut wrong = interface.clone();
     wrong.arguments[0] = Ty::builtin(BuiltinType::Bool);
     assert!(
-        facts
-            .aggregates
+        catalog
             .concrete_interface_implementation(
                 &wrong,
                 &implementation.for_type,
@@ -219,8 +216,7 @@ fn algorithm_trait_names_are_ordinary_user_contracts() {
             .is_none()
     );
     for kind in ["Sum", "Product", "FromIterator"] {
-        let contract = facts
-            .aggregates
+        let contract = catalog
             .trait_(
                 &definitions
                     .canonical_source_name(&fixture_trait(kind))
@@ -256,16 +252,15 @@ fn main() {}
         .clone();
     let definitions = &authoring_facts.facts().declarations;
     let facts = authoring_facts.facts();
-    let implementation = facts
-        .aggregates
+    let catalog = facts.aggregates.scope(&Default::default()).unwrap();
+    let implementation = catalog
         .implementations()
         .find(|implementation| implementation.id.module() == facts.lowered.source.module_identity())
         .unwrap();
     let receiver = &implementation.for_type;
-    let interface = Protocol::Iterator.nominal(&facts.aggregates).unwrap();
+    let interface = Protocol::Iterator.nominal(&catalog).unwrap();
     assert!(
-        facts
-            .aggregates
+        catalog
             .concrete_interface_implementation(
                 &interface,
                 receiver,
@@ -280,8 +275,7 @@ fn main() {}
             .is_some()
     );
     assert!(
-        facts
-            .aggregates
+        catalog
             .declared_implementation(&interface, receiver, &Default::default())
             .is_some()
     );
@@ -289,17 +283,13 @@ fn main() {}
     assert!(traits::intrinsic_applies(
         &interface,
         receiver,
-        &facts.aggregates,
+        &catalog,
         &Default::default()
     ));
-    let outputs = traits::iteration_outputs(
-        Protocol::Iterable,
-        receiver,
-        &facts.aggregates,
-        &Default::default(),
-    )
-    .unwrap();
-    let iterable = Protocol::Iterable.nominal(&facts.aggregates).unwrap();
+    let outputs =
+        traits::iteration_outputs(Protocol::Iterable, receiver, &catalog, &Default::default())
+            .unwrap();
+    let iterable = Protocol::Iterable.nominal(&catalog).unwrap();
     assert_eq!(
         outputs[definitions
             .member(
@@ -392,7 +382,11 @@ fn checked_native_enum_signatures_preserve_slots_and_payloads() {
         .analyze(&Default::default())
         .unwrap()
         .clone();
-    let catalog = &authoring_catalog.facts().aggregates;
+    let catalog = authoring_catalog
+        .facts()
+        .aggregates
+        .scope(&Default::default())
+        .unwrap();
     for (kind, arity, expected) in [
         ("Option", 1, vec![("Some", 1), ("None", 0)]),
         ("Result", 2, vec![("Ok", 1), ("Err", 1)]),

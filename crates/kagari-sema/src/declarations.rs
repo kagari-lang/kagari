@@ -113,24 +113,32 @@ impl Declaration {
 /// parameter/local binding     -> AnalysisId + named body definition + local slot
 /// ```
 ///
-/// The source catalog shares authored names across analysis stages. `with_bindings`
-/// adds parameters and locals under those existing body identities.
-/// Import lookup tables are shared inputs, not copied into every declaration.
+/// Body analysis shares the prepared module declarations and gives newly resolved
+/// parameters and locals their own analysis identity.
 #[derive(Debug, Clone)]
 pub struct Declarations {
+    module: Arc<ModuleDecls>,
+    body: BodyBindings,
+}
+
+#[derive(Debug)]
+struct ModuleDecls {
     /// Validated language-role identities used by ordinary syntax and protocol checking.
-    pub(crate) language_items: BTreeMap<LangRole, DefinitionId>,
+    language_items: BTreeMap<LangRole, DefinitionId>,
     /// Type/variant projections selected by this module's resolved imports.
-    pub(crate) imported_types: ImportedTypes,
-    /// Module-level name table used to resolve declaration references.
-    pub(crate) names: Arc<NameTable>,
-    /// Shared access-checked namespace catalog.
+    imported_types: ImportedTypes,
+    names: Arc<NameTable>,
     catalog: Arc<NamespaceCatalog>,
-    analysis: AnalysisId,
     source: Option<Arc<AuthoredDeclarations>>,
-    bindings: HashMap<ResolvedName, Declaration>,
     /// Omitted implementation methods declared by a resolved trait header.
     implicit_methods: HashMap<DefinitionId, HashMap<DefinitionId, DefinitionId>>,
+}
+
+#[derive(Debug, Clone)]
+struct BodyBindings {
+    analysis: AnalysisId,
+    /// `None` before body binding; `Some` also marks a body pass with no locals.
+    records: Option<HashMap<ResolvedName, Declaration>>,
 }
 
 #[derive(Debug)]
@@ -185,22 +193,63 @@ impl Declarations {
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         cancel.check()?;
+        let analysis = next_analysis();
+        let source = names
+            .catalog
+            .unit_for_lowering(lowered)
+            .and_then(|unit| names.catalog.source_declarations(&unit).cloned())
+            .map(|inventory| AuthoredDeclarations::new(inventory, cancel))
+            .transpose()?
+            .map(Arc::new);
         Ok(Self {
-            language_items: BTreeMap::new(),
-            imported_types: Default::default(),
-            names: names.items.clone(),
-            catalog: names.catalog.clone(),
-            analysis: next_analysis(),
-            source: names
-                .catalog
-                .unit_for_lowering(lowered)
-                .and_then(|unit| names.catalog.source_declarations(&unit).cloned())
-                .map(|inventory| AuthoredDeclarations::new(inventory, cancel))
-                .transpose()?
-                .map(Arc::new),
-            bindings: HashMap::default(),
-            implicit_methods: HashMap::default(),
+            module: Arc::new(ModuleDecls {
+                language_items: BTreeMap::new(),
+                imported_types: Default::default(),
+                names: names.items.clone(),
+                catalog: names.catalog.clone(),
+                source,
+                implicit_methods: HashMap::default(),
+            }),
+            body: BodyBindings {
+                analysis,
+                records: None,
+            },
         })
+    }
+
+    /// Prepares a module snapshot with a new import projection, leaving its header unchanged.
+    pub(crate) fn with_imported_types(&self, imported_types: ImportedTypes) -> Self {
+        assert!(
+            self.body.records.is_none(),
+            "cannot change imports after body binding"
+        );
+        let module = &self.module;
+        Self {
+            module: Arc::new(ModuleDecls {
+                language_items: module.language_items.clone(),
+                imported_types,
+                names: module.names.clone(),
+                catalog: module.catalog.clone(),
+                source: module.source.clone(),
+                implicit_methods: module.implicit_methods.clone(),
+            }),
+            body: BodyBindings {
+                analysis: self.body.analysis,
+                records: None,
+            },
+        }
+    }
+
+    pub(crate) fn set_language_items(&mut self, items: BTreeMap<LangRole, DefinitionId>) {
+        self.module_draft().language_items = items;
+    }
+
+    fn module_draft(&mut self) -> &mut ModuleDecls {
+        assert!(
+            self.body.records.is_none(),
+            "cannot register declarations after body binding"
+        );
+        Arc::get_mut(&mut self.module).expect("declaration registration requires a unique draft")
     }
 }
 
@@ -213,9 +262,9 @@ fn next_analysis() -> AnalysisId {
 }
 
 impl Declarations {
-    /// Adds resolved parameter/local declarations using this analysis and the owning body's declaration identity.
+    /// Shares prepared module declarations and assigns a fresh identity to resolved bindings.
     pub(crate) fn with_bindings(
-        mut self,
+        &self,
         lowered: &LoweredModule,
         names: &ResolvedNames,
         cancel: &CancellationToken,
@@ -224,11 +273,16 @@ impl Declarations {
         // Invalid source identities remain available to recovery queries, but
         // their declaration diagnostic prevents executable adoption.
         if !lowered.source.module_identity().within_path_limit() {
-            return self;
+            return Self {
+                module: self.module.clone(),
+                body: BodyBindings {
+                    analysis: self.body.analysis,
+                    records: Some(HashMap::default()),
+                },
+            };
         }
-        self.analysis = next_analysis();
-        self.bindings.clear();
-        let analysis = self.analysis;
+        let analysis = next_analysis();
+        let mut records = HashMap::default();
         for binding in names.bindings() {
             if cancel.check().is_err() {
                 break;
@@ -248,7 +302,7 @@ impl Declarations {
                 ResolvedName::Function(_) => continue,
                 _ => unreachable!("directory binds parameters, locals and local functions"),
             };
-            self.bindings.insert(
+            records.insert(
                 binding.resolved.clone(),
                 Declaration {
                     id: DeclarationId::Binding(BindingId {
@@ -264,7 +318,13 @@ impl Declarations {
                 },
             );
         }
-        self
+        Self {
+            module: self.module.clone(),
+            body: BodyBindings {
+                analysis,
+                records: Some(records),
+            },
+        }
     }
 }
 
@@ -274,7 +334,7 @@ mod tests;
 impl Declarations {
     /// Canonical identity of this exact source module, when representable.
     pub fn root(&self) -> Option<&DefinitionId> {
-        Some(self.source.as_ref()?.inventory.root())
+        Some(self.module.source.as_ref()?.inventory.root())
     }
 
     pub(crate) fn member(
@@ -284,12 +344,12 @@ impl Declarations {
         name: &str,
         occurrence: u32,
     ) -> Option<&DefinitionId> {
-        if let Some(source) = &self.source
+        if let Some(source) = &self.module.source
             && source.inventory.root().module() == owner.module()
         {
             return source.inventory.member(owner, kind, name, occurrence);
         }
-        self.catalog.member(owner, kind, name, occurrence)
+        self.module.catalog.member(owner, kind, name, occurrence)
     }
 
     pub(crate) fn register_implicit_method(
@@ -308,7 +368,11 @@ impl Declarations {
             .member(owner, DefinitionKind::Method, name, occurrence)
             .is_none()
         {
-            let placements = self.implicit_methods.entry(owner.clone()).or_default();
+            let placements = self
+                .module_draft()
+                .implicit_methods
+                .entry(owner.clone())
+                .or_default();
             if placements.contains_key(method) {
                 return Ok(());
             }
@@ -325,7 +389,8 @@ impl Declarations {
         &'a self,
         owner: &DefinitionId,
     ) -> impl Iterator<Item = (DefinitionId, DefinitionId)> + 'a {
-        self.implicit_methods
+        self.module
+            .implicit_methods
             .get(owner)
             .into_iter()
             .flat_map(|methods| {
@@ -336,7 +401,7 @@ impl Declarations {
     }
 
     pub(crate) fn owns_definition(&self, id: &DefinitionId) -> bool {
-        let Some(source) = &self.source else {
+        let Some(source) = &self.module.source else {
             return false;
         };
         if source.inventory.root().module() != id.module() {
@@ -355,6 +420,7 @@ impl Declarations {
             .member(owner, kind, name, occurrence)
             .is_some()
             || self
+                .module
                 .implicit_methods
                 .get(owner)
                 .is_some_and(|methods| methods.values().any(|placement| placement == id))
@@ -367,24 +433,27 @@ impl Declarations {
 
     /// Borrows the semantic identity assigned to a local implementation block.
     pub fn impl_identity(&self, id: ImplId) -> Option<&DefinitionId> {
-        self.source.as_ref()?.inventory.impl_identity(id)
+        self.module.source.as_ref()?.inventory.impl_identity(id)
     }
 
     pub(crate) fn resolve_type_path(&self, path: PathNames<'_>) -> Option<ResolvedName> {
-        let hit = self.catalog.resolve_path(
-            &self.names,
+        let module = &self.module;
+        let hit = module.catalog.resolve_path(
+            &module.names,
             path,
             NameNamespace::Type,
             &Default::default(),
         )?;
-        project_name(&self.catalog, &hit.target, self.names.source_unit())
+        project_name(&module.catalog, &hit.target, module.names.source_unit())
     }
 
     pub(crate) fn source_unit(&self, lowered: &LoweredModule) -> Option<SourceUnit> {
-        self.names
+        let module = &self.module;
+        module
+            .names
             .source_unit()
             .cloned()
-            .filter(|unit| unit.matches(lowered, &self.catalog))
+            .filter(|unit| unit.matches(lowered, &module.catalog))
     }
 
     /// Distinguish denied access from a missing or malformed written trait path.
@@ -397,8 +466,9 @@ impl Declarations {
             return false;
         };
         matches!(
-            self.catalog
-                .lookup_path(&self.names, path, NameNamespace::Type, cancel),
+            self.module
+                .catalog
+                .lookup_path(&self.module.names, path, NameNamespace::Type, cancel),
             Ok(LookupResult::Inaccessible(_))
         )
     }
@@ -409,19 +479,21 @@ impl Declarations {
         kind: DefinitionKind,
         name: &str,
     ) -> Option<&DefinitionId> {
-        let unit = self.catalog.source_unit(module)?;
-        let declarations = self.catalog.source_declarations(&unit)?;
+        let catalog = &self.module.catalog;
+        let unit = catalog.source_unit(module)?;
+        let declarations = catalog.source_declarations(&unit)?;
         declarations.member(declarations.root(), kind, name, 0)
     }
 
     #[cfg(test)]
     pub(crate) fn source_root(&self, module: &ModuleIdentity) -> Option<&DefinitionId> {
-        let unit = self.catalog.source_unit(module)?;
-        Some(self.catalog.source_declarations(&unit)?.root())
+        let catalog = &self.module.catalog;
+        let unit = catalog.source_unit(module)?;
+        Some(catalog.source_declarations(&unit)?.root())
     }
 
     pub(crate) fn canonical_source_name(&self, name: &DefinitionId) -> Option<&DefinitionId> {
-        self.catalog.named_definition(name)
+        self.module.catalog.named_definition(name)
     }
 
     /// Resolve an implicit Native type from an actual public declaration in this request.
@@ -430,8 +502,9 @@ impl Declarations {
         name: &DefinitionId,
         cancel: &CancellationToken,
     ) -> Option<DefinitionId> {
-        self.catalog.language_native_source(name, cancel).ok()??;
-        self.catalog.named_definition(name).cloned()
+        let catalog = &self.module.catalog;
+        catalog.language_native_source(name, cancel).ok()??;
+        catalog.named_definition(name).cloned()
     }
 
     /// Check a type identity supplied by portable Native evidence against this source scope.
@@ -442,14 +515,15 @@ impl Declarations {
         cancel: &CancellationToken,
     ) -> Result<Option<ResolvedName>, Cancelled> {
         cancel.check()?;
-        let Some(unit) = self.names.source_unit() else {
+        let catalog = &self.module.catalog;
+        let Some(unit) = self.module.names.source_unit() else {
             return Ok(None);
         };
-        if self.catalog.module_for_unit(unit) == Some(declaration.module()) {
+        if catalog.module_for_unit(unit) == Some(declaration.module()) {
             let Some(name) = declaration.name() else {
                 return Ok(None);
             };
-            let hit = self.catalog.lookup_member(
+            let hit = catalog.lookup_member(
                 &LookupContext::new(unit),
                 &NamespaceId::Module(*unit),
                 name,
@@ -457,7 +531,7 @@ impl Declarations {
                 cancel,
             )?;
             return Ok(hit.hit().and_then(|hit| {
-                let resolved = project_name(&self.catalog, &hit.target, Some(unit))?;
+                let resolved = project_name(catalog, &hit.target, Some(unit))?;
                 (self.definition(resolved.clone()) == Some(declaration)).then_some(resolved)
             }));
         }
@@ -467,7 +541,7 @@ impl Declarations {
         // Some nominal surfaces are retained only for transitive checking (e.g.
         // a supertrait). Only the normal, access-checked import projection counts.
         let resolved = self
-            .imported_types
+            .imported_types()
             .target(declaration)
             .map(|_| ResolvedName::Definition(declaration.clone()));
         cancel.check()?;
@@ -482,29 +556,44 @@ impl Declarations {
             return None;
         }
         self.get(&DeclarationId::Definition(id.clone()))
-            .or_else(|| self.imported_types.variant(id))
+            .or_else(|| self.imported_types().variant(id))
     }
 
     /// Borrow an associated type header by its retained source type-name handle.
     pub fn associated_type(&self, name: TypeRefId) -> Option<&Declaration> {
-        self.source.as_ref()?.get(SourceKey::AssociatedType(name))
+        self.module
+            .source
+            .as_ref()?
+            .get(SourceKey::AssociatedType(name))
     }
 
     /// Borrow an associated constant header, including a required member without an initializer.
     pub fn associated_const(&self, name: TypeRefId) -> Option<&Declaration> {
-        self.source.as_ref()?.get(SourceKey::AssociatedConst(name))
+        self.module
+            .source
+            .as_ref()?
+            .get(SourceKey::AssociatedConst(name))
     }
 
     /// Finds a local enum variant declaration by its arena/owner/slot ID.
     pub fn variant(&self, id: VariantId) -> Option<&Declaration> {
-        self.source
+        self.module
+            .source
             .as_ref()?
             .get(SourceKey::Item(SourceItem::Variant(id)))
     }
 
     /// Borrows canonical foreign type/variant declaration projections.
     pub fn imported_types(&self) -> &ImportedTypes {
-        &self.imported_types
+        &self.module.imported_types
+    }
+
+    pub(crate) fn language_items(&self) -> &BTreeMap<LangRole, DefinitionId> {
+        &self.module.language_items
+    }
+
+    pub(crate) fn names(&self) -> &NameTable {
+        &self.module.names
     }
 
     /// Returns the authored enclosing owner when a named local has an ambiguous sibling.
@@ -538,7 +627,7 @@ impl Declarations {
 
     /// Finds a local name target for a definition identity; field/member-only keys return `None`.
     pub fn definition_target(&self, id: &DefinitionId) -> Option<ResolvedName> {
-        let source = self.source.as_ref()?;
+        let source = self.module.source.as_ref()?;
         match source
             .inventory
             .key(&SourceDeclarationId::Definition(id.clone()))?
@@ -580,7 +669,7 @@ impl Declarations {
 
     /// Returns the instance identity used to prevent cross-analysis binding lookup.
     pub fn analysis_id(&self) -> AnalysisId {
-        self.analysis
+        self.body.analysis
     }
 
     /// Parameters declared by this owner, in declaration order. Inherited method
@@ -615,19 +704,24 @@ impl Declarations {
             return self.resolved_variant(&name);
         }
         match name {
-            ResolvedName::Local(_) | ResolvedName::Param(_) => self.bindings.get(&name),
-            _ => self.source.as_ref()?.get(name.source_key()?),
+            ResolvedName::Local(_) | ResolvedName::Param(_) => {
+                self.body.records.as_ref()?.get(&name)
+            }
+            _ => self.module.source.as_ref()?.get(name.source_key()?),
         }
     }
 
     /// Finds a local struct field declaration, or `None` if not recorded.
     pub fn field(&self, field: FieldId) -> Option<&Declaration> {
-        self.source.as_ref()?.get(SourceKey::Field(field))
+        self.module.source.as_ref()?.get(SourceKey::Field(field))
     }
 
     /// Finds the declaration-site record for a local generic-parameter handle.
     pub fn generic_parameter(&self, id: GenericParamId) -> Option<&Declaration> {
-        self.source.as_ref()?.get(SourceKey::GenericParameter(id))
+        self.module
+            .source
+            .as_ref()?
+            .get(SourceKey::GenericParameter(id))
     }
 
     /// A binding from another analysis is rejected, even if its arena slot coincides.
@@ -635,7 +729,9 @@ impl Declarations {
         let source_id = match id {
             DeclarationId::Binding(binding) => {
                 return self
-                    .bindings
+                    .body
+                    .records
+                    .as_ref()?
                     .get(&binding.slot)
                     .filter(|record| &record.id == id);
             }
@@ -647,15 +743,16 @@ impl Declarations {
                 }
             }
         };
-        let source = self.source.as_ref()?;
+        let source = self.module.source.as_ref()?;
         source.get(source.inventory.key(&source_id)?)
     }
 
     /// Visits stored declaration records in unspecified hash-map order.
     pub fn iter(&self) -> impl Iterator<Item = &Declaration> {
-        self.source
+        self.module
+            .source
             .iter()
             .flat_map(|source| source.projected.values())
-            .chain(self.bindings.values())
+            .chain(self.body.records.iter().flat_map(HashMap::values))
     }
 }

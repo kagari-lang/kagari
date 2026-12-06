@@ -11,7 +11,10 @@ use kagari_exec::{
 };
 use kagari_hir::hir::item::behavior::TraitDef as HirTraitDef;
 use kagari_sema::{
-    aggregates::traits::{MethodDefault, MethodSignature},
+    aggregates::{
+        CatalogView,
+        traits::{MethodDefault, MethodSignature},
+    },
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
 };
@@ -22,12 +25,14 @@ use kagari_types::{
 
 /// A trait header retains its own associated projections. Body normalization may
 /// select a blanket output; that describes an application, not the declared ABI.
-pub(super) fn declared_method(module: &CheckedModule<'_>, method: &MethodSignature) -> FnDecl {
+pub(super) fn declared_method(
+    module: &CheckedModule<'_>,
+    catalog: &CatalogView<'_>,
+    method: &MethodSignature,
+) -> FnDecl {
     if let Some(native) = module.admitted_native_declaration(&method.id) {
         return native.function.clone();
     }
-    let environment = module.environment();
-    let catalog = environment.aggregates();
     let value_type = |ty| catalog.canonical_value_type(ty);
     let implementation = match &method.default {
         None => CallableImplementation::Required,
@@ -56,9 +61,12 @@ pub(super) fn declared_method(module: &CheckedModule<'_>, method: &MethodSignatu
     }
 }
 
-pub(super) fn lower(module: &CheckedModule<'_>, header: &HirTraitDef) -> TraitContract {
+pub(super) fn lower(
+    module: &CheckedModule<'_>,
+    catalog: &CatalogView<'_>,
+    header: &HirTraitDef,
+) -> TraitContract {
     let environment = module.environment();
-    let catalog = environment.aggregates();
     let declaration = environment
         .definition(ResolvedName::Trait(header.id))
         .expect("admitted trait identity");
@@ -139,6 +147,7 @@ pub(super) fn lower(module: &CheckedModule<'_>, header: &HirTraitDef) -> TraitCo
             .map(|method| {
                 method_abi(
                     module,
+                    catalog,
                     &module.headers().functions[method.function.index()],
                     &signature.generic_params,
                     &signature.bounds,

@@ -2,7 +2,7 @@
 
 use super::{ImplementationSearchError, ImplementationSignature, SearchBudget};
 use crate::{
-    aggregates::AggregateCatalog,
+    aggregates::CatalogView,
     language::semantics as traits,
     types::{TyExt, TypeSubstitution},
 };
@@ -35,7 +35,7 @@ impl ImplementationSignature {
     }
 }
 
-impl AggregateCatalog {
+impl CatalogView<'_> {
     pub(super) fn primitive_projection(
         &self,
 
@@ -58,7 +58,7 @@ impl AggregateCatalog {
         if !ty.contains_projection() {
             return Ok(ty.clone());
         }
-        budget.check_candidate()?;
+        budget.charge_check()?;
         budget.nested(|budget| {
             let mut status = Ok(());
             let ty = ty.map_children(|child| {

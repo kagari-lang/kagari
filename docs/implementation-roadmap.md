@@ -837,6 +837,13 @@ also carry forward: `complete_package_batch_adds_modules_and_preserves_state_and
 (incompatible-update error category) and `async_failure_provenance_contract`
 (snapshot setup lacks task/prelude bindings).
 
+### Sema catalog and body-checking performance
+
+The [Sema engine plan](sema-engine-redesign-plan.md) owns sequencing and local
+acceptance. `SE01` indexes source semantic candidates and separates retained
+visibility specifications from pass-scoped membership. Trait memoization and
+inference changes remain queued; the full deferred-obligation engine is unscheduled.
+
 ### Post-FA06 on-disk red-green cache
 
 Deferred, not part of FA06 acceptance. Sema owns semantic dependency tracking and

@@ -298,21 +298,23 @@ record in a fresh one; it must only be used with its matching module. See
 
 ```mermaid
 flowchart TD
-    Decls["ProjectView declarations and resolved import targets"] --> TypeIndex["TypeCatalog → ImportedTypes per module"]
+    Decls["ProjectView declarations and resolved import targets"] --> TypeIndex["WorkspaceTypeSurfaces → ImportedTypes per module"]
     TypeIndex --> First["Check aliases, bounds and associated member declarations"]
     First --> Types["Resolve field and variant types, static types and callable signatures"]
     Types --> Ids["Register impl member identities from resolved headers"]
     Ids --> Local["ModuleSignatures: local contracts and signature type table"]
-    Local --> All["AggregateCatalog::add_module for all prepared modules"]
-    All --> Projection["AggregateCatalog::for_module projects reachable contracts"]
+    Local --> All["CatalogBuilder freezes a shared AggregateCatalog"]
+    All --> Projection["CatalogView selects the reachable contracts for one pass"]
     Projection --> Finish["Validate aggregate-dependent rules: applications, impls and overlaps"]
     Finish --> Sig["Retained signature facts: per-module signatures and shared catalog"]
 ```
 
 `ModuleView::signatures(cancel)` requests the project's [shared signature preparation](../../crates/kagari-sema/src/db/signatures.rs)
 from the declarations already in the view.
-[`TypeCatalog`](../../crates/kagari-sema/src/typed_imports/types.rs) builds a projection from declaration
-owners into each module's `ImportedTypes`; it does not choose a type from a raw string alone.
+A private draft refines aliases and inherited type surfaces against the declaration owners.
+Only the [complete `WorkspaceTypeSurfaces`](../../crates/kagari-sema/src/typed_imports/types.rs)
+projects those contracts into each module's `ImportedTypes`. It does not choose a type
+from a raw string alone.
 When app writes `p: Point`, the preceding import can identify the struct; the
 [signature checker](../../crates/kagari-sema/src/typeck/check.rs) resolves the `TypeRefId` into a
 semantic [`Ty`](../../crates/kagari-types/src/ty.rs), with the right generic
@@ -337,6 +339,13 @@ answers questions such as `struct_id → checked struct fields` and
 memory offset. Authored Native declarations supply their source signatures here;
 independently prepared Native contracts join at executable admission. Catalog entries
 can still contain recovery types.
+
+For `Point: Draw`, the pass-scoped view probes `Draw`'s `Point` receiver bucket
+and its wildcard bucket in definition order; it does not inspect an unrelated
+`Serialize` impl. Membership in either bucket is not a proof: package reachability,
+header matching, bounds, and associated outputs still determine applicability.
+An overlapping header in a different provider is compared only if some view
+reaches both providers. See [catalog ownership and reuse](hir.md#query-work-reuse-and-publication).
 
 ## 8. How body prerequisites are prepared
 

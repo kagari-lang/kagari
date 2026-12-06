@@ -3,7 +3,7 @@
 use crate::{
     DiagnosticBuffer,
     aggregates::{
-        AggregateCatalog,
+        CatalogView,
         implementations::{
             ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
         },
@@ -36,7 +36,7 @@ const REQUIREMENT_LIMITS: ImplementationSearchLimits = ImplementationSearchLimit
 
 /// Checked declaration sources and their retained identity scope for application validation.
 pub(super) struct ApplicationContext<'a> {
-    pub catalog: &'a AggregateCatalog,
+    pub catalog: &'a CatalogView<'a>,
     pub declarations: Option<&'a Declarations>,
     /// Concrete receiver of the root impl application; nested trait values keep their own Self.
     pub receiver: Option<&'a Ty>,
@@ -87,7 +87,7 @@ pub(super) fn validate(
 /// Check the complete application tree before any zip, substitution or trait search.
 /// Associated-output keys are members of their declaring trait, not type applications.
 fn validate_shape(
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     ty: &Ty,
     cancel: &CancellationToken,
 ) -> Result<(), &'static str> {
@@ -555,7 +555,7 @@ pub(crate) fn validate_signatures(
     lowered: &LoweredModule,
     declarations: &Declarations,
     signatures: &ModuleSignatures,
-    catalog: &AggregateCatalog,
+    catalog: &CatalogView<'_>,
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
 ) {
@@ -831,6 +831,7 @@ pub(crate) fn validate_signatures(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::aggregates::AggregateCatalog;
     use kagari_base::cancellation::CancellationToken;
     use kagari_types::scalar::BuiltinType;
 
@@ -844,7 +845,9 @@ mod tests {
             ty = Ty::array(Box::new(ty));
         }
         let mut diagnostics = DiagnosticBuffer::new();
-        let catalog = AggregateCatalog::default();
+        let aggregates = AggregateCatalog::default();
+        let cancel = CancellationToken::default();
+        let catalog = aggregates.scope(&cancel).unwrap();
         let cancelled = CancellationToken::default();
         cancelled.cancel();
         validate(
@@ -870,7 +873,7 @@ mod tests {
             &GenericBounds::default(),
             Default::default(),
             &mut diagnostics,
-            &Default::default(),
+            &cancel,
         );
         // Drop the synthetic deep input iteratively as well: this test exercises
         // validation, not the recursive representation's destructor.

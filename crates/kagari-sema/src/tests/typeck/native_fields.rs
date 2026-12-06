@@ -131,7 +131,7 @@ fn native_fields_share_ownership_types_and_assignment_rules_without_storage_auth
         signatures.diagnostics()
     );
     let declarations = &facts.declarations;
-    let catalog = &facts.aggregates;
+    let catalog = facts.aggregates.scope(&Default::default()).unwrap();
     let owner = declarations
         .definition(ResolvedName::NativeType(cell.id))
         .unwrap();

@@ -82,12 +82,7 @@ impl<'a> ModuleView<'a> {
         let const_limits = self.project.inputs.const_limits();
         let id = self.source().id();
         let environment = signatures
-            .body_environments(
-                &[id].into_iter().collect(),
-                &self.project.graph,
-                const_limits,
-                cancel,
-            )?
+            .body_environments(&[id].into_iter().collect(), const_limits, cancel)?
             .remove(&id)
             .expect("selected module environment");
         let names = if matches!(selection, BodySelection::Constants) {
@@ -95,11 +90,10 @@ impl<'a> ModuleView<'a> {
         } else {
             environment.resolver.finish(selection)?
         };
-        let declarations =
-            signed
-                .declarations
-                .clone()
-                .with_bindings(self.lowered(), &names, cancel);
+        let declarations = signed
+            .declarations
+            .with_bindings(self.lowered(), &names, cancel);
+        let catalog = environment.aggregates.scope(cancel)?;
         let typed = check_bodies_controlled(
             self.lowered(),
             &names,
@@ -113,7 +107,7 @@ impl<'a> ModuleView<'a> {
                 imported_statics: &environment.imported_statics,
                 imported_constants: &environment.imported_constants,
                 constants: environment.constants.as_deref(),
-                aggregates: &environment.aggregates,
+                aggregates: &catalog,
                 body_reuse: environment.body_reuse,
             },
             cancel,

@@ -252,23 +252,17 @@ fn authored_native_projects_only_the_exact_checked_declaration() {
 fn closed_provider_types_use_the_checked_nominal_environment() {
     let fixture = Fixture::new();
     let cancel = CancellationToken::default();
-    assert_eq!(
-        fixture
-            .checked
-            .validate_provider_type(&fixture.receiver(), &cancel),
-        Ok(())
-    );
+    let validate = fixture.checked.provider_type_validator(&cancel).unwrap();
+    assert_eq!(validate(&fixture.receiver()), Ok(()));
     let bounded = fixture.id(DefinitionKind::Struct, "Bounded");
     let invalid = Ty::structure(fixture.nominal(bounded, vec![Ty::builtin(BuiltinType::Bool)]));
     assert_eq!(
-        fixture.checked.validate_provider_type(&invalid, &cancel),
+        validate(&invalid),
         Err(DefinitionReferenceError::InvalidContract)
     );
     cancel.cancel();
     assert_eq!(
-        fixture
-            .checked
-            .validate_provider_type(&fixture.receiver(), &cancel),
+        validate(&fixture.receiver()),
         Err(DefinitionReferenceError::Cancelled)
     );
 }

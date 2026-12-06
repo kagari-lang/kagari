@@ -70,7 +70,7 @@ fn facade_bindings_keep_offline_host_identity_queries_and_revision_invalidation(
                 )
                 .unwrap()
                 .declaration,
-            echo
+            &echo
         );
     }
 

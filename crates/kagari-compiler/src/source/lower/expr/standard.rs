@@ -39,9 +39,9 @@ impl FunctionLowerer<'_, '_> {
         let TyKind::Enum(nominal) = ty.kind() else {
             return Err(MirLoweringError::MissingBinding("enum field owner"));
         };
-        let template = self
-            .planner
-            .aggregate_catalog(&nominal.declaration)
+        let scoped = self.planner.definition_catalog(&nominal.declaration)?;
+        let template = scoped
+            .view()
             .enumeration(&nominal.declaration)
             .ok_or(MirLoweringError::MissingBinding("enum declaration"))?;
         let substitution = template

@@ -2,7 +2,7 @@
 
 use crate::{
     aggregates::{
-        AggregateCatalog,
+        CatalogView,
         implementations::{ImplementationSearchContext, ImplementationSearchError},
     },
     types::{NominalTyExt, TyExt, TypeSubstitution},
@@ -16,7 +16,7 @@ use kagari_types::{
     },
 };
 
-impl AggregateCatalog {
+impl CatalogView<'_> {
     /// `Self` carries its owner's formal application, not arbitrary arguments or
     /// outputs of that trait. Projection receivers inherit the member's declared bounds.
     pub(super) fn receiver_bound_holds(
@@ -67,7 +67,7 @@ impl AggregateCatalog {
     /// Associated projections remain unresolved; invalid interface ancestry or
     /// an exceeded type traversal limit produces an error type.
     pub fn canonical_value_type(&self, ty: &Ty) -> Ty {
-        fn walk(catalog: &AggregateCatalog, ty: &Ty, depth: usize, remaining: &mut usize) -> Ty {
+        fn walk(catalog: &CatalogView<'_>, ty: &Ty, depth: usize, remaining: &mut usize) -> Ty {
             if depth > MAX_TYPE_DEPTH || *remaining == 0 {
                 return Ty::error();
             }

@@ -5,7 +5,7 @@ use crate::tests::imports::{analyze, insert};
 use crate::tests::analyze_with_standard;
 use crate::{
     db::declarations::declare_analysis, declarations::DeclarationId,
-    resolver::resolved::ResolvedName, typed_imports::types::TypeCatalog,
+    resolver::resolved::ResolvedName, typed_imports::types::WorkspaceTypeSurfaces,
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_hir::{hir::ty::TypeKind, imports::ModuleGraph, lower::lower_module_controlled};
@@ -288,9 +288,8 @@ fn type_alias_rejects_native_only_attributes() {
             .imports
             .clone();
         let declared = declare_analysis(lowered, imports, graph.catalog.clone(), &cancel).unwrap();
-        let types = TypeCatalog::new([&declared])
-            .bindings(&declared.names.facts, &cancel)
-            .unwrap();
+        let (surfaces, _) = WorkspaceTypeSurfaces::prepare([&declared], None, &cancel).unwrap();
+        let types = surfaces.bindings(&declared.names.facts, &cancel).unwrap();
         let prepared = declared
             .check_signatures(types, &mut Default::default(), None, &cancel)
             .unwrap();

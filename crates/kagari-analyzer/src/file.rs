@@ -1,7 +1,10 @@
 //! Cursor projections borrowing one fixed full-file semantic result.
 
 use crate::{declarations::DeclarationQueries, scope::ScopeIndex, sites::SourceSites};
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
 use kagari_hir::{
     hir::{expr::ExprKind, place::PlaceKind},
     lower::LoweredModule,
@@ -13,7 +16,7 @@ use kagari_sema::{
     declarations::{Declaration, DeclarationId, Declarations},
     resolver::resolved::{ResolvedName, project_name},
     typeck::table::{CallTarget, ResolvedTypeTarget, TypeReferenceFacts, TypeTable},
-    typed_imports::functions::ImportedFunction,
+    typed_imports::functions::SourceFunction,
 };
 use kagari_types::ty::Ty;
 
@@ -92,8 +95,25 @@ impl<'a> FileQueries<'a> {
         expressions.chain(places).next().cloned()
     }
 
-    /// Finds an imported source function at a reference, checked call or import directive.
-    pub fn source_function_at(&self, offset: usize) -> Option<&'a ImportedFunction> {
+    /// Projects an identity already selected by lexical resolution or call checking.
+    pub(crate) fn source_function(&self, id: &DefinitionId) -> Option<SourceFunction<'a>> {
+        let facts = self.facts;
+        if id.kind() == Some(DefinitionKind::Method) {
+            facts
+                .aggregates
+                .inherent_method_by_id(id)
+                .map(SourceFunction::from)
+        } else {
+            facts
+                .imported_functions
+                .target(id)
+                .map(SourceFunction::from)
+        }
+    }
+
+    /// Borrows the defining contract of an imported function or inherent method at a
+    /// reference, checked call or import directive. The contract is unapplied.
+    pub fn source_function_at(&self, offset: usize) -> Option<SourceFunction<'a>> {
         let facts = self.facts;
         let sites = SourceSites::build(
             &facts.lowered,
@@ -116,9 +136,10 @@ impl<'a> FileQueries<'a> {
                 if !(span.start <= offset && offset < span.end) {
                     return None;
                 }
-                let function = facts
-                    .imported_functions
-                    .get(&facts.names.expr_resolution(id)?)?;
+                let ResolvedName::Definition(id) = facts.names.expr_resolution(id)? else {
+                    return None;
+                };
+                let function = self.source_function(&id)?;
                 Some((span.end - span.start, function))
             })
             .min_by_key(|(length, _)| *length)
@@ -140,7 +161,7 @@ impl<'a> FileQueries<'a> {
                         };
                         let span = sites.expr_reference_span(*callee)?;
                         (span.start <= offset && offset < span.end)
-                            .then(|| facts.imported_functions.target(&function))
+                            .then(|| self.source_function(&function))
                             .flatten()
                     })
                     .next()
@@ -155,7 +176,10 @@ impl<'a> FileQueries<'a> {
                                 import.resolution.target()?,
                                 facts.names.items.source_unit(),
                             )?;
-                            facts.imported_functions.get(&target)
+                            let ResolvedName::Definition(id) = target else {
+                                return None;
+                            };
+                            self.source_function(&id)
                         })
                         .flatten()
                 })
@@ -355,6 +379,9 @@ impl<'a> FileQueries<'a> {
                     }
                     _ => facts.lowered.module.expr_span(*callee),
                 };
+                if !(callee_span.start <= offset && offset < callee_span.end) {
+                    return None;
+                }
                 match call.target {
                     CallTarget::Function(function) => Some((
                         callee_span,
@@ -362,10 +389,9 @@ impl<'a> FileQueries<'a> {
                             .declarations
                             .target(ResolvedName::Function(function))?,
                     )),
-                    CallTarget::SourceFunction(function) => Some((
-                        callee_span,
-                        &facts.imported_functions.target(&function)?.site,
-                    )),
+                    CallTarget::SourceFunction(function) => {
+                        Some((callee_span, self.source_function(&function)?.site))
+                    }
                     CallTarget::TraitMethod { method, .. } => Some((
                         callee_span,
                         &facts.aggregates.trait_method(&method)?.declaration,

@@ -42,36 +42,34 @@ impl ForeignInterfaces<'_> {
                 module: Box::new(root.clone()),
                 kind: ProgramErrorKind::InterfaceContract(implementation.clone()),
             })?;
-        let signature = owner
+        let catalog = owner
             .environment()
             .aggregates()
+            .scope(self.cancel)
+            .map_err(|_| ProgramError {
+                module: Box::new(root.clone()),
+                kind: ProgramErrorKind::Cancelled,
+            })?;
+        let signature = catalog
             .implementation_signature(implementation)
             .ok_or_else(|| ProgramError {
                 module: Box::new(root.clone()),
                 kind: ProgramErrorKind::InterfaceContract(implementation.clone()),
             })?;
-        for method in owner
-            .environment()
-            .aggregates()
-            .implementation_methods(signature)
-        {
-            if owner
-                .environment()
-                .aggregates()
-                .trait_(&signature.trait_type.declaration)
-                .is_some_and(|contract| {
-                    contract.methods.iter().any(|required| {
-                        required.id.name() == method.name()
-                            && required.id.kind() == method.kind()
-                            && required.id.occurrence() == method.occurrence()
-                            && required.generic_params.len() > contract.generic_params.len()
-                            && required
-                                .params
-                                .first()
-                                .is_none_or(|parameter| parameter.name != "self")
-                    })
+        let contract = catalog.trait_(&signature.trait_type.declaration);
+        for method in catalog.implementation_methods(signature) {
+            if contract.is_some_and(|contract| {
+                contract.methods.iter().any(|required| {
+                    required.id.name() == method.name()
+                        && required.id.kind() == method.kind()
+                        && required.id.occurrence() == method.occurrence()
+                        && required.generic_params.len() > contract.generic_params.len()
+                        && required
+                            .params
+                            .first()
+                            .is_none_or(|parameter| parameter.name != "self")
                 })
-            {
+            }) {
                 // Static generic methods do not occupy an interface receiver slot.
                 continue;
             }
