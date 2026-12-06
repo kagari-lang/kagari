@@ -1,6 +1,6 @@
 # Sema Engine Architecture Redesign Plan (`SE01`–`SE04`)
 
-**Status:** `SE01` implemented and locally validated; `SE02`–`SE04` queued.
+**Status:** `SE01` and `SE02` implemented and locally validated; `SE03`–`SE04` queued.
 Full workspace tests and exhaustive matrices remain CI-only.
 Prerequisite milestone: `FA01`–`FA06` complete (`f66cff432`, cumulative reference).
 Frozen pre-`SE01` parent baseline: `089370cb8`. Attribute each following phase
@@ -558,8 +558,9 @@ budget-limit bypasses.
 
 ### Why Proof, Concrete Selection, Output Instantiation, & Projection Cannot Share One Cache
 
-Inspecting [`implementations.rs`](../crates/kagari-sema/src/aggregates/implementations.rs#L655-L752)
-and [`projections.rs`](../crates/kagari-sema/src/aggregates/implementations/projections.rs#L90-L152):
+The cold query owner is [`RootSearch`](../crates/kagari-sema/src/aggregates/implementations/search.rs);
+[projection matching](../crates/kagari-sema/src/aggregates/implementations/projections.rs)
+continues to distinguish declaration headers from bound-verified applications:
 
 1. **Obligation proof (`proves_requirement`, `standard_holds`)** succeeds from
    a caller assumption (`T: Trait`), declared projection bound,
@@ -574,9 +575,9 @@ and [`projections.rs`](../crates/kagari-sema/src/aggregates/implementations/proj
      `TypeSubstitution` (never a caller assumption).
    - Instantiating/normalizing associated outputs from a selected impl MUST
      execute under the caller's remaining budget.
-   - Iteration queries MUST preserve `FA06` priority
-     ([`implementations.rs#L782-L795`](../crates/kagari-sema/src/aggregates/implementations.rs#L782-L795),
-     [`search.rs#L477-L504`](../crates/kagari-sema/src/aggregates/implementations/tests/search.rs#L477-L504)):
+   - Iteration queries MUST preserve `FA06` priority in the
+     [application scan](../crates/kagari-sema/src/aggregates/implementations.rs)
+     and its [bounded-search tests](../crates/kagari-sema/src/aggregates/implementations/tests/search.rs):
      `applications.output_mismatches == 1` on explicit `Iterable` blocks
      fallback to `Iterator` identity adaptation. Iteration proof/adaptation
      MUST consume the underlying `ApplicationScan` (which preserves
@@ -584,101 +585,42 @@ and [`projections.rs`](../crates/kagari-sema/src/aggregates/implementations/proj
      `SelectionOutcome::None`; `Iterator` queries still establish a unique
      candidate first and only then check `Item`.
 3. **Projection rewriting (`normalize_type` / `normalize_for_search`)**:
-   - In [`projections.rs#L112-L125`](../crates/kagari-sema/src/aggregates/implementations/projections.rs#L112-L125),
-     assumption lookup uses strict `bound.satisfies(interface)` (NOT
-     `satisfies_for`) and takes the **first** qualifying associated output.
+   - Bound-verified assumption lookup uses strict `bound.satisfies(interface)`
+     (not `satisfies_for`) and takes the **first** qualifying associated output.
    - `HeaderOnly` and `VerifyBounds` MUST NEVER share cache entries.
    - Results MUST distinguish three outcomes: `Rewritten(Ty)`, `Unchanged`
      (keep symbolic projection), and `AmbiguousOrError` (`Ty::error()`).
 
-### Required Data Structures (`crates/kagari-sema/src/typeck/trait_solver.rs`)
+### Ownership and query data
 
-```rust
-/// Explicit normalization mode so checked boundaries never silently conflate
-/// header-only projection matching with full bound-verified normalization.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum BoundCheck {
-    VerifyBounds,
-    HeaderOnly,
-}
+[`TraitSolver`](../crates/kagari-sema/src/typeck/trait_solver.rs) is owned by a
+body checker and borrows one frozen `CatalogView`. Its three caches are not
+retained in checked or published facts. `BoundScope` shares the prepared
+receiver-keyed `GenericBounds` across lexical environments; ordinary function
+bounds are expanded before checking. The existing ordered bounds per receiver
+are the projection lookup index. A secondary `(receiver, trait, member)` index
+would add build work and storage to every body to accelerate only cold
+assumption projection misses, without removing the strict match or preserving
+order automatically. Keep the single index unless profiling shows that scan
+matters.
 
-/// Distinguishes body assumptions from closed-predicate empty assumptions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum ScopeKind {
-    Body,
-    Empty,
-}
+Keys are `(scope, receiver, required application)` for proof and selection,
+`(scope, protocol, receiver)` for standard proof, and `(scope, mode, input type)`
+for projection. Empty assumptions have a distinct scope key. The checker retains
+one nonempty assumption snapshot by `Arc` identity; another nonempty snapshot
+runs cold. A proof can be proven, unsatisfied or ambiguous. Selection stores an
+impl ID and full substitution, not normalized associated outputs. A projection
+stores a rewrite or a symbolic unchanged result when replay-safe; an error is
+not replayed.
 
-/// Immutable assumption scope for one function, impl, or constant owner.
-/// Built ONCE per owner; supertrait bounds are pre-expanded once.
-#[derive(Debug, Clone)]
-pub(crate) struct BoundScope {
-    bounds: GenericBounds,
-    /// Pre-indexed associated-type assumptions grouped by `(receiver_ty, trait_id, assoc_id)`
-    /// in canonical order; lookup filters with strict `bound.satisfies(interface)` and takes
-    /// the first qualifying output, matching `projections.rs`.
-    assoc_assumptions: HashMap<(Ty, DefinitionId, DefinitionId), Vec<(NominalTy, Ty)>>,
-}
-
-/// Cache key using pre-hashed 8-byte `Ty` handles plus explicit assumption scope:
-/// `(scope, receiver_ty, Ty::interface(required_trait))`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct TraitGoal(ScopeKind, Ty, Ty);
-
-/// Cached top-level result bundled with its exact budget admission preconditions.
-///
-/// Note: `SearchBudget::check_candidate` always decrements `checks_left` by 1 on success,
-/// so `checks_used` IS the exact minimum checks required. By contrast, `standard_holds`
-/// checks `budget.depth >= budget.max_depth` BEFORE discharging directly from assumptions
-/// (`implementations.rs:322-335`), so `min_remaining_depth` can be `>= 1` even when no
-/// recursive step ran.
-#[derive(Debug, Clone)]
-struct CachedEntry<V> {
-    value: V,
-    checks_used: usize,
-    min_remaining_depth: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProofOutcome {
-    Proven,
-    Unsatisfied,
-    Ambiguous,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum SelectionOutcome {
-    Unique {
-        implementation: DefinitionId,
-        substitution: TypeSubstitution,
-    },
-    None,
-    Ambiguous,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ProjectionOutcome {
-    Rewritten(Ty),
-    Unchanged,
-    AmbiguousOrError,
-}
-
-/// Scoped trait solver owning three semantically distinct top-level caches for
-/// one fixed `(CatalogView, BoundScope)`. Dropped before publishing results.
-pub(crate) struct TraitSolver<'a> {
-    catalog: &'a CatalogView<'a>,
-    scope: &'a BoundScope,
-    proof_cache: HashMap<TraitGoal, CachedEntry<ProofOutcome>>,
-    selection_cache: HashMap<TraitGoal, CachedEntry<SelectionOutcome>>,
-    projection_cache: HashMap<(ScopeKind, Ty, BoundCheck), CachedEntry<ProjectionOutcome>>,
-}
-```
+A cache entry carries the cold root's successful check charges and minimum
+remaining depth. For example, standard proof can require one available level
+before discharging an assumption even if it never recurses.
 
 ### Exact Behavioral Contracts
 
-1. **O(1) non-projection fast path:**
-   if `!ty.has_projection()`, `normalize_type` / `normalize_for_search` return
-   `Ok(ty.clone())` immediately without walking children.
+1. **O(1) non-projection fast path:** a type without the projection flag is
+   cloned without walking children or looking up a cache entry.
 2. **Root-only caching (BOTH reads AND writes — no cycle bypass or poisoning):**
    cache lookups AND cache insertions occur **strictly at explicit top-level
    root entrypoints** (where no `visiting` cycle stack is active), never inside
@@ -707,18 +649,22 @@ pub(crate) struct TraitSolver<'a> {
      }
      budget.checks_left -= entry.checks_used;
      ```
-   - **Per-`BoundScope` isolation:** nested local functions or items with extra
-     generic bounds construct their own `BoundScope` and `TraitSolver`; closed
-     predicates use `ScopeKind::Empty`.
+   - **Per-`BoundScope` isolation:** separately checked bodies own separate
+     solvers; lexical environment copies may share their assumption snapshot.
+     Closed predicates use `ScopeKind::Empty`.
 4. **Preserve lexical visibility separation:**
    `TraitSolver` never performs lexical extension-trait discovery
    (`std::math::FloatMath` remains gated by the module's solved lexical scope
    in `methods.rs`).
-5. **Reconcile normalization vs proof error handling explicitly:**
-   route both `normalize_type` and `normalize_for_search` through `TraitSolver`
-   with explicit `BoundCheck` so checked boundaries never silently turn
-   `Cancelled` / `LimitExceeded` into `None` (closing the finding in
-   [hir-model-review.md](hir-model-review.md#findings-to-verify-before-changing-behavior)).
+5. **Keep normalization policies distinct:** the body checker memoizes explicit
+   header normalization without treating it as proof. Verified normalization
+   inside proof or output instantiation uses the shared caller budget and does
+   not enter the projection cache recursively. Header-only normalization still
+   uses its fixed traversal limits and leaves legacy ambiguity symbolic. Its
+   infallible declaration/recovery callers keep that surface; body publication
+   checks cancellation. Direct catalog consumers outside the body checker
+   (including signature preparation, Analyzer lookup and compiler queries) use
+   cold entrypoints. SE02 does not strengthen their pre-existing recovery APIs.
 6. **Single-pass `AppliedCallSignature` in [`calls.rs`](../crates/kagari-sema/src/typeck/body/calls.rs):**
    compute normalized parameter and return types once from the finalized
    substitution in `check_function_arguments` and pass `AppliedCallSignature`
@@ -756,6 +702,87 @@ pub(crate) struct TraitSolver<'a> {
      queries bypass caches, and `FloatMath` lexical scope stays enforced.
 5. Run all local gates, image `--check`, `--mixed-only`, and record `SE02`
    attributable benchmarks against `SE01` (Section 7).
+
+### SE02 local acceptance
+
+Rust's [search graph at `5f4effd579`](https://github.com/rust-lang/rust/tree/5f4effd579500175af844241eb179e756190f1e7/compiler/rustc_type_ir/src/search_graph)
+tracks required depth and when cached results are applicable under nested goals.
+Kagari adopts the depth witness, not Rust's nested reuse, cycle treatment, or
+canonical goals. The explicit `RootSearch` owns candidate charges and active
+obligations; the body-local memo only replays successful, independent roots.
+The replay cost excludes roots that reach legacy iteration normalization,
+projection-bound discovery with its own selections, or dynamic value
+canonicalization where independent limits or recovered errors are not reflected
+in that cost. A cached selection is successful even when a later output
+instantiation exhausts its remaining budget; the latter result is not cached.
+
+Paired comparison against frozen `67b771484` (`SE01`):
+`uv run python scripts/benchmark_hir.py --size 96 --runs 7 --baseline target/se02-parent --output target/se02-paired-repeat`.
+Windows 11 build 26300 x64, Intel Family 6 Model 151, 24 logical CPUs,
+Rust 1.100.0 (`0ef1bc386`), release profile, no extra benchmark features and
+Cargo default parallelism. Benchmark processes were serial, AB/BA alternating,
+with fresh scenario databases and one timing warmup per process. OS caches
+were uncontrolled, Cargo reused its build cache, and build time is excluded.
+The two-pair pilot and seven-pair repeat matched input manifests and semantic
+assertions. The following are process medians and medians of paired ratios:
+
+| Route | SE01 | SE02 | Paired ratio |
+| --- | ---: | ---: | ---: |
+| `plain/96` cold snapshot | 263.60 ms | 263.05 ms | 0.998 |
+| `generic/96` cold snapshot | 272.72 ms | 277.02 ms | 1.013 |
+| `dependency_edit/96` cold snapshot | 142.22 ms | 145.20 ms | 1.020 |
+| `dependency_edit/96` selected body | 37.68 ms | 37.48 ms | 0.985 |
+| `dependency_edit/96` edited snapshot (signature edit) | 141.01 ms | 142.36 ms | 1.009 |
+| `dependency_edit/96` release results (signature edit; initial sample) | 2.87 ms | 4.01 ms | 1.358 |
+
+No whole-frontend speedup is established. The measured stages of the original
+signature-edit route summed to 288.10 and 291.46 ms. Separate lifecycle memory
+sampling (body edit, not signature edit) was nearly flat at 2,399,245 to
+2,398,057 allocator requests and 21,042,296 to 21,024,232 peak live bytes above
+process baseline.
+
+**Signature-edit release follow-up.** The initial 1.14 ms gap did not reproduce
+as a stable SE02 regression. Rerunning the same frozen images for 13 new process
+pairs gave 4.04 vs. 4.19 ms for `drop((checked, old, new))` (7 of 13 pairs slower;
+median paired ratio 1.091) and 5.69 vs. 5.81 ms including database release
+(paired ratio 1.035). Temporary release-profile probes built from both revisions
+on the same host followed the same `dependency_edit/96` route and verified the
+same input and semantic evidence. Splitting the drops without changing their
+order gave a paired ratio of 1.006 for results and 0.998 including the database
+(13 pairs). `CheckedProgram` took about 0.07 ms in both builds. The larger swings
+moved between the second view and the database, including when the order of the
+views was reversed (13 more pairs with thread cycle measurements per order).
+
+The separate counting build confirmed no requests during those drops: the
+three results freed 93,490 vs. 93,114 allocations, and live requested bytes
+matched after database release (five pairs). Another probe queued deallocations
+in preallocated storage, then replayed them through `System::dealloc` in order
+immediately after each drop (nine pairs per view order). Result traversal plus
+enqueue had paired ratios of 0.995 and 1.001 for the two orders; the roughly
+1 ms swings remained in heap release. Moving frees changes timing and heap
+interaction, so this isolates the variable cost but does not measure a speedup
+or identify a specific Windows heap policy. The checker caches are not retained
+in these products. No Sema change is warranted by the original release sample.
+
+A temporary isolated probe in the optimized test profile used one fixed view,
+64 same-receiver impl candidates over eight synthetic modules, and a single
+query with a unique match distinguished by the trait argument. Seven alternating
+in-process batches of 20,000 queries (excluding catalog construction and the
+first call) measured a median of 46.42 microseconds for cold root proof versus
+0.152 microseconds for warm proof. The cold query charges 64 checks; replay
+skips candidate search but still owes that cost, as covered by the persistent
+budget tests. This repeats one key in one checker and does not measure real
+cache hit rates or predict cold compile performance. The timing probe was removed.
+
+The final 51 focused Sema cases cover scope and inference keys, mode and
+assumption order, projection recovery, cycles, replay cancellation and limits,
+associated output instantiation after warm selection, explicit `Iterable`
+mismatch precedence, and named local callable contracts.
+Cross-crate checks cover Analyzer extension completion, SDK `FloatMath` scope,
+and Compiler Host contracts and elaboration. Structure, Rust formatting,
+workspace Clippy, whitespace, fixture formatting, feature boundaries, mixed
+source-free loading and Core/Std image consistency passed locally. No tracked
+images were regenerated. Workspace tests and exhaustive matrices remain CI-only.
 
 ---
 

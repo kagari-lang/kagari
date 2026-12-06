@@ -1,0 +1,277 @@
+//! Cold entrypoints and budget replay for one explicit semantic query.
+
+use super::{ImplementationSearchContext, ImplementationSearchError, SearchBudget};
+use crate::{
+    aggregates::CatalogView,
+    types::{NominalTyExt, TypeSubstitution},
+};
+use kagari_base::identity::definition::DefinitionId;
+use kagari_hir::collections::HashSet;
+use kagari_types::{
+    language::Protocol,
+    ty::{NominalTy, Ty, TyKind},
+};
+
+/// Declaration matching ignores caller bounds; checked normalization verifies them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum BoundCheck {
+    VerifyBounds,
+    HeaderOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProofOutcome {
+    Proven,
+    Unsatisfied,
+    Ambiguous,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SelectionOutcome {
+    Unique {
+        implementation: DefinitionId,
+        substitution: TypeSubstitution,
+    },
+    None,
+    Ambiguous,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProjectionOutcome {
+    Rewritten(Ty),
+    Unchanged,
+    AmbiguousOrError,
+}
+
+impl ProjectionOutcome {
+    pub(crate) fn into_type(self, original: &Ty) -> Ty {
+        match self {
+            Self::Rewritten(ty) => ty,
+            Self::Unchanged => original.clone(),
+            Self::AmbiguousOrError => Ty::error(),
+        }
+    }
+}
+
+/// Total caller-budget cost from the start of a root, including successful replays.
+/// Reuse only for a successful equivalent query in the same catalog and assumption scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SearchCost {
+    pub(crate) checks_used: usize,
+    pub(crate) min_remaining_depth: usize,
+    pub(crate) replay_safe: bool,
+}
+
+/// One explicit query. Recursive obligations never create a cache boundary.
+/// Selection (or replay of a selection) and its output instantiation share this root.
+pub(crate) struct RootSearch<'view, 'catalog, 'context> {
+    catalog: &'view CatalogView<'catalog>,
+    budget: SearchBudget<'context>,
+}
+
+impl<'view, 'catalog, 'context> RootSearch<'view, 'catalog, 'context> {
+    pub(crate) fn new(
+        catalog: &'view CatalogView<'catalog>,
+        context: ImplementationSearchContext<'context>,
+    ) -> Result<Self, ImplementationSearchError> {
+        Ok(Self {
+            catalog,
+            budget: SearchBudget::new(context)?,
+        })
+    }
+
+    pub(crate) fn proof(
+        &mut self,
+        required: &NominalTy,
+        actual: &Ty,
+    ) -> Result<ProofOutcome, ImplementationSearchError> {
+        self.budget.check_cancel()?;
+        self.budget.observe_application(required);
+        self.budget.observe_type(actual);
+        if self.budget.assumes(required, actual) {
+            self.budget.check_cancel()?;
+            return Ok(ProofOutcome::Proven);
+        }
+        let actual = self
+            .normalize(actual, BoundCheck::VerifyBounds)?
+            .into_type(actual);
+        self.run(|catalog, budget| {
+            let required =
+                catalog.normalize_requirement(required.clone(), &mut HashSet::default(), budget)?;
+            if budget.assumes(&required, &actual)
+                || Self::receiver_bound_holds(catalog, &actual, &required, budget)?
+            {
+                return Ok(ProofOutcome::Proven);
+            }
+            Ok(match catalog.count_with(&required, &actual, budget)? {
+                0 => ProofOutcome::Unsatisfied,
+                1 => ProofOutcome::Proven,
+                _ => ProofOutcome::Ambiguous,
+            })
+        })
+    }
+
+    pub(crate) fn select(
+        &mut self,
+        interface: &NominalTy,
+        receiver: &Ty,
+    ) -> Result<SelectionOutcome, ImplementationSearchError> {
+        self.run(|catalog, budget| {
+            budget.observe_application(interface);
+            budget.observe_type(receiver);
+            let mut matches = catalog.explicit_applications(
+                interface,
+                receiver,
+                &mut HashSet::default(),
+                budget,
+            )?;
+            Ok(match matches.len() {
+                0 => SelectionOutcome::None,
+                1 => {
+                    let (implementation, substitution) = matches.pop().expect("one match");
+                    SelectionOutcome::Unique {
+                        implementation: implementation.id.clone(),
+                        substitution,
+                    }
+                }
+                _ => SelectionOutcome::Ambiguous,
+            })
+        })
+    }
+
+    pub(crate) fn standard(
+        &mut self,
+        protocol: Protocol,
+        ty: &Ty,
+    ) -> Result<ProofOutcome, ImplementationSearchError> {
+        self.run(|catalog, budget| {
+            Ok(
+                if catalog.standard_holds(protocol, ty, &mut HashSet::default(), budget)? {
+                    ProofOutcome::Proven
+                } else {
+                    ProofOutcome::Unsatisfied
+                },
+            )
+        })
+    }
+
+    /// Instantiate a `Unique` selection from this query (cold or replayed).
+    /// `implementation` must be visible in the borrowed catalog.
+    pub(crate) fn instantiate(
+        &mut self,
+        requested: &NominalTy,
+        implementation: &DefinitionId,
+        substitution: &TypeSubstitution,
+    ) -> Result<NominalTy, ImplementationSearchError> {
+        self.run(|catalog, budget| {
+            let implementation = catalog
+                .implementation_signature(implementation)
+                .expect("selected implementation in this catalog view");
+            let mut applied = implementation.trait_type.substitute(substitution);
+            applied
+                .associated_types
+                .extend(requested.associated_types.clone());
+            budget.observe_application(&applied);
+            let mut visiting = HashSet::default();
+            for output in applied.associated_types.values_mut() {
+                *output = catalog.normalize_for_search(output, &mut visiting, budget)?;
+            }
+            Ok(applied)
+        })
+    }
+
+    pub(crate) fn normalize(
+        &mut self,
+        ty: &Ty,
+        mode: BoundCheck,
+    ) -> Result<ProjectionOutcome, ImplementationSearchError> {
+        self.run(|catalog, budget| {
+            budget.observe_type(ty);
+            let normalized = match mode {
+                BoundCheck::VerifyBounds => {
+                    catalog.normalize_for_search(ty, &mut HashSet::default(), budget)?
+                }
+                BoundCheck::HeaderOnly => catalog.normalize_header(ty, budget)?,
+            };
+            budget.observe_type(&normalized);
+            Ok(if matches!(normalized.kind(), TyKind::Error) {
+                ProjectionOutcome::AmbiguousOrError
+            } else if normalized == *ty {
+                ProjectionOutcome::Unchanged
+            } else {
+                // Preserve nested recovery nodes; observing them bars admission.
+                ProjectionOutcome::Rewritten(normalized)
+            })
+        })
+    }
+
+    pub(crate) fn cost(&self) -> SearchCost {
+        self.budget.cost()
+    }
+
+    /// Debit a cache hit without running the cold query. `false` leaves an
+    /// unsafe cost uncharged; the caller must use the cold path instead.
+    pub(crate) fn replay(&mut self, cost: SearchCost) -> Result<bool, ImplementationSearchError> {
+        self.budget.replay(cost)
+    }
+
+    fn run<T>(
+        &mut self,
+        query: impl FnOnce(
+            &CatalogView<'catalog>,
+            &mut SearchBudget<'context>,
+        ) -> Result<T, ImplementationSearchError>,
+    ) -> Result<T, ImplementationSearchError> {
+        let result = self
+            .budget
+            .check_cancel()
+            .and_then(|()| query(self.catalog, &mut self.budget))
+            .and_then(|value| {
+                self.budget.check_cancel()?;
+                Ok(value)
+            });
+        if result.is_err() {
+            self.budget.exclude_replay();
+        }
+        result
+    }
+
+    /// `Self` has its owner's formal application; a symbolic projection may
+    /// inherit the member's declared bounds. Inspect the normalized receiver:
+    /// an output can rewrite a different projection into this legacy branch.
+    fn receiver_bound_holds(
+        catalog: &CatalogView<'_>,
+        actual: &Ty,
+        required: &NominalTy,
+        budget: &mut SearchBudget<'_>,
+    ) -> Result<bool, ImplementationSearchError> {
+        let available = match actual.kind() {
+            TyKind::SelfType(owner) if let Some(contract) = catalog.trait_(owner) => {
+                let own = NominalTy {
+                    declaration: owner.clone(),
+                    arguments: contract
+                        .generic_params
+                        .iter()
+                        .map(|param| param.as_type())
+                        .collect(),
+                    associated_types: Default::default(),
+                };
+                catalog.trait_closure(&own, actual, budget.cancel)?
+            }
+            TyKind::Projection { .. } => {
+                // Discovery can start independent bounded concrete selections.
+                // Sharing this budget would change cold limits and cycle semantics.
+                budget.exclude_replay();
+                catalog.declared_interfaces(actual, budget.assumptions, budget.cancel)?
+            }
+            _ => return Ok(false),
+        };
+        Ok(available.iter().any(|bound| {
+            let holds = bound.satisfies_for(required, actual);
+            if holds {
+                budget.observe_application(bound);
+            }
+            holds
+        }))
+    }
+}

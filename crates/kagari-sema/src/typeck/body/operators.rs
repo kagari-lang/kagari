@@ -5,7 +5,10 @@
 use crate::{
     builtin::surface,
     language::{semantics as traits, semantics::callable_signature},
-    typeck::{BodyTypeEnv, body::BodyChecker, completion, table::CallTarget},
+    typeck::{
+        BodyTypeEnv, body::BodyChecker, completion, table::CallTarget,
+        trait_solver::BODY_SEARCH_LIMITS,
+    },
     types::{TyExt, TypeSubstitution},
 };
 use kagari_base::{cancellation::Cancelled, identity::DefinitionKind};
@@ -316,7 +319,7 @@ impl<'a> BodyChecker<'a> {
             .zip(interface.arguments.iter().cloned())
             .collect();
         substitution.insert_receiver(contract.id.clone(), ty.clone());
-        let result = self.aggregates.normalize_type(
+        let result = self.normalize_header(
             &method
                 .return_type
                 .with_self(&contract.id, ty)
@@ -439,12 +442,15 @@ impl<'a> BodyChecker<'a> {
                 if lhs_ty.conflicts_with(&rhs_ty)
                     || [&lhs_ty, &rhs_ty].into_iter().any(|ty| {
                         !matches!((ty).kind(), TyKind::Unknown | TyKind::Error)
-                            && !traits::intrinsic_holds(
-                                Protocol::PartialEq,
-                                ty,
-                                Some(self.aggregates),
-                                &env.generic_bounds,
-                            )
+                            && !self
+                                .trait_solver
+                                .standard(
+                                    Protocol::PartialEq,
+                                    ty,
+                                    &env.generic_bounds,
+                                    BODY_SEARCH_LIMITS,
+                                )
+                                .unwrap_or(false)
                     })
                 {
                     self.emit_binary_operand_type_mismatch(

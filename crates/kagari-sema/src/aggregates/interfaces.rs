@@ -1,10 +1,7 @@
 //! Dynamic views retain explicit outputs and erase a bounded iterator output.
 
 use crate::{
-    aggregates::{
-        CatalogView,
-        implementations::{ImplementationSearchContext, ImplementationSearchError},
-    },
+    aggregates::{CatalogView, implementations::ImplementationSearchError},
     types::{NominalTyExt, TyExt, TypeSubstitution},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -17,38 +14,6 @@ use kagari_types::{
 };
 
 impl CatalogView<'_> {
-    /// `Self` carries its owner's formal application, not arbitrary arguments or
-    /// outputs of that trait. Projection receivers inherit the member's declared bounds.
-    pub(super) fn receiver_bound_holds(
-        &self,
-
-        actual: &Ty,
-        required: &NominalTy,
-        search: ImplementationSearchContext<'_>,
-    ) -> Result<bool, ImplementationSearchError> {
-        let available = match actual.kind() {
-            TyKind::SelfType(owner) if let Some(contract) = self.trait_(owner) => {
-                let own = NominalTy {
-                    declaration: owner.clone(),
-                    arguments: contract
-                        .generic_params
-                        .iter()
-                        .map(|param| param.as_type())
-                        .collect(),
-                    associated_types: Default::default(),
-                };
-                self.trait_closure(&own, actual, search.cancel)?
-            }
-            TyKind::Projection { .. } => {
-                self.declared_interfaces(actual, search.assumptions, search.cancel)?
-            }
-            _ => return Ok(false),
-        };
-        Ok(available
-            .iter()
-            .any(|bound| bound.satisfies_for(required, actual)))
-    }
-
     /// Canonicalizes value arguments within a requirement or implementation header.
     /// The application's own associated constraints are preserved exactly.
     pub fn canonical_interface_application(&self, interface: &NominalTy) -> NominalTy {

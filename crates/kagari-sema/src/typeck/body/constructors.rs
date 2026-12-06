@@ -503,11 +503,11 @@ impl<'a> BodyChecker<'a> {
         });
         let base_ty = if let Some(base) = base {
             let expected =
-                self.aggregates.normalize_type(&self.solver.resolve(
+                self.normalize_header(&self.solver.resolve(
                     &template.argument_context(&substitution, &struct_def.generic_params),
                 ));
             let actual = self.infer_expr_type_expected(base, env, Some(&expected));
-            let actual = self.aggregates.normalize_type(&actual);
+            let actual = self.normalize_header(&actual);
             let Ok(base_completes) = completion::expr_can_complete(
                 &self.lowered.module,
                 self.names,
@@ -557,8 +557,7 @@ impl<'a> BodyChecker<'a> {
             arguments,
         });
         let result = if base.is_some() {
-            self.aggregates
-                .normalize_type(&self.solver.resolve(&result))
+            self.normalize_header(&self.solver.resolve(&result))
         } else {
             result
         };
@@ -611,10 +610,11 @@ impl<'a> BodyChecker<'a> {
                 continue;
             };
 
-            let Some(expected) = self.aggregates.field(field).map(|field| {
-                self.aggregates
-                    .normalize_type(&field.ty.substitute(&substitution))
-            }) else {
+            let Some(expected) = self
+                .aggregates
+                .field(field)
+                .map(|field| self.normalize_header(&field.ty.substitute(&substitution)))
+            else {
                 continue;
             };
             if *field_completes {
@@ -673,10 +673,8 @@ impl<'a> BodyChecker<'a> {
         expected: &Ty,
         actual: &Ty,
     ) {
-        let expected = self
-            .aggregates
-            .normalize_type(&self.solver.resolve(expected));
-        let actual = self.aggregates.normalize_type(&self.solver.resolve(actual));
+        let expected = self.normalize_header(&self.solver.resolve(expected));
+        let actual = self.normalize_header(&self.solver.resolve(actual));
         if matches!(
             (actual).kind(),
             TyKind::Unknown | TyKind::Error | TyKind::Infer(_)

@@ -148,7 +148,7 @@ impl BodyChecker<'_> {
                 .get(&member)
                 .cloned()
                 .unwrap_or_else(|| {
-                    self.aggregates.normalize_type(&Ty::new(TyKind::Projection {
+                    self.normalize_header(&Ty::new(TyKind::Projection {
                         receiver: Box::new(ty.clone()),
                         interface: Box::new(projection_interface.clone()),
                         member,
@@ -350,7 +350,7 @@ impl BodyChecker<'_> {
             .collect();
         substitution.insert_receiver(contract.id.clone(), receiver.clone());
         let resolve = |ty: &Ty| {
-            self.aggregates.normalize_type(
+            self.normalize_header(
                 &ty.substitute(&substitution)
                     .with_associated_types(interface, receiver),
             )

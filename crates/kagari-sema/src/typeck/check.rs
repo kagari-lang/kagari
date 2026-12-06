@@ -22,6 +22,7 @@ use crate::{
         aliases, applications, associated, associated_consts, asynchronous,
         body::BodyChecker,
         check::{
+            body_bounds::function_bounds,
             body_memo::{BodyMemo, project_diagnostics},
             callable_contracts::CallableContracts,
             constants::{ConstValidationInputs, validate_const_initializers},
@@ -34,6 +35,7 @@ use crate::{
         diagnostics::anchor_items,
         state::TypeCheckState,
         table::TypeTable,
+        trait_solver::BoundScope,
         ty::{TypeContext, display_type, resolve_type, resolve_type_in},
     },
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
@@ -59,11 +61,12 @@ use kagari_hir::{
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind, Severity, TypePosition};
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{NominalTy, Ty, TyKind},
+    ty::{Ty, TyKind},
 };
 use smallvec::SmallVec;
 use std::{ptr, sync::Arc};
 
+mod body_bounds;
 mod body_memo;
 pub(crate) mod callable_contracts;
 mod constants;
@@ -640,12 +643,13 @@ pub(crate) fn check_bodies_controlled(
                                 .and_then(|ty| type_table.type_ref(ty))
                                 .map(|ty| ty.ty.clone());
                             env.generics = header.generic_params.clone();
-                            env.generic_bounds = constraints::implementation_bounds(
-                                &lowered.module,
-                                header,
-                                declarations,
-                                type_table.signature_facts(),
-                            );
+                            env.generic_bounds =
+                                BoundScope::prepare(constraints::implementation_bounds(
+                                    &lowered.module,
+                                    header,
+                                    declarations,
+                                    type_table.signature_facts(),
+                                ));
                         }
                     }
                     let mut checker = BodyChecker::new(
@@ -869,39 +873,13 @@ pub(crate) fn check_bodies_controlled(
                         .and_then(|ty| type_table.type_ref(ty))
                         .map(|ty| ty.ty.clone())
                 };
-                env.generic_bounds = aggregates
-                    .expanded_bounds(&typed_function.bounds, cancel)
-                    .unwrap_or_else(|_| typed_function.bounds.clone());
-                if let Some(contract) = lowered
-                    .module
-                    .headers
-                    .traits
-                    .iter()
-                    .find(|item| {
-                        item.methods
-                            .iter()
-                            .any(|method| method.function == function.id)
-                    })
-                    .and_then(|item| declarations.definition(ResolvedName::Trait(item.id)))
-                    .and_then(|id| aggregates.trait_(id))
-                {
-                    let receiver = Ty::self_type(contract.id.clone());
-                    let applied = NominalTy {
-                        declaration: contract.id.clone(),
-                        arguments: contract
-                            .generic_params
-                            .iter()
-                            .map(|param| param.as_type())
-                            .collect(),
-                        associated_types: Default::default(),
-                    };
-                    if let Ok(parents) = aggregates.trait_closure(&applied, &receiver, cancel) {
-                        env.generic_bounds
-                            .entry(receiver)
-                            .or_default()
-                            .extend(parents);
-                    }
-                }
+                env.generic_bounds = function_bounds(
+                    &lowered.module,
+                    typed_function,
+                    declarations,
+                    aggregates,
+                    cancel,
+                );
                 for param in &typed_function.params {
                     env.params.insert(param.id, param.ty.clone());
                 }

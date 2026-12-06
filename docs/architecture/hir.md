@@ -1107,6 +1107,16 @@ build this graph index. Canonical inherent methods are borrowed from the catalog
 not copied into each importer. Whole-module and selected-body facts share the
 prepared module declarations but have distinct analysis-owned binding identities.
 
+A body checker owns its [trait-query memo](../../crates/kagari-sema/src/typeck/trait_solver.rs)
+for one catalog view and one shared snapshot of its caller assumptions. A bound
+such as `T: Family<Item = i32>` can prove membership and reduce the associated
+projection without selecting an impl. Concrete selection returns an impl ID and
+substitution; output instantiation consumes the same remaining search budget.
+Header-only normalization is not bound verification. Only explicit roots
+consult the memo. Replay checks cancellation and depth and debits the cold
+query's checks; neither the memo nor its assumption snapshot is published with
+checked facts. Lexical extension-trait discovery is separate.
+
 **Reuse is narrower than retention.** An old view keeps its exact HIR, source maps
 and coordinates after an edit or cache eviction. A new view always prepares its own
 graph and declaration sites. Bounded caches can avoid some work without carrying source-bound semantic

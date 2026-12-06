@@ -3,7 +3,7 @@
 //! operation separately from the original HIR member spelling.
 
 use crate::{
-    aggregates::implementations::{ImplementationSearchError, ImplementationSearchLimits},
+    aggregates::implementations::ImplementationSearchError,
     typeck::{
         BodyTypeEnv, applications, associated_consts,
         body::BodyChecker,
@@ -13,6 +13,7 @@ use crate::{
             CallTarget, ResolvedAssociatedConst, ResolvedInterfaceCoercion,
             ResolvedInterfaceImplementation,
         },
+        trait_solver::BODY_SEARCH_LIMITS,
         ty::{self, TypeContext, resolve_type_in},
     },
     typed_imports::types::aliases::resolved_alias,
@@ -162,15 +163,11 @@ impl<'a> BodyChecker<'a> {
             );
             return target.clone();
         }
-        match self.aggregates.concrete_interface_implementation(
+        match self.trait_solver.concrete_implementation(
             interface,
             &source,
             &env.generic_bounds,
-            ImplementationSearchLimits {
-                max_checks: 4096,
-                max_depth: 64,
-            },
-            self.cancel,
+            BODY_SEARCH_LIMITS,
         ) {
             Ok(Some((implementation, arguments))) => {
                 self.type_table.insert_interface_coercion(
@@ -338,8 +335,9 @@ impl<'a> BodyChecker<'a> {
         let mut all_args = Vec::with_capacity(arg_tys.len() + 1);
         all_args.push((receiver, receiver_ty));
         all_args.extend(arg_tys);
-        self.check_function_arguments(&function, &substitution, callee, &all_args, 1);
-        Some(self.record_callable_application(call_expr, &function, &substitution))
+        let signature =
+            self.check_function_arguments(&function, &substitution, callee, &all_args, 1);
+        Some(self.record_applied_signature(call_expr, signature))
     }
 
     pub(super) fn infer_associated_const(&mut self, expr: ExprId, env: &BodyTypeEnv) -> Option<Ty> {
@@ -745,7 +743,7 @@ impl<'a> BodyChecker<'a> {
         let param_types = params
             .iter()
             .map(|param| {
-                self.aggregates.normalize_type(
+                self.normalize_header(
                     &param
                         .ty
                         .with_self(self_owner, &self_ty)
@@ -798,8 +796,7 @@ impl<'a> BodyChecker<'a> {
                         .iter()
                         .map(|bound| {
                             let TyKind::Trait(bound) = self
-                                .aggregates
-                                .normalize_type(
+                                .normalize_header(
                                     &Ty::interface(bound.clone())
                                         .with_self(self_owner, &self_ty)
                                         .substitute(&substitution)
@@ -840,16 +837,13 @@ impl<'a> BodyChecker<'a> {
             self.check_arg_type(
                 name,
                 &param.name,
-                self.aggregates
-                    .normalize_type(&param_types[index].substitute(&substitution)),
+                self.normalize_header(&param_types[index].substitute(&substitution)),
                 index,
                 &arg_tys,
             );
         }
 
-        let return_type = self
-            .aggregates
-            .normalize_type(&return_pattern.substitute(&substitution));
+        let return_type = self.normalize_header(&return_pattern.substitute(&substitution));
         if proven {
             self.record_protocol_application(call_expr, &self_ty, return_type.clone());
         }

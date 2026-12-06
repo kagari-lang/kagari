@@ -164,7 +164,7 @@ impl<'a> BodyChecker<'a> {
             .collect();
         substitution.insert_receiver(owner.clone(), receiver.clone());
         let apply = |ty: &Ty| {
-            self.aggregates.normalize_type(
+            self.normalize_header(
                 &ty.substitute(&substitution)
                     .with_associated_types(&interface, receiver),
             )
@@ -199,7 +199,7 @@ impl<'a> BodyChecker<'a> {
                             .top_level_index
                             .imported_statics
                             .get(&id)
-                            .map(|item| self.aggregates.normalize_type(&item.ty)),
+                            .map(|item| self.normalize_header(&item.ty)),
                         ResolvedName::Function(_)
                         | ResolvedName::Namespace(_)
                         | ResolvedName::Module(_)
@@ -404,9 +404,7 @@ impl<'a> BodyChecker<'a> {
                         .allows(field.owner.module(), self.lowered.source.module_identity())
             })?
             .clone();
-        field.ty = self
-            .aggregates
-            .normalize_type(&field.ty.substitute(&substitution));
+        field.ty = self.normalize_header(&field.ty.substitute(&substitution));
         Some(field)
     }
 

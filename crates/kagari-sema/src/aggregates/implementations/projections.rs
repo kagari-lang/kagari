@@ -4,6 +4,7 @@ use super::{ImplementationSearchError, ImplementationSignature, SearchBudget};
 use crate::{
     aggregates::CatalogView,
     language::semantics as traits,
+    typeck::{associated, queries::trait_impls, table::match_implementation},
     types::{TyExt, TypeSubstitution},
 };
 use kagari_base::identity::definition::DefinitionId;
@@ -12,6 +13,7 @@ use kagari_types::{
     language::Protocol,
     ty::{NominalTy, Ty, TyKind},
 };
+use std::cell::Cell;
 
 impl ImplementationSignature {
     pub(super) fn project(
@@ -49,12 +51,100 @@ impl CatalogView<'_> {
         None
     }
 
+    pub(super) fn normalize_header(
+        &self,
+        ty: &Ty,
+        budget: &mut SearchBudget<'_>,
+    ) -> Result<Ty, ImplementationSearchError> {
+        if !ty.contains_projection() {
+            return Ok(ty.clone());
+        }
+        let cancel = budget.cancel;
+        let replay_safe = Cell::new(true);
+        let normalized = associated::normalize(ty, &|interface, receiver, member, arguments| {
+            cancel.check().ok()?;
+            if receiver.is_unresolved() || interface.is_unresolved() {
+                replay_safe.set(false);
+            }
+            if arguments.is_empty()
+                && let Some(output) = self.primitive_projection(interface, receiver, member)
+            {
+                return Some(output);
+            }
+
+            if arguments.is_empty()
+                && let Some(kind) = Protocol::from_definition(&interface.declaration)
+                && kind.iteration()
+            {
+                // Legacy iteration normalization can use independent selections,
+                // discard their errors, and recurse into declaration normalization.
+                // Preserve that rule with empty assumptions, but never replay it.
+                replay_safe.set(false);
+                if let Some(outputs) =
+                    traits::iteration_outputs(kind, receiver, self, &Default::default())
+                    && let Some(output) = outputs.get(member)
+                {
+                    return Some(output.clone());
+                }
+            }
+
+            if let TyKind::Trait(actual) = receiver.kind() {
+                let closure = self
+                    .interface_closure(actual, receiver, cancel)
+                    .ok()
+                    .or_else(|| {
+                        // Declaration normalization historically keeps this projection
+                        // symbolic on invalid ancestry; cancellation is checked below.
+                        replay_safe.set(false);
+                        None
+                    })?;
+                let parent = closure
+                    .into_iter()
+                    .find(|parent| parent.satisfies(interface))?;
+                if parent.is_unresolved() {
+                    replay_safe.set(false);
+                }
+                return parent.associated_types.get(member).cloned();
+            }
+            let mut matches = trait_impls(self, &interface.declaration, receiver)
+                .take_while(|_| cancel.check().is_ok())
+                .filter_map(|implementation| {
+                    if implementation.trait_type.is_unresolved()
+                        || implementation.for_type.is_unresolved()
+                    {
+                        replay_safe.set(false);
+                    }
+                    let substitution = match_implementation(
+                        &implementation.trait_type,
+                        interface,
+                        &implementation.for_type,
+                        receiver,
+                        &implementation.generic_params,
+                    )?;
+                    let output = implementation.project(member, arguments, &substitution)?;
+                    if output.is_unresolved() {
+                        replay_safe.set(false);
+                    }
+                    Some(output)
+                });
+            let result = matches.next()?;
+            // The declaration path leaves ambiguous projections symbolic.
+            matches.next().is_none().then_some(result)
+        });
+        if !replay_safe.get() {
+            budget.exclude_replay();
+        }
+        budget.check_cancel()?;
+        Ok(normalized)
+    }
+
     pub(super) fn normalize_for_search(
         &self,
         ty: &Ty,
         visiting: &mut HashSet<(NominalTy, Ty)>,
         budget: &mut SearchBudget<'_>,
     ) -> Result<Ty, ImplementationSearchError> {
+        budget.observe_type(ty);
         if !ty.contains_projection() {
             return Ok(ty.clone());
         }
@@ -78,7 +168,10 @@ impl CatalogView<'_> {
                 Some(output) if output != ty => {
                     self.normalize_for_search(&output, visiting, budget)
                 }
-                Some(_) => Ok(Ty::error()),
+                Some(_) => {
+                    budget.exclude_replay();
+                    Ok(Ty::error())
+                }
                 None => Ok(ty),
             }
         })
@@ -100,29 +193,30 @@ impl CatalogView<'_> {
             return Ok(None);
         };
         if arguments.is_empty() {
-            let known = interface
-                .associated_types
-                .get(member)
-                .cloned()
-                .or_else(|| {
-                    budget
-                        .assumptions
-                        .get(receiver.as_ref())?
-                        .iter()
-                        .filter(|bound| bound.satisfies(interface))
-                        .find_map(|bound| bound.associated_types.get(member).cloned())
-                })
-                .or_else(|| self.primitive_projection(interface, receiver, member));
+            let known = interface.associated_types.get(member).cloned().or_else(|| {
+                let (bound, output) = budget
+                    .assumptions
+                    .get(receiver.as_ref())?
+                    .iter()
+                    .filter(|bound| bound.satisfies(interface))
+                    .find_map(|bound| Some((bound, bound.associated_types.get(member)?)))?;
+                budget.replay_safe &= !bound.is_unresolved();
+                Some(output.clone())
+            });
+            let known = known.or_else(|| self.primitive_projection(interface, receiver, member));
             if let Some(output) = known {
                 // A reflexive caller equality names the symbolic projection itself.
                 return Ok((output != *ty).then_some(output));
             }
             if let TyKind::Trait(view) = receiver.as_ref().kind() {
-                return Ok(self
+                let parent = self
                     .interface_closure(view, receiver, budget.cancel)?
                     .into_iter()
-                    .find(|parent| parent.satisfies(interface))
-                    .and_then(|parent| parent.associated_types.get(member).cloned()));
+                    .find(|parent| parent.satisfies(interface));
+                return Ok(parent.and_then(|parent| {
+                    budget.observe_application(&parent);
+                    parent.associated_types.get(member).cloned()
+                }));
             }
         }
         let applications = self.explicit_applications(interface, receiver, visiting, budget)?;
@@ -146,7 +240,10 @@ impl CatalogView<'_> {
                 .and_then(|outputs| outputs.get(member).cloned()))
             }
             [] => Ok(None),
-            _ => Ok(Some(Ty::error())),
+            _ => {
+                budget.exclude_replay();
+                Ok(Some(Ty::error()))
+            }
         }
     }
 }

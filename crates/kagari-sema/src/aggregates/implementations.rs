@@ -11,10 +11,8 @@ use crate::{
     language::{semantics as traits, semantics::ProtocolSemantics},
     resolver::resolved::ResolvedName,
     typeck::{
-        GenericBounds, ModuleSignatures, aliases, associated,
-        check::possibly_overlapping_impls,
-        queries::trait_impls,
-        table::{match_implementation, match_implementation_header},
+        GenericBounds, ModuleSignatures, aliases, check::possibly_overlapping_impls,
+        table::match_implementation_header,
     },
     types::{AssociatedTypeFamily, NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
@@ -23,6 +21,7 @@ use kagari_types::{
     language::{Protocol, binding, conversion::is_library_forwarding_trait},
     ty::{NominalTy, Ty, TyKind},
 };
+use search::{BoundCheck, ProofOutcome, RootSearch, SearchCost, SelectionOutcome};
 
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -63,7 +62,9 @@ pub struct ImplementationSearchContext<'a> {
 struct SearchBudget<'a> {
     checks_left: usize,
     depth: usize,
-    max_depth: usize,
+    limits: ImplementationSearchLimits,
+    min_remaining_depth: usize,
+    replay_safe: bool,
     cancel: &'a CancellationToken,
     assumptions: &'a GenericBounds,
     defaults: HashSet<(Protocol, Ty)>,
@@ -78,7 +79,9 @@ impl<'a> SearchBudget<'a> {
         Ok(Self {
             checks_left: context.limits.max_checks,
             depth: 0,
-            max_depth: context.limits.max_depth,
+            limits: context.limits,
+            min_remaining_depth: 0,
+            replay_safe: true,
             cancel: context.cancel,
             assumptions: context.assumptions,
             defaults: HashSet::default(),
@@ -89,9 +92,7 @@ impl<'a> SearchBudget<'a> {
         &mut self,
         search: impl FnOnce(&mut Self) -> Result<T, ImplementationSearchError>,
     ) -> Result<T, ImplementationSearchError> {
-        if self.depth >= self.max_depth {
-            return Err(ImplementationSearchError::LimitExceeded);
-        }
+        self.require_depth()?;
         self.depth += 1;
         let result = search(self);
         self.depth -= 1;
@@ -114,21 +115,90 @@ impl<'a> SearchBudget<'a> {
         Ok(())
     }
 
-    fn assumes(&self, required: &NominalTy, actual: &Ty) -> bool {
-        self.assumptions.get(actual).is_some_and(|bounds| {
+    fn assumes(&mut self, required: &NominalTy, actual: &Ty) -> bool {
+        let Some(witness) = self.assumptions.get(actual).and_then(|bounds| {
             bounds
                 .iter()
-                .any(|bound| bound.satisfies_for(required, actual))
-        })
+                .find(|bound| bound.satisfies_for(required, actual))
+        }) else {
+            return false;
+        };
+        self.replay_safe &= !witness.is_unresolved();
+        true
+    }
+
+    fn check_cancel(&self) -> Result<(), ImplementationSearchError> {
+        self.cancel
+            .check()
+            .map_err(|_| ImplementationSearchError::Cancelled)
+    }
+
+    fn require_depth(&mut self) -> Result<(), ImplementationSearchError> {
+        if self.depth >= self.limits.max_depth {
+            return Err(ImplementationSearchError::LimitExceeded);
+        }
+        self.min_remaining_depth = self.min_remaining_depth.max(self.depth + 1);
+        Ok(())
+    }
+
+    fn exclude_replay(&mut self) {
+        self.replay_safe = false;
+    }
+
+    fn observe_type(&mut self, ty: &Ty) {
+        self.replay_safe &= !ty.is_unresolved();
+    }
+
+    fn observe_application(&mut self, interface: &NominalTy) {
+        self.replay_safe &= !interface.is_unresolved();
+    }
+
+    fn observe_candidate_receiver(&mut self, receiver: &Ty) {
+        // The index canonicalizes dynamic receiver heads, even for an empty bucket.
+        if matches!(receiver.kind(), TyKind::Trait(_)) {
+            self.exclude_replay();
+        }
+    }
+
+    fn observe_canonical_input(&mut self, ty: &Ty) {
+        // Canonicalization walks dynamic values with its own limits/token and
+        // recovers from invalid ancestry. The no-interface fast path is safe.
+        if ty.contains_interface() {
+            self.exclude_replay();
+        }
+        self.observe_type(ty);
+    }
+
+    fn cost(&self) -> SearchCost {
+        SearchCost {
+            checks_used: self.limits.max_checks - self.checks_left,
+            min_remaining_depth: self.min_remaining_depth,
+            replay_safe: self.replay_safe,
+        }
+    }
+
+    fn replay(&mut self, cost: SearchCost) -> Result<bool, ImplementationSearchError> {
+        self.check_cancel()?;
+        if !cost.replay_safe {
+            return Ok(false);
+        }
+        if self.checks_left < cost.checks_used
+            || self.limits.max_depth - self.depth < cost.min_remaining_depth
+        {
+            return Err(ImplementationSearchError::LimitExceeded);
+        }
+        self.checks_left -= cost.checks_used;
+        self.min_remaining_depth = self
+            .min_remaining_depth
+            .max(self.depth + cost.min_remaining_depth);
+        Ok(true)
     }
 
     // The shared counter also bounds intrinsic proofs and projection rewrites.
     fn charge_check(&mut self) -> Result<(), ImplementationSearchError> {
         #[cfg(test)]
         checkpoint(Checkpoint::TraitCandidates);
-        self.cancel
-            .check()
-            .map_err(|_| ImplementationSearchError::Cancelled)?;
+        self.check_cancel()?;
         if self.checks_left == 0 {
             return Err(ImplementationSearchError::LimitExceeded);
         }
@@ -278,17 +348,18 @@ impl<'a> CatalogView<'a> {
         ty: &Ty,
         assumptions: &GenericBounds,
     ) -> bool {
-        let cancel = CancellationToken::default();
-        let mut budget = SearchBudget {
-            checks_left: 4096,
-            depth: 0,
-            max_depth: 64,
-            cancel: &cancel,
+        let context = ImplementationSearchContext {
             assumptions,
-            defaults: HashSet::default(),
+            limits: ImplementationSearchLimits {
+                max_checks: 4096,
+                max_depth: 64,
+            },
+            cancel: &CancellationToken::default(),
         };
-        self.standard_holds(protocol, ty, &mut HashSet::default(), &mut budget)
-            .unwrap_or(false)
+        matches!(
+            RootSearch::new(self, context).and_then(|mut root| root.standard(protocol, ty)),
+            Ok(ProofOutcome::Proven)
+        )
     }
 
     fn standard_holds(
@@ -299,31 +370,32 @@ impl<'a> CatalogView<'a> {
         budget: &mut SearchBudget<'_>,
     ) -> Result<bool, ImplementationSearchError> {
         budget.charge_check()?;
+        budget.observe_type(ty);
         let interface = protocol.nominal(self);
         if interface
             .as_ref()
             .is_some_and(|interface| visiting.contains(&(interface.clone(), ty.clone())))
         {
+            budget.exclude_replay();
             return Ok(false);
         }
-        if let TyKind::Trait(receiver_interface) = ty.kind()
-            && self
-                .trait_closure(receiver_interface, ty, budget.cancel)?
-                .iter()
-                .any(|parent| {
-                    interface
-                        .as_ref()
-                        .is_some_and(|required| parent.satisfies(required))
-                })
-        {
-            return Ok(true);
+        if let TyKind::Trait(receiver_interface) = ty.kind() {
+            let closure = self.trait_closure(receiver_interface, ty, budget.cancel)?;
+            if let Some(parent) = closure.iter().find(|parent| {
+                interface
+                    .as_ref()
+                    .is_some_and(|required| parent.satisfies(required))
+            }) {
+                budget.observe_application(parent);
+                return Ok(true);
+            }
         }
         if budget.defaults.contains(&(protocol, ty.clone())) {
+            budget.exclude_replay();
             return Ok(true);
         }
-        if budget.depth >= budget.max_depth {
-            return Err(ImplementationSearchError::LimitExceeded);
-        }
+        // Even an assumption hit below requires one available level.
+        budget.require_depth()?;
         if let Some(constraints) = budget.assumptions.get(ty) {
             for constraint in constraints {
                 let nominal = constraint;
@@ -346,6 +418,7 @@ impl<'a> CatalogView<'a> {
                     | TyKind::Enum(_)
             ) {
                 if let Some(interface) = &interface {
+                    budget.observe_candidate_receiver(ty);
                     for candidate in
                         self.implementation_candidates(&interface.declaration, ty, budget.cancel)
                     {
@@ -362,6 +435,7 @@ impl<'a> CatalogView<'a> {
                 if matches!(protocol, Protocol::Eq | Protocol::Hash)
                     && let Some(equality) = Protocol::PartialEq.nominal(self)
                 {
+                    budget.observe_candidate_receiver(ty);
                     for candidate in
                         self.implementation_candidates(&equality.declaration, ty, budget.cancel)
                     {
@@ -441,47 +515,21 @@ impl<'a> CatalogView<'a> {
 
     /// Normalizes associated projections using available checked implementation/family facts.
     pub fn normalize_type(&self, ty: &Ty) -> Ty {
-        associated::normalize(ty, &|interface, receiver, member, arguments| {
-            if arguments.is_empty()
-                && let Some(output) = self.primitive_projection(interface, receiver, member)
-            {
-                return Some(output);
-            }
-
-            if arguments.is_empty()
-                && let Some(kind) = Protocol::from_definition(&interface.declaration)
-                && kind.iteration()
-                && let Some(outputs) =
-                    traits::iteration_outputs(kind, receiver, self, &Default::default())
-                && let Some(output) = outputs.get(member)
-            {
-                return Some(output.clone());
-            }
-
-            if let TyKind::Trait(actual) = receiver.kind() {
-                return self
-                    .interface_closure(actual, receiver, &Default::default())
-                    .ok()?
-                    .into_iter()
-                    .find(|parent| parent.satisfies(interface))?
-                    .associated_types
-                    .get(member)
-                    .cloned();
-            }
-            let mut matches =
-                trait_impls(self, &interface.declaration, receiver).filter_map(|implementation| {
-                    let substitution = match_implementation(
-                        &implementation.trait_type,
-                        interface,
-                        &implementation.for_type,
-                        receiver,
-                        &implementation.generic_params,
-                    )?;
-                    implementation.project(member, arguments, &substitution)
-                });
-            let result = matches.next()?;
-            matches.next().is_none().then_some(result)
-        })
+        if !ty.contains_projection() {
+            return ty.clone();
+        }
+        let context = ImplementationSearchContext {
+            assumptions: &GenericBounds::default(),
+            // HeaderOnly uses the legacy fixed traversal limits, not these counters.
+            limits: ImplementationSearchLimits {
+                max_checks: 0,
+                max_depth: 0,
+            },
+            cancel: &CancellationToken::default(),
+        };
+        RootSearch::new(self, context)
+            .and_then(|mut root| root.normalize(ty, BoundCheck::HeaderOnly))
+            .map_or_else(|_| Ty::error(), |output| output.into_type(ty))
     }
 }
 
@@ -655,56 +703,6 @@ impl<'a> CatalogView<'a> {
             .map(|(implementation, arguments)| (implementation.id.clone(), arguments)))
     }
 
-    /// Select an ordinary impl and carry its associated outputs to the call site.
-    /// Projected outputs use the same caller assumptions and budget as selection.
-    pub(crate) fn selected_declared_interface(
-        &self,
-
-        requested: &NominalTy,
-        receiver: &Ty,
-        assumptions: &GenericBounds,
-        cancel: &CancellationToken,
-    ) -> Result<Option<NominalTy>, ImplementationSearchError> {
-        let mut budget = SearchBudget::new(ImplementationSearchContext {
-            assumptions,
-            limits: ImplementationSearchLimits {
-                max_checks: 4096,
-                max_depth: 64,
-            },
-            cancel,
-        })?;
-        let Some((implementation, bindings)) =
-            self.unique_application(requested, receiver, &mut budget)?
-        else {
-            return Ok(None);
-        };
-        let mut applied = implementation.trait_type.substitute(&bindings);
-        applied
-            .associated_types
-            .extend(requested.associated_types.clone());
-        let mut visiting = HashSet::default();
-        for output in applied.associated_types.values_mut() {
-            *output = self.normalize_for_search(output, &mut visiting, &mut budget)?;
-        }
-        Ok(Some(applied))
-    }
-
-    fn unique_application(
-        &self,
-        interface: &NominalTy,
-        receiver: &Ty,
-        budget: &mut SearchBudget<'_>,
-    ) -> Result<Option<(&ImplementationSignature, TypeSubstitution)>, ImplementationSearchError>
-    {
-        let mut matches =
-            self.explicit_applications(interface, receiver, &mut HashSet::default(), budget)?;
-        Ok(if matches.len() == 1 {
-            matches.pop()
-        } else {
-            None
-        })
-    }
-
     fn selected_application(
         &self,
 
@@ -712,17 +710,21 @@ impl<'a> CatalogView<'a> {
         receiver: &Ty,
         context: ImplementationSearchContext<'_>,
     ) -> Result<Option<(&ImplementationSignature, Vec<Ty>)>, ImplementationSearchError> {
-        let mut budget = SearchBudget::new(context)?;
-        let Some((implementation, bindings)) =
-            self.unique_application(interface, receiver, &mut budget)?
+        let SelectionOutcome::Unique {
+            implementation,
+            substitution,
+        } = RootSearch::new(self, context)?.select(interface, receiver)?
         else {
             return Ok(None);
         };
+        let implementation = self
+            .implementation_signature(&implementation)
+            .expect("selected implementation in this catalog view");
         let arguments = implementation
             .generic_params
             .iter()
             .map(|parameter| {
-                bindings
+                substitution
                     .get(parameter)
                     .expect("complete impl substitution")
                     .clone()
@@ -741,19 +743,7 @@ impl<'a> CatalogView<'a> {
         actual: &Ty,
         context: ImplementationSearchContext<'_>,
     ) -> Result<bool, ImplementationSearchError> {
-        let mut budget = SearchBudget::new(context)?;
-        let mut visiting = HashSet::default();
-        if budget.assumes(required, actual) {
-            return Ok(true);
-        }
-        let actual = self.normalize_for_search(actual, &mut visiting, &mut budget)?;
-        let required = self.normalize_requirement(required.clone(), &mut visiting, &mut budget)?;
-        if budget.assumes(&required, &actual)
-            || self.receiver_bound_holds(&actual, &required, context)?
-        {
-            return Ok(true);
-        }
-        Ok(self.count_with(&required, &actual, &mut budget)? == 1)
+        Ok(RootSearch::new(self, context)?.proof(required, actual)? == ProofOutcome::Proven)
     }
 
     /// Counts matching implementations under caller-provided candidate/depth limits.
@@ -837,17 +827,21 @@ impl<'a> CatalogView<'a> {
         if let TyKind::Trait(view) = receiver.kind() {
             let inherited = self.interface_closure(view, receiver, budget.cancel)?;
             return Ok(
-                traits::iteration_view_outputs(protocol, receiver, self, &inherited)
-                    .is_some_and(|outputs| traits::iteration_outputs_match(interface, &outputs)),
+                traits::iteration_view_outputs(protocol, receiver, self, &inherited).is_some_and(
+                    |outputs| {
+                        for output in outputs.values() {
+                            budget.observe_type(output);
+                        }
+                        traits::iteration_outputs_match(interface, &outputs)
+                    },
+                ),
             );
         }
         let Some(mut iterator) = traits::iterator_requirement(self, interface, receiver) else {
             return Ok(false);
         };
         let expected_item = iterator.associated_types.pop_first();
-        if let Some(outputs) =
-            traits::assumed_iteration_outputs(protocol, receiver, self, budget.assumptions)
-        {
+        if let Some(outputs) = self.assumed_iteration_outputs(protocol, receiver, budget)? {
             if traits::iteration_outputs_match(interface, &outputs) {
                 return Ok(true);
             }
@@ -888,6 +882,26 @@ impl<'a> CatalogView<'a> {
         })
     }
 
+    fn assumed_iteration_outputs(
+        &self,
+        protocol: Protocol,
+        receiver: &Ty,
+        budget: &mut SearchBudget<'_>,
+    ) -> Result<Option<BTreeMap<DefinitionId, Ty>>, ImplementationSearchError> {
+        // Unlike `iteration_outputs`, this helper does no independent search or
+        // normalization. Its symbolic Item is normalized by the caller if needed.
+        budget.check_cancel()?;
+        let outputs =
+            traits::assumed_iteration_outputs(protocol, receiver, self, budget.assumptions);
+        if let Some(outputs) = &outputs {
+            for output in outputs.values() {
+                budget.observe_type(output);
+            }
+        }
+        budget.check_cancel()?;
+        Ok(outputs)
+    }
+
     fn explicit_applications(
         &self,
         interface: &NominalTy,
@@ -908,6 +922,9 @@ impl<'a> CatalogView<'a> {
         budget: &mut SearchBudget<'_>,
     ) -> Result<ApplicationScan<'_>, ImplementationSearchError> {
         let mut applications = ApplicationScan::default();
+        budget.observe_application(interface);
+        budget.observe_type(receiver);
+        budget.observe_candidate_receiver(receiver);
         for candidate in
             self.implementation_candidates(&interface.declaration, receiver, budget.cancel)
         {
@@ -938,6 +955,7 @@ impl<'a> CatalogView<'a> {
         visiting: &mut HashSet<(NominalTy, Ty)>,
         budget: &mut SearchBudget<'_>,
     ) -> Result<NominalTy, ImplementationSearchError> {
+        budget.observe_application(&required);
         for ty in required
             .arguments
             .iter_mut()
@@ -971,7 +989,13 @@ impl<'a> CatalogView<'a> {
                     return Ok(false);
                 }
             }
-            if traits::intrinsic_applies_bounded(&required, actual, self, budget.assumptions) {
+            let intrinsic = if protocol.iteration() {
+                self.assumed_iteration_outputs(protocol, actual, budget)?
+                    .is_some_and(|outputs| traits::iteration_outputs_match(&required, &outputs))
+            } else {
+                traits::intrinsic_applies_bounded(&required, actual, self, budget.assumptions)
+            };
+            if intrinsic {
                 return Ok(true);
             }
         }
@@ -1018,25 +1042,43 @@ impl<'a> CatalogView<'a> {
         }
         // Operation requirements may be raised from executable value types.
         // Compare canonical nested values while retaining exact root constraints.
+        budget.observe_canonical_input(receiver);
+        budget.observe_canonical_input(&implementation.for_type);
+        for interface in [&implementation.trait_type, trait_type] {
+            for ty in interface
+                .arguments
+                .iter()
+                .chain(interface.associated_types.values())
+            {
+                budget.observe_canonical_input(ty);
+            }
+        }
         let receiver = self.canonical_value_type(receiver);
         let implemented = self.canonical_interface_application(&implementation.trait_type);
         let requested = self.canonical_interface_application(trait_type);
+        let pattern = self.canonical_value_type(&implementation.for_type);
         let Some(matched) = match_implementation_header(
             &implemented,
             &requested,
-            &self.canonical_value_type(&implementation.for_type),
+            &pattern,
             &receiver,
             &implementation.generic_params,
         ) else {
             return Ok(ImplementationMatch::NotApplicable);
         };
 
+        // Header matching binds only generic parameters, never receiver entries.
+        for ty in matched.values() {
+            budget.observe_type(ty);
+        }
         let key = (trait_type.clone(), receiver.clone());
         if !visiting.insert(key.clone()) {
+            budget.exclude_replay();
             return Ok(ImplementationMatch::NotApplicable);
         }
         let application = (|| {
             for (parameter, constraints) in &implementation.bounds {
+                budget.observe_type(parameter);
                 budget.check_expansion(parameter, &matched)?;
                 let actual =
                     self.normalize_for_search(&parameter.substitute(&matched), visiting, budget)?;
@@ -1098,6 +1140,7 @@ fn occurs_in_constructor(parameter: &Ty, ty: &Ty) -> bool {
 mod forwarding;
 pub(crate) mod overlap;
 mod projections;
+pub(crate) mod search;
 
 #[cfg(test)]
 mod tests;

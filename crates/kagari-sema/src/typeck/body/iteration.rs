@@ -36,7 +36,7 @@ impl BodyChecker<'_> {
             .get(&member)
             .cloned()
             .unwrap_or_else(|| {
-                self.aggregates.normalize_type(&Ty::new(TyKind::Projection {
+                self.normalize_header(&Ty::new(TyKind::Projection {
                     receiver: Box::new(receiver.clone()),
                     interface: Box::new(interface.clone()),
                     member,

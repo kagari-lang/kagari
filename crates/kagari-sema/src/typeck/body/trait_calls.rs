@@ -1,4 +1,5 @@
 //! Resolve static and receiver syntax to the same checked trait call path.
+
 use crate::{
     aggregates::implementations::ImplementationSearchError,
     typeck::{
@@ -6,6 +7,7 @@ use crate::{
         body::BodyChecker,
         inference,
         members::MethodTraitScope,
+        trait_solver::BODY_SEARCH_LIMITS,
         ty::{self, TypeContext, resolve_type_in},
     },
     types::{TyExt, TypeSubstitution},
@@ -126,11 +128,11 @@ impl BodyChecker<'_> {
         requested: &NominalTy,
         env: &BodyTypeEnv,
     ) -> Option<NominalTy> {
-        match self.aggregates.selected_declared_interface(
+        match self.trait_solver.declared_interface(
             requested,
             receiver,
             &env.generic_bounds,
-            self.cancel,
+            BODY_SEARCH_LIMITS,
         ) {
             Ok(applied) => applied,
             Err(ImplementationSearchError::Cancelled) => {

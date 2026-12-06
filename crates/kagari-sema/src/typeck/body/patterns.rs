@@ -39,8 +39,7 @@ impl<'a> BodyChecker<'a> {
         self.pattern_alias(path).is_none_or(|alias| {
             alias.parameters.is_empty()
                 && !self
-                    .aggregates
-                    .normalize_type(&alias.target)
+                    .normalize_header(&alias.target)
                     .conflicts_with(expected)
         })
     }
@@ -342,7 +341,7 @@ impl<'a> BodyChecker<'a> {
                 && let Some(alias) = self.pattern_alias(owner)
                 && alias.parameters.is_empty()
             {
-                return Some(self.aggregates.normalize_type(&alias.target));
+                return Some(self.normalize_header(&alias.target));
             }
             let enumeration = self.aggregates.enumeration(&variant.owner)?;
             return Some(Ty::enumeration(NominalTy {

@@ -64,7 +64,7 @@ impl<'a> BodyChecker<'a> {
                             self.cancel,
                         );
                     }
-                    let resolved = self.aggregates.normalize_type(&resolved);
+                    let resolved = self.normalize_header(&resolved);
                     if resolved.is_unresolved() {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {

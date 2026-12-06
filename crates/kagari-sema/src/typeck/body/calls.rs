@@ -3,12 +3,7 @@
 //! so downstream lowering need not repeat overload or generic argument selection.
 
 use crate::{
-    aggregates::{
-        InherentMethodSignature,
-        implementations::{
-            ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
-        },
-    },
+    aggregates::{InherentMethodSignature, implementations::ImplementationSearchError},
     callable::{AppliedCallSignature, CallableSignature},
     language::semantics as traits,
     resolver::resolved::ResolvedName,
@@ -18,6 +13,7 @@ use crate::{
         completion, inference, members,
         queries::SemaQueries,
         table::CallTarget,
+        trait_solver::BODY_SEARCH_LIMITS,
         ty::{TypeContext, resolve_path_reference},
     },
     typed_imports::{functions::SourceFunction, types::aliases::resolved_alias},
@@ -324,8 +320,9 @@ impl<'a> BodyChecker<'a> {
                 .call_resolution(call_expr)
                 .is_some_and(|call| call.receiver.is_some()),
         );
-        self.check_function_arguments(function, &substitution, callee, &arg_tys, implicit);
-        self.record_callable_application(call_expr, function, &substitution)
+        let signature =
+            self.check_function_arguments(function, &substitution, callee, &arg_tys, implicit);
+        self.record_applied_signature(call_expr, signature)
     }
 
     fn alias_owner_substitution(&self, call: ExprId, callee: ExprId) -> Option<TypeSubstitution> {
@@ -346,22 +343,18 @@ impl<'a> BodyChecker<'a> {
         members::inherent_substitution(self.aggregates, method, &alias.target, self.cancel)
     }
 
-    pub(super) fn record_callable_application(
-        &mut self,
-        site: ExprId,
+    pub(super) fn apply_callable_signature(
+        &self,
         function: &impl CallableSignature,
         substitution: &TypeSubstitution,
-    ) -> Ty {
-        let signature = AppliedCallSignature {
+    ) -> AppliedCallSignature {
+        AppliedCallSignature {
             params: function
                 .parameters()
-                .map(|(_, ty)| self.aggregates.normalize_type(&ty.substitute(substitution)))
+                .map(|(_, ty)| self.normalize_header(&ty.substitute(substitution)))
                 .collect(),
-            return_type: self
-                .aggregates
-                .normalize_type(&function.return_type().substitute(substitution)),
-        };
-        self.record_applied_signature(site, signature)
+            return_type: self.normalize_header(&function.return_type().substitute(substitution)),
+        }
     }
 
     pub(super) fn record_protocol_application(
@@ -404,7 +397,7 @@ impl<'a> BodyChecker<'a> {
                     .params
                     .iter()
                     .map(|parameter| {
-                        self.aggregates.normalize_type(
+                        self.normalize_header(
                             &parameter
                                 .ty
                                 .substitute(&substitution)
@@ -417,7 +410,11 @@ impl<'a> BodyChecker<'a> {
         );
     }
 
-    fn record_applied_signature(&mut self, site: ExprId, signature: AppliedCallSignature) -> Ty {
+    pub(super) fn record_applied_signature(
+        &mut self,
+        site: ExprId,
+        signature: AppliedCallSignature,
+    ) -> Ty {
         let result = signature.return_type.clone();
         self.type_table.insert_call_signature(site, signature);
         result
@@ -433,7 +430,7 @@ impl<'a> BodyChecker<'a> {
     ) {
         for (target, constraints) in bounds {
             let receiver = target.substitute(substitution);
-            let actual_owned = self.aggregates.normalize_type(&receiver);
+            let actual_owned = self.normalize_header(&receiver);
             let actual = &actual_owned;
             // A diverging argument produces no value that must satisfy a bound.
             if actual.is_never() {
@@ -442,17 +439,11 @@ impl<'a> BodyChecker<'a> {
             for constraint in constraints {
                 let trait_type = constraint.substitute(substitution);
                 self.constrain_declared_bound(actual, &trait_type, env);
-                let satisfied = match self.aggregates.proves_requirement(
+                let satisfied = match self.trait_solver.prove(
                     &trait_type,
                     &receiver,
-                    ImplementationSearchContext {
-                        assumptions: &env.generic_bounds,
-                        limits: ImplementationSearchLimits {
-                            max_checks: 4096,
-                            max_depth: 64,
-                        },
-                        cancel: self.cancel,
-                    },
+                    Some(&env.generic_bounds),
+                    BODY_SEARCH_LIMITS,
                 ) {
                     Ok(satisfied) => satisfied,
                     Err(ImplementationSearchError::Cancelled) => return,
@@ -497,29 +488,26 @@ impl<'a> BodyChecker<'a> {
         callee: ExprId,
         arg_tys: &[(ExprId, Ty)],
         implicit: usize,
-    ) {
-        if function.parameters().len() != arg_tys.len() {
+    ) -> AppliedCallSignature {
+        let parameters = function.parameters();
+        if parameters.len() != arg_tys.len() {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::CallArityMismatch {
                     function_name: function.name().to_owned(),
-                    expected: function.parameters().len().saturating_sub(implicit),
+                    expected: parameters.len().saturating_sub(implicit),
                     found: arg_tys.len().saturating_sub(implicit),
                 })
                 .with_span(self.lowered.module.expr_span(callee)),
             );
         }
-        for (index, (name, ty)) in function.parameters().enumerate() {
+        let signature = self.apply_callable_signature(function, substitution);
+        for (index, ((name, _), ty)) in parameters.zip(&signature.params).enumerate() {
             if self.cancelled() {
-                return;
+                break;
             }
-            self.check_arg_type(
-                function.name(),
-                name,
-                self.aggregates.normalize_type(&ty.substitute(substitution)),
-                index,
-                arg_tys,
-            );
+            self.check_arg_type(function.name(), name, ty.clone(), index, arg_tys);
         }
+        signature
     }
 
     pub(super) fn check_arg_type(
@@ -668,10 +656,10 @@ impl<'a> BodyChecker<'a> {
                 .as_ref()
                 .and_then(|parameter| bounds.get(parameter))
                 .and_then(|constraints| constraints.iter().find_map(traits::callable_signature));
-            let expected = callable.as_ref().or(parameter.as_ref()).map(|ty| {
-                self.aggregates
-                    .normalize_type(&ty.argument_context(substitution, generics))
-            });
+            let expected = callable
+                .as_ref()
+                .or(parameter.as_ref())
+                .map(|ty| self.normalize_header(&ty.argument_context(substitution, generics)));
             let ty = if callable.is_some() {
                 self.infer_expr_type_expected(argument, env, expected.as_ref())
             } else {
@@ -746,9 +734,8 @@ impl<'a> BodyChecker<'a> {
                 if self.type_table.interface_coercion(*argument).is_some() {
                     continue;
                 }
-                let expected = self
-                    .aggregates
-                    .normalize_type(&parameter.argument_context(substitution, generics));
+                let expected =
+                    self.normalize_header(&parameter.argument_context(substitution, generics));
                 *ty = self.apply_interface_coercion(*argument, ty.clone(), Some(&expected), env);
             }
         }

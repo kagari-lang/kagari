@@ -3,6 +3,7 @@ use crate::{
     aggregates::{AggregateCatalog, CatalogBuilder, ModuleBuilder},
     db::SemanticDb,
     tests::{common, with_foundation_sources},
+    typeck::trait_solver::tests::assert_replayed_unsatisfied,
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -585,6 +586,7 @@ impl Iterator for Cursor {
         Ok(false),
         "the explicit Iterable's i32 output cannot be replaced by Iterator's bool output"
     );
+    assert_replayed_unsatisfied(&both, &wrong_item, &mixed, search(1, 1).limits, 1, &cancel);
     assert_eq!(
         both.implementation_count_bounded(&wrong_item, &mixed, search(1, 0)),
         Ok(0),

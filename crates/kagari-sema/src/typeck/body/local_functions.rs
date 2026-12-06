@@ -75,7 +75,8 @@ impl BodyChecker<'_> {
         self.type_table
             .insert_call(site, CallTarget::Function(id), None);
         self.type_table.insert_type_arguments(site, arguments);
-        self.record_callable_application(site, function, &substitution);
+        let signature = self.apply_callable_signature(function, &substitution);
+        self.record_applied_signature(site, signature);
         Some(template.substitute(&substitution))
     }
 }

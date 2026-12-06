@@ -72,6 +72,7 @@ pub mod scalar;
 
 mod solver;
 mod state;
+pub(crate) mod trait_solver;
 
 pub mod table;
 mod ty;
@@ -156,7 +157,7 @@ pub(crate) struct BodyTypeEnv {
     pub(crate) exprs: HashMap<ExprId, Ty>,
     pub(crate) generics: Vec<GenericParamId>,
     /// Assumed constraints for generic parameters and associated projections.
-    pub(crate) generic_bounds: HashMap<Ty, Vec<NominalTy>>,
+    pub(crate) generic_bounds: trait_solver::BoundScope,
 }
 
 impl ModuleSignatures {

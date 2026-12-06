@@ -3,7 +3,7 @@
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 use crate::{
-    aggregates::CatalogView,
+    aggregates::{CatalogView, implementations::search::BoundCheck},
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
     semantic::signatures::BodySignatures,
@@ -14,6 +14,7 @@ use crate::{
         scalar::ScalarValue,
         solver::Solver,
         state::TypeCheckState,
+        trait_solver::{BODY_SEARCH_LIMITS, TraitSolver},
         ty::{TypeContext, resolve_type_in},
     },
     typed_imports::functions::ImportedFunctions,
@@ -82,6 +83,7 @@ struct LoopValue {
 /// must consume the checker with `finish` before accepting its temporary facts.
 pub(crate) struct BodyChecker<'a> {
     aggregates: &'a CatalogView<'a>,
+    trait_solver: TraitSolver<'a>,
     imported_functions: &'a ImportedFunctions,
     declarations: &'a Declarations,
     cancel: &'a CancellationToken,
@@ -177,6 +179,7 @@ impl<'a> BodyChecker<'a> {
         Self {
             imported_functions: indexes.imported_functions,
             aggregates: indexes.aggregates,
+            trait_solver: TraitSolver::new(indexes.aggregates, indexes.cancel),
             declarations: indexes.declarations,
             cancel: indexes.cancel,
             stopped: false,
@@ -202,6 +205,18 @@ impl<'a> BodyChecker<'a> {
             used_explicit_arguments: Default::default(),
             propagation_defaults: Vec::new(),
         }
+    }
+
+    fn normalize_header(&self, ty: &Ty) -> Ty {
+        if !ty.contains_projection() {
+            return ty.clone();
+        }
+        // Declaration recovery has an infallible type surface. Checked trait
+        // queries use the fallible root API; finish checks cancellation before
+        // these recovery facts can leave the body checker.
+        self.trait_solver
+            .normalize(ty, BoundCheck::HeaderOnly, None, BODY_SEARCH_LIMITS)
+            .unwrap_or_else(|_| Ty::error())
     }
 
     pub(crate) fn set_async(&mut self, is_async: bool) {
@@ -355,7 +370,7 @@ impl<'a> BodyChecker<'a> {
                             self.top_level_index
                                 .imported_statics
                                 .get(&id)
-                                .map(|item| self.aggregates.normalize_type(&item.ty))
+                                .map(|item| self.normalize_header(&item.ty))
                         }
                     }
                     ResolvedName::Function(_)
