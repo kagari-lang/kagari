@@ -374,16 +374,21 @@ impl<'a> CatalogView<'a> {
             .by_id(id, &self.filter)
     }
 
-    pub(crate) fn trait_implementations(
-        &self,
+    /// Scan raw receiver buckets without canonicalizing the receiver or charging a proof budget.
+    pub(super) fn trait_implementations<'probe>(
+        &'probe self,
         id: &DefinitionId,
         receiver: Option<&Ty>,
-    ) -> impl Iterator<Item = &'a ImplementationSignature> + use<'_, 'a> {
+        cancel: &'probe CancellationToken,
+    ) -> impl Iterator<Item = Result<&'a ImplementationSignature, Cancelled>> + use<'a, 'probe>
+    {
         let candidates = &self.indexes.candidates;
-        candidates
-            .trait_refs(id, receiver.and_then(type_head))
-            .filter(move |member| self.filter.contains_ordinal(member.module))
-            .map(|member| candidates.implementations.get(member))
+        checked(
+            &candidates.implementations,
+            candidates.trait_refs(id, receiver.and_then(type_head)),
+            &self.filter,
+            || cancel.check(),
+        )
     }
 
     pub(super) fn implementation_candidates<'probe>(
@@ -393,20 +398,16 @@ impl<'a> CatalogView<'a> {
         cancel: &'probe CancellationToken,
     ) -> impl Iterator<Item = Result<&'a ImplementationSignature, Cancelled>> + use<'a, 'probe>
     {
-        let candidates = &self.indexes.candidates;
-        // Canonical value conversion can turn an invalid trait receiver's root
-        // into Error. In that case all heads must remain eligible for recovery.
-        let head = if matches!(receiver.kind(), TyKind::Trait(_)) {
-            type_head(&self.canonical_value_type(receiver))
+        // An invalid trait receiver can canonicalize to Error, so all heads
+        // must remain eligible in that case.
+        let canonical;
+        let receiver = if matches!(receiver.kind(), TyKind::Trait(_)) {
+            canonical = self.canonical_value_type(receiver);
+            &canonical
         } else {
-            type_head(receiver)
+            receiver
         };
-        checked(
-            &candidates.implementations,
-            candidates.trait_refs(id, head),
-            &self.filter,
-            || cancel.check(),
-        )
+        self.trait_implementations(id, Some(receiver), cancel)
     }
 
     /// Find a visible inherent method by canonical definition identity.

@@ -785,6 +785,27 @@ workspace Clippy, whitespace, fixture formatting, feature boundaries, mixed
 source-free loading and Core/Std image consistency passed locally. No tracked
 images were regenerated. Workspace tests and exhaustive matrices remain CI-only.
 
+### SE01–SE02 follow-up: candidate cancellation and projection replay
+
+The raw trait scans used by header projection lookup, standard overlap checks
+and declared receiver matching now share the cancellable bucket traversal with
+bounded proof search. Scans still match raw receiver types without charging
+proof checks. Callers that already own cancellation pass it through instead of
+creating a fresh token for the declaration scan. The hidden-bucket assertion
+covers both an exact receiver head and the all-head overlap route.
+
+Header normalization reports recovery separately from its output type. A later
+binding can mask an inner recovery error, but the result must still stay out of
+the root memo. The cache regression reproduced a masked depth failure whose
+outer binding produces `i32`; it now checks both the preserved result and the
+absence of a memo entry.
+
+Local validation passed: 25 focused Sema cases, two Compiler interface and
+cancellation cases, structure, formatting, workspace Clippy, `git diff --check`,
+mixed source-free loading and Core/Std image consistency. Cache-pressure
+materialization and legacy iteration normalization are outside this follow-up.
+No tracked images were regenerated, and no full-workspace tests were run.
+
 ---
 
 ## 4. Phase `SE03` — Union-Find `InferenceTable` & LIFO Recovery-Preserving `equate`

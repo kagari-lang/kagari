@@ -252,18 +252,20 @@ impl<'a> CatalogView<'a> {
         &self,
 
         implementation: &ImplementationSignature,
-    ) -> Option<&'static str> {
+        cancel: &CancellationToken,
+    ) -> Result<Option<&'static str>, Cancelled> {
+        cancel.check()?;
         let protocol = Protocol::from_definition(&implementation.trait_type.declaration);
         if is_library_forwarding_trait(&implementation.trait_type.declaration) {
-            return (!forwarding::canonical_header(implementation))
-                .then_some("only the canonical core::convert blanket implementation is allowed");
+            return Ok((!forwarding::canonical_header(implementation))
+                .then_some("only the canonical core::convert blanket implementation is allowed"));
         }
         if matches!((implementation.for_type).kind(), TyKind::Parameter(_))
             && protocol.is_some_and(|kind| kind != Protocol::From)
         {
-            return Some(
+            return Ok(Some(
                 "a standard protocol implementation cannot have a bare receiver parameter",
-            );
+            ));
         }
         if protocol == Some(Protocol::From)
             && implementation
@@ -285,31 +287,35 @@ impl<'a> CatalogView<'a> {
                     }
                 })
         {
-            return Some("identity From<T> for T is supplied by the language");
+            return Ok(Some("identity From<T> for T is supplied by the language"));
         }
 
-        let protocol = protocol?;
+        let Some(protocol) = protocol else {
+            return Ok(None);
+        };
         if protocol.iteration() {
             let other = if protocol == Protocol::Iterator {
                 Protocol::Iterable
             } else {
                 Protocol::Iterator
             };
-            if let Some(other) = self.protocol(other)
-                && self.trait_implementations(other, None).any(|candidate| {
-                    possibly_overlapping_impls(&candidate.for_type, &implementation.for_type)
-                })
-            {
-                return Some("Iterator already supplies identity Iterable");
+            if let Some(other) = self.protocol(other) {
+                for candidate in self.trait_implementations(other, None, cancel) {
+                    if possibly_overlapping_impls(&candidate?.for_type, &implementation.for_type) {
+                        return Ok(Some("Iterator already supplies identity Iterable"));
+                    }
+                }
             }
         }
         if matches!(protocol, Protocol::Debug | Protocol::Display) {
-            return matches!((implementation.for_type).kind(), TyKind::Builtin(_))
-                .then_some("formatting for primitive types is supplied by the language");
+            return Ok(
+                matches!((implementation.for_type).kind(), TyKind::Builtin(_))
+                    .then_some("formatting for primitive types is supplied by the language"),
+            );
         }
 
         if !protocol.equality_protocol() {
-            return None;
+            return Ok(None);
         }
         for required in [Protocol::PartialEq, Protocol::Eq] {
             if protocol == Protocol::PartialEq
@@ -317,27 +323,28 @@ impl<'a> CatalogView<'a> {
             {
                 continue;
             }
-            if !matches!(
-                required
-                    .nominal(self)
-                    .map(|interface| self.concrete_interface_implementation(
-                        &interface,
-                        &implementation.for_type,
-                        &implementation.bounds,
-                        ImplementationSearchLimits {
-                            max_checks: 4096,
-                            max_depth: 64
-                        },
-                        &CancellationToken::default()
-                    )),
-                Some(Ok(Some(_)))
-            ) {
-                return Some(
+            let selection = required.nominal(self).map(|interface| {
+                self.concrete_interface_implementation(
+                    &interface,
+                    &implementation.for_type,
+                    &implementation.bounds,
+                    ImplementationSearchLimits {
+                        max_checks: 4096,
+                        max_depth: 64,
+                    },
+                    cancel,
+                )
+            });
+            if matches!(selection, Some(Err(ImplementationSearchError::Cancelled))) {
+                return Err(Cancelled);
+            }
+            if !matches!(selection, Some(Ok(Some(_)))) {
+                return Ok(Some(
                     "custom Eq requires explicit PartialEq; custom Hash requires explicit PartialEq and Eq under the same bounds",
-                );
+                ));
             }
         }
-        None
+        Ok(None)
     }
 
     /// Checks a standard protocol with 4,096 candidate checks and depth 64; an exhausted search returns false.

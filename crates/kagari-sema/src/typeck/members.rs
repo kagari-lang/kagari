@@ -249,11 +249,14 @@ impl MemberQuery<'_> {
                 let TyKind::Trait(required) = required.kind() else {
                     return false;
                 };
-                self.aggregates
-                    .intrinsic_implementation(required, &actual, self.assumptions)
-                    || interfaces(self.aggregates, &actual, self.assumptions, self.cancel)
-                        .iter()
-                        .any(|available| available.satisfies(required))
+                self.aggregates.intrinsic_implementation(
+                    required,
+                    &actual,
+                    self.assumptions,
+                    self.cancel,
+                ) || interfaces(self.aggregates, &actual, self.assumptions, self.cancel)
+                    .iter()
+                    .any(|available| available.satisfies(required))
                     || self
                         .aggregates
                         .concrete_interface_implementation(

@@ -6,7 +6,10 @@ use crate::{
     typeck::GenericBounds,
     types::TyExt,
 };
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
 use kagari_hir::collections::HashSet;
 use kagari_types::{
     conversion as scalar_numeric,
@@ -176,8 +179,9 @@ pub fn intrinsic_applies(
     receiver: &Ty,
     catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
+    cancel: &CancellationToken,
 ) -> bool {
-    applies(interface, receiver, catalog, bounds, true)
+    applies(interface, receiver, catalog, bounds, Some(cancel))
 }
 
 pub(crate) fn intrinsic_applies_bounded(
@@ -186,7 +190,7 @@ pub(crate) fn intrinsic_applies_bounded(
     catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
 ) -> bool {
-    applies(interface, receiver, catalog, bounds, false)
+    applies(interface, receiver, catalog, bounds, None)
 }
 
 fn applies(
@@ -194,15 +198,20 @@ fn applies(
     receiver: &Ty,
     catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
-    search: bool,
+    cancel: Option<&CancellationToken>,
 ) -> bool {
-    if search
-        && catalog
-            .declared_implementation(interface, receiver, bounds)
+    if let Some(cancel) = cancel {
+        if catalog
+            .declared_implementation(interface, receiver, bounds, cancel)
             .is_some()
-    {
-        return true;
+        {
+            return true;
+        }
+        if cancel.check().is_err() {
+            return false;
+        }
     }
+    let search = cancel.is_some();
     let Some(kind) = Protocol::from_definition(&interface.declaration) else {
         return false;
     };

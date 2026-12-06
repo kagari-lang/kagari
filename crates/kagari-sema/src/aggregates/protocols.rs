@@ -41,9 +41,15 @@ impl CatalogView<'_> {
         let Some((kind, expected)) = adapter_contract(required) else {
             return Ok(None);
         };
-        if (receiver).clone() != required.receiver
-            || (interface).clone() != required.interface
-            || !self.intrinsic_implementation(interface, receiver, &Default::default())
+        if (receiver).clone() != required.receiver || (interface).clone() != required.interface {
+            return Ok(None);
+        }
+        let intrinsic =
+            self.intrinsic_implementation(interface, receiver, &Default::default(), cancel);
+        cancel
+            .check()
+            .map_err(|_| ImplementationSearchError::Cancelled)?;
+        if !intrinsic
             || self
                 .concrete_interface_implementation(
                     interface,

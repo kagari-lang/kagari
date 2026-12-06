@@ -4,7 +4,7 @@ use super::{ImplementationSearchError, ImplementationSignature, SearchBudget};
 use crate::{
     aggregates::CatalogView,
     language::semantics as traits,
-    typeck::{associated, queries::trait_impls, table::match_implementation},
+    typeck::{associated, table::match_implementation},
     types::{TyExt, TypeSubstitution},
 };
 use kagari_base::identity::definition::DefinitionId;
@@ -106,8 +106,9 @@ impl CatalogView<'_> {
                 }
                 return parent.associated_types.get(member).cloned();
             }
-            let mut matches = trait_impls(self, &interface.declaration, receiver)
-                .take_while(|_| cancel.check().is_ok())
+            let mut matches = self
+                .trait_implementations(&interface.declaration, Some(receiver), cancel)
+                .map_while(Result::ok)
                 .filter_map(|implementation| {
                     if implementation.trait_type.is_unresolved()
                         || implementation.for_type.is_unresolved()
@@ -131,11 +132,11 @@ impl CatalogView<'_> {
             // The declaration path leaves ambiguous projections symbolic.
             matches.next().is_none().then_some(result)
         });
-        if !replay_safe.get() {
+        if normalized.recovered || !replay_safe.get() {
             budget.exclude_replay();
         }
         budget.check_cancel()?;
-        Ok(normalized)
+        Ok(normalized.ty)
     }
 
     pub(super) fn normalize_for_search(

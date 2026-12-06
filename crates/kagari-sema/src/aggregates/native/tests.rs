@@ -180,7 +180,12 @@ fn algorithm_trait_names_are_ordinary_user_contracts() {
     assert!(Protocol::from_definition(&interface.declaration).is_none());
     assert!(
         catalog
-            .declared_implementation(interface, &implementation.for_type, &Default::default())
+            .declared_implementation(
+                interface,
+                &implementation.for_type,
+                &Default::default(),
+                &Default::default()
+            )
             .is_some()
     );
     assert!(
@@ -276,7 +281,12 @@ fn main() {}
     );
     assert!(
         catalog
-            .declared_implementation(&interface, receiver, &Default::default())
+            .declared_implementation(
+                &interface,
+                receiver,
+                &Default::default(),
+                &Default::default()
+            )
             .is_some()
     );
     // Iteration is a language protocol, even when its selected body is script.
@@ -284,7 +294,8 @@ fn main() {}
         &interface,
         receiver,
         &catalog,
-        &Default::default()
+        &Default::default(),
+        &Default::default(),
     ));
     let outputs =
         traits::iteration_outputs(Protocol::Iterable, receiver, &catalog, &Default::default())

@@ -379,6 +379,7 @@ impl RequestQueue {
                 &interface,
                 &source_receiver,
                 &Default::default(),
+                cancel,
             ) {
                 &mut self.module_mut(root)?.requests
             } else {

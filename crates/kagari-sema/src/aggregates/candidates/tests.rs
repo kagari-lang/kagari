@@ -143,6 +143,14 @@ fn candidate_skips_poll_cancellation_before_dereferencing_hidden_rows() {
         assert!(candidates.next().is_none());
     }
     assert_eq!(polls, 2);
+
+    // Raw header lookup uses an exact head; overlap validation scans all heads.
+    // Neither scan may treat an all-hidden cancelled bucket as an ordinary miss.
+    for head in [Some(&receiver), None] {
+        let mut candidates = view.trait_implementations(&required.declaration, head, &cancel);
+        assert!(matches!(candidates.next(), Some(Err(Cancelled))));
+        assert!(candidates.next().is_none());
+    }
 }
 
 #[test]

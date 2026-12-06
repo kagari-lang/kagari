@@ -207,6 +207,7 @@ impl TyExt for Ty {
                 })
             })
         })
+        .ty
     }
 
     /// Substitute one binder layer; replacements can contain the caller's parameters.

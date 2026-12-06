@@ -465,8 +465,9 @@ impl<'a> CatalogView<'a> {
         interface: &NominalTy,
         ty: &Ty,
         bounds: &GenericBounds,
+        cancel: &CancellationToken,
     ) -> bool {
-        builtin_traits::intrinsic_applies(interface, ty, self, bounds)
+        builtin_traits::intrinsic_applies(interface, ty, self, bounds, cancel)
     }
 }
 

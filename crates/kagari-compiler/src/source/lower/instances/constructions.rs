@@ -196,10 +196,12 @@ impl InstancePlanner<'_> {
                 operations: evidence.operations,
                 constructions: evidence.constructions,
             }
-        } else if self
-            .catalog
-            .intrinsic_implementation(&interface, &receiver, &Default::default())
-        {
+        } else if self.catalog.intrinsic_implementation(
+            &interface,
+            &receiver,
+            &Default::default(),
+            &self.options.cancel,
+        ) {
             let key = self.intrinsic_interface_bridge(&receiver, &interface, span)?;
             ConstructionSelection::Declared {
                 implementation: InterfaceTableApplication {

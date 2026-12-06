@@ -376,7 +376,7 @@ fn projection_recovery_output_does_not_enter_cache() {
         .unwrap();
     let receiver = open_core_parameter(&catalog);
     let projected = projection(&receiver, &carrier, output);
-    let mut recovery = carrier;
+    let mut recovery = carrier.clone();
     recovery
         .associated_types
         .insert(output.clone(), Ty::error());
@@ -391,6 +391,22 @@ fn projection_recovery_output_does_not_enter_cache() {
             limits(1, 1)
         ),
         Ok(Ty::error())
+    );
+    assert!(solver.caches.borrow().projections.is_empty());
+
+    let expected = Ty::builtin(BuiltinType::I32);
+    let mut known = carrier;
+    known
+        .associated_types
+        .insert(output.clone(), expected.clone());
+    // The receiver starts at depth 1, so its leaf exceeds the header walk's
+    // depth limit. The explicit binding then discards the recovered receiver.
+    let deep_receiver = (0..64).fold(expected.clone(), |ty, _| Ty::tuple(vec![ty]));
+    let projected = projection(&deep_receiver, &known, output);
+    assert!(!projected.is_unresolved());
+    assert_eq!(
+        solver.normalize(&projected, BoundCheck::HeaderOnly, None, limits(0, 0)),
+        Ok(expected)
     );
     assert!(solver.caches.borrow().projections.is_empty());
 }

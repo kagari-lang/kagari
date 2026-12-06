@@ -3,7 +3,7 @@
 use crate::{
     aggregates::{
         CatalogView, EnumSignature, InherentConstSignature, InherentMethodSignature,
-        StructSignature, implementations::ImplementationSignature, traits::TraitSignature,
+        StructSignature, traits::TraitSignature,
     },
     declarations::Declarations,
     resolver::resolved::ResolvedName,
@@ -108,13 +108,4 @@ impl<'a> SemaQueries<'a> for BorrowedSema<'a> {
     {
         self.aggregates.inherent_consts_for(receiver, cancel)
     }
-}
-
-/// Borrow raw receiver candidates for unbudgeted projection matching.
-pub(crate) fn trait_impls<'a>(
-    catalog: &'a CatalogView<'a>,
-    id: &DefinitionId,
-    receiver: &Ty,
-) -> impl Iterator<Item = &'a ImplementationSignature> + use<'a> {
-    catalog.trait_implementations(id, Some(receiver))
 }

@@ -898,26 +898,43 @@ fn inherited_traits(
     .unwrap_or_default()
 }
 
+/// The normalized type and any recovery performed by the traversal.
+pub(crate) struct Normalization {
+    pub(crate) ty: Ty,
+    /// Recovery can be hidden by a subsequent rewrite of an enclosing projection.
+    pub(crate) recovered: bool,
+}
+
 /// Normalize projections using already checked associated bindings. Recursive
 /// projections stop at an explicit budget rather than recursing indefinitely.
 pub(crate) fn normalize(
     ty: &Ty,
     lookup: &impl Fn(&NominalTy, &Ty, &DefinitionId, &[Ty]) -> Option<Ty>,
-) -> Ty {
+) -> Normalization {
     if !ty.contains_projection() {
-        return ty.clone();
+        return Normalization {
+            ty: ty.clone(),
+            recovered: false,
+        };
     }
+
+    struct Traversal {
+        remaining: usize,
+        recovered: bool,
+    }
+
     fn walk(
         ty: &Ty,
         lookup: &impl Fn(&NominalTy, &Ty, &DefinitionId, &[Ty]) -> Option<Ty>,
         depth: usize,
-        remaining: &mut usize,
+        traversal: &mut Traversal,
     ) -> Ty {
-        if depth > 64 || *remaining == 0 {
+        if depth > 64 || traversal.remaining == 0 {
+            traversal.recovered = true;
             return Ty::error();
         }
-        *remaining -= 1;
-        let ty = ty.map_children(|child| walk(child, lookup, depth + 1, remaining));
+        traversal.remaining -= 1;
+        let ty = ty.map_children(|child| walk(child, lookup, depth + 1, traversal));
         if let TyKind::Projection {
             receiver,
             interface,
@@ -942,14 +959,24 @@ pub(crate) fn normalize(
                 });
             if let Some(value) = replacement {
                 if value == ty {
+                    traversal.recovered = true;
                     return Ty::error();
                 }
-                return walk(&value, lookup, depth + 1, remaining);
+                return walk(&value, lookup, depth + 1, traversal);
             }
         }
         ty
     }
-    walk(ty, lookup, 0, &mut 8192)
+
+    let mut traversal = Traversal {
+        remaining: 8192,
+        recovered: false,
+    };
+    let ty = walk(ty, lookup, 0, &mut traversal);
+    Normalization {
+        ty,
+        recovered: traversal.recovered,
+    }
 }
 
 #[cfg(test)]

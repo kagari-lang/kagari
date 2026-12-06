@@ -271,10 +271,12 @@ impl InstancePlanner<'_> {
                     self.enqueue_declaration(&method, arguments, span)?;
                 }
             }
-        } else if self
-            .catalog
-            .intrinsic_implementation(&interface, &receiver, &Default::default())
-        {
+        } else if self.catalog.intrinsic_implementation(
+            &interface,
+            &receiver,
+            &Default::default(),
+            &self.options.cancel,
+        ) {
             self.intrinsic_interface_bridge(&receiver, &interface, span)?;
         } else {
             return Err(invalid());

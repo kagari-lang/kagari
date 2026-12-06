@@ -1104,18 +1104,22 @@ Modules in the same strongly connected component share a row; sorted and dense
 rows share a 1 MiB cache budget per catalog. Active and oversized uncached rows
 are pass-owned, not part of that cache budget. Declaration-only queries do not
 build this graph index. Canonical inherent methods are borrowed from the catalog,
-not copied into each importer. Whole-module and selected-body facts share the
-prepared module declarations but have distinct analysis-owned binding identities.
+not copied into each importer. Trait bucket scans poll cancellation before
+filtering visibility; hidden candidates do not consume proof checks. Whole-module
+and selected-body facts share the prepared module declarations but have distinct
+analysis-owned binding identities.
 
 A body checker owns its [trait-query memo](../../crates/kagari-sema/src/typeck/trait_solver.rs)
 for one catalog view and one shared snapshot of its caller assumptions. A bound
 such as `T: Family<Item = i32>` can prove membership and reduce the associated
 projection without selecting an impl. Concrete selection returns an impl ID and
 substitution; output instantiation consumes the same remaining search budget.
-Header-only normalization is not bound verification. Only explicit roots
-consult the memo. Replay checks cancellation and depth and debits the cold
-query's checks; neither the memo nor its assumption snapshot is published with
-checked facts. Lexical extension-trait discovery is separate.
+Header-only normalization is not bound verification. Its traversal reports
+recovery separately from the resulting type: a subsequent rewrite can hide a
+child's recovery error, but the root is still ineligible for memoization. Only
+explicit roots consult the memo. Replay checks cancellation and depth and debits
+the cold query's checks; neither the memo nor its assumption snapshot is published
+with checked facts. Lexical extension-trait discovery is separate.
 
 Body-local [inference slots](../../crates/kagari-sema/src/typeck/inference.rs)
 retain stable expression-role and type-hole IDs across solving rounds. Aliased

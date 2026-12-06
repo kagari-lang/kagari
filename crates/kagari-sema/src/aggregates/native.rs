@@ -8,6 +8,7 @@ use crate::{
     typeck::{GenericBounds, table::match_implementation},
     types::{TyExt, TypeSubstitution},
 };
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::ty::{NominalTy, Ty};
 
 #[cfg(test)]
@@ -20,24 +21,30 @@ impl<'a> CatalogView<'a> {
         &self,
         interface: &NominalTy,
         receiver: &Ty,
-    ) -> Option<(&'a ImplementationSignature, TypeSubstitution)> {
-        let mut candidates = self
-            .trait_implementations(&interface.declaration, Some(receiver))
-            .filter_map(|implementation| {
-                let substitution = match_implementation(
-                    &implementation.trait_type,
-                    interface,
-                    &implementation.for_type,
-                    receiver,
-                    &implementation.generic_params,
-                )?;
-                if !implementation.accepts_receiver(receiver, &substitution) {
-                    return None;
+        cancel: &CancellationToken,
+    ) -> Result<Option<(&'a ImplementationSignature, TypeSubstitution)>, Cancelled> {
+        cancel.check()?;
+        let mut selected = None;
+        for candidate in self.trait_implementations(&interface.declaration, Some(receiver), cancel)
+        {
+            let implementation = candidate?;
+            let Some(substitution) = match_implementation(
+                &implementation.trait_type,
+                interface,
+                &implementation.for_type,
+                receiver,
+                &implementation.generic_params,
+            ) else {
+                continue;
+            };
+            if implementation.accepts_receiver(receiver, &substitution) {
+                if selected.is_some() {
+                    return Ok(None);
                 }
-                Some((implementation, substitution))
-            });
-        let selected = candidates.next()?;
-        candidates.next().is_none().then_some(selected)
+                selected = Some((implementation, substitution));
+            }
+        }
+        Ok(selected)
     }
 
     /// Selection requires a unique checked
@@ -48,9 +55,11 @@ impl<'a> CatalogView<'a> {
         interface: &NominalTy,
         receiver: &Ty,
         bounds: &GenericBounds,
+        cancel: &CancellationToken,
     ) -> Option<(&'a ImplementationSignature, TypeSubstitution)> {
-        let (implementation, substitution) =
-            self.declared_implementation_pattern(interface, receiver)?;
+        let (implementation, substitution) = self
+            .declared_implementation_pattern(interface, receiver, cancel)
+            .ok()??;
         let (selected, _) = self
             .concrete_interface_implementation(
                 interface,
@@ -60,7 +69,7 @@ impl<'a> CatalogView<'a> {
                     max_checks: 4096,
                     max_depth: 64,
                 },
-                &Default::default(),
+                cancel,
             )
             .ok()??;
         (selected == implementation.id).then_some((implementation, substitution))

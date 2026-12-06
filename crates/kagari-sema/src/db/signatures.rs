@@ -124,7 +124,7 @@ impl SignedModule {
             aggregates,
             &mut diagnostics,
             cancel,
-        );
+        )?;
         validate_signatures(
             &self.lowered,
             &self.declarations,

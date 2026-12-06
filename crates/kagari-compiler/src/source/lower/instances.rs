@@ -812,10 +812,12 @@ impl<'a> InstancePlanner<'a> {
             let Some((declaration, arguments)) = selected else {
                 // Static-only parents keep operation evidence. A compatible
                 // parent additionally needs a table for dynamic upcasts.
-                if self
-                    .catalog
-                    .intrinsic_implementation(&parent, receiver, assumptions)
-                {
+                if self.catalog.intrinsic_implementation(
+                    &parent,
+                    receiver,
+                    assumptions,
+                    &self.options.cancel,
+                ) {
                     if self
                         .catalog
                         .interface_incompatibility(&parent, &self.options.cancel)

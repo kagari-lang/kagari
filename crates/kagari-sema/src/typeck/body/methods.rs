@@ -191,6 +191,7 @@ impl<'a> BodyChecker<'a> {
                     interface,
                     &source,
                     &env.generic_bounds,
+                    self.cancel,
                 ) =>
             {
                 self.type_table.insert_interface_coercion(

@@ -118,7 +118,7 @@ pub(super) fn validate(
                     let required = normalize_bound(required);
                     available.get(&output).is_some_and(|bounds| {
                         bounds.iter().any(|actual| actual.satisfies(&required))
-                    }) || catalog.intrinsic_implementation(&required, &output, &available)
+                    }) || catalog.intrinsic_implementation(&required, &output, &available, cancel)
                         || catalog
                             .concrete_interface_implementation(
                                 &required,

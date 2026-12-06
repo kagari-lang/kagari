@@ -17,7 +17,7 @@ use kagari_hir::{
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 
 use {
-    kagari_base::cancellation::CancellationToken,
+    kagari_base::cancellation::{CancellationToken, Cancelled},
     kagari_source::diagnostic::{Diagnostic, DiagnosticKind},
 };
 
@@ -58,7 +58,7 @@ pub(crate) fn validate(
     catalog: &CatalogView<'_>,
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
-) {
+) -> Result<(), Cancelled> {
     let identity = lowered.source.module_identity();
     for contract in catalog
         .traits()
@@ -113,7 +113,7 @@ pub(crate) fn validate(
         .implementations()
         .filter(|item| item.id.module() == identity)
     {
-        if let Some(reason) = catalog.standard_override_error(implementation) {
+        if let Some(reason) = catalog.standard_override_error(implementation, cancel)? {
             diagnostics.push(
                 Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
                     trait_name: implementation
@@ -148,21 +148,24 @@ pub(crate) fn validate(
             continue;
         };
         for parent in parents.into_iter().skip(1) {
-            let available =
-                catalog.intrinsic_implementation(&parent, &implementation.for_type, &bounds)
-                    || matches!(
-                        catalog.concrete_interface_implementation(
-                            &parent,
-                            &implementation.for_type,
-                            &bounds,
-                            ImplementationSearchLimits {
-                                max_checks: 100_000,
-                                max_depth: 64
-                            },
-                            cancel
-                        ),
-                        Ok(Some(_))
-                    );
+            let available = catalog.intrinsic_implementation(
+                &parent,
+                &implementation.for_type,
+                &bounds,
+                cancel,
+            ) || matches!(
+                catalog.concrete_interface_implementation(
+                    &parent,
+                    &implementation.for_type,
+                    &bounds,
+                    ImplementationSearchLimits {
+                        max_checks: 100_000,
+                        max_depth: 64
+                    },
+                    cancel
+                ),
+                Ok(Some(_))
+            );
             if !available {
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::InvalidTraitImpl {
@@ -194,4 +197,5 @@ pub(crate) fn validate(
             }
         }
     }
+    cancel.check()
 }

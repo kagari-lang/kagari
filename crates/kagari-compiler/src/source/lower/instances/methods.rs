@@ -294,6 +294,7 @@ impl InstancePlanner<'_> {
                         &receiver,
                         self.catalog,
                         &Default::default(),
+                        &self.options.cancel,
                     )
                 },
             )
