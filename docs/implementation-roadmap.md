@@ -248,8 +248,10 @@ and platform acceptance remain in CI; HIR redesign is not activated.
 
 The [syntax optimization plan](syntax-optimization-plan.md) records the `SY01`
 decision to keep the eager trivia map, and the measured `SY02` changes to share
-parser recovery scratch and inline expression paths. Later optimizations remain
-queued behind their measurement gates.
+parser recovery scratch and inline expression paths. The `SY03` line-comment
+prototype helped comment-heavy parsing but missed the ordinary-input performance
+gate, so the lexer is unchanged. The `SY04` allocation and layout evidence does
+not justify activating arena storage.
 
 The [Windows diagnostic study](performance-baseline.md#current-typed-ast-diagnostics-windows-2026-11-05)
 compares current typed syntax with itself. A one-entry inline list builder saved

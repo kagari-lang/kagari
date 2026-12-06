@@ -1,7 +1,7 @@
 # Syntax Performance and Compact Storage Plan (`SY01`–`SY04`)
 
-> **Status: SY01 and SY02 evaluated locally; SY03 and SY04 queued** — This plan
-> defines measurement-gated optimizations for
+> **Status: SY04 evaluated; storage migration not activated** — This plan defines
+> measurement-gated optimizations for
 > [`kagari-syntax`](../crates/kagari-syntax/src/lib.rs) after `FA04`–`FA06`.
 > Neither SY01 prototype was retained; both scoped SY02 changes were retained.
 > Activation is tracked in the
@@ -78,7 +78,7 @@ Four concrete, localized work sources in `kagari-syntax` are worth targeting:
 | **SY01** | Replace eager `Lexical::boundaries: HashMap<u32, u32>` with on-demand `full_span()`; retain only if parse/memory gains are repeatable and normal read cost does not regress (otherwise revert; evaluate compact per-gap storage only if boundary-table cost is proven worth optimizing while lazy reads fail). | Isolated to `kagari-syntax`; requires dedicated `full_span()` boundary parity & same-driver repeat-read probes. |
 | **SY02a** | Share one `Parser` scratch buffer with a `usize` watermark per recovery frame. | Isolated to `parser/core.rs`; published recovery records and public API stay unchanged. |
 | **SY02b** | Store `PathExpr` directly in `Expr`. | Changes the raw Rust enum payload from `Box<PathExpr>` to `PathExpr`; preserves `ExprView`, `Ast<PathExpr>`, traversal and HIR lowering. |
-| **SY03** *(optional / profile-gated)* | Evaluate lexer share on representative inputs first; if warranted, apply targeted fast paths or switch `lexer.rs` / `lexer/string.rs` to `&[u8]` cursor + 256B ASCII table (skippable if scanning is not a material cost). | Isolated to `kagari-syntax`; verified by independent/differential old-vs-new lexer checks. |
+| **SY03** *(optional)* | Evaluated. The line-comment prototype helped bundled source but did not pass the ordinary-input performance gate. | Production lexer unchanged; scanner rewrite is not justified. |
 | **SY04** *(attribution-gated)* | Prototype Typed `Vec<T>` + 4B `u32` ID storage on one dominant node family first, only if real-path allocation attribution on the **current accepted implementation** proves remaining AST node/list storage is a material bottleneck. | Updates `.data()` callers (`kagari-format/src/syntax.rs` and `kagari-hir/src/lower/attribute.rs`) only if promoted beyond prototype. |
 
 **Intermediate build & validation policy:** Every phase must leave the
@@ -207,81 +207,45 @@ or compatibility wrapper was added.
 
 ---
 
-## 6. Phase SY03 (Optional / Profile-Gated) — Lexer Fast Paths or Byte-Cursor Scanner
+## 6. Phase SY03 (Optional) — Line-Comment Fast Path
 
-### Entry Gate
+### Evaluation and Scope
 
-Use `lex_drop` and `parse_drop` on representative inputs as screening evidence;
-these separate timings do not measure the exact share of parsing spent in the
-lexer. Attribute a material scanner cost before choosing **either** targeted
-local fast paths **or** a byte cursor. Skip `SY03` if profiling does not justify
-changing the scanner.
-
-### Scope and Files (If Activated)
-
-- [`crates/kagari-syntax/src/lexer.rs`](../crates/kagari-syntax/src/lexer.rs)
-- [`crates/kagari-syntax/src/lexer/string.rs`](../crates/kagari-syntax/src/lexer/string.rs)
-
-### Concrete Changes
-
-1. **Replace `Peekable<TakeWhile<CharIndices>>` with a byte cursor:**
-   ```rust
-   pub(super) struct Lexer<'a> {
-       pub(super) input: &'a str,
-       pub(super) bytes: &'a [u8],
-       pub(super) pos: usize,
-       next_cancel: usize,
-       cancel: &'a CancellationToken,
-   }
-   ```
-   Poll cancellation whenever `self.pos >= self.next_cancel` (advancing by
-   `CANCELLATION_CHECK_BYTES = 4096` and preserving
-   `#[cfg(test)] checkpoint(Checkpoint::Lex, self.pos)`), including inside long
-   whitespace runs, long line/block comments, and long string/interpolation
-   literals.
-2. **Preserve exact Kagari lexical rules (NO Unicode identifier expansion):**
-   - **ASCII-only identifiers:** Per Kagari's lexical specification, identifiers
-     start with ASCII `A–Z | a–z | _` and continue with ASCII
-     `A–Z | a–z | 0–9 | _` ONLY. **Do NOT add Unicode `XID_Start`/`XID_Continue`
-     fallback:** inputs such as `café` MUST continue lexing as
-     `Ident("caf")` followed by `Unknown("é")`.
-   - **Line comment terminators:** Line comments (`//...`) MUST stop at **either
-     `b'\r'` or `b'\n'`** (not `\n` alone), so `// note\rval x = 1;` preserves
-     `val` as a keyword token rather than swallowing it into the comment.
-   - **Whitespace:** Fast loop for ASCII whitespace via a 256-byte lookup table;
-     when `bytes[pos] >= 0x80`, decode one UTF-8 `char` and check
-     `ch.is_whitespace()` to match existing Unicode whitespace handling.
-   - **Unknown non-ASCII bytes:** Decode one UTF-8 `char` and emit
-     `TokenKind::Unknown` covering its exact UTF-8 byte length (identical to
-     existing behavior).
-   - **Do NOT tie `input.len() / 4` pre-allocation into this phase:** Long
-     comments or whitespace-heavy files would over-allocate; leave `TokenBuffer`
-     growth policy independent unless separately justified by measurement.
-3. **Update `lexer/string.rs` to scan directly via `&mut Lexer<'a>`:**
-   - Replace `chars: &mut Peekable<...>` with `lexer: &mut Lexer<'a>` across
-     `scan`, `scan_plain`, `scan_hole`, `skip_escape`, and `push_text`, keeping
-     exact `StringDelimiter::opening`, escape/interpolation boundaries, and
-     per-chunk `check_cancel()` calls.
+[Screening and instruction-pointer samples](performance-baseline.md#sy03-lexer-hotspot-screening-windows-2026-12-06)
+identify a workload-specific hotspot. Line-comment scanning accounts for 15.9%
+of the sampled points while parsing `core::num` and 11.2% on three other bundled
+sources, versus 0.5% on the syntax corpus. This evidence supports testing a local
+optimization for comment-heavy authored source, not replacing the whole scanner.
+The [temporary byte-search prototype](performance-baseline.md#bounded-line-comment-search-prototype-not-retained)
+retained exact output and reduced bundled-source parse time by 9.1% in the
+paired median, but ordinary parse medians moved in the other direction. It was
+not retained. Any renewed experiment must first measure its cursor-only bridge
+on ordinary inputs before adding the line-comment search. Keep strings, block
+comments, identifier grammar, `Lexical::new` and token-buffer capacity policy out
+of scope. Preserve CR/LF, exact UTF-8 spans, and in-comment cancellation.
 
 ### Verification & Acceptance
 
-- **Differential old-vs-new lexer equivalence check:** Because the fuzz oracle
-  only validates self-consistency of the active lexer against AST traversal (not
-  equivalence with the prior lexer), run an explicit differential check (and
-  retain targeted regression tests for `café`, `// note\rval x = 1;`, Unicode
-  whitespace, raw/byte/interpolated strings, nested block comments, and 4 KiB
-  cancellation checkpoints) confirming 100% identical `(TokenKind, Span)`
-  sequences across the entire test corpus and fuzz seeds.
-- `cargo test -p kagari-syntax --lib lexer`, `--lib cancellation`, full
-  `kagari-syntax` tests, and `cargo test --locked -p kagari-syntax-fuzz --lib`.
-- Paired `scripts/benchmark_ast.py` confirming `lex_drop` and `parse_drop`
-  improvement without memory regressions.
+- Compare exact `(TokenKind, Span)` sequences against the old lexer over the
+  syntax corpus and fuzz seeds. Use focused LF, CRLF, bare-CR, Unicode, EOF and
+  long-comment cancellation witnesses where existing coverage does not already
+  distinguish the behavior. Fuzz replay checks traversal, not lexer equivalence.
+- Pair `lex_drop` and `parse_drop` on the same authored bundled-source inputs,
+  and run the ordinary AST suite as a regression check. Require a repeatable
+  parse benefit on the targeted route without material regression in time or
+  memory elsewhere. This does not measure source-free loading or editor latency.
 
 ---
 
 ## 7. Phase SY04 (Attribution-Gated) — Typed `Vec` + 4B `u32` ID Storage Prototype
 
-### Entry Gate (Attribution Required — Independent of `SY03`)
+### Attribution Result and Entry Gate
+
+[Current allocation traces and layout evidence](performance-baseline.md#sy04-ast-allocation-attribution-windows-2026-12-06)
+do not justify activation. The binary-expression site matters in the generated
+`large` workload, but the syntax corpus and bundled sources have different
+allocation distributions. The single-family `u32` link plus inline site grows
+`Expr` on wasm32. No pool migration or arena performance claim was made.
 
 Do **not** trigger `SY04` solely from `parse_drop` / `parse_hir_drop` wall
 times (which include lexing, `Lexical`, and lowering), and do **not** require
@@ -367,8 +331,8 @@ platform/sanitizer matrices remain CI-only.
 | **SY01** | Evaluated; neither prototype retained | [Paired timing, retained bytes and exact span parity](performance-baseline.md#sy01-trivia-boundary-experiments-windows-2026-12-06). Lazy rescanned long gaps; compact ranges regressed ordinary reads in a dense file. The eager map remains. |
 | **SY02a** | Retained | Parser-local LIFO scratch; repeated modest `large` parse/drop improvement. |
 | **SY02b** | Retained | Inline the existing path payload without changing borrowed views; fewer requests and retained bytes. [Measurements and limits](performance-baseline.md#sy02-recovery-frames-and-path-storage-windows-2026-12-06). |
-| **SY03** | Pending *(profile-gated)* | Evaluate lexer share; apply targeted fast paths or `&[u8]` cursor (skippable). |
-| **SY04** | Pending *(attribution-gated)* | Single-family Typed `Vec` + 4B `u32` ID prototype (with `rejected` rollback/bound) on current accepted base. |
+| **SY03** | Evaluated; prototype discarded | [Bounded byte search](performance-baseline.md#bounded-line-comment-search-prototype-not-retained) improved comment-heavy parsing but missed the ordinary-input gate. |
+| **SY04** | Evaluated; entry gate not met | [Allocation attribution and layout probe](performance-baseline.md#sy04-ast-allocation-attribution-windows-2026-12-06) do not justify a single-family migration. |
 
 ### SY01 local verification
 

@@ -148,6 +148,160 @@ no cause or precise regression magnitude is established. The measured allocation
 and retention improvement and small storage-only diff justify retaining SY02b.
 No repeatable parse-to-HIR, full compilation or LSP speedup was established.
 
+## SY03 lexer hotspot screening, Windows 2026-12-06
+
+At `81f1ba467`, `uv run python scripts/benchmark_ast.py --runs 7` measured the
+unmodified workspace release profile with default features and Cargo parallelism.
+Machine and compiler match SY01: Windows 11 build 26300, Intel family 6 model 151
+(24 logical CPUs), rustc 1.100.0 (`0ef1bc386`), x64 MSVC. Source and allocator are
+warm; every timed parse is fresh. Build time is excluded. These are medians of
+seven fresh process medians in microseconds, not phase times within one parse:
+
+| Workload | `lex_drop` (µs) | `parse_drop` (µs) |
+| --- | ---: | ---: |
+| medium | 190.40 | 749.23 |
+| large | 2,835.86 | 10,112.73 |
+| trivia | 126.16 | 599.22 |
+| syntax_corpus | 42.95 | 223.81 |
+| declarations | 38.68 | 178.57 |
+
+`medium` lexer timing had 56.6% process spread; the other lexer rows above had
+2.2%–7.9%. Standalone lexer timing includes token-buffer teardown. Parse timing
+consumes that buffer, packs the retained lexical table, builds syntax and drops
+it. Ratios of those rows are not lexer CPU shares within parsing.
+
+### Instruction-pointer samples during parsing
+
+WPR `CPU -filemode` could not enable the system performance policy (`0xc5585011`);
+no recorder remained active. A separate optimized `ast_baseline` image built
+with `CARGO_PROFILE_RELEASE_DEBUG=2` looped over the ordinary `parse_drop` route
+for one chosen workload at a time. An x64 sampler started each child, waited
+0.5 s for setup/warmup, then captured the primary thread's instruction pointer
+for 3.8 s with requested 1.3–3.2 ms jittered intervals. It briefly suspended and
+resumed that thread around [GetThreadContext](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadcontext)
+and resolved the addresses against local PDBs with DbgHelp after sampling. Two
+fresh captures per workload were made in forward and reverse order. Builds and
+sampling did not overlap the benchmark timing. Driver and sampler were temporary;
+no instrumentation or dependency remains in the workspace sources.
+
+The table counts direct instruction-pointer hits, using symbols and source lines.
+Lexer includes its scanner sources and lexer symbols; the three scanner columns
+are subsets. `Lexical::new` packs the lexical table after the lexer and is separate.
+Allocator, generic token-buffer and other shared leaf functions are not charged to
+lexer callers. Samples have no caller stacks, and optimized line information need
+not identify every inlined operation. They locate hotspots, not exact inclusive
+CPU shares or the cost of the checked iterator in isolation.
+
+| Parse workload | Samples | Lexer | Line comments | Identifiers | Whitespace | `Lexical::new` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| large | 2,942 | 12.8% | 0.0% | 4.6% | 3.4% | 13.4% |
+| trivia | 2,918 | 13.2% | 1.1% | 3.7% | 2.6% | 13.8% |
+| syntax_corpus | 2,933 | 16.3% | 0.5% | 5.4% | 3.0% | 10.4% |
+| Four bundled sources | 2,960 | 27.4% | 13.3% | 6.1% | 4.6% | 10.9% |
+| `core::num` only | 2,952 | 28.8% | 15.9% | 5.4% | 4.4% | 11.1% |
+| Other bundled sources | 2,913 | 23.3% | 11.2% | 4.5% | 4.1% | 11.1% |
+
+The source group reads the authored declarations in
+[`core::num`](../library/core/core/num.kgr), [`core::task`](../library/core/core/task.kgr),
+[`alloc::string`](../library/core/alloc/string.kgr), and
+[`std::collections`](../library/std/std/collections.kgr), with no analysis or
+installation. `core::num` accounts for 144,412 of the group's 162,327 source bytes;
+separate captures on it and the remaining three files check that it is not solely
+responsible for the comment hotspot. This is not a source-free image load or an
+editor request. The line-comment loop, not nested block comments or strings, is
+the identifiable hotspot in both bundled subsets. Ordinary scanner samples are
+spread across identifiers, whitespace and dispatch; the syntax corpus has only
+32 direct samples in the string scanner.
+
+**Decision:** do not rewrite the scanner or adopt an ASCII classification table
+on this evidence. Evaluate a local line-comment search separately.
+
+### Bounded line-comment search prototype (not retained)
+
+On the same machine, toolchain, and default release settings, the candidate
+searched for CR or LF using a byte-slice `position` within the existing ~4 KiB
+cancellation window. It advanced to a UTF-8 boundary before polling and rebuilt
+`Peekable` from the ending offset, leaving the line ending unread. The rest of
+the lexer still uses the checked character iterator. Its replacement constructor
+adds an absolute-offset mapping, and both routes share the cancellation watermark.
+No new dependency or token-buffer policy was used.
+
+With seven alternating release process pairs on the four bundled source files,
+standalone `lex_drop` had a median paired candidate/baseline ratio of 0.790
+(range 0.532–1.046) and `parse_drop` 0.909 (range 0.901–1.056). The ordinary AST
+benchmark ran separately with the same image pair. Its median `parse_drop` ratios
+were 1.034 (`small`), 1.034 (`medium`), 1.019 (`large`), 1.035 (`trivia`), and
+1.004 (`syntax_corpus`). The corpus was noisy, but none of the eight ordinary
+workloads had a paired parse ratio below 1. The ordinary allocation diagnostics matched
+exactly. The prototype compares the search and the cursor bridge together; it
+does not isolate which bridge operation accounts for the ordinary timings.
+
+Exact token sequences matched on 85 inputs: the syntax examples, fuzz seeds,
+and generated UTF-8 comments around cancellation boundaries with CR, LF,
+CRLF or EOF. Focused cancellation (including the long line-comment case) and
+fuzz replay passed. The candidate was discarded because the comment-heavy win
+did not carry over without an ordinary-input cost. Do not try a different search
+primitive first: any renewed experiment should isolate the cursor bridge on
+ordinary inputs before adding the comment search. No production changes remain.
+
+## SY04 AST allocation attribution, Windows 2026-12-06
+
+At `81f1ba467`, a temporary `ast_baseline` image ran the ordinary parser and
+counting allocator in the same Windows x64 release environment as SY03, with
+`CARGO_PROFILE_RELEASE_DEBUG=2` for local PDBs. This was allocation attribution,
+not a timed run. Each workload preloaded its source, then retained one parse per
+file. The allocator recorded every successful allocation/reallocation and free
+in the parse-and-drop window; allocation events captured up to 16 return
+addresses via Windows `RtlCaptureStackBackTrace`. A separate process resolved
+addresses with DbgHelp and replayed addresses and sizes to distinguish requests
+from live blocks. The retained boundary matched the existing allocator counters
+exactly and final live bytes were zero. Requested bytes exclude pre-existing
+source backing and are not RSS. Optimized source lines can combine inlined call
+sites; the buckets below identify conservative locations, not every AST type.
+
+| Workload | Parse requests | Retained bytes | `Box<BinaryExpr>` requests / retained bytes | Lexical table retained bytes |
+| --- | ---: | ---: | ---: | ---: |
+| large | 65,568 | 4,551,690 | 8,192 / 458,752 | 1,208,325 |
+| trivia | 4,131 | 276,761 | 512 / 28,672 | 66,835 |
+| syntax_corpus | 1,658 | 93,800 | 117 / 6,552 | 18,990 |
+| Four bundled sources (same as SY03) | 3,324 | 338,772 | 0 / 0 | 158,849 |
+| recovery | 473 | 47,243 | 64 / 3,584 | 4,227 |
+
+In `large`, [`Parser::list`](../crates/kagari-syntax/src/parser/core.rs#L505)
+growth and conversion each account for 8,192 requests, predominantly argument
+and parameter lists. The growth blocks are gone at the retained boundary.
+The corpus instead spreads requests across expression, list, pattern and
+statement sites. The bundled group has 602 requests under generic argument-list
+construction and 333 at method retention; it has no measurable binary-expression
+allocation on this input. The lexical table holds almost 47% of bundled retained
+bytes even though few requests originate there. Do not use request totals as a
+ranking of retained bytes or CPU cost. In particular, neither these traces nor
+SY03's leaf instruction-pointer samples give a binary-box CPU share.
+
+The narrow binary-layout screen copied the existing `Expr` declaration into a
+scratch type and replaced only its binary variant payload with a `u32` index and
+an inline `SyntaxSite`. This shape retains owner-free `NodeData::site()` without
+rewriting all site consumers. Rust `size_of` from emitted LLVM IR was:
+
+| Target | `Expr` | `Required<Expr>` | `ListEntry<Expr>` |
+| --- | ---: | ---: | ---: |
+| x64 MSVC, baseline → link | 16 → 16 | 16 → 16 | 24 → 24 |
+| `wasm32-unknown-unknown`, baseline → link | 12 → 16 | 12 → 16 | 20 → 24 |
+
+The probe is a layout comparison, not an arena-backed parser. An index-only link
+could avoid the inline-site penalty, but would need owner-aware site resolution
+and retained-view changes. It also needs recovery ownership evidence: for example,
+[`parse_block_inner`](../crates/kagari-syntax/src/parser/grammar/stmt.rs#L54)
+discards a typed static directly when retaining only its error site, so protecting
+`Parser::rejected` alone would not reclaim all abandoned pool entries.
+
+**Decision:** leave arena storage unactivated. Binary boxing is a useful target
+on the generated expression-heavy file, but is only 7.1% of allocation requests
+and 7.0% of retained bytes in the sampled syntax corpus and absent in the bundled
+declarations. The narrow link widens all expressions on wasm, and the data does
+not justify an owner-aware redesign. No arena parser or speedup is claimed;
+temporary capture and layout probes were removed from workspace sources.
+
 ## Single-run HIR frontend, macOS
 
 HC01–HC04 remove retained source analysis reuse. Compare baseline `2f73c4cce` with the
