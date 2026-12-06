@@ -302,6 +302,65 @@ declarations. The narrow link widens all expressions on wasm, and the data does
 not justify an owner-aware redesign. No arena parser or speedup is claimed;
 temporary capture and layout probes were removed from workspace sources.
 
+## Main versus SE04: checked-program handoff, Windows 2026-12-06
+
+Compare local `main` (`43d55706a7091a5057b386de1a33aaffa089c31c`) with the
+completed SE04 branch (`2faa824132e69a81bda911d19a83b6de1e7dbe7e`). This is a
+cumulative branch comparison, not attribution to a single frontend phase. Each
+build used its revision's `Cargo.lock` and the workspace release profile, default
+features and Cargo parallelism. Machine: Intel Core i9-12900K (24 logical CPUs),
+Windows 11 x64 build 26300.9974, Rust 1.100.0 (`0ef1bc386`, MSVC, LLVM 23.1.5).
+
+Build `cargo build --release --locked -p kagari-hir --bench hir_baseline` on
+`main` and the corresponding `-p kagari-analyzer` target on SE04. For this
+campaign, adapt only the timing driver's entrypoint in each extracted revision,
+using the existing [`Workload`](../crates/kagari-analyzer/benches/hir_baseline/workloads.rs)
+recipes and setup. Replace the staged timing suite with one contiguous interval:
+
+- `main`: `AnalysisDatabase::snapshot` on the captured sources (eager analysis),
+  then `AnalysisSnapshot::check_program`.
+- SE04: `SemanticDb::snapshot` on the captured sources, then
+  `ProjectView::check_program`. The whole-project control also calls
+  `analyze_modules` on every module before `check_program`.
+
+The timer ends when `CheckedProgram` is returned, before compiler admission or
+MIR lowering. Source text generation, source database construction, provider
+setup/installation or authored-source assembly, correctness queries and teardown
+are excluded. For the edit routes, first check the original program and retain it
+and its snapshot; apply the edit outside the timer and measure the next handoff
+on that same database. Cold routes use fresh analysis databases, not cold OS
+caches. Run seven serial process pairs per workload in alternating order, with
+one discarded suite warmup on fresh databases inside each process. No counting
+allocator is enabled during timing. Validate matching source recipe hashes,
+user module/function counts, root entry, checked source text and representative
+types, including both edited dependents and the unchanged independent module.
+
+| Checked-program handoff | `main` median ms | SE04 median ms | Median paired SE04/main |
+| --- | ---: | ---: | ---: |
+| Std inputs, plain/24 cold | 470.22 | 78.68 | 0.167 |
+| Std inputs, plain/96 cold | 1,430.34 | 128.74 | 0.089 |
+| Std inputs, plain/384 cold | 5,877.23 | 333.94 | 0.057 |
+| Std inputs, generic/96 cold | 1,434.53 | 129.52 | 0.091 |
+| Std inputs, dependency/96 cold | 584.78 | 96.48 | 0.165 |
+| Std inputs, dependency/96 body edit | 547.35 | 48.32 | 0.089 |
+| Std inputs, dependency/96 signature edit | 552.30 | 91.90 | 0.167 |
+| No library inputs, plain/24 cold | 6.40 | 1.53 | 0.233 |
+| No library inputs, plain/96 cold | 29.53 | 5.45 | 0.183 |
+| No library inputs, plain/384 cold | 189.83 | 24.80 | 0.128 |
+| No library inputs, generic/96 cold | 39.16 | 6.80 | 0.167 |
+| No library inputs, dependency/96 cold | 13.09 | 4.15 | 0.317 |
+
+The standard-library lane compares each revision's own frontend inputs: native
+metadata on `main` (36 provider modules, 469 functions in the checked closure)
+versus authored declarations on SE04 (35 modules, 473 functions). This is not an
+identical-library microbenchmark. The no-library lane passes neither catalog nor
+authored providers; both checked closures then contain only the identical user
+sources. In the Std lane, the whole-project control had paired ratios from 0.059
+to 0.167 across the five cold cases, close to the normal handoff; skipping unrelated
+body checks alone does not explain the measured gain. These are generated workloads
+on one machine, not SDK startup, full compilation, incremental cache hit rates,
+or evidence that inference-heavy workloads need no further investigation.
+
 ## Single-run HIR frontend, macOS
 
 HC01–HC04 remove retained source analysis reuse. Compare baseline `2f73c4cce` with the
