@@ -35,23 +35,25 @@ impl FunctionLowerer<'_, '_> {
             _ => None,
         };
         if let Some((minimum, maximum)) = range {
-            let message =
-                self.lower_constant(Constant::Str("integer overflow".into()), ValueType::Str);
+            let message = self.lower_constant(
+                Constant::Str("integer overflow".into()),
+                BuiltinType::String,
+            );
             for (limit, comparison) in [(minimum, BinaryOp::Ge), (maximum, BinaryOp::Le)] {
                 let constant = if representation == ValueType::I32 {
                     Constant::I32(limit as i32)
                 } else {
                     Constant::I64(limit)
                 };
-                let limit = self.lower_constant(constant, representation);
-                let valid = self.alloc_temp(ValueType::Bool);
+                let limit = self.lower_typed_constant(constant, target.clone());
+                let valid = self.alloc_builtin(BuiltinType::Bool);
                 self.emit(Instruction::Binary {
                     dst: valid,
                     op: comparison,
                     lhs: value,
                     rhs: limit,
                 });
-                self.emit_intrinsic(RuntimePrimitive::Assert, &[valid, message], ValueType::Unit);
+                self.emit_intrinsic(RuntimePrimitive::Assert, &[valid, message]);
             }
         }
     }
@@ -109,11 +111,7 @@ impl FunctionLowerer<'_, '_> {
         if let MethodOperation::Protocol { protocol, receiver } = &plan.operation {
             return self.lower_protocol(*protocol, receiver, args, 0);
         }
-        let dst = self.alloc_temp(self.value_type(&plan.result)?);
-        self.function
-            .semantic
-            .registers
-            .insert(dst.temp.index(), self.planner.encode_type(&plan.result));
+        let dst = self.alloc_temp(self.planner.encode_type(&plan.result));
         match plan.operation {
             MethodOperation::Call(callee) => self.emit(Instruction::Call {
                 dst: Some(dst),
@@ -124,20 +122,16 @@ impl FunctionLowerer<'_, '_> {
                 let mut values = ValueBuffer::new();
                 let mut representations = Vec::new();
                 for (position, param) in params.iter().enumerate() {
-                    let representation = self.value_type(param)?;
-                    let value = self.alloc_temp(representation);
-                    self.function
-                        .semantic
-                        .registers
-                        .insert(value.temp.index(), self.planner.encode_type(param));
-                    let index = self.lower_constant(Constant::I32(position as i32), ValueType::I32);
+                    let value = self.alloc_temp(self.planner.encode_type(param));
+                    let index =
+                        self.lower_constant(Constant::I32(position as i32), BuiltinType::I32);
                     self.emit(Instruction::ReadAggregateIndex {
                         dst: value,
                         base: args[1],
                         index,
                     });
                     values.push(value);
-                    representations.push(representation);
+                    representations.push(value.ty);
                 }
                 self.emit(Instruction::Call {
                     dst: Some(dst),
@@ -161,11 +155,7 @@ impl FunctionLowerer<'_, '_> {
                 rhs: args.get(1).copied(),
             }),
             MethodOperation::NegateSmallInteger(operation) => {
-                let zero = self.lower_constant(Constant::I32(0), dst.ty);
-                self.function.semantic.registers.insert(
-                    zero.temp.index(),
-                    self.planner.encode_type(&Ty::builtin(operation.input)),
-                );
+                let zero = self.lower_constant(Constant::I32(0), operation.input);
                 self.emit(Instruction::Numeric {
                     dst,
                     operation,
@@ -216,7 +206,7 @@ impl FunctionLowerer<'_, '_> {
                 | ValueType::F64
                 | ValueType::Char
         ) {
-            let dst = self.alloc_temp(ValueType::Bool);
+            let dst = self.alloc_builtin(BuiltinType::Bool);
             let op = match op {
                 HirBinaryOp::Lt => BinaryOp::Lt,
                 HirBinaryOp::Le => BinaryOp::Le,
@@ -239,7 +229,7 @@ impl FunctionLowerer<'_, '_> {
         let body = self.new_block();
         let absent = self.new_block();
         let join = self.new_block();
-        let dst = self.alloc_temp(ValueType::Bool);
+        let dst = self.alloc_builtin(BuiltinType::Bool);
         self.set_terminator(Terminator::Branch {
             cond: some,
             then_block: body,
@@ -253,20 +243,21 @@ impl FunctionLowerer<'_, '_> {
             2
         };
         let test = self.test_enum_variant(&ordering, order, tag)?;
-        if matches!(op, HirBinaryOp::Le | HirBinaryOp::Ge) {
+        let result = if matches!(op, HirBinaryOp::Le | HirBinaryOp::Ge) {
+            let inverted = self.alloc_builtin(BuiltinType::Bool);
             self.emit(Instruction::Unary {
-                dst,
+                dst: inverted,
                 op: UnaryOp::Not,
                 operand: test,
             });
+            inverted
         } else {
-            self.emit(Instruction::Move { dst, src: test });
-        }
-        self.set_terminator(Terminator::Jump(join));
+            test
+        };
+        self.jump_with_arguments(join, &[(dst, result)]);
         self.switch_to_block(absent);
-        let no = self.lower_constant(Constant::Bool(false), ValueType::Bool);
-        self.emit(Instruction::Move { dst, src: no });
-        self.set_terminator(Terminator::Jump(join));
+        let no = self.lower_constant(Constant::Bool(false), BuiltinType::Bool);
+        self.jump_with_arguments(join, &[(dst, no)]);
         self.switch_to_block(join);
         Ok(dst)
     }

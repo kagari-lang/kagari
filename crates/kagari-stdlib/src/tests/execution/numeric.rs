@@ -14,18 +14,22 @@ use kagari_runtime::{
 
 use kagari_bytecode::instruction::BytecodeInstruction;
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
+use kagari_mir::passes::{OptLevel, PassOptions};
 use std::sync::{Arc, Mutex};
 
 #[test]
 fn rotated_loops_preserve_entry_control_flow_and_condition_effects() {
     let source = include_str!("../../../tests/fixtures/execution/numeric-loop-control.kgr");
-    for optimization in [None, Some(Default::default())] {
+    for level in [OptLevel::None, OptLevel::Release] {
         check_with_options(
             source,
             &["guards".into(), "effectful".into(), "nested".into()],
             false,
             &MirLoweringOptions {
-                optimization,
+                optimization: PassOptions {
+                    level,
+                    ..PassOptions::default()
+                },
                 ..Default::default()
             },
         );

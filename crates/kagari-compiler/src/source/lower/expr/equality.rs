@@ -7,9 +7,10 @@ use kagari_base::identity::{
     wire::{PortableDefinitionError, PortableDefinitionTable},
 };
 use kagari_exec::{
-    abi::representation::ValueType, builtin_bridges::RuntimePrimitive,
-    declarations::wire::leaf::NominalTyRecord, operations::BinaryOp,
+    builtin_bridges::RuntimePrimitive, declarations::wire::leaf::NominalTyRecord,
+    operations::BinaryOp,
 };
+use kagari_sema::language::semantics::ordering_type;
 use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
@@ -21,13 +22,35 @@ use kagari_mir::instruction::{
 };
 use std::{collections::HashSet, fmt::Write};
 
+fn protocol_result(protocol: Protocol) -> BuiltinType {
+    if protocol == Protocol::PartialEq {
+        BuiltinType::Bool
+    } else {
+        BuiltinType::I64
+    }
+}
+
 impl FunctionLowerer<'_, '_> {
     pub(crate) fn emit_intrinsic(
         &mut self,
         intrinsic: RuntimePrimitive,
         args: &[MirValue],
-        ty: ValueType,
     ) -> MirValue {
+        let ty = match intrinsic {
+            RuntimePrimitive::ValuePartialCmp | RuntimePrimitive::ValueCmp => {
+                let ty = ordering_type(
+                    self.planner.catalog,
+                    intrinsic == RuntimePrimitive::ValuePartialCmp,
+                );
+                self.planner.encode_type(&ty)
+            }
+            RuntimePrimitive::ValueEq => Ty::builtin(BuiltinType::Bool),
+            RuntimePrimitive::ValueHash => Ty::builtin(BuiltinType::I64),
+            RuntimePrimitive::ValueDebug
+            | RuntimePrimitive::ValueDisplay
+            | RuntimePrimitive::StringPartsJoin => Ty::builtin(BuiltinType::String),
+            RuntimePrimitive::Assert => Ty::builtin(BuiltinType::Unit),
+        };
         let dst = self.alloc_temp(ty);
         self.emit(Instruction::Call {
             dst: Some(dst),
@@ -54,11 +77,7 @@ impl FunctionLowerer<'_, '_> {
                 ty,
                 self.function.debug.source_span,
             )?;
-            let dst = self.alloc_temp(if protocol == Protocol::PartialEq {
-                ValueType::Bool
-            } else {
-                ValueType::I64
-            });
+            let dst = self.alloc_builtin(protocol_result(protocol));
             self.emit(Instruction::Call {
                 dst: Some(dst),
                 callee: CallTarget::Function(function),
@@ -97,14 +116,10 @@ impl FunctionLowerer<'_, '_> {
                 "protocol composition exceeds type depth limit",
             ));
         }
-        let result_ty = if protocol == Protocol::PartialEq {
-            ValueType::Bool
-        } else {
-            ValueType::I64
-        };
+
         if matches!(plan, ProtocolPlan::Primitive) {
             if protocol == Protocol::PartialEq {
-                let dst = self.alloc_temp(ValueType::Bool);
+                let dst = self.alloc_builtin(BuiltinType::Bool);
                 self.emit(Instruction::Binary {
                     dst,
                     op: BinaryOp::Eq,
@@ -113,7 +128,7 @@ impl FunctionLowerer<'_, '_> {
                 });
                 return Ok(dst);
             }
-            return Ok(self.emit_intrinsic(RuntimePrimitive::ValueHash, args, result_ty));
+            return Ok(self.emit_intrinsic(RuntimePrimitive::ValueHash, args));
         }
         match plan {
             ProtocolPlan::Method { interface, method } => {
@@ -123,15 +138,10 @@ impl FunctionLowerer<'_, '_> {
             ProtocolPlan::Tuple(members) => {
                 let mut inputs = Vec::new();
                 for (index, member) in members.iter().enumerate() {
-                    let index = self.lower_constant(Constant::I32(index as i32), ValueType::I32);
+                    let index = self.lower_constant(Constant::I32(index as i32), BuiltinType::I32);
                     let mut values = Vec::new();
                     for base in args {
-                        let dst = self.alloc_temp(self.value_type(member)?);
-                        let semantic = self.semantic_type(member)?;
-                        self.function
-                            .semantic
-                            .registers
-                            .insert(dst.temp.index(), semantic);
+                        let dst = self.alloc_temp(self.semantic_type(member)?);
                         self.emit(Instruction::ReadAggregateIndex {
                             dst,
                             base: *base,
@@ -147,18 +157,12 @@ impl FunctionLowerer<'_, '_> {
                 self.enum_protocol(protocol, ty, args, &variants, depth)
             }
             ProtocolPlan::Runtime => {
-                let dst = self.alloc_temp(result_ty);
                 let intrinsic = if protocol == Protocol::PartialEq {
                     RuntimePrimitive::ValueEq
                 } else {
                     RuntimePrimitive::ValueHash
                 };
-                self.emit(Instruction::Call {
-                    dst: Some(dst),
-                    callee: CallTarget::RuntimePrimitive(intrinsic),
-                    args: args.iter().copied().collect(),
-                });
-                Ok(dst)
+                Ok(self.emit_intrinsic(intrinsic, args))
             }
         }
     }
@@ -174,42 +178,19 @@ impl FunctionLowerer<'_, '_> {
             let mut hashes = ValueBuffer::new();
             if let Some(tag) = tag {
                 let ty = if matches!(tag, Constant::Str(_)) {
-                    ValueType::Str
+                    BuiltinType::String
                 } else {
-                    ValueType::I64
+                    BuiltinType::I64
                 };
                 hashes.push(self.lower_constant(tag, ty));
             }
             for (ty, args) in inputs {
                 hashes.push(self.lower_protocol(protocol, ty, args, depth + 1)?);
             }
-            let tuple_type = Ty::tuple(
-                hashes
-                    .iter()
-                    .map(|value| match value.ty {
-                        ValueType::Str => Ty::builtin(BuiltinType::String),
-                        _ => Ty::builtin(BuiltinType::I64),
-                    })
-                    .collect(),
-            );
-            let tuple = self.alloc_temp(ValueType::HeapObject);
-            self.function
-                .semantic
-                .registers
-                .insert(tuple.temp.index(), tuple_type);
-            self.emit(Instruction::MakeTuple {
-                dst: tuple,
-                elements: hashes,
-            });
-            let dst = self.alloc_temp(ValueType::I64);
-            self.emit(Instruction::Call {
-                dst: Some(dst),
-                callee: CallTarget::RuntimePrimitive(RuntimePrimitive::ValueHash),
-                args: [tuple].into_iter().collect(),
-            });
-            return Ok(dst);
+            let tuple = self.make_tuple(hashes)?;
+            return Ok(self.emit_intrinsic(RuntimePrimitive::ValueHash, &[tuple]));
         }
-        let dst = self.alloc_temp(ValueType::Bool);
+        let dst = self.alloc_builtin(BuiltinType::Bool);
         let fail = self.new_block();
         let join = self.new_block();
         for (ty, args) in inputs {
@@ -222,13 +203,11 @@ impl FunctionLowerer<'_, '_> {
             });
             self.switch_to_block(next);
         }
-        let yes = self.lower_constant(Constant::Bool(true), ValueType::Bool);
-        self.emit(Instruction::Move { dst, src: yes });
-        self.set_terminator(Terminator::Jump(join));
+        let yes = self.lower_constant(Constant::Bool(true), BuiltinType::Bool);
+        self.jump_with_arguments(join, &[(dst, yes)]);
         self.switch_to_block(fail);
-        let no = self.lower_constant(Constant::Bool(false), ValueType::Bool);
-        self.emit(Instruction::Move { dst, src: no });
-        self.set_terminator(Terminator::Jump(join));
+        let no = self.lower_constant(Constant::Bool(false), BuiltinType::Bool);
+        self.jump_with_arguments(join, &[(dst, no)]);
         self.switch_to_block(join);
         Ok(dst)
     }
@@ -241,11 +220,7 @@ impl FunctionLowerer<'_, '_> {
         variants: &[(usize, Vec<Ty>)],
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
-        let dst = self.alloc_temp(if protocol == Protocol::PartialEq {
-            ValueType::Bool
-        } else {
-            ValueType::I64
-        });
+        let dst = self.alloc_builtin(protocol_result(protocol));
         let join = self.new_block();
         let fail = self.new_block();
         for (variant, members) in variants {
@@ -326,19 +301,17 @@ impl FunctionLowerer<'_, '_> {
                 Constant::I64(*variant as i64)
             };
             let result = self.combine_protocol(protocol, &inputs, Some(tag), depth)?;
-            self.emit(Instruction::Move { dst, src: result });
-            self.set_terminator(Terminator::Jump(join));
+            self.jump_with_arguments(join, &[(dst, result)]);
             self.switch_to_block(next);
         }
         self.set_terminator(Terminator::Jump(fail));
         self.switch_to_block(fail);
         let zero = if protocol == Protocol::PartialEq {
-            self.lower_constant(Constant::Bool(false), ValueType::Bool)
+            self.lower_constant(Constant::Bool(false), BuiltinType::Bool)
         } else {
-            self.lower_constant(Constant::I64(0), ValueType::I64)
+            self.lower_constant(Constant::I64(0), BuiltinType::I64)
         };
-        self.emit(Instruction::Move { dst, src: zero });
-        self.set_terminator(Terminator::Jump(join));
+        self.jump_with_arguments(join, &[(dst, zero)]);
         self.switch_to_block(join);
         Ok(dst)
     }

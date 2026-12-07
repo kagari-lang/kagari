@@ -15,6 +15,7 @@ use crate::{
 use kagari_bytecode::program::ModuleRef;
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
 use kagari_exec::ids::FunctionRef;
+use kagari_mir::passes::{OptLevel, PassOptions};
 use kagari_types::scalar::BuiltinType;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -31,7 +32,14 @@ fn optimized_breakpoints_preserve_branch_paths_and_binding_state() {
         let program = compile_test_bytecode_with_options(
             source,
             &MirLoweringOptions {
-                optimization: optimized.then(Default::default),
+                optimization: PassOptions {
+                    level: if optimized {
+                        OptLevel::Release
+                    } else {
+                        OptLevel::None
+                    },
+                    ..PassOptions::default()
+                },
                 ..Default::default()
             },
         );

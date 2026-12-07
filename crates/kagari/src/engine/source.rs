@@ -155,7 +155,7 @@ impl Default for PreparationOptions {
     fn default() -> Self {
         Self {
             lowering: MirLoweringOptions {
-                optimization: Some(PassOptions::default()),
+                optimization: PassOptions::default(),
                 ..MirLoweringOptions::default()
             },
             #[cfg(feature = "native")]
@@ -180,7 +180,7 @@ impl Default for ArtifactOptions {
             retain_source: false,
             build: ArtifactBuildOptions::default(),
             lowering: MirLoweringOptions {
-                optimization: Some(PassOptions::default()),
+                optimization: PassOptions::default(),
                 ..MirLoweringOptions::default()
             },
         }

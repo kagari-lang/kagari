@@ -3,8 +3,8 @@ use crate::tests::common::lower_root;
 use kagari_bytecode::instruction::Slot;
 use kagari_exec::{declarations::host::PathAccess, effects::EffectSet};
 use kagari_mir::{
-    ids::BlockId,
-    instruction::{Constant, Instruction},
+    ids::{BlockId, TempId},
+    instruction::{Constant, Instruction, MirValue, Terminator},
 };
 
 use kagari_bytecode::{
@@ -722,12 +722,22 @@ fn emits_the_declared_entry_block_first() {
     let mut module = lower_root(&input, &Default::default())
         .unwrap()
         .into_unverified();
-    let mut entry = module.functions[0].blocks[0].clone();
-    if let Instruction::LoadConst { constant, .. } = &mut entry.instructions[0] {
-        *constant = Constant::I32(42);
-    }
-    module.functions[0].blocks.push(entry);
-    module.functions[0].entry = BlockId::new(1);
+    let function = &mut module.functions[0];
+    let mut entry = function.blocks[0].clone();
+    let fresh = MirValue {
+        temp: TempId::new(function.temps.len()),
+        ty: ValueType::I32,
+    };
+    function.temps.push(function.temps[0].clone());
+    let ty = function.semantic.registers[&0].clone();
+    function.semantic.registers.insert(fresh.temp.index(), ty);
+    entry.instructions[0] = Instruction::LoadConst {
+        dst: fresh,
+        constant: Constant::I32(42),
+    };
+    entry.terminator = Some(Terminator::Return(Some(fresh)));
+    function.blocks.push(entry);
+    function.entry = BlockId::new(1);
     let checked = common::verify_edited(module).unwrap();
     let bytecode = common::bytecode_with_edited_root(&input, &checked);
     assert!(matches!(

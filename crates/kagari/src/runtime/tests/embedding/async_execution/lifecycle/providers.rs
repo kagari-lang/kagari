@@ -4,7 +4,7 @@ use crate::{
     declaration_export::ModuleDecl,
     engine::{
         EngineConfig, KagariEngine,
-        source::CheckedModule,
+        source::{ArtifactOptions, CheckedModule},
         source_bindings::{NativeBindings, NativeTarget},
     },
     program::Compilation,
@@ -199,8 +199,17 @@ pub(in crate::runtime::tests::embedding::async_execution) fn decode(
     text: &str,
     packages: PackageEnvironment,
 ) -> Compilation {
+    decode_with_options(engine, text, packages, Default::default())
+}
+
+pub(in crate::runtime::tests::embedding::async_execution) fn decode_with_options(
+    engine: &KagariEngine,
+    text: &str,
+    packages: PackageEnvironment,
+    options: ArtifactOptions,
+) -> Compilation {
     let checked = check(engine, "async-script.kgr", text, packages);
-    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    let artifact = engine.emit_artifact(&checked, options).unwrap();
     let bytes = artifact.to_bytes().unwrap();
     let artifact = BytecodeArtifact::from_bytes(&bytes).unwrap();
     let program =

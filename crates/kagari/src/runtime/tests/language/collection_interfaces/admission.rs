@@ -5,6 +5,7 @@ use crate::{
 use kagari_bytecode::{
     instruction::BytecodeInstruction, program::verify_program, verifier::BytecodeVerificationError,
 };
+use kagari_mir::passes::OptLevel;
 use kagari_source::source::SourceFile;
 use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 
@@ -12,7 +13,7 @@ use kagari_types::{language::Protocol, scalar::BuiltinType, ty::Ty};
 fn iterable_parent_upcast_rejects_a_forged_item_binding() {
     let engine = standard_session(Default::default());
     let mut options = ArtifactOptions::default();
-    options.lowering.optimization = None;
+    options.lowering.optimization.level = OptLevel::None;
     let artifact = engine
         .compile_to_artifact(
             SourceFile::new(

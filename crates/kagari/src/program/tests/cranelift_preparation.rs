@@ -9,7 +9,7 @@ use crate::{
         source::PreparationOptions,
         source_bindings::{NativeBindings, NativeTarget},
     },
-    program::native::NativePreparationError,
+    program::{Compilation, native::NativePreparationError},
     runtime::Runtime as SdkRuntime,
 };
 use kagari_base::identity::{ModuleIdentity, PackageId};
@@ -17,16 +17,22 @@ use kagari_codegen::{
     BackendConfiguration, BackendFunctionInput, CodegenBackend, diagnostic::BackendCompileError,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_exec::{abi::native::NativeCodeOwner, native::NativeCompilationProduct};
+use kagari_exec::{
+    abi::native::{NativeCodeOwner, NativeLinkDescription},
+    native::NativeCompilationProduct,
+};
+use kagari_mir::passes::OptLevel;
 #[cfg(feature = "native")]
 use kagari_runtime::error::RuntimeErrorKind;
-use kagari_runtime::execution::{JitExecutionStatus, native::PreparedNativeEntry};
+use kagari_runtime::execution::{
+    JitExecutionStatus, native::PreparedNativeEntry, owned::DriveResult,
+};
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
     RuntimeConfig,
     module::{InstalledProgram, entry::ProgramEntry},
     native::{binding::NativeResult, conversion::context::ConversionContext, typed::NativeContext},
-    value::view::ValueView,
+    value::{carriers::RootedValue, view::ValueView},
 };
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
@@ -35,6 +41,7 @@ use kagari_source::{
 };
 use rstest::rstest;
 use std::{
+    num::NonZeroUsize,
     sync::{
         Arc, Weak,
         atomic::{AtomicI32, Ordering},
@@ -352,28 +359,153 @@ fn source_mir_uses_real_native_code_after_backend_and_program_drop() {
     }
 }
 
+fn native_options(level: OptLevel) -> PreparationOptions {
+    let mut options = PreparationOptions {
+        retain_native_input: true,
+        ..Default::default()
+    };
+    options.lowering.optimization.level = level;
+    options
+}
+
+fn execute_cranelift_fallback(
+    runtime: &mut SdkRuntime,
+    program: &Compilation,
+    loaded: &InstalledProgram,
+    entry: ProgramEntry<'_>,
+    diagnostic: &str,
+) -> RootedValue {
+    let context = runtime.default_context().clone();
+    let prepared = NativeCompiler::default()
+        .prepare(
+            program,
+            entry,
+            &mut CraneliftBackend::for_host().unwrap(),
+            &context.cancellation,
+        )
+        .and_then(|native_code| native_code.install(runtime, loaded))
+        .unwrap();
+    let PreparedNativeEntry::Unsupported { diagnostics, .. } = &prepared else {
+        panic!("expected Cranelift to decline the body before entry: {prepared:?}");
+    };
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains(diagnostic)),
+        "expected {diagnostic:?}, got {diagnostics:?}"
+    );
+
+    let report = runtime
+        .execute_prepared(loaded, entry, &[], &context, &prepared)
+        .unwrap();
+    let jit = report.jit.unwrap();
+    assert_eq!(jit.status, JitExecutionStatus::InterpreterFallback);
+    assert!(jit.artifact.is_none());
+    assert_eq!(&jit.diagnostics, diagnostics);
+    report.return_value
+}
+
+fn assert_scalar_fallback(source: &str, expected: i32, diagnostic: &str, level: OptLevel) {
+    let engine = standard_engine();
+    let program = engine
+        .compile(
+            SourceFile::new("fallback.kgr", source),
+            native_options(level),
+        )
+        .unwrap();
+    let mut runtime = engine.runtime(ExecutionContext {
+        jit_policy: JitPolicy::Enabled,
+        ..Default::default()
+    });
+    let loaded = runtime
+        .load_program(program.program(), Default::default())
+        .unwrap();
+    runtime.collect_garbage().unwrap();
+    let roots = runtime.gc_stats().root_registrations;
+
+    let value = execute_cranelift_fallback(
+        &mut runtime,
+        &program,
+        &loaded,
+        ProgramEntry::Main,
+        diagnostic,
+    );
+    assert_eq!(value.as_i32().unwrap(), expected);
+    drop(value);
+    runtime.collect_garbage().unwrap();
+    assert_eq!(runtime.gc_stats().root_registrations, roots);
+}
+
 #[rstest]
 #[case::ordinary_call("fn helper() -> i32 { 42 } fn main() -> i32 { helper() }", 42)]
 #[case::mutable_local("fn main() -> i32 { var value = 40; value += 2; value }", 42)]
 #[case::remainder("fn main() -> i32 { 42 % 5 }", 2)]
-#[case::capturing_closure(
-    "fn main() -> i32 { var count = 40; val next = || { count = count + 1; count }; next(); next() }",
-    42
-)]
 fn unsupported_mir_selects_interpreter_before_any_script_instruction(
     #[case] source: &str,
     #[case] expected: i32,
 ) {
+    // Keep these operation witnesses unoptimized; Release can fold the remainder.
+    assert_scalar_fallback(source, expected, "Cranelift baseline", OptLevel::None);
+}
+
+#[rstest]
+#[case::multi_block(
+    "fn main() -> i32 { var n = 0; while n < 3 { n += 1; } n }",
+    3,
+    "Cranelift baseline does not support control flow"
+)]
+#[case::capturing_closure(
+    "fn main() -> i32 { var count = 40; val next = || { count = count + 1; count }; next(); next() }",
+    42,
+    "Cranelift baseline cannot emit precise stack maps for non-scalar slots"
+)]
+fn unsupported_control_flow_and_references_fall_back_before_entry(
+    #[case] source: &str,
+    #[case] expected: i32,
+    #[case] diagnostic: &str,
+    #[values(OptLevel::None, OptLevel::Release)] level: OptLevel,
+) {
+    assert_scalar_fallback(source, expected, diagnostic, level);
+}
+
+#[rstest]
+fn async_factory_falls_back_before_entry_and_its_resume_runs_in_the_interpreter(
+    #[values(OptLevel::None, OptLevel::Release)] level: OptLevel,
+) {
     let engine = standard_engine();
-    // Preserve unsupported MIR operations for this backend-boundary fixture.
-    // The native test above separately covers default constant folding.
-    let options = PreparationOptions {
-        lowering: Default::default(),
-        retain_native_input: true,
-    };
+    let source = include_str!("../../../tests/fixtures/authored_future.kgr");
     let program = engine
-        .compile(SourceFile::new("fallback.kgr", source), options)
+        .compile(
+            SourceFile::new("authored_future.kgr", source),
+            native_options(level),
+        )
         .unwrap();
+    let mir = program.mir.as_ref().unwrap();
+    let module = mir
+        .modules()
+        .iter()
+        .find(|module| &module.identity == mir.root())
+        .unwrap();
+    // ProgramEntry exposes the cold factory, not its private resume body.
+    let resume = module
+        .functions
+        .iter()
+        .find(|function| function.name.ends_with("run$resume"))
+        .unwrap();
+    let links = NativeLinkDescription::scalar();
+    let input = BackendFunctionInput::new(module, resume.id, &links).unwrap();
+    let error = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_function(input)
+        .unwrap_err();
+    assert!(error.is_unsupported());
+    assert!(
+        error
+            .diagnostics
+            .iter()
+            .any(|diagnostic| { diagnostic.message == "Cranelift cannot execute resume bodies" })
+    );
+
     let context = ExecutionContext {
         jit_policy: JitPolicy::Enabled,
         ..Default::default()
@@ -382,56 +514,49 @@ fn unsupported_mir_selects_interpreter_before_any_script_instruction(
     let loaded = runtime
         .load_program(program.program(), Default::default())
         .unwrap();
-    let prepared = NativeCompiler::default()
-        .prepare(
-            &program,
-            ProgramEntry::Main,
-            &mut CraneliftBackend::for_host().unwrap(),
-            &context.cancellation,
-        )
-        .and_then(|native_code| (native_code).install(&mut runtime, &loaded))
-        .unwrap();
-    let PreparedNativeEntry::Unsupported { diagnostics, .. } = &prepared else {
-        panic!("expected Cranelift to decline the body: {prepared:?}");
-    };
-    assert!(
-        diagnostics
-            .iter()
-            .any(|message| message.contains("Cranelift baseline")),
-        "{diagnostics:?}"
-    );
     runtime.collect_garbage().unwrap();
     let roots = runtime.gc_stats().root_registrations;
-
-    let report = runtime
-        .execute_prepared(&loaded, ProgramEntry::Main, &[], &context, &prepared)
-        .unwrap();
-    assert_eq!(report.return_value.as_i32().unwrap(), expected);
-    assert_eq!(
-        report.jit.unwrap().status,
-        JitExecutionStatus::InterpreterFallback
+    let future = execute_cranelift_fallback(
+        &mut runtime,
+        &program,
+        &loaded,
+        ProgramEntry::Export("run"),
+        "Cranelift baseline cannot emit precise stack maps for non-scalar slots",
     );
-    drop(report.return_value);
+    let owner = runtime
+        .start_future(&future, context.runtime_options())
+        .unwrap();
+    drop(future);
+    let DriveResult::Complete(result) = runtime
+        .drive(&owner, NonZeroUsize::new(256).unwrap())
+        .unwrap()
+    else {
+        panic!("script-only Future should complete within one slice");
+    };
+    assert_eq!(result.unwrap().as_i32().unwrap(), 42);
+    drop(owner);
     runtime.collect_garbage().unwrap();
     assert_eq!(runtime.gc_stats().root_registrations, roots);
 }
 
-#[test]
-fn real_native_entries_keep_their_values_after_reload_and_collect_at_safepoints() {
+#[rstest]
+fn real_native_entries_keep_their_values_after_reload_and_collect_at_safepoints(
+    #[values(OptLevel::None, OptLevel::Release)] level: OptLevel,
+) {
     let engine = standard_engine();
-    let prepare = |value| {
+    let prepare = |offset| {
         engine
             .compile(
-                SourceFile::new("versioned.kgr", format!("fn main() -> i32 {{ {value} }}")),
-                PreparationOptions {
-                    retain_native_input: true,
-                    ..Default::default()
-                },
+                SourceFile::new(
+                    "versioned.kgr",
+                    format!("fn main() -> i32 {{ 40 + {offset} }}"),
+                ),
+                native_options(level),
             )
             .unwrap()
     };
-    let old_program = prepare(42);
-    let candidate = prepare(43);
+    let old_program = prepare(2);
+    let candidate = prepare(3);
     let context = ExecutionContext {
         jit_policy: JitPolicy::Enabled,
         ..Default::default()

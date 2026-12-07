@@ -2,8 +2,8 @@
 use crate::{
     internal_error,
     scalar::{
-        emit_binary, emit_constant, emit_resource_check, emit_store_result, emit_unary, emit_unit,
-        read_register, write_register,
+        define_value, emit_binary, emit_constant, emit_resource_check, emit_store_result,
+        emit_unary, emit_unit, read_value,
     },
 };
 
@@ -170,7 +170,7 @@ pub(super) fn lower<M: Module>(
         let result_ptr = builder.block_params(entry)[1];
         let poll_signature = builder.import_signature(helper_sig);
         let consume_step = (poll_signature, poll);
-        let mut temps = vec![None; function.temps.len()];
+        let mut values = vec![None; function.temps.len()];
         for (index, instruction) in block.instructions.iter().enumerate() {
             let point = facts.instruction(index).expect("sealed point facts");
             emit_resource_check(
@@ -184,30 +184,30 @@ pub(super) fn lower<M: Module>(
             match instruction {
                 Instruction::LoadConst { dst, constant } => {
                     let value = emit_constant(&mut builder, constant)?;
-                    write_register(&mut temps, dst.temp, value)?;
+                    define_value(&mut values, dst.temp, value)?;
                 }
                 Instruction::Move { dst, src } => {
-                    let value = read_register(&temps, src.temp)?;
-                    write_register(&mut temps, dst.temp, value)?;
+                    let value = read_value(&values, src.temp)?;
+                    define_value(&mut values, dst.temp, value)?;
                 }
                 Instruction::Unary { dst, op, operand } => {
                     let value = emit_unary(
                         &mut builder,
                         *op,
-                        read_register(&temps, operand.temp)?,
+                        read_value(&values, operand.temp)?,
                         overflow,
                     )?;
-                    write_register(&mut temps, dst.temp, value)?;
+                    define_value(&mut values, dst.temp, value)?;
                 }
                 Instruction::Binary { dst, op, lhs, rhs } => {
                     let value = emit_binary(
                         &mut builder,
                         *op,
-                        read_register(&temps, lhs.temp)?,
-                        read_register(&temps, rhs.temp)?,
+                        read_value(&values, lhs.temp)?,
+                        read_value(&values, rhs.temp)?,
                         overflow,
                     )?;
-                    write_register(&mut temps, dst.temp, value)?;
+                    define_value(&mut values, dst.temp, value)?;
                 }
                 _ => unreachable!("checked native subset"),
             }
@@ -240,7 +240,7 @@ pub(super) fn lower<M: Module>(
             unreachable!("checked scalar return")
         };
         let value = match value {
-            Some(value) => read_register(&temps, value.temp)?,
+            Some(value) => read_value(&values, value.temp)?,
             None => emit_unit(&mut builder),
         };
         emit_store_result(&mut builder, result_ptr, value);

@@ -1,0 +1,244 @@
+//! Scoped common subexpression elimination for extensional SSA scalars.
+
+use super::Work;
+use crate::{
+    function::{BasicBlock, MirFunction, MirModule, dominance::BlockDominance},
+    ids::{BlockId, TempId},
+    instruction::{Constant, Instruction, MirValue},
+    verify::MirVerificationError,
+};
+use kagari_base::span::Span;
+use kagari_exec::{
+    abi::representation::builtin_representation,
+    effects::EffectSet,
+    operations::{BinaryOp, UnaryOp},
+    slots::SemanticSlots,
+};
+use kagari_types::{scalar::BuiltinType, ty::TyKind};
+use std::{
+    collections::HashMap,
+    mem::{Discriminant, discriminant},
+};
+
+#[cfg(test)]
+mod tests;
+
+/// Edit previously verified SSA. Keep source observations in place as moves;
+/// existing DCE can remove the now-unused synthetic copies. Discard the raw
+/// module on failure and reverify it before deriving executable facts.
+pub(super) fn apply(
+    module: &mut MirModule,
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
+    work.charge(0)?;
+    for function in &mut module.functions {
+        eliminate(function, work)?;
+    }
+    Ok(())
+}
+
+fn eliminate(function: &mut MirFunction, work: &mut Work<'_>) -> Result<(), MirVerificationError> {
+    let tree = BlockDominance::compute(function.entry, &function.blocks, |cost| work.charge(cost))?;
+    let mut values = Available::default();
+    let mut pending = vec![Visit::Enter(function.entry)];
+    while let Some(visit) = pending.pop() {
+        work.charge(1)?;
+        match visit {
+            Visit::Enter(block) => {
+                let mark = values.inserted.len();
+                values.visit(
+                    &mut function.blocks[block.index()],
+                    &function.semantic,
+                    work,
+                )?;
+                pending.push(Visit::Exit(mark));
+                for &child in tree.children(block).iter().rev() {
+                    work.charge(1)?;
+                    pending.push(Visit::Enter(child));
+                }
+            }
+            Visit::Exit(mark) => {
+                while values.inserted.len() > mark {
+                    work.charge(1)?;
+                    let key = values.inserted.pop().expect("scoped expression");
+                    values.leaders.remove(&key);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+enum Visit {
+    Enter(BlockId),
+    Exit(usize),
+}
+
+#[derive(Default)]
+struct Available {
+    leaders: HashMap<Key, MirValue>,
+    inserted: Vec<Key>,
+    // Unlike expression availability, these facts belong to SSA definitions:
+    // every reachable use is dominated by the original definition and its leader.
+    aliases: HashMap<TempId, MirValue>,
+}
+
+impl Available {
+    fn visit(
+        &mut self,
+        block: &mut BasicBlock,
+        semantic: &SemanticSlots,
+        work: &mut Work<'_>,
+    ) -> Result<(), MirVerificationError> {
+        for (instruction, &span) in block.instructions.iter_mut().zip(&block.instruction_spans) {
+            work.charge(1)?;
+            if !self.aliases.is_empty() {
+                self.rewrite_inputs(instruction, work)?;
+            }
+            let Some((key, dst)) = Key::of(instruction, semantic) else {
+                continue;
+            };
+            if let Some(&src) = self.leaders.get(&key) {
+                *instruction = Instruction::Move { dst, src };
+                if span == Span::default() {
+                    // Never bypass an authored observation: keeping its uses
+                    // on the move prevents CSE from making that stop dead.
+                    self.aliases.insert(dst.temp, src);
+                }
+            } else {
+                self.leaders.insert(key, dst);
+                self.inserted.push(key);
+            }
+        }
+        if !self.aliases.is_empty() {
+            work.charge(1)?;
+            block
+                .terminator
+                .as_mut()
+                .expect("CFG terminator")
+                .rewrite_input(|value| self.rewrite(value));
+            for value in block.edge_arguments.iter_mut().flatten() {
+                work.charge(1)?;
+                self.rewrite(value);
+            }
+        }
+        Ok(())
+    }
+
+    fn rewrite_inputs(
+        &self,
+        instruction: &mut Instruction,
+        work: &mut Work<'_>,
+    ) -> Result<(), MirVerificationError> {
+        let mut result = Ok(());
+        instruction.rewrite_inputs(|value| {
+            if result.is_ok() {
+                result = work.charge(1).map(|()| self.rewrite(value));
+            }
+        });
+        result
+    }
+
+    fn rewrite(&self, value: &mut MirValue) {
+        if let Some(&leader) = self.aliases.get(&value.temp) {
+            *value = leader;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Key {
+    ty: BuiltinType,
+    expression: Expression,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Expression {
+    // The exact result type distinguishes physically equal integer literals of
+    // different widths. Float literals compare by bits, including NaNs and -0.
+    Literal(u64),
+    Unary(Discriminant<UnaryOp>, TempId),
+    Binary(Discriminant<BinaryOp>, TempId, TempId),
+}
+
+impl Key {
+    fn of(instruction: &Instruction, semantic: &SemanticSlots) -> Option<(Self, MirValue)> {
+        let scalar = |value| scalar_type(value, semantic);
+        let (dst, ty, expression) = match *instruction {
+            Instruction::LoadConst { dst, ref constant } => (
+                dst,
+                scalar(dst)?,
+                Expression::Literal(literal_bits(constant)?),
+            ),
+            Instruction::Unary { dst, op, operand } => {
+                let ty = scalar(dst)?;
+                let input = scalar(operand)?;
+                match op {
+                    UnaryOp::Not if input == BuiltinType::Bool && ty == input => {}
+                    UnaryOp::Neg if is_float(input) && ty == input => {}
+                    _ => return None,
+                }
+                (dst, ty, Expression::Unary(discriminant(&op), operand.temp))
+            }
+            Instruction::Binary { dst, op, lhs, rhs } => {
+                let ty = scalar(dst)?;
+                let input = scalar(lhs)?;
+                if scalar(rhs)? != input {
+                    return None;
+                }
+                match op {
+                    BinaryOp::Eq
+                    | BinaryOp::NotEq
+                    | BinaryOp::Lt
+                    | BinaryOp::Gt
+                    | BinaryOp::Le
+                    | BinaryOp::Ge
+                        if ty == BuiltinType::Bool => {}
+                    BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Rem
+                        if is_float(input) && ty == input => {}
+                    _ => return None,
+                }
+                // Only payload-free operations reach here. Preserve operand
+                // order rather than relying on commutativity or NaN behavior.
+                (
+                    dst,
+                    ty,
+                    Expression::Binary(discriminant(&op), lhs.temp, rhs.temp),
+                )
+            }
+            _ => return None,
+        };
+        (instruction.effects() == EffectSet::default()).then_some((Self { ty, expression }, dst))
+    }
+}
+
+fn scalar_type(value: MirValue, semantic: &SemanticSlots) -> Option<BuiltinType> {
+    let TyKind::Builtin(ty) = semantic.registers.get(&value.temp.index())?.kind() else {
+        return None;
+    };
+    (!matches!(ty, BuiltinType::Never | BuiltinType::String)
+        && value.ty == builtin_representation(*ty))
+    .then_some(*ty)
+}
+
+fn is_float(ty: BuiltinType) -> bool {
+    matches!(ty, BuiltinType::F32 | BuiltinType::F64)
+}
+
+fn literal_bits(constant: &Constant) -> Option<u64> {
+    Some(match *constant {
+        Constant::Unit => 0,
+        Constant::Bool(value) => u64::from(value),
+        Constant::I32(value) => u64::from(value.cast_unsigned()),
+        Constant::I64(value) => value.cast_unsigned(),
+        Constant::U64(value) => value,
+        Constant::F32(value) => u64::from(value.to_bits()),
+        Constant::F64(value) => value.to_bits(),
+        Constant::Char(value) => u64::from(u32::from(value)),
+        Constant::Str(_) => return None,
+    })
+}

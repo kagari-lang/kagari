@@ -4,7 +4,7 @@ use crate::{
     ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{Instruction, MirValue, Terminator},
     program::bridges,
-    verify::analysis::Budget,
+    verify::{analysis::Budget, ssa::Definitions},
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_exec::{
@@ -25,8 +25,12 @@ mod flow;
 mod layout;
 mod operation;
 pub(crate) mod ownership;
+mod ssa;
 pub(crate) mod statics;
 mod suspension;
+#[cfg(test)]
+mod tests;
+mod types;
 
 /// Owns a checked module. Mutating a copy requires verifying it again.
 ///
@@ -125,6 +129,12 @@ pub enum MirVerificationErrorKind {
     MissingTerminator,
     InvalidDebugMetadata,
     InvalidParameterLayout,
+    InvalidBlockParameters,
+    EdgeArity {
+        expected: usize,
+        found: usize,
+    },
+    DuplicateTempDefinition(TempId),
     InvalidTemp(TempId),
     InvalidLocal(LocalId),
     UninitializedTemp(TempId),
@@ -164,6 +174,11 @@ impl MirVerificationError {
             MirVerificationErrorKind::MissingTerminator => "KG_IR_MISSING_TERMINATOR",
             MirVerificationErrorKind::InvalidDebugMetadata => "KG_IR_INVALID_DEBUG_METADATA",
             MirVerificationErrorKind::InvalidParameterLayout => "KG_IR_INVALID_PARAMETER_LAYOUT",
+            MirVerificationErrorKind::InvalidBlockParameters => "KG_IR_INVALID_BLOCK_PARAMETERS",
+            MirVerificationErrorKind::EdgeArity { .. } => "KG_IR_EDGE_ARITY",
+            MirVerificationErrorKind::DuplicateTempDefinition(_) => {
+                "KG_IR_DUPLICATE_TEMP_DEFINITION"
+            }
             MirVerificationErrorKind::InvalidTemp(_) => "KG_IR_INVALID_TEMP",
             MirVerificationErrorKind::InvalidLocal(_) => "KG_IR_INVALID_LOCAL",
             MirVerificationErrorKind::UninitializedTemp(_) => "KG_IR_UNINITIALIZED_TEMP",
@@ -178,8 +193,8 @@ impl MirVerificationError {
     }
 }
 
-/// Validates representation contracts and definite initialization before any
-/// narrowing of IDs or flattening of control flow into bytecode offsets.
+/// Validates SSA definitions, edge and operation contracts, and definite
+/// initialization before lowering to a backend representation.
 /// Checks local declaration membership. Imported names are not authenticated here;
 /// only linked program verification can prove their exact dependency membership.
 pub fn verify_mir(
@@ -189,6 +204,31 @@ pub fn verify_mir(
     let checked = verify_with_budget(module, cancel, &mut VerificationBudget::default())?;
     ownership::validate_local(&checked, cancel).map_err(ownership::reference_error)?;
     Ok(checked.seal())
+}
+
+/// Derive slot liveness, roots and debugger availability for the compiler's
+/// transient legacy bridge body after edge copies and transport blocks are inserted.
+///
+/// Unlike SSA MIR, this body has no block parameters or edge arguments and may
+/// assign a transport slot more than once. Malformed frame/CFG metadata,
+/// invalid slot references and reachable uninitialized uses are errors.
+/// This does not authenticate declarations or verify executable operations;
+/// the emitted bytecode must still pass independent bytecode verification.
+pub fn analyze_legacy_bridge(
+    function: &MirFunction,
+    cancel: &CancellationToken,
+) -> Result<FunctionAnalysis, MirVerificationError> {
+    let context = Context {
+        function: Some(function.id),
+        block: None,
+        instruction: None,
+        span: Some(function.debug.source_span),
+        cancel,
+    };
+    let mut budget = Budget::default();
+    verify_frame(function, context)?;
+    verify_body(function, None, context, &mut budget)?;
+    derive_analysis(function, context, &mut budget)
 }
 
 /// Program verification shares this budget across every retained module seal.
@@ -414,6 +454,16 @@ fn verify_function(
     {
         return Err(context.error(MirVerificationErrorKind::InvalidParameterLayout));
     }
+    verify_frame(function, context)?;
+    types::verify_frame(function, context)?;
+    let has_path_view = verify_body(function, Some(module), context, budget)?;
+    let analysis = derive_analysis(function, context, budget)?;
+    suspension::verify(function, &analysis, has_path_view, context, budget)?;
+    Ok(analysis)
+}
+
+fn verify_frame(function: &MirFunction, context: Context<'_>) -> Result<(), MirVerificationError> {
+    context.check_cancel()?;
     for (count, name) in [
         (function.params.len(), "parameters"),
         (function.locals.len(), "locals"),
@@ -487,7 +537,18 @@ fn verify_function(
             return Err(context.error(MirVerificationErrorKind::InvalidDebugMetadata));
         }
     }
-    debug::verify(function, context)?;
+    debug::verify(function, context)
+}
+
+fn verify_body(
+    function: &MirFunction,
+    module: Option<&MirModule>,
+    context: Context<'_>,
+    budget: &mut Budget,
+) -> Result<bool, MirVerificationError> {
+    let mut definitions = module
+        .map(|_| Definitions::new(function, context, budget))
+        .transpose()?;
     let mut effects = EffectSet::default();
     let mut has_path_view = false;
     let mut count = 0usize;
@@ -508,7 +569,7 @@ fn verify_function(
                 .instruction_scopes
                 .iter()
                 .chain(block.terminator_scope.iter())
-                .any(|scope| *scope >= scopes.len())
+                .any(|scope| *scope >= function.debug.lexical_scopes.len())
         {
             return Err(context.error(MirVerificationErrorKind::InvalidDebugMetadata));
         }
@@ -516,6 +577,21 @@ fn verify_function(
             .terminator
             .as_ref()
             .ok_or_else(|| context.error(MirVerificationErrorKind::MissingTerminator))?;
+        if !block.parameters.is_empty() {
+            let context = Context {
+                span: block
+                    .instruction_spans
+                    .first()
+                    .copied()
+                    .or(block.terminator_span),
+                ..context
+            };
+            let definitions = definitions
+                .as_mut()
+                .filter(|_| index != function.entry.index())
+                .ok_or_else(|| context.error(MirVerificationErrorKind::InvalidBlockParameters))?;
+            definitions.parameters(function, &block.parameters, context, budget)?;
+        }
         for (index, instruction) in block.instructions.iter().enumerate() {
             let context = Context {
                 instruction: Some(index),
@@ -523,58 +599,89 @@ fn verify_function(
                 ..context
             };
             context.check_cancel()?;
-            for value in instruction.inputs() {
+            let operands = instruction.inputs();
+            for &value in &operands {
                 context.value(function, value)?;
             }
-            if let Some(dst) = instruction.output() {
+            let output = instruction.output();
+            if let Some(dst) = output {
                 context.value(function, dst)?;
+                if let Some(definitions) = &mut definitions {
+                    definitions.record(dst, context)?;
+                }
             }
-            operation::verify(module, function, instruction, context)?;
-            has_path_view |= matches!(instruction, Instruction::MakePathView { .. });
-            effects = effects.union(instruction.effects());
+            if let Some(module) = module {
+                operation::verify(module, function, instruction, context)?;
+                types::verify_instruction(function, instruction, &operands, output, context)?;
+                has_path_view |= matches!(instruction, Instruction::MakePathView { .. });
+                effects = effects.union(instruction.effects());
+            } else if let Instruction::LoadLocal { local, dst: value }
+            | Instruction::StoreLocal { local, src: value } = instruction
+            {
+                context.expect(value.ty, context.local(function, *local)?, "local slot")?;
+            }
         }
         let context = Context {
             span: block.terminator_span,
             ..context
         };
-        for target in terminator.successors() {
-            if target.index() >= function.blocks.len() {
-                return Err(context.error(MirVerificationErrorKind::InvalidBlock(target)));
-            }
+        if module.is_none() && block.edge_arguments.iter().any(|args| !args.is_empty()) {
+            return Err(context.error(MirVerificationErrorKind::InvalidBlockParameters));
         }
-        match terminator {
-            Terminator::Return(value) => {
-                if function.return_type == ValueType::Never {
-                    return Err(context.error(MirVerificationErrorKind::Contract(
-                        ContractError::InvalidOperation {
-                            reason: "Never function cannot return",
-                        },
-                    )));
-                }
-                if let Some(value) = value {
-                    context.value(function, *value)?;
-                }
-                context.expect(
-                    value.map_or(ValueType::Unit, |v| v.ty),
-                    function.return_type,
-                    "return value",
-                )?;
-            }
-            Terminator::Branch { cond, .. } => {
-                context.value(function, *cond)?;
-                context.expect(cond.ty, ValueType::Bool, "branch condition")?;
-            }
-            _ => {}
+        ssa::verify_edges(function, terminator, &block.edge_arguments, context, budget)?;
+        verify_terminator(function, terminator, context)?;
+        if module.is_some()
+            && let Some(value) = terminator.input()
+        {
+            types::value(function, value, context)?;
+            types::verify_terminator(function, terminator, value, context)?;
         }
         effects = effects.union(terminator.effects());
     }
-    if function.effects.union(effects) != function.effects {
+    if module.is_some() && function.effects.union(effects) != function.effects {
         return Err(context.error(MirVerificationErrorKind::MissingEffects));
     }
+    Ok(has_path_view)
+}
+
+fn verify_terminator(
+    function: &MirFunction,
+    terminator: &Terminator,
+    context: Context<'_>,
+) -> Result<(), MirVerificationError> {
+    match terminator {
+        Terminator::Return(value) => {
+            if function.return_type == ValueType::Never {
+                return Err(context.error(MirVerificationErrorKind::Contract(
+                    ContractError::InvalidOperation {
+                        reason: "Never function cannot return",
+                    },
+                )));
+            }
+            if let Some(value) = value {
+                context.value(function, *value)?;
+            }
+            context.expect(
+                value.map_or(ValueType::Unit, |v| v.ty),
+                function.return_type,
+                "return value",
+            )
+        }
+        Terminator::Branch { cond, .. } => {
+            context.value(function, *cond)?;
+            context.expect(cond.ty, ValueType::Bool, "branch condition")
+        }
+        _ => Ok(()),
+    }
+}
+
+fn derive_analysis(
+    function: &MirFunction,
+    context: Context<'_>,
+    budget: &mut Budget,
+) -> Result<FunctionAnalysis, MirVerificationError> {
     flow::check_size(function, context)?;
     analysis::reserve(function, context, budget)?;
     let initialized = flow::verify(function, context, budget)?;
-    let analysis = analysis::build(function, initialized, context, budget)?;
-    suspension::verify(function, &analysis, has_path_view, context, budget)?;
-    Ok(analysis)
+    analysis::build(function, initialized, context, budget)
 }

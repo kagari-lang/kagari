@@ -5,9 +5,10 @@ use kagari_mir::{
     analysis::SafepointKind,
     function::{MirModule, MirTemp},
     ids::{BlockId, LocalId, TempId},
-    instruction::{Instruction, Terminator},
+    instruction::{Constant, Instruction, MirValue, Terminator},
     verify::{MirVerificationErrorKind, VerifiedMirModule},
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 fn checked(source: &str) -> VerifiedMirModule {
     lower_root(&common::program_ok(source), &Default::default()).unwrap()
@@ -171,7 +172,22 @@ fn unreachable_points_have_no_live_values_or_debugger_availability() {
     let mut module = checked("fn main(x: String) -> String { x }").into_unverified();
     let function = &mut module.functions[0];
     let dead = BlockId::new(function.blocks.len());
-    function.blocks.push(function.blocks[0].clone());
+    let mut block = function.blocks[0].clone();
+    let dst = MirValue {
+        temp: TempId::new(function.temps.len()),
+        ty: ValueType::Str,
+    };
+    function.temps.push(MirTemp { ty: dst.ty });
+    function
+        .semantic
+        .registers
+        .insert(dst.temp.index(), function.semantic.params[&0].clone());
+    block.instructions[0] = Instruction::LoadLocal {
+        dst,
+        local: function.params[0].local,
+    };
+    block.terminator = Some(Terminator::Return(Some(dst)));
+    function.blocks.push(block);
     let module = seal(module);
     let facts = module
         .analysis(module.functions[0].id)
@@ -283,10 +299,21 @@ fn point_analysis_storage_is_bounded_before_allocation() {
             ty: ValueType::Unit,
         },
     );
+    let unit = Ty::builtin(BuiltinType::Unit);
+    function
+        .semantic
+        .registers
+        .extend((1..3000).map(|index| (index, unit.clone())));
     let block = &mut function.blocks[function.entry.index()];
     block
         .instructions
-        .resize(3000, block.instructions[0].clone());
+        .extend((1..3000).map(|index| Instruction::LoadConst {
+            dst: MirValue {
+                temp: TempId::new(index),
+                ty: ValueType::Unit,
+            },
+            constant: Constant::Unit,
+        }));
     block
         .instruction_spans
         .resize(3000, block.instruction_spans[0]);

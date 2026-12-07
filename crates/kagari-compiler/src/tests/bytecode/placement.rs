@@ -31,7 +31,7 @@ fn scalar_recurrence_commits_to_homes_without_transport_instructions(
     let mir = lower_program_to_mir(
         &compilation(&input),
         &MirLoweringOptions {
-            optimization: Some(Default::default()),
+            optimization: Default::default(),
             ..Default::default()
         },
     )

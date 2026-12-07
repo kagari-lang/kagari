@@ -1,7 +1,7 @@
 use crate::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope},
-    function::{BasicBlock, MirFunction, MirModule, MirTemp},
-    ids::{BlockId, InstanceId, TempId},
+    function::{BasicBlock, MirFunction, MirLocal, MirModule, MirTemp},
+    ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{Constant, Instruction, MirValue, Terminator},
     program::{
         ProgramError, ProgramErrorKind, VerifiedMirProgram,
@@ -48,6 +48,7 @@ fn module(name: &str) -> MirModule {
         module_slots: vec![],
         abi: Default::default(),
         functions: vec![MirFunction {
+            carriers: Default::default(),
             semantic: Default::default(),
             id: InstanceId::new(0),
             instance: ConcreteFunctionIdentity {
@@ -61,6 +62,8 @@ fn module(name: &str) -> MirModule {
             locals: vec![],
             temps: vec![],
             blocks: vec![BasicBlock {
+                parameters: Vec::new(),
+                edge_arguments: Default::default(),
                 instructions: vec![],
                 instruction_spans: vec![],
                 instruction_scopes: vec![],
@@ -206,70 +209,113 @@ fn char_constants_cannot_be_used_as_numeric_values() {
     let function = &mut module.functions[0];
     function.return_type = ValueType::Char;
     function.semantic.result = Some(Ty::builtin(BuiltinType::Char));
-    function
-        .semantic
-        .registers
-        .insert(0, Ty::builtin(BuiltinType::Char));
-    function.temps.push(MirTemp {
-        ty: ValueType::Char,
-    });
-    let value = MirValue {
+    let character = MirValue {
         temp: TempId::new(0),
         ty: ValueType::Char,
     };
+    let integer = MirValue {
+        temp: TempId::new(1),
+        ty: ValueType::I64,
+    };
     let block = &mut function.blocks[0];
-    block.instructions.push(Instruction::LoadConst {
-        dst: value,
-        constant: Constant::Char('\0'),
-    });
-    block.instruction_spans.push(Default::default());
-    block.instruction_scopes.push(0);
-    block.terminator = Some(Terminator::Return(Some(value)));
+    for (dst, ty, constant) in [
+        (character, BuiltinType::Char, Constant::Char('\0')),
+        (integer, BuiltinType::U32, Constant::I64(65)),
+    ] {
+        function.temps.push(MirTemp { ty: dst.ty });
+        function
+            .semantic
+            .registers
+            .insert(dst.temp.index(), Ty::builtin(ty));
+        block
+            .instructions
+            .push(Instruction::LoadConst { dst, constant });
+        block.instruction_spans.push(Default::default());
+        block.instruction_scopes.push(0);
+    }
+    block.terminator = Some(Terminator::Return(Some(character)));
     verify_mir(module.clone(), &Default::default()).unwrap();
-    for invalid_operation in [
-        Instruction::Binary {
-            dst: value,
-            op: BinaryOp::Add,
-            lhs: value,
-            rhs: value,
-        },
-        Instruction::Convert {
-            dst: value,
-            src: value,
-            conversion: NumericConversion {
-                source: BuiltinType::Char,
-                target: BuiltinType::U32,
+
+    let result = MirValue {
+        temp: TempId::new(2),
+        ty: ValueType::Char,
+    };
+    for (invalid_operation, result_type, reason) in [
+        (
+            Instruction::Binary {
+                dst: result,
+                op: BinaryOp::Add,
+                lhs: character,
+                rhs: character,
             },
-        },
-        Instruction::Convert {
-            dst: value,
-            src: value,
-            conversion: NumericConversion {
-                source: BuiltinType::U32,
-                target: BuiltinType::Char,
+            BuiltinType::Char,
+            "invalid binary operand representation or unlowered short-circuit operation",
+        ),
+        (
+            Instruction::Convert {
+                dst: MirValue {
+                    ty: ValueType::I64,
+                    ..result
+                },
+                src: character,
+                conversion: NumericConversion {
+                    source: BuiltinType::Char,
+                    target: BuiltinType::U32,
+                },
             },
-        },
+            BuiltinType::U32,
+            "invalid numeric conversion",
+        ),
+        (
+            Instruction::Convert {
+                dst: result,
+                src: integer,
+                conversion: NumericConversion {
+                    source: BuiltinType::U32,
+                    target: BuiltinType::Char,
+                },
+            },
+            BuiltinType::Char,
+            "invalid numeric conversion",
+        ),
     ] {
         let mut invalid = module.clone();
-        let block = &mut invalid.functions[0].blocks[0];
+        let function = &mut invalid.functions[0];
+        let dst = invalid_operation.output().unwrap();
+        function.temps.push(MirTemp { ty: dst.ty });
+        function
+            .semantic
+            .registers
+            .insert(dst.temp.index(), Ty::builtin(result_type));
+        function.effects = function.effects.union(invalid_operation.effects());
+        let block = &mut function.blocks[0];
         block.instructions.push(invalid_operation);
         block.instruction_spans.push(Default::default());
         block.instruction_scopes.push(0);
-        assert!(matches!(
-            verify_mir(invalid, &Default::default()),
-            Err(error) if error.instruction == Some(1)
-                && matches!(error.kind, MirVerificationErrorKind::Contract(_))
-        ));
+        let error = verify_mir(invalid, &Default::default())
+            .expect_err("character arithmetic or conversion was admitted");
+        assert_eq!(error.instruction, Some(2), "{error:?}");
+        assert_eq!(
+            error.kind,
+            MirVerificationErrorKind::Contract(ContractError::InvalidOperation { reason })
+        );
     }
     // A valid scalar in the wrong physical domain must also reject in memory.
     module.functions[0].blocks[0].instructions[0] = Instruction::LoadConst {
-        dst: value,
+        dst: character,
         constant: Constant::I64(65),
     };
-    assert!(matches!(
-        verify_mir(module, &Default::default()),
-        Err(error) if error.instruction == Some(0)
-    ));
+    let error = verify_mir(module, &Default::default())
+        .expect_err("numeric constant was admitted to a character temporary");
+    assert_eq!(error.instruction, Some(0), "{error:?}");
+    assert_eq!(
+        error.kind,
+        MirVerificationErrorKind::Contract(ContractError::TypeMismatch {
+            context: "constant destination",
+            expected: ValueType::I64,
+            found: ValueType::Char,
+        })
+    );
 }
 
 #[test]
@@ -357,7 +403,6 @@ fn source_free_array_elements_require_exact_host_identity_in_consumer_closure() 
         definition: definition.clone(),
     });
     provider.abi.public_items.push(PublicItem::Type(definition));
-    // No element values or destination semantic facts can independently reject the operand.
     let array = |declaration| Instruction::MakeArray {
         dst: MirValue {
             temp: TempId::new(0),
@@ -370,6 +415,10 @@ fn source_free_array_elements_require_exact_host_identity_in_consumer_closure() 
     function.temps.push(MirTemp {
         ty: ValueType::HeapObject,
     });
+    function
+        .semantic
+        .registers
+        .insert(0, Ty::array(Box::new(Ty::host(host.clone()))));
     function.effects = array(host.clone()).effects();
     function.blocks[0].instructions.push(array(host));
     function.blocks[0]
@@ -408,27 +457,38 @@ fn whole_program_analysis_budget_cannot_be_reset_by_splitting_modules() {
         .map(|index| {
             let mut module = module(&format!("member{index}"));
             let function = &mut module.functions[0];
-            // Keep each canonical layout operand within its evidence byte limit;
-            // grow point count instead to exhaust the aggregate analysis matrix.
+            // Keep the frame within the canonical layout byte limit. Grow the
+            // analysis matrix with stores, which add points but no SSA definitions.
             function.temps = vec![
                 MirTemp {
                     ty: ValueType::Unit
                 };
-                512
+                511
             ];
+            function.locals.push(MirLocal {
+                name: "sink".into(),
+                ty: ValueType::Unit,
+            });
+            let unit = Ty::builtin(BuiltinType::Unit);
+            function.semantic.locals.insert(0, unit.clone());
+            function.semantic.registers.insert(0, unit);
+            let value = MirValue {
+                temp: TempId::new(0),
+                ty: ValueType::Unit,
+            };
+            let store = Instruction::StoreLocal {
+                local: LocalId::new(0),
+                src: value,
+            };
+            function.effects = store.effects();
             let block = &mut function.blocks[0];
-            block.instructions = vec![
-                Instruction::LoadConst {
-                    dst: MirValue {
-                        temp: TempId::new(0),
-                        ty: ValueType::Unit
-                    },
-                    constant: Constant::Unit,
-                };
-                16_384
-            ];
-            block.instruction_spans = vec![Default::default(); 16_384];
-            block.instruction_scopes = vec![0; 16_384];
+            block.instructions.push(Instruction::LoadConst {
+                dst: value,
+                constant: Constant::Unit,
+            });
+            block.instructions.resize(16_384, store);
+            block.instruction_spans = vec![Default::default(); block.instructions.len()];
+            block.instruction_scopes = vec![0; block.instructions.len()];
             module
         })
         .collect::<Vec<_>>();
@@ -438,11 +498,14 @@ fn whole_program_analysis_budget_cannot_be_reset_by_splitting_modules() {
         .skip(1)
         .map(|module| module.identity.clone())
         .collect();
-    let error = verify_modules(modules).unwrap_err();
-    assert!(matches!(
-        error.kind,
-        ProgramErrorKind::Verification(error) if matches!(error.kind,
+    let root = modules[0].identity.clone();
+    let error =
+        verify_modules(modules).expect_err("program exceeded the aggregate analysis budget");
+    assert_ne!(*error.module, root, "{error:?}");
+    assert!(
+        matches!(&error.kind, ProgramErrorKind::Verification(error) if matches!(error.kind,
             MirVerificationErrorKind::Limit { resource: "MIR analysis state bytes", .. }
-        )
-    ));
+        )),
+        "{error:?}"
+    );
 }

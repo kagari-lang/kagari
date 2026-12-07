@@ -4,6 +4,7 @@ use crate::source::lower::{
     MirLoweringError,
     debug::capture_origin,
     instances::{InstancePlanner, InterfaceBridgeRequest},
+    value_types::verify_exact_types,
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
@@ -182,8 +183,14 @@ impl InterfaceBridges {
                         .map(|(i, p)| (i, p.ty.clone()))
                         .collect(),
                     result: Some(result_type.clone()),
-                    registers: Default::default(),
+                    registers: params
+                        .iter()
+                        .map(|p| p.ty.clone())
+                        .chain([result_type.clone()])
+                        .enumerate()
+                        .collect(),
                 },
+                carriers: Default::default(),
                 id: InstanceId::new(self.functions.len()),
                 instance,
                 name: format!(
@@ -210,6 +217,8 @@ impl InterfaceBridges {
                     .collect(),
                 temps,
                 blocks: vec![BasicBlock {
+                    parameters: Vec::new(),
+                    edge_arguments: Default::default(),
                     instructions,
                     instruction_spans: vec![span; count],
                     instruction_scopes: vec![0; count],
@@ -241,6 +250,7 @@ impl InterfaceBridges {
                     }],
                 },
             };
+            verify_exact_types(&function, &planner.options.cancel)?;
             function.debug.source = capture_origin(
                 &function,
                 Some(planner.source_module(&origin)?.source()),

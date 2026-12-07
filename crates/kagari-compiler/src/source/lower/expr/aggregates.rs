@@ -1,7 +1,7 @@
 use crate::source::elaborate::model::{HostFields, IndexRead};
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
 use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::abi::representation::ValueType;
+
 use kagari_hir::hir::ids::ExprId;
 use kagari_mir::instruction::{Instruction, MirValue, PathRef, StructFieldInit};
 use kagari_sema::types::TyExt;
@@ -19,7 +19,7 @@ impl FunctionLowerer<'_, '_> {
             ControlFlow::Continue(elements) => elements,
             ControlFlow::Break(value) => return Ok(value),
         };
-        let dst = self.alloc_temp(self.expr_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::MakeTuple { dst, elements });
         Ok(dst)
     }
@@ -33,7 +33,7 @@ impl FunctionLowerer<'_, '_> {
             ControlFlow::Continue(elements) => elements,
             ControlFlow::Break(value) => return Ok(value),
         };
-        let dst = self.alloc_temp(self.expr_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::MakeArray {
             dst,
             element: self.array_element_type(expr_id)?,
@@ -57,22 +57,11 @@ impl FunctionLowerer<'_, '_> {
             }
             values.push(value);
         }
-        let source = self
-            .expression_type(expr_id)
-            .ok_or(MirLoweringError::MissingExprType(expr_id))?;
-        let ty = self
-            .planner
-            .arguments(
-                &[source],
-                &self.instance.substitution,
-                self.function.debug.source_span,
-            )?
-            .remove(0);
-        let ty = self.planner.encode_type(&ty);
+        let ty = self.expr_semantic_type(expr_id)?;
         let mut values = values.into_iter();
         let first = start.and_then(|_| values.next());
         let last = end.and_then(|_| values.next());
-        let dst = self.alloc_temp(ValueType::HeapObject);
+        let dst = self.alloc_temp(ty.clone());
         self.emit(Instruction::MakeRange {
             dst,
             start: first,
@@ -145,12 +134,7 @@ impl FunctionLowerer<'_, '_> {
                             "checked struct update field",
                         ))?;
                 let ty = signature.ty.substitute(&substitution);
-                let value = self.alloc_temp(self.value_type(&ty)?);
-                let semantic = self.semantic_type(&ty)?;
-                self.function
-                    .semantic
-                    .registers
-                    .insert(value.temp.index(), semantic);
+                let value = self.alloc_temp(self.semantic_type(&ty)?);
                 let slot = field.slot;
                 self.emit(Instruction::ReadAggregateField {
                     dst: value,
@@ -160,7 +144,7 @@ impl FunctionLowerer<'_, '_> {
                 lowered_fields.push(StructFieldInit { slot, value });
             }
         }
-        let dst = self.alloc_temp(self.expr_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::MakeStruct {
             dst,
             structure: self.expr_nominal_instance(expr_id)?,
@@ -179,7 +163,7 @@ impl FunctionLowerer<'_, '_> {
             return Ok(root_or_view);
         }
 
-        let dst = self.alloc_temp(self.expr_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         let (declaration, fingerprint) =
             self.planner
                 .bind_host_fields(checked.owner, &checked.fields, false)?;
@@ -213,7 +197,7 @@ impl FunctionLowerer<'_, '_> {
             .expression_type(receiver)
             .ok_or(MirLoweringError::MissingExprType(receiver))?;
         let field = self.aggregate_field_ref(&field, &receiver_ty)?;
-        let dst = self.alloc_temp(self.expr_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::ReadAggregateField { dst, base, field });
         Ok(dst)
     }
@@ -236,7 +220,7 @@ impl FunctionLowerer<'_, '_> {
         if let IndexRead::Method(call) = operation {
             return self.lower_selected_operator(&call, &[base, index]);
         }
-        let dst = self.alloc_temp(self.expr_type(expr_id)?);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::ReadAggregateIndex { dst, base, index });
         Ok(dst)
     }

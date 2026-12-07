@@ -69,7 +69,7 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
     );
     let source = checked(&sources, root);
     let options = MirLoweringOptions {
-        optimization: Some(Default::default()),
+        optimization: Default::default(),
         ..Default::default()
     };
     let candidate =
@@ -182,7 +182,7 @@ fn publication_keeps_preoptimization_tokens_and_executable_recipe() {
     let program = lower_program_to_mir(
         &compilation(&source),
         &MirLoweringOptions {
-            optimization: Some(Default::default()),
+            optimization: Default::default(),
             ..Default::default()
         },
     )

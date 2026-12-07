@@ -238,11 +238,31 @@ fn nested_irrefutable_alternatives_merge_chosen_values_before_capture_allocation
         1,
         "alternatives must share one captured-var cell"
     );
-    let values = instructions
+    let (join, position) = function
+        .blocks
         .iter()
-        .filter_map(|instruction| match instruction {
-            Instruction::Move { dst, src } if *dst == cells[0] => Some(*src),
-            _ => None,
+        .enumerate()
+        .find_map(|(index, block)| {
+            block
+                .parameters
+                .iter()
+                .position(|&value| value == cells[0])
+                .map(|position| (index, position))
+        })
+        .expect("only the merged value initializes the cell");
+    let values = function
+        .blocks
+        .iter()
+        .flat_map(|block| {
+            block
+                .terminator
+                .as_ref()
+                .unwrap()
+                .successors()
+                .into_iter()
+                .zip(&block.edge_arguments)
+                .filter(|(target, _)| target.index() == join)
+                .map(|(_, args)| args[position])
         })
         .collect::<Vec<_>>();
     assert_eq!(values.len(), 2);

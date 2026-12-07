@@ -428,7 +428,7 @@ fn source_text_chunks<'a>(
 /// Semantic lowering settings intentionally have no request cancellation token.
 #[derive(Debug, Clone)]
 struct LoweringSettings {
-    optimization: Option<PassOptions>,
+    optimization: PassOptions,
     max_generic_instances: usize,
     max_type_nodes: usize,
     max_type_depth: usize,
@@ -725,9 +725,10 @@ mod tests {
             max_type_depth: 65,
             max_instructions: 1_000_001,
             cancel: cancel.clone(),
-            optimization: Some(PassOptions {
+            optimization: PassOptions {
                 max_work: 1_000_001,
-            }),
+                ..PassOptions::default()
+            },
         };
         let compilation = Compilation::lower(&checked, &options).unwrap();
         let capsule = compilation.inputs().clone();
@@ -760,7 +761,7 @@ mod tests {
             ),
             (1025, 8193, 65, 1_000_001)
         );
-        assert_eq!(lowering.optimization.as_ref().unwrap().max_work, 1_000_001);
+        assert_eq!(lowering.optimization.max_work, 1_000_001);
         let rebuilt = capsule.checked().recheck(&request).unwrap();
         assert_eq!(
             rebuilt

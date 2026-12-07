@@ -206,6 +206,12 @@ fn live_entries(
         {
             transfer(function, instruction, point, &mut state, context, budget)?;
         }
+        // Parameters are defined before the first point, not live into the predecessor.
+        let parameters = &function.blocks[index].parameters;
+        budget.work(parameters.len(), context)?;
+        for parameter in parameters {
+            remove(&mut state, parameter.temp.index());
+        }
         if state != entries[index] {
             entries[index] = state;
             for &predecessor in &initialized.predecessors[index] {
@@ -265,14 +271,22 @@ fn live_at_terminator(
     budget: &mut Budget,
 ) -> Result<Vec<u64>, MirVerificationError> {
     let mut state = block.terminator().debug_available.words.clone();
-    let terminator = function.blocks[index]
-        .terminator
-        .as_ref()
-        .expect("verified terminator");
+    let source = &function.blocks[index];
+    let terminator = source.terminator.as_ref().expect("verified terminator");
     budget.work(state.len().saturating_mul(3).saturating_add(1), context)?;
-    for successor in terminator.successors() {
+    for (successor, arguments) in terminator
+        .successors()
+        .into_iter()
+        .zip(&source.edge_arguments)
+    {
         for (word, &incoming) in state.iter_mut().zip(&entries[successor.index()]) {
             *word |= incoming;
+        }
+        // Passing an argument uses it at the end of this block, even if its
+        // parameter is unused or another edge goes to the same target.
+        budget.work(arguments.len(), context)?;
+        for argument in arguments {
+            flow::insert(&mut state, argument.temp.index());
         }
     }
     if let Some(value) = terminator.input() {

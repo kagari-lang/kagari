@@ -1,8 +1,11 @@
 //! Declaration-driven enum operations used by protocol lowering.
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
-use kagari_exec::abi::representation::ValueType;
+
 use kagari_sema::types::TyExt;
-use kagari_types::ty::{Ty, TyKind};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 use kagari_mir::instruction::{Instruction, MirValue};
 
@@ -19,7 +22,7 @@ impl FunctionLowerer<'_, '_> {
             &self.instance.substitution,
             self.function.debug.source_span,
         )?;
-        let dst = self.alloc_temp(ValueType::Bool);
+        let dst = self.alloc_builtin(BuiltinType::Bool);
         self.emit(Instruction::TestEnumVariant {
             dst,
             value,
@@ -62,11 +65,7 @@ impl FunctionLowerer<'_, '_> {
             &self.instance.substitution,
             self.function.debug.source_span,
         )?;
-        let dst = self.alloc_temp(self.value_type(&member)?);
-        self.function
-            .semantic
-            .registers
-            .insert(dst.temp.index(), self.semantic_type(&member)?);
+        let dst = self.alloc_temp(self.semantic_type(&member)?);
         self.emit(Instruction::ReadEnumPayload {
             dst,
             value,

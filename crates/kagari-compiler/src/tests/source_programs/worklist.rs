@@ -488,14 +488,16 @@ fn worklist_chain_and_converging_demands_do_not_regenerate_bodies() {
 
 #[test]
 fn worklist_retained_demands_do_not_regenerate_bodies() {
-    for (shape, optimization) in [
-        (Shape::Chain(4), None),
-        (Shape::Fanout(4), Some(Default::default())),
+    for (shape, options) in [
+        (Shape::Chain(4), MirLoweringOptions::default()),
+        (
+            Shape::Fanout(4),
+            MirLoweringOptions {
+                optimization: Default::default(),
+                ..Default::default()
+            },
+        ),
     ] {
-        let options = MirLoweringOptions {
-            optimization,
-            ..Default::default()
-        };
         let measurement = measure(fixture(shape), true, options);
         assert_no_regeneration(&measurement.program, measurement.counts);
     }

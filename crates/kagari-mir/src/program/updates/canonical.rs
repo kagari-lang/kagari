@@ -101,9 +101,13 @@ pub(super) fn extract(
     });
     for (block_index, block) in function.blocks.iter().enumerate() {
         budget.visit()?;
+        let mut operands = vec![CanonicalOperand::Block(block_index as u32)];
+        if !block.parameters.is_empty() {
+            operands.push(bytes(&block.parameters, budget)?);
+        }
         body.actual_instructions.push(CanonicalInstruction {
             opcode: 1,
-            operands: vec![CanonicalOperand::Block(block_index as u32)],
+            operands,
         });
         for instruction in &block.instructions {
             budget.visit()?;
@@ -192,15 +196,23 @@ pub(super) fn extract(
                 operands,
             });
         }
+        let mut operands = vec![bytes(
+            block
+                .terminator
+                .as_ref()
+                .ok_or(UpdateError::InvalidEvidence)?,
+            budget,
+        )?];
+        if block
+            .edge_arguments
+            .iter()
+            .any(|arguments| !arguments.is_empty())
+        {
+            operands.push(bytes(&block.edge_arguments, budget)?);
+        }
         body.actual_instructions.push(CanonicalInstruction {
             opcode: 3,
-            operands: vec![bytes(
-                block
-                    .terminator
-                    .as_ref()
-                    .ok_or(UpdateError::InvalidEvidence)?,
-                budget,
-            )?],
+            operands,
         });
     }
     body.instructions = body.actual_instructions.clone();

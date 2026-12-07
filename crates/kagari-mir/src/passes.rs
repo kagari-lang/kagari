@@ -9,15 +9,29 @@ use kagari_base::cancellation::CancellationToken;
 use crate::verify::{
     MirVerificationError, MirVerificationErrorKind, VerifiedMirModule, verify_mir,
 };
+mod cfg;
 mod compaction;
 mod constants;
 mod copies;
+mod cse;
 mod dead;
+mod licm;
+mod memory;
+pub mod promotion;
 mod rotation;
 mod scalar;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OptLevel {
+    None,
+    Debug,
+    #[default]
+    Release,
+}
+
 #[derive(Debug, Clone)]
 pub struct PassOptions {
+    pub level: OptLevel,
     /// Visits, operand accesses, temporary-state initialization and compaction moves.
     /// MIR verification/analysis additionally enforces its own resource bounds.
     pub max_work: usize,
@@ -26,6 +40,7 @@ pub struct PassOptions {
 impl Default for PassOptions {
     fn default() -> Self {
         Self {
+            level: OptLevel::Release,
             max_work: 1_000_000,
         }
     }
@@ -61,15 +76,24 @@ pub fn optimize(
     };
     work.charge(0)?;
     let mut statistics = PassStatistics::default();
+    if options.level == OptLevel::None {
+        return Ok(PassResult { module, statistics });
+    }
     let mut raw = module.into_unverified();
     constants::simplify(&mut raw, &mut statistics, &mut work)?;
     // Rotate closed conditions before copy propagation shares their snapshots
     // with the body. The subsequent copy pass meets the new incoming edges.
     rotation::apply(&mut raw, &mut work)?;
     copies::simplify(&mut raw, &mut statistics, &mut work)?;
+    if options.level == OptLevel::Release {
+        memory::apply(&mut raw, &mut statistics, &mut work)?;
+        cfg::apply(&mut raw, &mut work)?;
+        cse::apply(&mut raw, &mut work)?;
+        licm::apply(&mut raw, &mut work)?;
+    }
     let module = verify_mir(raw, cancel)?;
     let removals = dead::find(&module, &mut work)?;
-    statistics.dead_operations_removed = removals.len();
+    statistics.dead_operations_removed += removals.len();
     let module = if removals.is_empty() {
         module
     } else {

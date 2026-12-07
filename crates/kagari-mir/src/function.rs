@@ -1,12 +1,13 @@
 use crate::{
     debug::MirFunctionDebugMetadata,
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{CallTarget, ConstructionTarget, Instruction, InstructionBuffer, Terminator},
+    instruction::{
+        CallTarget, ConstructionTarget, Instruction, InstructionBuffer, MirValue, Terminator,
+    },
 };
 use kagari_base::{identity::ModuleIdentity, span::Span};
-use kagari_exec::abi::representation::ValueType;
-
 use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
     call_contracts::evidence::EvidenceRef,
     declarations::TypeDeclaration,
     effects::EffectSet,
@@ -18,8 +19,9 @@ use kagari_exec::{
 };
 use kagari_types::ty::{NominalTy, Ty};
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, fmt, iter};
+use std::{borrow::Cow, collections::BTreeMap, fmt, iter};
 
+pub(crate) mod dominance;
 pub mod uses;
 
 /// Editable MIR facts without executable verification evidence.
@@ -48,6 +50,7 @@ pub struct MirModule {
 #[derive(Debug, Clone)]
 pub struct MirFunction {
     pub semantic: SemanticSlots,
+    pub carriers: MirCarriers,
     pub id: InstanceId,
     pub instance: ConcreteFunctionIdentity,
     pub name: String,
@@ -61,7 +64,62 @@ pub struct MirFunction {
     pub debug: MirFunctionDebugMetadata,
 }
 
+/// Exceptional MIR storage forms. Ordinary values use their concrete `Ty`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MirCarrier {
+    /// An internal shared cell whose stored value has the slot's semantic type.
+    Cell,
+}
+
+/// Sparse carrier tags over the function's existing semantic slot types.
+/// A Host path view still has its declared Host type; lifetime provenance is
+/// checked separately, including through ordinary locals and aggregate fields.
+#[derive(Debug, Clone, Default)]
+pub struct MirCarriers {
+    pub locals: BTreeMap<usize, MirCarrier>,
+    pub registers: BTreeMap<usize, MirCarrier>,
+}
+
+/// Exact semantic type of a concrete MIR slot, independent of its ABI width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MirTy<'a> {
+    Value(&'a Ty),
+    Cell(&'a Ty),
+}
+
+impl<'a> MirTy<'a> {
+    pub fn new(ty: &'a Ty, carrier: Option<MirCarrier>) -> Self {
+        match carrier {
+            None => Self::Value(ty),
+            Some(MirCarrier::Cell) => Self::Cell(ty),
+        }
+    }
+
+    pub fn representation(self) -> ValueType {
+        match self {
+            Self::Value(ty) => semantic_representation(ty),
+            Self::Cell(_) => ValueType::HeapObject,
+        }
+    }
+}
+
 impl MirFunction {
+    pub fn local_type(&self, slot: LocalId) -> Option<MirTy<'_>> {
+        let index = slot.index();
+        Some(MirTy::new(
+            self.semantic.locals.get(&index)?,
+            self.carriers.locals.get(&index).copied(),
+        ))
+    }
+
+    pub fn temp_type(&self, slot: TempId) -> Option<MirTy<'_>> {
+        let index = slot.index();
+        Some(MirTy::new(
+            self.semantic.registers.get(&index)?,
+            self.carriers.registers.get(&index).copied(),
+        ))
+    }
+
     /// Canonical logical point order: entry block first, then block ID order.
     /// Requires the valid entry guaranteed by MIR verification.
     pub fn emission_order(&self) -> impl Iterator<Item = (usize, &BasicBlock)> {
@@ -105,11 +163,18 @@ impl fmt::Display for MirFunction {
             self.entry.index()
         )?;
         for (index, block) in self.blocks.iter().enumerate() {
-            writeln!(f, "  bb{index}:")?;
+            if block.parameters.is_empty() {
+                writeln!(f, "  bb{index}:")?;
+            } else {
+                writeln!(f, "  bb{index}{:?}:", block.parameters)?;
+            }
             for instruction in &block.instructions {
                 writeln!(f, "    {instruction:?}")?;
             }
             match &block.terminator {
+                Some(terminator) if block.edge_arguments.iter().any(|args| !args.is_empty()) => {
+                    writeln!(f, "    {terminator:?} {:?}", block.edge_arguments)?;
+                }
                 Some(terminator) => writeln!(f, "    {terminator:?}")?,
                 None => writeln!(f, "    <missing terminator>")?,
             }
@@ -224,6 +289,11 @@ pub struct MirTemp {
 
 #[derive(Debug, Clone)]
 pub struct BasicBlock {
+    /// Values defined at entry, in the same order as every incoming edge's arguments.
+    pub parameters: Vec<MirValue>,
+    /// Arguments in terminator successor order: jump or then, followed by else.
+    /// A missing successor has no arguments.
+    pub edge_arguments: [Vec<MirValue>; 2],
     pub instructions: InstructionBuffer,
     pub instruction_spans: SourceSpanBuffer,
     pub instruction_scopes: Vec<usize>,

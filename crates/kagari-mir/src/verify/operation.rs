@@ -111,8 +111,7 @@ pub(super) fn verify(
                 context.expect(argument.ty, parameter.ty, "Future capture")?;
                 if invalid_retained_slot(argument.ty, callee.semantic.params.get(&index))
                     || !callee.semantic.params.contains_key(&index)
-                    || function.semantic.registers.get(&argument.temp.index())
-                        != callee.semantic.params.get(&index)
+                    || function.temp_type(argument.temp) != callee.local_type(parameter.local)
                 {
                     return Err(invalid());
                 }
@@ -297,6 +296,9 @@ pub(super) fn verify(
                 }
                 for (arg, param) in args.iter().zip(&callee.params) {
                     context.expect(arg.ty, param.ty, "call argument")?;
+                    if function.temp_type(arg.temp) != callee.local_type(param.local) {
+                        return Err(context.error(Error::InvalidCall(*target)));
+                    }
                 }
                 contracts::verify_call_dst(dst.map(|v| v.ty), callee.return_type)
                     .map_err(contract)?;
@@ -452,11 +454,11 @@ pub(super) fn verify(
                     found: captures.len(),
                 }));
             }
-            for (index, (capture, param)) in captures.iter().zip(&callee.params).enumerate() {
+            for (capture, param) in captures.iter().zip(&callee.params) {
                 context.expect(capture.ty, param.ty, "closure capture")?;
                 let source = function.semantic.registers.get(&capture.temp.index());
                 if invalid_retained_slot(capture.ty, source)
-                    || source != callee.semantic.params.get(&index)
+                    || function.temp_type(capture.temp) != callee.local_type(param.local)
                 {
                     return Err(context.error(Error::InvalidCall(*target)));
                 }

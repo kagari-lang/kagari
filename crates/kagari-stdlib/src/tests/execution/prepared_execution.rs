@@ -33,6 +33,7 @@ use kagari_exec::{
     native::{ExecutableFunctionArtifact, NativeCompilationProduct},
 };
 
+use kagari_mir::passes::{OptLevel, PassOptions};
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use rstest::rstest;
@@ -50,7 +51,14 @@ fn compile(source: &str, optimize: bool) -> BytecodeProgram {
     let mir = lower_program_to_mir(
         &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
         &MirLoweringOptions {
-            optimization: optimize.then(Default::default),
+            optimization: PassOptions {
+                level: if optimize {
+                    OptLevel::Release
+                } else {
+                    OptLevel::None
+                },
+                ..PassOptions::default()
+            },
             ..Default::default()
         },
     )

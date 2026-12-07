@@ -45,6 +45,7 @@ fn fixture() -> MirProgram {
     };
     let result = Ty::builtin(BuiltinType::I32);
     let function = MirFunction {
+        carriers: Default::default(),
         semantic: SemanticSlots {
             result: Some(result.clone()),
             registers: [(0, result.clone())].into(),
@@ -58,6 +59,8 @@ fn fixture() -> MirProgram {
         locals: vec![],
         temps: vec![MirTemp { ty: ValueType::I32 }],
         blocks: vec![BasicBlock {
+            parameters: Vec::new(),
+            edge_arguments: Default::default(),
             instructions: vec![Instruction::LoadConst {
                 dst: MirValue {
                     temp: TempId::new(0),

@@ -2,7 +2,7 @@
 
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
 use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::abi::representation::ValueType;
+
 use kagari_hir::hir::ids::ExprId;
 use kagari_mir::instruction::{Instruction, MirValue, ValueBuffer};
 use kagari_types::ty::Ty;
@@ -21,7 +21,7 @@ impl FunctionLowerer<'_, '_> {
         let function = self
             .planner
             .enqueue_local_function_value(&declaration, arguments, span)?;
-        let dst = self.alloc_temp(ValueType::HeapObject);
+        let dst = self.alloc_temp(self.expr_semantic_type(expr)?);
         self.emit(Instruction::MakeClosure {
             dst,
             function,

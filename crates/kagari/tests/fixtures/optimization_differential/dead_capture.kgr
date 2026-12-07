@@ -1,0 +1,12 @@
+fn answer(captured: i32) -> i32 {
+    if false {
+        val read = || captured;
+        read() + 1
+    } else {
+        captured
+    }
+}
+
+fn main() -> i32 {
+    answer(42)
+}

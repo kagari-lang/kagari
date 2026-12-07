@@ -62,6 +62,10 @@ fn simplify_function(
             definitions[dst.temp.index()] += 1;
         }
     }
+    for parameter in function.blocks.iter().flat_map(|block| &block.parameters) {
+        work.charge(1)?;
+        definitions[parameter.temp.index()] += 1;
+    }
     let mut aliases = function
         .temps
         .iter()
@@ -205,6 +209,10 @@ fn simplify_function(
         work.charge(1)?;
         if let Some(terminator) = &mut block.terminator {
             terminator.rewrite_input(|value| *value = aliases[value.temp.index()]);
+        }
+        for value in block.edge_arguments.iter_mut().flatten() {
+            work.charge(1)?;
+            *value = aliases[value.temp.index()];
         }
     }
 

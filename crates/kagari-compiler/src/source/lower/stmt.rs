@@ -15,7 +15,7 @@ use kagari_hir::hir::{
     expr::Condition,
     ids::{BlockId, ExprId, PatternId, StmtId},
 };
-use kagari_mir::instruction::{Instruction, MirValue, Terminator};
+use kagari_mir::instruction::{MirValue, Terminator};
 use kagari_sema::typeck::table::ResolvedIteration;
 
 impl FunctionLowerer<'_, '_> {
@@ -173,9 +173,10 @@ impl FunctionLowerer<'_, '_> {
                     .ok_or(MirLoweringError::InvalidLoopControl)?;
                 if let Some(dst) = scope.break_value {
                     let value = self.lower_unit();
-                    self.emit(Instruction::Move { dst, src: value });
+                    self.jump_with_arguments(scope.break_block, &[(dst, value)]);
+                } else {
+                    self.set_terminator(Terminator::Jump(scope.break_block));
                 }
-                self.set_terminator(Terminator::Jump(scope.break_block));
                 Ok(())
             }
             CheckedStmtKind::BreakValue(expr) => {
@@ -191,8 +192,7 @@ impl FunctionLowerer<'_, '_> {
                 let dst = scope
                     .break_value
                     .ok_or(MirLoweringError::InvalidLoopControl)?;
-                self.emit(Instruction::Move { dst, src: value });
-                self.set_terminator(Terminator::Jump(scope.break_block));
+                self.jump_with_arguments(scope.break_block, &[(dst, value)]);
                 Ok(())
             }
             CheckedStmtKind::Continue => {

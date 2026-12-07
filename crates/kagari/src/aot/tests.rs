@@ -7,6 +7,7 @@ use crate::{
 };
 use bincode::{DefaultOptions, Options};
 use kagari_codegen_cranelift::CraneliftBackend;
+use kagari_mir::passes::OptLevel;
 use kagari_runtime::execution::JitExecutionStatus;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_runtime::{
@@ -65,7 +66,7 @@ fn compile(engine: &KagariEngine, source: &str, entry: ProgramEntry<'_>) -> AotB
         retain_native_input: true,
         ..Default::default()
     };
-    options.lowering.optimization = None;
+    options.lowering.optimization.level = OptLevel::None;
     let compilation = engine
         .compile(SourceFile::new("deployment.kgr", source), options)
         .unwrap();

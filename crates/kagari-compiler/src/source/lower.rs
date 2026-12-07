@@ -47,6 +47,7 @@ mod state;
 mod statics;
 mod stmt;
 mod support;
+mod value_types;
 
 #[derive(Debug)]
 pub enum MirLoweringError {
@@ -276,12 +277,9 @@ pub(crate) fn optimize_module(
     module: VerifiedMirModule,
     options: &MirLoweringOptions,
 ) -> Result<VerifiedMirModule, MirLoweringError> {
-    match &options.optimization {
-        Some(passes) => optimize(module, passes, &options.cancel)
-            .map(|result| result.module)
-            .map_err(verification_error),
-        None => Ok(module),
-    }
+    optimize(module, &options.optimization, &options.cancel)
+        .map(|result| result.module)
+        .map_err(verification_error)
 }
 
 fn verification_error(error: MirVerificationError) -> MirLoweringError {

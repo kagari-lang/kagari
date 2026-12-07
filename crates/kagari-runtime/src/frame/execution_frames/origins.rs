@@ -35,10 +35,7 @@ fn selected_fault_origin_survives_stripped_source_free_execution() {
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let checked = snapshot.check_program(root, &Default::default()).unwrap();
-    let options = MirLoweringOptions {
-        optimization: None,
-        ..Default::default()
-    };
+    let options = MirLoweringOptions::default();
     let mir = lower_program_to_mir(
         &CheckedCompilation::from_program(&checked, &Default::default()).unwrap(),
         &options,

@@ -47,14 +47,7 @@ fn lower_budgeted_root(
 #[test]
 fn inherent_constant_lowers_the_selected_initializer_not_the_trait_default() {
     let program = common::program_ok(include_str!("../../tests/fixtures/inherent-constant.kgr"));
-    let module = lower_root(
-        &program,
-        &MirLoweringOptions {
-            optimization: None,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let module = lower_root(&program, &MirLoweringOptions::default()).unwrap();
     let main = module.functions.iter().find(|f| f.name == "main").unwrap();
     let values: Vec<_> = main
         .blocks
@@ -747,13 +740,33 @@ fn lowers_if_expression_into_branching_blocks() {
         function.blocks[0].terminator,
         Some(Terminator::Branch { .. })
     ));
+    let (join, block) = function
+        .blocks
+        .iter()
+        .enumerate()
+        .find(|(_, block)| !block.parameters.is_empty())
+        .unwrap();
+    let [result] = block.parameters.as_slice() else {
+        panic!("one result parameter")
+    };
+    assert!(matches!(block.terminator, Some(Terminator::Return(Some(value))) if value == *result));
+    let inputs: Vec<_> = function
+        .blocks
+        .iter()
+        .filter_map(|block| match block.terminator {
+            Some(Terminator::Jump(target)) if target.index() == join => {
+                Some(&block.edge_arguments[0])
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inputs.len(), 2);
     assert!(
-        function
-            .blocks
+        inputs
             .iter()
-            .flat_map(|block| block.instructions.iter())
-            .any(|instruction| matches!(instruction, Instruction::Move { .. }))
+            .all(|arguments| arguments.len() == 1 && arguments[0] != *result)
     );
+    assert_ne!(inputs[0], inputs[1]);
 }
 
 #[test]

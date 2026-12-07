@@ -15,8 +15,8 @@ use kagari_exec::{
 use kagari_hir::hir::{ids::ExprId, item::function::Function};
 use kagari_mir::{
     debug::MirCapturedBindingDebugInfo,
-    function::{MirFunction, MirParameter},
-    instruction::{Instruction, Terminator},
+    function::{MirCarrier, MirFunction},
+    instruction::Terminator,
 };
 use kagari_sema::{
     aggregates::CatalogView,
@@ -66,56 +66,16 @@ pub(crate) fn lower_callable<'a>(
     lowerer.function.debug.source_span = body.span;
     let mut values = Vec::new();
     for (index, ty) in iter::once(&body.receiver).chain(params.iter()).enumerate() {
-        let physical = lowerer.value_type(ty)?;
         let name = if index == 0 {
             "receiver".into()
         } else {
             format!("arg_{}", index - 1)
         };
-        let local = lowerer.alloc_local(name.clone(), physical, body.span);
-        lowerer
-            .function
-            .debug
-            .locals
-            .last_mut()
-            .unwrap()
-            .is_parameter = true;
-        lowerer.function.params.push(MirParameter {
-            name,
-            ty: physical,
-            local,
-        });
-        let semantic = lowerer.semantic_type(ty)?;
-        lowerer
-            .function
-            .semantic
-            .params
-            .insert(index, semantic.clone());
-        lowerer
-            .function
-            .semantic
-            .locals
-            .insert(local.index(), semantic.clone());
-        let value = lowerer.alloc_temp(physical);
-        lowerer
-            .function
-            .semantic
-            .registers
-            .insert(value.temp.index(), semantic);
-        lowerer.emit(Instruction::LoadLocal { dst: value, local });
-        values.push(value);
+        let local = lowerer.add_parameter(name, lowerer.semantic_type(ty)?, body.span, None);
+        values.push(lowerer.load_local(local)?);
     }
     let result = lowerer.with_debug_span(body.span, |lowerer| {
-        let packed = if params.is_empty() {
-            lowerer.lower_unit()
-        } else {
-            let dst = lowerer.alloc_temp(ValueType::HeapObject);
-            lowerer.emit(Instruction::MakeTuple {
-                dst,
-                elements: values[1..].iter().copied().collect(),
-            });
-            dst
-        };
+        let packed = lowerer.pack_arguments(values[1..].iter().copied().collect())?;
         lowerer.lower_applied_operator(
             body.interface,
             body.receiver,
@@ -258,40 +218,13 @@ pub(crate) fn lower_protocol<'a>(
         } else {
             &receiver
         };
-        let physical = lowerer.value_type(parameter)?;
-        let name = format!("arg_{index}");
-        let local = lowerer.alloc_local(name.clone(), physical, lowerer.function.debug.source_span);
-        lowerer
-            .function
-            .debug
-            .locals
-            .last_mut()
-            .expect("protocol parameter")
-            .is_parameter = true;
-        lowerer.function.params.push(MirParameter {
-            name,
-            ty: physical,
-            local,
-        });
-        let semantic = lowerer.semantic_type(parameter)?;
-        lowerer
-            .function
-            .semantic
-            .params
-            .insert(index, semantic.clone());
-        lowerer
-            .function
-            .semantic
-            .locals
-            .insert(local.index(), semantic.clone());
-        let value = lowerer.alloc_temp(physical);
-        lowerer
-            .function
-            .semantic
-            .registers
-            .insert(value.temp.index(), semantic);
-        lowerer.emit(Instruction::LoadLocal { dst: value, local });
-        args.push(value);
+        let local = lowerer.add_parameter(
+            format!("arg_{index}"),
+            lowerer.semantic_type(parameter)?,
+            lowerer.function.debug.source_span,
+            None,
+        );
+        args.push(lowerer.load_local(local)?);
     }
     let value = match protocol {
         Protocol::Neg
@@ -305,14 +238,8 @@ pub(crate) fn lower_protocol<'a>(
         | Protocol::From => {
             lowerer.lower_applied_operator(interface, receiver, &required.member, &args)?
         }
-        Protocol::PartialOrd => lowerer.emit_intrinsic(
-            RuntimePrimitive::ValuePartialCmp,
-            &args,
-            ValueType::HeapObject,
-        ),
-        Protocol::Ord => {
-            lowerer.emit_intrinsic(RuntimePrimitive::ValueCmp, &args, ValueType::HeapObject)
-        }
+        Protocol::PartialOrd => lowerer.emit_intrinsic(RuntimePrimitive::ValuePartialCmp, &args),
+        Protocol::Ord => lowerer.emit_intrinsic(RuntimePrimitive::ValueCmp, &args),
         Protocol::Debug | Protocol::Display => lowerer.emit_intrinsic(
             if protocol == Protocol::Debug {
                 RuntimePrimitive::ValueDebug
@@ -320,7 +247,6 @@ pub(crate) fn lower_protocol<'a>(
                 RuntimePrimitive::ValueDisplay
             },
             &args,
-            ValueType::Str,
         ),
         _ => lowerer.lower_protocol_body(protocol, &receiver, &args, 0)?,
     };
@@ -449,35 +375,12 @@ pub(crate) fn lower_closure<'a>(
     lowerer.function.debug.source_span = callable.span;
     for capture in captures {
         let name = format!("capture_{}", lowerer.function.params.len());
-        let physical = if capture.by_cell {
-            ValueType::HeapObject
-        } else {
-            lowerer.value_type(&capture.ty)?
-        };
-        let local = lowerer.alloc_local(name.clone(), physical, callable.span);
-        lowerer
-            .function
-            .debug
-            .locals
-            .last_mut()
-            .expect("capture local")
-            .is_parameter = true;
-        let semantic = lowerer.semantic_type(&capture.ty)?;
-        lowerer
-            .function
-            .semantic
-            .params
-            .insert(lowerer.function.params.len(), semantic.clone());
-        lowerer
-            .function
-            .semantic
-            .locals
-            .insert(local.index(), semantic);
-        lowerer.function.params.push(MirParameter {
+        let local = lowerer.add_parameter(
             name,
-            ty: physical,
-            local,
-        });
+            lowerer.semantic_type(&capture.ty)?,
+            callable.span,
+            capture.by_cell.then_some(MirCarrier::Cell),
+        );
         lowerer
             .function
             .debug
@@ -497,31 +400,12 @@ pub(crate) fn lower_closure<'a>(
         }
     }
     for param in callable.parameters {
-        let value_type = lowerer.value_type(&param.ty)?;
-        let local = lowerer.alloc_local(param.name.clone(), value_type, param.span);
-        lowerer
-            .function
-            .debug
-            .locals
-            .last_mut()
-            .expect("closure parameter")
-            .is_parameter = true;
-        let semantic = lowerer.semantic_type(&param.ty)?;
-        lowerer
-            .function
-            .semantic
-            .params
-            .insert(lowerer.function.params.len(), semantic.clone());
-        lowerer
-            .function
-            .semantic
-            .locals
-            .insert(local.index(), semantic);
-        lowerer.function.params.push(MirParameter {
-            name: param.name,
-            ty: value_type,
-            local,
-        });
+        let local = lowerer.add_parameter(
+            param.name,
+            lowerer.semantic_type(&param.ty)?,
+            param.span,
+            None,
+        );
         lowerer.locals.insert(param.id, local);
     }
     if is_factory {

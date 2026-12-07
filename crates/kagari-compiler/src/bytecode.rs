@@ -1,6 +1,7 @@
 use crate::bytecode::{
     debug::collect_debug_metadata,
     interfaces::{collect_interface_tables, interface_instances},
+    legacy_bridge::LegacyFunction,
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
@@ -41,13 +42,14 @@ use kagari_mir::{
         RuntimeHelper as MirRuntimeHelper, Terminator,
     },
     program::VerifiedMirProgram,
-    verify::VerifiedMirModule,
+    verify::{MirVerificationError, VerifiedMirModule},
 };
 use kagari_types::ty::{NominalTy, Ty};
 use std::{collections::HashMap, slice};
 
 mod debug;
 mod interfaces;
+mod legacy_bridge;
 mod parents;
 mod paths;
 mod placement;
@@ -57,6 +59,7 @@ mod tail;
 pub enum BytecodeLoweringError {
     UnlinkedSourceModules,
     InvalidBranchTarget(BlockId),
+    LegacyBridgeAnalysis(MirVerificationError),
     Verification(BytecodeVerificationError),
     ProgramValidation(ArtifactValidationError),
     InvalidNativeInterface,
@@ -124,6 +127,7 @@ fn lower_linked_module(
                 function,
                 ir.analysis(function.id).expect("sealed function facts"),
                 &mut context,
+                cancel,
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -328,10 +332,15 @@ impl BytecodeLoweringContext<'_> {
 }
 
 fn lower_function(
-    function: &MirFunction,
+    original: &MirFunction,
     analysis: &FunctionAnalysis,
     context: &mut BytecodeLoweringContext,
+    cancel: &CancellationToken,
 ) -> Result<BytecodeFunction, BytecodeLoweringError> {
+    let legacy = LegacyFunction::prepare(original, cancel)?;
+    let (function, analysis) = legacy.as_ref().map_or((original, analysis), |legacy| {
+        (&legacy.function, &legacy.analysis)
+    });
     context.local_count = function.locals.len();
     let block_offsets = compute_block_offsets(function, analysis);
     let mut instructions = Vec::new();
@@ -356,14 +365,14 @@ fn lower_function(
             .slots
             .insert(function.locals.len() + index, ty.clone());
     }
-    placement::project_scalar_facts(function, &mut semantic);
+
     let slots = function
         .locals
         .iter()
         .map(|local| local.ty)
         .chain(function.temps.iter().map(|temp| temp.ty))
         .collect::<Vec<_>>();
-    let debug = collect_debug_metadata(
+    let mut debug = collect_debug_metadata(
         function,
         analysis,
         &instruction_spans,
@@ -373,6 +382,9 @@ fn lower_function(
             .as_ref()
             .map(|owner| context.owner_ref(owner)),
     );
+    if let Some(legacy) = &legacy {
+        legacy.retain_source_debug_points(original, &mut debug);
+    }
     let metadata = FunctionMetadata {
         semantic,
         params: function.params.iter().map(|param| param.ty).collect(),

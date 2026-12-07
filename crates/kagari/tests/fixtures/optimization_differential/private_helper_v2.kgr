@@ -1,0 +1,7 @@
+fn helper() -> i32 {
+    2
+}
+
+pub fn factory() -> fn() -> i32 {
+    || 200 + helper()
+}

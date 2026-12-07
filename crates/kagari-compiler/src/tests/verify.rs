@@ -20,7 +20,7 @@ use kagari_exec::{
     type_wire::identity::PortableTypes,
 };
 use kagari_mir::{
-    function::{MirModule, MirTemp},
+    function::{BasicBlock, MirModule, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{CallTarget, Instruction, MirValue, PathRef, Terminator},
     program::{ProgramErrorKind, verify_program as verify_mir_program},
@@ -575,19 +575,23 @@ fn temporary_annotations_cannot_forge_their_storage_type() {
 #[test]
 fn requires_initialization_on_every_predecessor() {
     let source = "fn choose(flag: bool) -> i32 { if flag { 1 } else { 2 } }";
-    let valid = raw(source);
-    common::verify_edited(valid.clone()).unwrap();
-    let mut module = valid;
-    let branch = &mut module.functions[0].blocks[1];
-    let index = branch
-        .instructions
-        .iter()
-        .position(|i| matches!(i, Instruction::Move { .. }))
-        .unwrap();
-    branch.instructions.remove(index);
-    branch.instruction_spans.remove(index);
-    branch.instruction_scopes.remove(index);
-    assert!(matches!(reject(module), Error::UninitializedTemp(_)));
+    let mut module = raw(source);
+    common::verify_edited(module.clone()).unwrap();
+    let function = &mut module.functions[0];
+    let Some(Terminator::Branch {
+        then_block,
+        else_block,
+        ..
+    }) = function.blocks[function.entry.index()].terminator
+    else {
+        panic!("expected a branch in the entry block");
+    };
+    // The else value has the right type for the join, but is not defined on the then path.
+    let else_value = function.blocks[else_block.index()].edge_arguments[0][0];
+    function.blocks[then_block.index()].edge_arguments[0][0] = else_value;
+    let error = common::verify_edited(module).unwrap_err();
+    assert_eq!(error.block, Some(then_block));
+    assert_eq!(error.kind, Error::UninitializedTemp(else_value.temp));
 
     let mut module = raw("fn main() -> i32 { val x = 7; x }");
     let block = &mut module.functions[0].blocks[0];
@@ -708,7 +712,7 @@ fn readonly_path_modification_is_rejected_before_effects_or_flow() {
     };
     let block = &mut module.functions[0].blocks[0];
     block.instructions.push(Instruction::ModifyPath {
-        dst: Some(value),
+        dst: None,
         root_or_view: value,
         path: PathRef {
             declaration: None,
@@ -739,7 +743,17 @@ fn verification_bounds_the_flow_matrix_before_allocating_it() {
             ty: ValueType::Unit,
         },
     );
-    let block = function.blocks[0].clone();
+    let entry = &function.blocks[function.entry.index()];
+    let block = BasicBlock {
+        parameters: Vec::new(),
+        edge_arguments: Default::default(),
+        instructions: Vec::new(),
+        instruction_spans: Vec::new(),
+        instruction_scopes: Vec::new(),
+        terminator: Some(Terminator::Return(None)),
+        terminator_span: entry.terminator_span,
+        terminator_scope: entry.terminator_scope,
+    };
     function.blocks.resize(8193, block);
     assert_eq!(
         reject(module),

@@ -487,7 +487,7 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
     let input = compilation(&checked);
     let module = input.module(input.root()).unwrap();
     let options = MirLoweringOptions {
-        optimization: Some(Default::default()),
+        optimization: Default::default(),
         ..Default::default()
     };
     let inputs = ModuleLoweringInputs::new(&input, &options.cancel).unwrap();

@@ -1,12 +1,15 @@
 //! Debug observation follows an owned root across slices and observer replacement.
-use super::Fixture;
+use super::{Fixture, lifecycle::providers};
+use crate::engine::source::ArtifactOptions;
+use kagari_mir::passes::OptLevel;
 use kagari_runtime::{
-    debug::{DebugPauseReason, DebugSession, SourceBreakpoint},
+    debug::{DebugPauseReason, DebugSession, DebugWatch, SourceBreakpoint},
     error::RuntimeErrorKind,
     execution::owned::DriveResult,
-    native::completion::CompletionStatus,
+    native::{completion::CompletionStatus, conversion::context::ConversionContext},
     session::owned::OwnedExecution,
 };
+use rstest::rstest;
 use std::{num::NonZeroUsize, sync::atomic::Ordering};
 
 const SOURCE: &str = include_str!("../../../../../tests/fixtures/embedding/async/debugger.kgr");
@@ -25,9 +28,18 @@ fn drive(f: &mut Fixture, execution: &OwnedExecution) -> DriveResult {
     panic!("bounded debug driver");
 }
 
-#[test]
-fn async_debugger_drive_contract() {
-    let mut f = Fixture::authored(SOURCE, Default::default());
+#[rstest]
+#[case::none(OptLevel::None)]
+#[case::release(OptLevel::Release)]
+fn async_debugger_drive_contract(#[case] level: OptLevel) {
+    let mut options = ArtifactOptions::default();
+    options.lowering.optimization.level = level;
+    let mut f = Fixture::with_authored(
+        Default::default(),
+        Vec::new(),
+        Default::default(),
+        |engine, packages| providers::decode_with_options(engine, SOURCE, packages, options),
+    );
     f.runtime.collect_garbage().unwrap();
     let baseline = f.runtime.gc_stats();
     let left_future = f.invoke("left", &[]);
@@ -132,6 +144,7 @@ fn async_debugger_drive_contract() {
     let future = f.invoke("left", &[]);
     let resumed = f.start_future(&future);
     drop(future);
+    // `drive` collects while parked, with no observer snapshot rooting `parked_payload`.
     assert!(matches!(drive(&mut f, &resumed), DriveResult::Waiting));
     // Attaching to an already parked root resolves its pinned code before resumption.
     let mut replacement = DebugSession::new(&f.runtime).unwrap();
@@ -148,13 +161,40 @@ fn async_debugger_drive_contract() {
     };
     assert_eq!(result.unwrap().as_i32().unwrap(), 9);
     {
-        let debug = f.runtime.execution_observer::<DebugSession>().unwrap();
-        assert!(
-            debug
-                .pauses()
-                .iter()
-                .any(|pause| pause.execution == resumed.execution_id()
-                    && pause.reason == DebugPauseReason::Breakpoint(after))
+        let pause = f
+            .runtime
+            .execution_observer::<DebugSession>()
+            .unwrap()
+            .pauses()
+            .iter()
+            .find(|pause| {
+                pause.execution == resumed.execution_id()
+                    && pause.reason == DebugPauseReason::Breakpoint(after)
+            })
+            .expect("reattached root hits the post-await breakpoint")
+            .clone();
+        let frame = pause.top_frame().unwrap().id;
+        assert_eq!(
+            pause
+                .evaluate_watch(&mut f.runtime, frame, &DebugWatch::Binding("reply".into()))
+                .unwrap()
+                .as_i32(),
+            Some(8)
+        );
+        let payload = pause
+            .evaluate_watch(
+                &mut f.runtime,
+                frame,
+                &DebugWatch::Binding("parked_payload".into()),
+            )
+            .expect("debug-only local remains available after the await");
+        let owner = f.runtime.select_program(&f.module).unwrap();
+        assert_eq!(
+            ConversionContext::new(&mut f.runtime, &owner)
+                .unwrap()
+                .decode::<(i32, i32)>(&payload)
+                .unwrap(),
+            (10, 37)
         );
     }
     f.runtime.clear_execution_observer().unwrap();

@@ -55,6 +55,7 @@ pub(super) fn verify(
     reached[function.entry.index()] = true;
     let mut queued = vec![false; function.blocks.len()];
     let mut pending = vec![function.entry];
+    let mut edge_views = Vec::new();
     while let Some(id) = pending.pop() {
         queued[id.index()] = false;
         budget.work(width + 1, context)?;
@@ -108,17 +109,39 @@ pub(super) fn verify(
                 })?;
             }
         }
-        for successor in block
+        let context = Context {
+            block: Some(id),
+            span: block.terminator_span,
+            ..context
+        };
+        let successors = block
             .terminator
             .as_ref()
             .expect("verified terminator")
-            .successors()
-        {
+            .successors();
+        for (successor, arguments) in successors.into_iter().zip(&block.edge_arguments) {
             budget.work(width + 1, context)?;
             let next = successor.index();
+            let outgoing = if has_path_view && !arguments.is_empty() {
+                if edge_views.is_empty() {
+                    bytes = bytes.saturating_add(width.saturating_mul(size_of::<SlotFact>()));
+                    budget.scratch(bytes, context)?;
+                }
+                budget.work(width.saturating_add(arguments.len()), context)?;
+                edge_views.clone_from(&views);
+                // All argument facts come from the unchanged predecessor state:
+                // a loop edge may swap its own parameters before the join.
+                for (parameter, argument) in function.blocks[next].parameters.iter().zip(arguments)
+                {
+                    edge_views[parameter.temp.index()] = views[argument.temp.index()];
+                }
+                &edge_views
+            } else {
+                &views
+            };
             let mut changed = !reached[next];
             if reached[next] {
-                for (entry, out) in entries[next].iter_mut().zip(&views) {
+                for (entry, out) in entries[next].iter_mut().zip(outgoing) {
                     let view = shapes.join(entry.view, out.view, &mut |w, b| {
                         budget.projection(&mut bytes, w, b, context)
                     })?;
@@ -128,7 +151,7 @@ pub(super) fn verify(
                     *entry = merged;
                 }
             } else {
-                entries[next].clone_from_slice(&views);
+                entries[next].clone_from_slice(outgoing);
                 reached[next] = true;
             }
             if changed && !queued[next] {

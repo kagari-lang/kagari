@@ -5,95 +5,16 @@ mod transfers;
 use crate::bytecode::{collect_control_flow_targets, tail};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction as I, ConstantOperand, JumpTarget, Slot},
-    module::{BytecodeFunction, BytecodeSemanticSlots, RootSlotLayout},
+    module::{BytecodeFunction, RootSlotLayout},
 };
-use kagari_exec::{abi::representation::ValueType, contracts, operations::BinaryOp};
+use kagari_exec::abi::representation::ValueType;
 use kagari_mir::{
     analysis::{FunctionAnalysis, PointAnalysis},
     function::MirFunction,
     ids::BlockId,
-    instruction::{Instruction, MirValue},
+    instruction::Instruction,
 };
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
-
 const MAX_WORK: usize = 4_000_000;
-
-/// Project checked contracts for generated scalar values that have no source expression.
-/// In particular, compound assignment emits its local read/result without a HIR
-/// expression annotation. Never infer a narrow type from its shared physical tag.
-pub(super) fn project_scalar_facts(mir: &MirFunction, semantic: &mut BytecodeSemanticSlots) {
-    let homes = mir.locals.len();
-    let mut definitions = vec![0; mir.temps.len()];
-    for instruction in mir.blocks.iter().flat_map(|block| &block.instructions) {
-        if let Some(output) = instruction.output() {
-            definitions[output.temp.index()] += 1;
-        }
-    }
-    for (_, block) in mir.emission_order() {
-        for instruction in &block.instructions {
-            let Some(output) = instruction.output() else {
-                continue;
-            };
-            let slot = homes + output.temp.index();
-            if definitions[output.temp.index()] != 1
-                || !scalar(output.ty)
-                || semantic.slots.contains_key(&slot)
-            {
-                continue;
-            }
-            let value_type = |value: &MirValue| semantic.slots.get(&(homes + value.temp.index()));
-            let ty = match instruction {
-                Instruction::LoadLocal { local, .. } => semantic.slots.get(&local.index()).cloned(),
-                Instruction::Move { src, .. } => value_type(src).cloned(),
-                Instruction::Numeric { operation, .. }
-                | Instruction::Binary {
-                    op: BinaryOp::Numeric(operation),
-                    ..
-                } => operation.contract().map(|signature| signature.output),
-                Instruction::Convert { conversion, .. } => {
-                    conversion.contract().map(|(_, output)| output)
-                }
-                Instruction::Binary { op, lhs, rhs, .. } if value_type(lhs) == value_type(rhs) => {
-                    let result = contracts::binary_result(*op, lhs.ty, rhs.ty).ok();
-                    checked_scalar_result(value_type(lhs), result)
-                }
-                Instruction::Unary { op, operand, .. } => checked_scalar_result(
-                    value_type(operand),
-                    contracts::unary_result(*op, operand.ty).ok(),
-                ),
-                _ => None,
-            };
-            if let Some(ty) = ty {
-                semantic.slots.insert(slot, ty);
-            }
-        }
-    }
-}
-
-fn checked_scalar_result(input: Option<&Ty>, output: Option<ValueType>) -> Option<Ty> {
-    let TyKind::Builtin(input) = input?.kind() else {
-        return None;
-    };
-    if !matches!(
-        input,
-        BuiltinType::Unit
-            | BuiltinType::Bool
-            | BuiltinType::I32
-            | BuiltinType::I64
-            | BuiltinType::U64
-            | BuiltinType::F32
-            | BuiltinType::F64
-    ) {
-        return None;
-    }
-    match output? {
-        ValueType::Bool => Some(Ty::builtin(BuiltinType::Bool)),
-        _ => Some(Ty::builtin(*input)),
-    }
-}
 
 pub(super) fn select(
     mir: &MirFunction,

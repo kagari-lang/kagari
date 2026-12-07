@@ -273,7 +273,11 @@ impl<'a> ModuleLowering<'a> {
                     .count(),
             instructions: functions()
                 .flat_map(|function| &function.blocks)
-                .map(|block| block.instructions.len() + usize::from(block.terminator.is_some()))
+                .map(|block| {
+                    block.instructions.len()
+                        + usize::from(block.terminator.is_some())
+                        + block.edge_arguments.iter().map(Vec::len).sum::<usize>()
+                })
                 .sum(),
         }
     }

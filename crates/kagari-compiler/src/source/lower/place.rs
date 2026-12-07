@@ -2,14 +2,16 @@ use crate::source::elaborate::model::{CheckedPlaceKind, IndexWrite, ValueBinding
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
-    abi::representation::ValueType, numeric_exec::NumericOperation, operations::BinaryOp,
+    abi::representation::semantic_representation, numeric_exec::NumericOperation,
+    operations::BinaryOp,
 };
 use kagari_hir::hir::{expr::ops::BinaryOp as HirBinaryOp, ids::PlaceId};
 use kagari_mir::{
+    function::MirCarrier,
     ids::{LocalId, ModuleSlotId},
     instruction::{AggregateFieldRef, Instruction, MirValue, PathRef},
 };
-use kagari_sema::compile_input::body::bindings::BindingId;
+
 use kagari_types::{
     language::Protocol,
     ty::{NominalTy, Ty, TyKind},
@@ -18,22 +20,22 @@ use kagari_types::{
 use std::slice;
 
 pub(super) struct PreparedPlace {
-    host_path: Option<PathRef>,
+    host_path: Option<(PathRef, Ty)>,
 
     root: Root,
     projections: Vec<Projection>,
 }
 
 enum Root {
-    Local { local: LocalId, ty: ValueType },
-    Cell { local: LocalId, ty: ValueType },
+    Local(LocalId),
+    Cell(LocalId),
     Static { slot: ModuleSlotId, value: MirValue },
     Value(MirValue),
 }
 
 struct Projection {
     kind: ProjectionKind,
-    ty: ValueType,
+    ty: Ty,
     tuple_base: bool,
 }
 
@@ -80,34 +82,24 @@ impl FunctionLowerer<'_, '_> {
                     ValueBinding::Lexical(binding) => binding,
                 };
                 let local = self.lookup_binding(binding)?;
-                let ty = self.place_type(id)?;
                 let is_cell =
-                    matches!(binding, BindingId::Local(id) if self.cell_locals.contains(&id));
-                let root_type = place.ty;
+                    self.function.carriers.locals.get(&local.index()) == Some(&MirCarrier::Cell);
                 // Identity semantics belong to the instantiated receiver, including
                 // roots declared as generic parameters or associated projections.
                 let root = if projected
                     && matches!(
-                        (self.semantic_type(&root_type)?).kind(),
+                        self.local_type(local)?.kind(),
                         TyKind::Trait(_)
                             | TyKind::NativeObject(_)
                             | TyKind::Struct(_)
                             | TyKind::Array(_)
                             | TyKind::Host(_)
                     ) {
-                    let dst = self.alloc_temp(ty);
-                    if is_cell {
-                        let cell = self.alloc_temp(ValueType::HeapObject);
-                        self.emit(Instruction::LoadLocal { dst: cell, local });
-                        self.emit(Instruction::ReadCell { dst, cell });
-                    } else {
-                        self.emit(Instruction::LoadLocal { dst, local });
-                    }
-                    Root::Value(dst)
+                    Root::Value(self.read_local(local)?)
                 } else if is_cell {
-                    Root::Cell { local, ty }
+                    Root::Cell(local)
                 } else {
-                    Root::Local { local, ty }
+                    Root::Local(local)
                 };
                 Ok(Some(PreparedPlace {
                     host_path: None,
@@ -133,7 +125,7 @@ impl FunctionLowerer<'_, '_> {
                 let receiver_ty = self.source_body().places[&base].ty.clone();
                 place.projections.push(Projection {
                     kind: ProjectionKind::Field(self.aggregate_field_ref(&field, &receiver_ty)?),
-                    ty: self.place_type(id)?,
+                    ty: self.place_semantic_type(id)?,
                     tuple_base: false,
                 });
                 Ok(Some(place))
@@ -173,7 +165,7 @@ impl FunctionLowerer<'_, '_> {
                             read,
                             write,
                         },
-                        ty: self.place_type(id)?,
+                        ty: self.place_semantic_type(id)?,
                         tuple_base: false,
                     });
                     return Ok(Some(place));
@@ -203,7 +195,7 @@ impl FunctionLowerer<'_, '_> {
                 }
                 place.projections.push(Projection {
                     kind: ProjectionKind::Index(index),
-                    ty: self.place_type(id)?,
+                    ty: self.place_semantic_type(id)?,
                     tuple_base: matches!((receiver_type).kind(), TyKind::Tuple(_)),
                 });
                 Ok(Some(place))
@@ -215,14 +207,16 @@ impl FunctionLowerer<'_, '_> {
                 let (declaration, contract_fingerprint) =
                     self.planner
                         .bind_host_fields(checked.owner, &checked.fields, true)?;
-                prepared.host_path = Some(PathRef {
+                let ty = self.place_semantic_type(id)?;
+                let path = PathRef {
                     declaration: Some(declaration),
                     contract_fingerprint,
-                    root_ty: self.place_type(checked.root)?,
-                    result_ty: self.place_type(id)?,
+                    root_ty: semantic_representation(&self.place_semantic_type(checked.root)?),
+                    result_ty: semantic_representation(&ty),
                     read_only: false,
                     debug_name: "host path write".into(),
-                });
+                };
+                prepared.host_path = Some((path, ty));
                 Ok(Some(prepared))
             }
             CheckedPlaceKind::Diverging {
@@ -272,26 +266,15 @@ impl FunctionLowerer<'_, '_> {
     fn read_prepared_place(&mut self, place: &PreparedPlace) -> Result<MirValue, MirLoweringError> {
         let mut value = match place.root {
             Root::Static { value, .. } | Root::Value(value) => value,
-            Root::Local { local, ty } => {
-                let dst = self.alloc_temp(ty);
-                self.emit(Instruction::LoadLocal { dst, local });
-                dst
-            }
-            Root::Cell { local, ty } => {
-                let cell = self.alloc_temp(ValueType::HeapObject);
-                self.emit(Instruction::LoadLocal { dst: cell, local });
-                let dst = self.alloc_temp(ty);
-                self.emit(Instruction::ReadCell { dst, cell });
-                dst
-            }
+            Root::Local(local) | Root::Cell(local) => self.read_local(local)?,
         };
         for projection in &place.projections {
             value = self.read_projection(value, projection)?;
         }
-        if let Some(path) = &place.host_path {
+        if let Some((path, ty)) = &place.host_path {
             let mut path = path.clone();
             path.read_only = true;
-            let dst = self.alloc_temp(path.result_ty);
+            let dst = self.alloc_temp(ty.clone());
             self.emit(Instruction::ReadPath {
                 dst,
                 root_or_view: value,
@@ -310,7 +293,7 @@ impl FunctionLowerer<'_, '_> {
         numeric: Option<NumericOperation>,
         rhs: MirValue,
     ) -> Result<(), MirLoweringError> {
-        if let Some(path) = place.host_path.take() {
+        if let Some((path, _)) = place.host_path.take() {
             // Resolve just the prefix here: RHS effects may have replaced an
             // intermediate element. The adapter itself reads/modifies the leaf.
             let root_or_view = self.read_prepared_place(&place)?;
@@ -337,25 +320,20 @@ impl FunctionLowerer<'_, '_> {
         }
         // Rebinding an object variable still targets the slot, not its old object.
         let root = match place.root {
-            Root::Local { local, ty } => {
+            Root::Local(local) => {
                 if place.projections.is_empty() && op.is_none() {
                     self.emit(Instruction::StoreLocal { local, src: rhs });
                     return Ok(());
                 }
-                let dst = self.alloc_temp(ty);
-                self.emit(Instruction::LoadLocal { dst, local });
-                dst
+                self.load_local(local)?
             }
-            Root::Cell { local, ty } => {
-                let cell = self.alloc_temp(ValueType::HeapObject);
-                self.emit(Instruction::LoadLocal { dst: cell, local });
+            Root::Cell(local) => {
+                let cell = self.load_local(local)?;
                 if place.projections.is_empty() && op.is_none() {
                     self.emit(Instruction::WriteCell { cell, value: rhs });
                     return Ok(());
                 }
-                let dst = self.alloc_temp(ty);
-                self.emit(Instruction::ReadCell { dst, cell });
-                dst
+                self.read_cell(cell)?
             }
             Root::Static { value, .. } | Root::Value(value) => value,
         };
@@ -378,21 +356,7 @@ impl FunctionLowerer<'_, '_> {
                 Some((base, projection)) => self.read_projection(*base, projection)?,
                 None => root,
             };
-            let dst = self.alloc_temp(current.ty);
-            // This synthesized expression has no HIR expression finalization. Preserve
-            // the checked left-hand type for semantic stores such as StoreModule.
-            if let Some(ty) = self
-                .function
-                .semantic
-                .registers
-                .get(&current.temp.index())
-                .cloned()
-            {
-                self.function
-                    .semantic
-                    .registers
-                    .insert(dst.temp.index(), ty);
-            }
+            let dst = self.alloc_temp(self.register_type(current)?.clone());
             self.emit(Instruction::Binary {
                 dst,
                 op: numeric
@@ -440,13 +404,12 @@ impl FunctionLowerer<'_, '_> {
             result = base;
         }
         match place.root {
-            Root::Local { local, .. } => {
+            Root::Local(local) => {
                 self.emit(Instruction::StoreLocal { local, src: result });
                 Ok(())
             }
-            Root::Cell { local, .. } => {
-                let cell = self.alloc_temp(ValueType::HeapObject);
-                self.emit(Instruction::LoadLocal { dst: cell, local });
+            Root::Cell(local) => {
+                let cell = self.load_local(local)?;
                 self.emit(Instruction::WriteCell {
                     cell,
                     value: result,
@@ -483,7 +446,7 @@ impl FunctionLowerer<'_, '_> {
                 &[base, *index],
             );
         }
-        let dst = self.alloc_temp(projection.ty);
+        let dst = self.alloc_temp(projection.ty.clone());
         match &projection.kind {
             ProjectionKind::AppliedIndex { .. } => unreachable!("handled applied projection"),
             ProjectionKind::Field(field) => self.emit(Instruction::ReadAggregateField {

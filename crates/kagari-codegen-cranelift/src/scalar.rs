@@ -1,4 +1,5 @@
 //! Scalar legalization for the existing Unit/Bool/i32 native subset.
+use crate::internal_error;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 use kagari_codegen::diagnostic::BackendCompileError;
@@ -211,32 +212,29 @@ pub(super) fn emit_store_result(
     );
 }
 
-pub(super) fn read_register(
-    registers: &[Option<LoweredValue>],
-    register: TempId,
+pub(super) fn read_value(
+    values: &[Option<LoweredValue>],
+    id: TempId,
 ) -> Result<LoweredValue, BackendCompileError> {
-    registers
-        .get(register.index())
+    values
+        .get(id.index())
         .and_then(|value| *value)
-        .ok_or_else(|| {
-            BackendCompileError::unsupported(format!(
-                "Cranelift baseline cannot read uninitialized register {}",
-                register.index()
-            ))
-        })
+        .ok_or_else(|| internal_error(format!("missing lowered SSA value {}", id.index())))
 }
 
-pub(super) fn write_register(
-    registers: &mut [Option<LoweredValue>],
-    register: TempId,
+pub(super) fn define_value(
+    values: &mut [Option<LoweredValue>],
+    id: TempId,
     value: LoweredValue,
 ) -> Result<(), BackendCompileError> {
-    let Some(slot) = registers.get_mut(register.index()) else {
-        return Err(BackendCompileError::unsupported(format!(
-            "Cranelift baseline cannot write register {} beyond frame layout",
-            register.index()
-        )));
-    };
-    *slot = Some(value);
-    Ok(())
+    match values.get_mut(id.index()) {
+        Some(slot @ None) => {
+            *slot = Some(value);
+            Ok(())
+        }
+        _ => Err(internal_error(format!(
+            "invalid SSA definition {}",
+            id.index()
+        ))),
+    }
 }

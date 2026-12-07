@@ -1,12 +1,10 @@
 use crate::source::elaborate::model::{CheckedLocal, CheckedMatchArm, CheckedPatternKind};
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer, support::lower_scalar};
 use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::{
-    abi::representation::{ValueType, semantic_representation},
-    operations::BinaryOp,
-};
+use kagari_exec::operations::BinaryOp;
 use kagari_hir::hir::ids::{ExprId, PatternId};
 use kagari_mir::{
+    function::MirCarrier,
     ids::BlockId,
     instruction::{Constant, Instruction, MirValue, Terminator},
 };
@@ -34,7 +32,7 @@ impl FunctionLowerer<'_, '_> {
         if self.current_block_terminated() {
             return Ok(scrutinee_temp);
         }
-        let result = self.alloc_temp(self.expr_type(expr_id)?);
+        let result = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         let exit_block = self.new_block();
         let fail_block = self.new_block();
         let mut decision_block = self.current_block;
@@ -80,11 +78,7 @@ impl FunctionLowerer<'_, '_> {
                 MirLoweringError::MissingBinding("reachable match arm value"),
             )?)?;
             if !self.current_block_terminated() {
-                self.emit(Instruction::Move {
-                    dst: result,
-                    src: arm_value,
-                });
-                self.set_terminator(Terminator::Jump(exit_block));
+                self.jump_with_arguments(exit_block, &[(result, arm_value)]);
             }
 
             self.current_scope = outer_scope;
@@ -115,12 +109,7 @@ impl FunctionLowerer<'_, '_> {
                 "irrefutable pattern without failure continuation",
             ));
         }
-        let semantic = self.semantic_type(expected)?;
-        self.function
-            .semantic
-            .registers
-            .entry(value.temp.index())
-            .or_insert(semantic);
+
         match self.source_body().patterns[&pattern].kind.clone() {
             CheckedPatternKind::Variant {
                 declaration,
@@ -150,10 +139,10 @@ impl FunctionLowerer<'_, '_> {
                 let fail = fail.ok_or(MirLoweringError::MissingBinding(
                     "range pattern failure continuation",
                 ))?;
-                let start_ty = semantic_representation(&start.ty());
-                let end_ty = semantic_representation(&end.ty());
-                let start = self.lower_constant(lower_scalar(start), start_ty);
-                let end = self.lower_constant(lower_scalar(end), end_ty);
+                let start_ty = start.ty();
+                let end_ty = end.ty();
+                let start = self.lower_typed_constant(lower_scalar(start), start_ty);
+                let end = self.lower_typed_constant(lower_scalar(end), end_ty);
                 for (op, bound) in [
                     (BinaryOp::Ge, start),
                     (
@@ -165,7 +154,7 @@ impl FunctionLowerer<'_, '_> {
                         end,
                     ),
                 ] {
-                    let cond = self.alloc_temp(ValueType::Bool);
+                    let cond = self.alloc_builtin(BuiltinType::Bool);
                     self.emit(Instruction::Binary {
                         dst: cond,
                         op,
@@ -188,16 +177,9 @@ impl FunctionLowerer<'_, '_> {
                 let fail = fail.ok_or(MirLoweringError::MissingBinding(
                     "literal pattern failure continuation",
                 ))?;
-                let semantic = self.semantic_type(&scalar.ty())?;
-                let literal =
-                    self.lower_constant(lower_scalar(scalar), semantic_representation(&semantic));
-                // Pattern constants bypass expression lowering, but still need the
-                // checked domain: physical I64 alone cannot distinguish u8 from i64.
-                self.function
-                    .semantic
-                    .registers
-                    .insert(literal.temp.index(), semantic);
-                let cond = self.alloc_temp(ValueType::Bool);
+                let ty = scalar.ty();
+                let literal = self.lower_typed_constant(lower_scalar(scalar), ty);
+                let cond = self.alloc_builtin(BuiltinType::Bool);
                 self.emit(Instruction::Binary {
                     dst: cond,
                     op: BinaryOp::Eq,
@@ -228,8 +210,8 @@ impl FunctionLowerer<'_, '_> {
                     }
                     let index = i32::try_from(index)
                         .map_err(|_| MirLoweringError::MissingBinding("tuple pattern index"))?;
-                    let index = self.lower_constant(Constant::I32(index), ValueType::I32);
-                    let field = self.alloc_temp(self.value_type(ty)?);
+                    let index = self.lower_constant(Constant::I32(index), BuiltinType::I32);
+                    let field = self.alloc_temp(self.semantic_type(ty)?);
                     self.emit(Instruction::ReadAggregateIndex {
                         dst: field,
                         base: value,
@@ -264,7 +246,7 @@ impl FunctionLowerer<'_, '_> {
                         .zip(owner.arguments.iter().cloned())
                         .collect();
                     let ty = signature.ty.substitute(&substitution);
-                    let member = self.alloc_temp(self.value_type(&ty)?);
+                    let member = self.alloc_temp(self.semantic_type(&ty)?);
                     self.emit(Instruction::ReadAggregateField {
                         dst: member,
                         base: value,
@@ -318,6 +300,7 @@ impl FunctionLowerer<'_, '_> {
                     "checked alternative bindings",
                 ));
             }
+            let mut arguments = Vec::with_capacity(branch_bindings.len());
             for PatternBinding { binding, value } in branch_bindings {
                 let merged = if let Some(merged) = canonical.get(&binding.name) {
                     *merged
@@ -329,11 +312,7 @@ impl FunctionLowerer<'_, '_> {
                     }
 
                     let semantic = self.semantic_type(&binding.ty)?;
-                    let merged = self.alloc_temp(value.ty);
-                    self.function
-                        .semantic
-                        .registers
-                        .insert(merged.temp.index(), semantic);
+                    let merged = self.alloc_temp(semantic);
                     canonical.insert(binding.name.clone(), merged);
                     bindings.push(PatternBinding {
                         binding,
@@ -341,12 +320,9 @@ impl FunctionLowerer<'_, '_> {
                     });
                     merged
                 };
-                self.emit(Instruction::Move {
-                    dst: merged,
-                    src: value,
-                });
+                arguments.push((merged, value));
             }
-            self.set_terminator(Terminator::Jump(success));
+            self.jump_with_arguments(success, &arguments);
             if !last {
                 self.switch_to_block(
                     next.ok_or(MirLoweringError::MissingBinding("alternative continuation"))?,
@@ -443,7 +419,8 @@ impl FunctionLowerer<'_, '_> {
         for PatternBinding { binding, value } in bindings {
             let local = self.bind_local(&binding)?;
             let value = if self.cell_locals.contains(&binding.id) {
-                let cell = self.alloc_temp(ValueType::HeapObject);
+                let cell = self
+                    .alloc_carried_temp(self.local_type(local)?.clone(), Some(MirCarrier::Cell));
                 self.emit(Instruction::MakeCell { dst: cell, value });
                 cell
             } else {

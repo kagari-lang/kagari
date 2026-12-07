@@ -27,7 +27,10 @@ use kagari_hir::hir::{
     ids::{BodyOwner, ExprId, FunctionId, StaticId},
     item::Item,
 };
-use kagari_mir::{ids::InstanceId, passes::PassOptions};
+use kagari_mir::{
+    ids::InstanceId,
+    passes::{OptLevel, PassOptions},
+};
 use kagari_sema::{
     aggregates::{CatalogView, implementations::ImplementationSearchLimits, traits::MethodDefault},
     declarations::DeclarationId,
@@ -70,8 +73,8 @@ mod statics;
 
 #[derive(Debug, Clone)]
 pub struct MirLoweringOptions {
-    /// Optional bounded MIR simplification; None preserves the diagnostic lowering form.
-    pub optimization: Option<PassOptions>,
+    /// Bounded optimization of the normalized SSA product.
+    pub optimization: PassOptions,
     pub max_generic_instances: usize,
     pub max_type_nodes: usize,
     pub max_type_depth: usize,
@@ -82,7 +85,10 @@ pub struct MirLoweringOptions {
 impl Default for MirLoweringOptions {
     fn default() -> Self {
         Self {
-            optimization: None,
+            optimization: PassOptions {
+                level: OptLevel::None,
+                ..PassOptions::default()
+            },
             max_generic_instances: 1024,
             max_type_nodes: 8192,
             max_type_depth: 64,

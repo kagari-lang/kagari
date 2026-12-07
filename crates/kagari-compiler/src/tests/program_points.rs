@@ -1,8 +1,12 @@
 use crate::tests::common;
 use crate::tests::common::lower_root;
 use kagari_bytecode::instruction::BytecodeInstruction;
-use kagari_mir::{ids::BlockId, instruction::Instruction};
-use std::iter;
+use kagari_mir::{
+    function::BasicBlock,
+    ids::BlockId,
+    instruction::{Instruction, Terminator},
+};
+use std::{iter, mem};
 
 #[test]
 fn semantic_origins_survive_selection_and_nonzero_entry_order() {
@@ -13,9 +17,20 @@ fn semantic_origins_survive_selection_and_nonzero_entry_order() {
     let function = &mut raw.functions[0];
     let old_entry = function.entry;
     let new_entry = BlockId::new(function.blocks.len());
-    function
-        .blocks
-        .push(function.blocks[old_entry.index()].clone());
+    let original = mem::replace(
+        &mut function.blocks[old_entry.index()],
+        BasicBlock {
+            parameters: Vec::new(),
+            edge_arguments: Default::default(),
+            instructions: Vec::new(),
+            instruction_spans: Vec::new(),
+            instruction_scopes: Vec::new(),
+            terminator: Some(Terminator::Unreachable),
+            terminator_span: None,
+            terminator_scope: Some(0),
+        },
+    );
+    function.blocks.push(original);
     function.entry = new_entry;
     let verified = common::verify_edited(raw).unwrap();
     let function = &verified.functions[0];

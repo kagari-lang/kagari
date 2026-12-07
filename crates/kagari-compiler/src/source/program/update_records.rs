@@ -23,7 +23,7 @@ use kagari_exec::{
         limits::MAX_NESTED,
     },
 };
-use kagari_mir::{function::MirModule, program::updates, verify::verify_mir};
+use kagari_mir::{function::MirModule, passes::OptLevel, program::updates, verify::verify_mir};
 use std::collections::HashMap;
 
 pub(super) fn optimize(
@@ -31,7 +31,7 @@ pub(super) fn optimize(
     evidence: UpdateEvidence,
     options: &MirLoweringOptions,
 ) -> Result<(Vec<MirModule>, UpdateEvidence), MirLoweringError> {
-    if options.optimization.is_none() {
+    if options.optimization.level == OptLevel::None {
         return Ok((modules, evidence));
     }
     let modules = modules

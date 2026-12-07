@@ -1,9 +1,8 @@
 use crate::tests::common::lower_root;
 use crate::{source::lower::instances::MirLoweringOptions, tests::common};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{effects::EffectSet, operations::BinaryOp};
+use kagari_exec::operations::BinaryOp;
 use kagari_mir::{
-    ids::BlockId,
     instruction::{CallTarget, Constant, Instruction, Terminator},
     passes::{PassOptions, PassResult, optimize},
     verify::{MirVerificationErrorKind, VerifiedMirModule},
@@ -32,12 +31,10 @@ fn scalar_folding_removes_dead_points_and_rebuilds_verified_metadata() {
         Some(Terminator::Jump(_))
     ));
     assert!(function.blocks[0].instructions.is_empty());
-    let before_facts = original.analysis(function.id).unwrap();
-    let after_facts = result.module.analysis(function.id).unwrap();
-    assert!(function.blocks.iter().enumerate().any(|(index, _)| {
-        before_facts.block(BlockId::new(index)).unwrap().reachable()
-            && !after_facts.block(BlockId::new(index)).unwrap().reachable()
-    }));
+    assert_eq!(
+        function.blocks.len() + 1,
+        original.functions[0].blocks.len()
+    );
     let after = common::bytecode_with_edited_root(&input, &result.module);
     assert!(
         after.modules[after.root.index()].functions[0]
@@ -144,7 +141,10 @@ fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
         let limit = insufficient + (sufficient - insufficient) / 2;
         match optimize(
             original.clone(),
-            &PassOptions { max_work: limit },
+            &PassOptions {
+                max_work: limit,
+                ..Default::default()
+            },
             &Default::default(),
         ) {
             Ok(_) => sufficient = limit,
@@ -164,7 +164,8 @@ fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
         optimize(
             original.clone(),
             &PassOptions {
-                max_work: sufficient
+                max_work: sufficient,
+                ..Default::default()
             },
             &Default::default()
         )
@@ -176,38 +177,14 @@ fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
         optimize(
             original,
             &PassOptions {
-                max_work: insufficient
+                max_work: insufficient,
+                ..Default::default()
             },
             &Default::default()
         )
         .unwrap_err()
         .kind,
         MirVerificationErrorKind::Limit { .. }
-    ));
-}
-
-#[test]
-fn non_ssa_redefinitions_and_unavailable_loads_kill_constant_facts() {
-    let mut raw =
-        checked("fn main(flag: bool) -> i32 { if true { 1 } else { 2 } }").into_unverified();
-    let function = &mut raw.functions[0];
-    let block = &mut function.blocks[0];
-    let Some(Terminator::Branch { cond, .. }) = block.terminator else {
-        panic!("branch")
-    };
-    // The same temporary gets a runtime value after its constant definition.
-    block.instructions.push(Instruction::LoadLocal {
-        dst: cond,
-        local: function.params[0].local,
-    });
-    block.instruction_spans.push(Default::default());
-    block.instruction_scopes.push(0);
-    function.effects = function.effects.union(EffectSet::local_read());
-    let result = optimized(common::verify_edited(raw).unwrap());
-    assert_eq!(result.statistics.branches_simplified, 0);
-    assert!(matches!(
-        result.module.functions[0].blocks[0].terminator,
-        Some(Terminator::Branch { .. })
     ));
 }
 
@@ -286,7 +263,10 @@ fn pass_limits_and_cancellation_do_not_publish_partial_modules() {
     let original = checked("fn main() -> i32 { 1 + 2 }");
     let error = optimize(
         original.clone(),
-        &PassOptions { max_work: 0 },
+        &PassOptions {
+            max_work: 0,
+            ..Default::default()
+        },
         &Default::default(),
     )
     .unwrap_err();
@@ -313,7 +293,7 @@ fn compiler_options_apply_the_public_frontend_free_pass_pipeline() {
     let module = lower_root(
         &source,
         &MirLoweringOptions {
-            optimization: Some(PassOptions::default()),
+            optimization: PassOptions::default(),
             ..Default::default()
         },
     )
@@ -363,7 +343,7 @@ fn folded_integers_respect_width_signedness_and_shift_rules() {
 }
 
 #[test]
-fn calls_invalidate_previously_known_branch_conditions() {
+fn constant_branch_can_be_simplified_without_removing_a_call() {
     let mut raw = checked("fn touch() {} fn main() -> i32 { touch(); if true { 1 } else { 2 } }")
         .into_unverified();
     let function = raw.functions.iter_mut().find(|f| f.name == "main").unwrap();
@@ -381,7 +361,23 @@ fn calls_invalidate_previously_known_branch_conditions() {
     block.instruction_spans.push(span);
     block.instruction_scopes.push(scope);
     let result = optimized(common::verify_edited(raw).unwrap());
-    assert_eq!(result.statistics.branches_simplified, 0);
+    assert_eq!(result.statistics.branches_simplified, 1);
+    let main = result
+        .module
+        .functions
+        .iter()
+        .find(|f| f.name == "main")
+        .unwrap();
+    assert!(
+        main.blocks[0]
+            .instructions
+            .iter()
+            .enumerate()
+            .any(|(index, instruction)| {
+                matches!(instruction, Instruction::Call { .. })
+                    && main.blocks[0].instruction_spans[index] == span
+            })
+    );
 }
 
 #[test]
