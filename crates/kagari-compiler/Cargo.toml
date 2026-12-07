@@ -6,13 +6,12 @@ license.workspace = true
 
 [features]
 default = ["source"]
-source = ["dep:kagari-source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-core-source", "dep:kagari-core-image"]
+source = ["dep:kagari-source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-core-image"]
 
 [dependencies]
 kagari-types.workspace = true
 kagari-source = { workspace = true, optional = true }
 kagari-core-image = { workspace = true, optional = true }
-kagari-core-source = { workspace = true, optional = true }
 kagari-exec.workspace = true
 kagari-base.workspace = true
 kagari-mir.workspace = true
@@ -33,6 +32,7 @@ name = "layouts"
 required-features = ["source"]
 
 [dev-dependencies]
+kagari-core-source.workspace = true
 kagari-std-source.workspace = true
 kagari-runtime.workspace = true
 kagari-stdlib.workspace = true
