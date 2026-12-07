@@ -2,6 +2,7 @@ use super::*;
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
 use crate::runtime::tests::language::library_namespaces::standard_session;
+use crate::test_support::execution::prepare_source_jit;
 use crate::{
     CompileResult, context::JitPolicy, engine::source_bindings::BindingError, program::Compilation,
     runtime::tests::embedding::providers::host_type,
@@ -774,7 +775,7 @@ fn host_trait_bound_calls_use_bound_methods_across_execution_routes() {
             .iter()
             .any(|item| matches!(item, PublicItem::Trait(abi) if abi.name == "Readable"))
     );
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         calls.lock().unwrap().clear();
         let artifact = if encoded {
             KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
@@ -794,8 +795,11 @@ fn host_trait_bound_calls_use_bound_methods_across_execution_routes() {
         runtime
             .register_host_root(HostObjectId(7), counter_id, HostSchemaEpoch::new(0))
             .unwrap();
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())
             .unwrap();

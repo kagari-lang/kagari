@@ -1,16 +1,13 @@
 //! Export-only layout roots use the same source ownership and budgets as body roots.
 
 use super::{checked, insert};
-use crate::tests::common::compilation;
-use crate::{
-    bytecode::lower_program_to_bytecode,
-    source::{
-        lower::{MirLoweringError, instances::MirLoweringOptions},
-        program::{SourceProgramError, lower_program_to_mir},
-    },
+use crate::source::{
+    lower::{MirLoweringError, instances::MirLoweringOptions},
+    program::{SourceProgramError, lower_program_to_mir},
 };
+use crate::tests::common::{compilation, source_free_bytecode};
 use kagari_exec::{declarations::TypeDefKind, exports::TypeExport};
-use kagari_mir::codec::{decode_program, encode_program};
+
 use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use kagari_types::{
@@ -40,36 +37,29 @@ fn public_generic_layouts_keep_private_argument_contracts(
         .check_program(root, &Default::default())
         .unwrap();
     let program = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
-    let bytes = encode_program(&program, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    let exports = &decoded.exports().namespaces[decoded.root()];
+    let decoded = source_free_bytecode(&program, &Default::default());
+    let decoded = decoded.program();
+    let owner = &decoded.modules[decoded.root.index()];
+    let exports = &decoded.exports.namespaces[&owner.identity];
     assert!(matches!(exports.types["Cell"], TypeExport::Declaration(_)));
     for private in ["Hidden", "Nested", "Tag"] {
         assert!(!exports.types.contains_key(private));
-        assert!(decoded.modules().iter().all(|module| {
+        assert!(decoded.modules.iter().all(|module| {
             module
-                .abi
                 .public_items
                 .iter()
                 .all(|item| item.name() != private)
         }));
     }
-    let owner = decoded
-        .modules()
-        .iter()
-        .find(|module| &module.identity == decoded.root())
-        .unwrap();
     let hidden = owner
-        .abi
         .private_types
         .iter()
         .find(|record| record.definition.name == "Hidden")
         .unwrap();
     assert_eq!(hidden.definition.kind, TypeDefKind::Struct);
-    assert_eq!(hidden.declaration.module(), decoded.root());
+    assert_eq!(hidden.declaration.module(), &owner.identity);
     if bounded {
         let nested = owner
-            .abi
             .private_types
             .iter()
             .find(|record| record.definition.name == "Nested")
@@ -86,12 +76,12 @@ fn public_generic_layouts_keep_private_argument_contracts(
             assert_eq!(bounds[0].constraints.len(), 1);
         }
     }
-    let bytecode = lower_program_to_bytecode(&decoded, &Default::default()).unwrap();
-    let bytecode = bytecode.program();
-    assert_eq!(
-        bytecode.modules[bytecode.root.index()].private_types,
-        owner.abi.private_types
-    );
+    let mir_owner = program
+        .modules()
+        .iter()
+        .find(|module| module.identity == owner.identity)
+        .unwrap();
+    assert_eq!(owner.private_types, mir_owner.abi.private_types);
 }
 
 #[test]
@@ -130,14 +120,10 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
     );
     let checked = checked(&sources, root);
     let program = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
-    let bytes = encode_program(&program, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    assert_eq!(
-        bytes,
-        encode_program(&decoded, &Default::default()).unwrap()
-    );
-    let TypeExport::Closed(wrapper) =
-        &decoded.exports().namespaces[decoded.root()].types["Exported"]
+    let decoded = source_free_bytecode(&program, &Default::default());
+    let decoded = decoded.program();
+    let root = &decoded.modules[decoded.root.index()];
+    let TypeExport::Closed(wrapper) = &decoded.exports.namespaces[&root.identity].types["Exported"]
     else {
         panic!("export remains a non-object enum application")
     };
@@ -151,7 +137,7 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
     for application in [wrapper, option] {
         let identity = &application.declaration.clone();
         let owner = decoded
-            .modules()
+            .modules
             .iter()
             .find(|module| &module.identity == identity.module())
             .unwrap();
@@ -160,16 +146,10 @@ fn unused_nonobject_exports_retain_enum_layouts_for_structural_bound_proofs() {
                 && layout.arguments == application.arguments
         }));
     }
-    let root = decoded
-        .modules()
-        .iter()
-        .find(|module| &module.identity == decoded.root())
-        .unwrap();
     assert!(
         root.functions.is_empty(),
         "type proofs do not demand executable bodies"
     );
-    lower_program_to_bytecode(&decoded, &Default::default()).unwrap();
 }
 
 #[test]

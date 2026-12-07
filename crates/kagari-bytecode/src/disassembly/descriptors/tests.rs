@@ -13,8 +13,7 @@ use crate::{
     },
     module::{
         BytecodeFunction, BytecodeModule, CallableTarget, InterfaceMethodSlot,
-        InterfaceParentRecord, InterfaceResultAdapter, InterfaceTableRecord, InterfaceViewRecord,
-        PathRecord,
+        InterfaceParentRecord, InterfaceTableRecord, PathRecord,
     },
     program::{BytecodeProgram, ModuleRef},
 };
@@ -296,31 +295,22 @@ fn interface_closure_crosses_modules_but_does_not_follow_callee_bodies() {
     let parent = |target| InterfaceParentRecord {
         interface: nominal(trait_id.clone()),
         implementation: table_application(target),
-        view: false,
     };
     owner.interface_tables = vec![
         InterfaceTableRecord {
             key: first.clone().into(),
             arguments: vec![],
             methods: vec![InterfaceMethodSlot {
-                method: method.clone(),
+                method,
                 target: CallableTarget::Script(FunctionRef::new(0)),
             }],
             parents: vec![parent(second.clone())],
-            view: Some(InterfaceViewRecord {
-                interface: nominal(trait_id.clone()),
-                results: vec![InterfaceResultAdapter {
-                    method,
-                    implementation: table_application(second.clone()),
-                }],
-            }),
         },
         InterfaceTableRecord {
             key: second.into(),
             arguments: vec![],
             methods: vec![],
             parents: vec![parent(first)],
-            view: None,
         },
     ];
     owner
@@ -356,7 +346,7 @@ fn interface_closure_crosses_modules_but_does_not_follow_callee_bodies() {
     assert!(output.contains("member#0 owner::Reader::read target=@1:0"));
     assert!(output.contains("template trait_type=trait owner::Reader for_type=i32"));
     assert!(output.contains("parent#0 @1:interface#1"));
-    assert!(output.contains("result_adapter#0 method=owner::Reader::read target=@1:interface#1"));
+
     assert_eq!(output.matches("  @1:interface#0").count(), 1);
     assert_eq!(output.matches("  @1:interface#1").count(), 1);
     assert!(!output.contains("callee-only"));
@@ -482,7 +472,6 @@ fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
             target: CallableTarget::Native(NativeImportId::new(0)),
         }],
         parents: vec![],
-        view: None,
     });
     caller.functions.push(body(vec![I::MakeInterface {
         dst: Slot::new(0),
@@ -808,7 +797,6 @@ fn result_adapters_select_the_exact_concrete_table() {
         })));
     for argument in [integer(), Ty::builtin(BuiltinType::Bool)] {
         owner.interface_tables.push(InterfaceTableRecord {
-            view: None,
             arguments: vec![argument],
             key: table_id.clone().into(),
             methods: vec![],

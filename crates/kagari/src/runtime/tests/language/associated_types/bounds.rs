@@ -29,7 +29,7 @@ fn associated_and_where_bounds_support_static_method_calls() {
         execution::assert_returns_i32(
             &engine,
             checked,
-            &[Route::Source, Route::Artifact, Route::ArtifactJit],
+            &[Route::Source, Route::Artifact, Route::SourceJit],
             42,
         );
     }

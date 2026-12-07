@@ -1,7 +1,7 @@
 use crate::instruction::ConstructionTarget;
 use crate::{
     artifact::{
-        ArtifactSignatures, DebugMetadata, KbcArtifact, MAX_ARTIFACT_BYTES, MAX_ARTIFACT_FUNCTIONS,
+        ArtifactSignatures, DebugMetadata, KbcArtifact, MAX_ARTIFACT_FUNCTIONS,
         MAX_ARTIFACT_INSTRUCTIONS, MAX_ARTIFACT_MODULES, MAX_ARTIFACT_NESTED_RECORDS,
         MAX_ARTIFACT_TABLE_RECORDS,
     },
@@ -165,17 +165,6 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
         return false;
     }
     for table in &module.interface_tables {
-        if let Some(view) = &table.view
-            && (!add(view.results.len())
-                || !add(view.interface.arguments.len())
-                || !add(view.interface.associated_types.len())
-                || view
-                    .results
-                    .iter()
-                    .any(|adapter| !add_table_application(&adapter.implementation, &mut add)))
-        {
-            return false;
-        }
         if table
             .key
             .visit_key_resources(key_counter(&mut add))
@@ -496,11 +485,7 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
                 })
         })
         && module.interface_tables.iter().all(|table| {
-            table
-                .view
-                .as_ref()
-                .is_none_or(|view| valid(&Ty::interface(view.interface.clone())))
-                && table.arguments.iter().all(&valid)
+            table.arguments.iter().all(&valid)
                 && table
                     .parents
                     .iter()
@@ -724,13 +709,6 @@ pub(super) fn metadata_count_limit(
 }
 
 pub(super) fn artifact_count_limit(artifact: &KbcArtifact) -> Option<&'static str> {
-    if artifact
-        .portable_mir
-        .as_ref()
-        .is_some_and(|payload| payload.bytes.len() as u64 > MAX_ARTIFACT_BYTES)
-    {
-        return Some("portable MIR byte limit exceeded");
-    }
     if !artifact.header.module_identity.within_path_limit()
         || !artifact
             .verification

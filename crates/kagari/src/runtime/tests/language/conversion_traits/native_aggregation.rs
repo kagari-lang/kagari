@@ -1,3 +1,24 @@
+use crate::{
+    runtime::tests::language::library_namespaces::standard_session, test_support::execution,
+};
+use kagari_source::source::SourceFile;
+
+#[test]
+fn source_free_sum_and_product_call_script_iterators() {
+    let engine = standard_session(Default::default());
+    let source = include_str!(
+        "../../../../../tests/fixtures/language/conversion_traits/foundation-aggregation-calls-script-iterators-synchronously.kgr"
+    );
+    let artifact = engine
+        .compile_to_artifact(
+            SourceFile::new("iterator-aggregation.kgr", source),
+            Default::default(),
+        )
+        .unwrap();
+    assert!(artifact.source.is_none());
+    execution::assert_artifact_returns_i32(&engine, artifact, 42);
+}
+
 /* Temporarily paused: stdlib restoration (NC01-NC06).
 use crate::test_support::standard::standard_library;
 

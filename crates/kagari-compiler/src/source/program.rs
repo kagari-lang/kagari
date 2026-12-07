@@ -21,6 +21,7 @@ use kagari_mir::program::{ProgramError, VerifiedMirProgram};
 use std::time::Instant;
 
 mod candidate;
+mod demand_planning;
 mod discovery;
 mod exports;
 mod interface_requests;
@@ -89,7 +90,7 @@ pub fn lower_program_with_demands(
             error: error.into(),
         }
     })?;
-    let mut retained = retained
+    let retained = retained
         .map(|(metadata, headers)| {
             update_requests::import_retained(
                 metadata,
@@ -139,23 +140,16 @@ pub fn lower_program_with_demands(
             error,
         }
     })?;
-    loop {
-        scheduler.close()?;
-        #[cfg(test)]
-        let candidate_start = Instant::now();
-        let candidate = candidate::build(scheduler.snapshot()?, &inputs)?;
-        #[cfg(test)]
-        crate::source::work_metrics::candidate_work(candidate_start.elapsed());
-        let batch = candidate::expand(&candidate, &mut retained, &mut update_budget, &inputs)?;
-        if batch.is_empty() {
-            return Ok(candidate);
-        }
-        if !scheduler.apply(batch)? {
-            // Reassembling identical products cannot gain missing retained coverage.
-            return Err(SourceProgramError::Update {
-                stage: "materialize retained requests",
-                error: UpdateError::MissingCoverage,
-            });
-        }
-    }
+    #[cfg(test)]
+    let collection_start = Instant::now();
+    scheduler.close_demands(&retained, &mut update_budget)?;
+    #[cfg(test)]
+    crate::source::work_metrics::collection_work(collection_start.elapsed());
+    #[cfg(test)]
+    let candidate_start = Instant::now();
+    let candidate = candidate::build(scheduler.finish()?, &inputs)?;
+    #[cfg(test)]
+    crate::source::work_metrics::candidate_work(candidate_start.elapsed());
+    candidate::check_retained(&candidate, &retained, &mut update_budget, &inputs)?;
+    Ok(candidate)
 }

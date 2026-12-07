@@ -53,11 +53,10 @@ still perform their own host binding and generation checks before execution.
 support compiled in, `retain_native_input` explicitly preserves the paired MIR for
 native preparation in Compilation; it defaults to false even if Cargo unifies the
 native feature. Program itself never owns MIR or source-analysis inputs.
-This does not remove required MIR verification. Explicit artifact export remains
-`compile_to_artifact` or `emit_artifact` on checked input, with separate portable
-MIR options. Export derives metadata from the exact seal, while editable/imported
-artifacts remain untrusted and independently validated. Caller cancellation is
-carried by lowering options through source checking and preparation admission.
+This does not remove required MIR verification. `compile_to_artifact` and
+`emit_artifact` export bytecode and metadata from the exact seal, never MIR.
+Editable/imported artifacts remain untrusted and independently validated. Lowering
+options carry caller cancellation through source checking and preparation admission.
 
 SDK compilation checks a complete `SourceSnapshot`: captured authored documents,
 bundled core/alloc, and one effective `PackageEnvironment` assembled before HIR
@@ -769,20 +768,27 @@ module handles, and publication requires candidate execution to have ended.
 `Program::from_artifact` consumes a `BytecodeArtifact`, checks its resource limits,
 and verifies the linked executable closure before runtime loading. Decoded
 declaration names do not by themselves provide membership or execution evidence.
-Core preparation bounds optional portable MIR as opaque data. SDK
-`Compilation::from_artifact` verifies that MIR and canonical bytecode correspondence
-when `native` is enabled. Detached `NativeCompiler::prepare(&Compilation, entry,
-backend, cancellation)` uses a trusted host-supplied `CodegenBackend` and returns
-immutable `NativeCode`. The preparation owner caches at most 4096 exact
-revision/function/configuration/runtime-ABI/helper-ABI decisions; keys retain no
-source/MIR/code payload. `NativeCode::install(&self, &mut Runtime, &InstalledProgram)`
+`Compilation::from_artifact` provides the same verified bytecode without source
+compilation context or native input, even when `native` is enabled. For JIT,
+prepare source with `retain_native_input: true`. Detached
+`NativeCompiler::prepare(&Compilation, entry, backend, cancellation)` uses a
+trusted host-supplied `CodegenBackend` and returns immutable `NativeCode`.
+Without retained MIR it can only select checked interpreter fallback. The
+preparation owner caches at most 4096 exact revision/function/configuration/
+runtime-ABI/helper-ABI decisions; keys retain no source, MIR or code.
+`NativeCode::install(&self, &mut Runtime, &InstalledProgram)`
 independently checks the exact recipient revision and local authority/policy, then
 returns its `PreparedNativeEntry`. Several recipients can share finalized pages
 after compiler/backend drop, with independent eligibility and provider captures.
 `execute_prepared` consumes this local decision without compiling. Only pre-entry
 unsupported/policy decisions fall back; compiler errors and failures after native
-entry remain errors. No codegen/MIR dependency is added to Runtime. See [artifacts](artifacts.md#sdk-feature-boundary) for
-source-only, artifact-only and frontend-free native configurations.
+entry remain errors. No codegen/MIR dependency is added to Runtime. See
+[artifacts](artifacts.md#sdk-feature-boundary) for the SDK feature boundaries.
+
+For [AOT](aot.md#build-and-load-interfaces), `AotBuild::compile` consumes one
+source-backed `Compilation` with the paired verified MIR and bytecode. An artifact,
+a caller-assembled pair, or a compilation without retained native input is not
+an AOT build input.
 
 Each call applies that call's ExecutionContext cancellation and execution
 policy to an owned execution session, without replacing runtime defaults.
@@ -1157,7 +1163,6 @@ The runtime validates:
 - host registrations
 - typed path descriptors
 - bytecode verifier metadata
-- JIT artifact dependencies, if JIT is enabled
 
 Publication requires a serialized host-top-level boundary with no active synchronous
 script, driver, callback or reentry scope; parked executions may remain. The

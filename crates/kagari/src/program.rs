@@ -9,22 +9,21 @@ pub mod update;
 pub use kagari_runtime::program::{Program, ProgramPreparationError};
 
 #[cfg(feature = "source")]
-use crate::error::EmbeddingError;
-#[cfg(feature = "source")]
 use crate::{
     CompileResult,
     engine::source::{
         PreparationOptions, compilation::Compilation as LoweredCompilation,
         inputs::CompilationInputs,
     },
-    error::CompilationPhase,
+    error::{CompilationPhase, EmbeddingError},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::{ArtifactCompatibility, ArtifactValidationError, KbcArtifact};
-#[cfg(feature = "native")]
-use kagari_compiler::native_input::{NativeInputError, verify_native_input};
+use kagari_bytecode::artifact::{ArtifactCompatibility, KbcArtifact};
+#[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
+use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
 #[cfg(feature = "native")]
 use kagari_mir::program::VerifiedMirProgram;
+#[cfg(feature = "source")]
 use kagari_runtime::{error::RuntimeErrorKind, module::VerifiedProgram};
 #[cfg(any(feature = "source", feature = "native"))]
 use std::sync::Arc;
@@ -39,34 +38,8 @@ pub struct Compilation {
     compilation: Option<Arc<CompilationInputs>>,
     #[cfg(feature = "native")]
     mir: Option<Arc<VerifiedMirProgram>>,
-}
-
-/// Executable validation and optional backend-input validation have distinct owners.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum CompilationPreparationError {
-    #[error("{0}")]
-    Program(#[from] ProgramPreparationError),
-    #[cfg(feature = "native")]
-    #[error("invalid native input: {0}")]
-    NativeInput(NativeInputError),
-}
-
-impl From<ArtifactValidationError> for CompilationPreparationError {
-    fn from(error: ArtifactValidationError) -> Self {
-        Self::Program(error.into())
-    }
-}
-
-#[cfg(feature = "native")]
-impl From<NativeInputError> for CompilationPreparationError {
-    fn from(error: NativeInputError) -> Self {
-        if matches!(error, NativeInputError::Cancelled) {
-            Self::Program(ProgramPreparationError::Cancelled)
-        } else {
-            Self::NativeInput(error)
-        }
-    }
+    #[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
+    aot_bytecode: Option<Arc<VerifiedBytecodeProgram>>,
 }
 
 impl Compilation {
@@ -89,6 +62,11 @@ impl Compilation {
     ) -> CompileResult<Self> {
         let inputs = Arc::new(compilation.inputs().with_preparation(options));
         let (bytecode, mir, source) = compilation.into_parts();
+        // Runtime adoption consumes the seal needed for bundle export.
+        #[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
+        let aot_bytecode = options
+            .retain_native_input
+            .then(|| Arc::new(bytecode.clone()));
         let mut bytecode = VerifiedProgram::from_bytecode(bytecode);
         if let Some(source) = source {
             bytecode = bytecode
@@ -105,7 +83,7 @@ impl Compilation {
                 })?;
         }
         #[cfg(not(feature = "native"))]
-        let _ = (mir, options);
+        let _ = mir;
         let program = Program::from_verified(bytecode, &options.lowering.cancel)
             .map_err(EmbeddingError::from)?;
         let program = match base {
@@ -120,54 +98,37 @@ impl Compilation {
             compilation: Some(inputs),
             #[cfg(feature = "native")]
             mir: options.retain_native_input.then(|| Arc::new(mir)),
+            #[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
+            aot_bytecode,
         })
     }
 
-    /// Validate an artifact and its supplied backend input without source analysis.
-    /// Missing source inputs do not gain update authority from diagnostic attachments.
+    /// Validate a bytecode artifact without source analysis or native preparation.
+    /// Diagnostic source attachments do not grant source update or native compilation input.
     pub fn from_artifact(
         artifact: KbcArtifact,
         compatibility: &ArtifactCompatibility,
         cancel: &CancellationToken,
-    ) -> Result<Self, CompilationPreparationError> {
-        cancel.check().map_err(|_| {
-            CompilationPreparationError::Program(ProgramPreparationError::Cancelled)
-        })?;
-        let artifact = artifact.into_verified(compatibility, cancel)?;
-        #[cfg(feature = "native")]
-        let mir = artifact
-            .portable_mir()
-            .map(|payload| verify_native_input(&payload.bytes, artifact.bytecode(), cancel))
-            .transpose()?;
-        let (bytecode, _, source) = artifact.into_parts();
-        let mut bytecode = VerifiedProgram::from_bytecode(bytecode);
-        if let Some(source) = source {
-            bytecode = bytecode
-                .with_source_package(source, cancel)
-                .map_err(|error| {
-                    if error.kind() == RuntimeErrorKind::Cancelled {
-                        CompilationPreparationError::Program(ProgramPreparationError::Cancelled)
-                    } else {
-                        CompilationPreparationError::Program(
-                            ProgramPreparationError::SourcePackage(error),
-                        )
-                    }
-                })?;
-        }
-        cancel.check().map_err(|_| {
-            CompilationPreparationError::Program(ProgramPreparationError::Cancelled)
-        })?;
-        let program = Program::from_verified(bytecode, cancel)?;
+    ) -> Result<Self, ProgramPreparationError> {
+        let program = Program::from_artifact(artifact, compatibility, cancel)?;
         Ok(Self {
             program,
             #[cfg(feature = "source")]
             compilation: None,
             #[cfg(feature = "native")]
-            mir: mir.map(Arc::new),
+            mir: None,
+            #[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
+            aot_bytecode: None,
         })
     }
 
-    /// Verified compiler input exists; backend support remains function-specific.
+    /// Bytecode for bundle emission, sealed by the same lowering as the retained MIR.
+    #[cfg(all(feature = "aot-build", not(target_family = "wasm")))]
+    fn aot_bytecode(&self) -> Option<&VerifiedBytecodeProgram> {
+        self.aot_bytecode.as_deref()
+    }
+
+    /// Source preparation retained verified MIR; backend support remains function-specific.
     #[cfg(feature = "native")]
     pub fn has_native_input(&self) -> bool {
         self.mir.is_some()

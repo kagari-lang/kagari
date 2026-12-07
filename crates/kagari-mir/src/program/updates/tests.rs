@@ -1,6 +1,5 @@
 use super::*;
 use crate::{
-    codec::{decode_program, encode_program},
     debug::{MirFunctionDebugMetadata, MirLexicalScope},
     function::{BasicBlock, MirFunction, MirTemp},
     ids::{BlockId, InstanceId, TempId},
@@ -146,13 +145,7 @@ fn fixture() -> MirProgram {
 #[test]
 fn update_evidence_mir_is_mandatory_and_checks_the_complete_body() {
     let program = fixture();
-    let verified = verify_program(program.clone(), &Default::default()).unwrap();
-    let bytes = encode_program(&verified, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    assert_eq!(
-        encode_program(&decoded, &Default::default()).unwrap(),
-        bytes
-    );
+    verify_program(program.clone(), &Default::default()).unwrap();
     let mut missing = program.clone();
     missing.update_evidence = empty();
     assert!(verify_program(missing, &Default::default()).is_err());
@@ -427,15 +420,9 @@ fn update_evidence_default_selection_has_impl_identity_and_trait_source() {
             .all(|source| source.declaration != selected)
     );
     let verified = verify_program(program.clone(), &Default::default()).unwrap();
-    let bytes = encode_program(&verified, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
     assert_eq!(
-        decoded.update_coverage().constructions,
+        verified.update_coverage().constructions,
         &[table_application]
-    );
-    assert_eq!(
-        encode_program(&decoded, &Default::default()).unwrap(),
-        bytes
     );
     let mut detached = program.clone();
     detached.update_evidence.sources[0].bodies.clear();

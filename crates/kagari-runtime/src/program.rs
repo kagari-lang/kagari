@@ -179,8 +179,6 @@ impl Program {
     }
 
     /// Validate portable executable input without source analysis or MIR compilation.
-    /// Opaque compiler payload bounds/integrity are checked by artifact verification;
-    /// using that payload for backend compilation requires separate SDK preparation.
     pub fn from_artifact(
         artifact: KbcArtifact,
         compatibility: &ArtifactCompatibility,
@@ -190,7 +188,7 @@ impl Program {
             .check()
             .map_err(|_| ProgramPreparationError::Cancelled)?;
         let artifact = artifact.into_verified(compatibility, cancel)?;
-        let (bytecode, _, source) = artifact.into_parts();
+        let (bytecode, source) = artifact.into_parts();
         let mut bytecode = VerifiedProgram::from_bytecode(bytecode);
         if let Some(source) = source {
             bytecode = bytecode

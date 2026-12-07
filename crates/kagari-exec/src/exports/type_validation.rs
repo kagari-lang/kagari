@@ -315,7 +315,7 @@ impl<'a> TypeExportValidator<'a> {
 
     fn trait_obligations(&self, ty: &Ty, applied: &NominalTy) -> Result<(), TypeTransformError> {
         // Private supertraits are dependency proofs, not additional public names.
-        for view in inheritance::interface_views(applied, ty, self.cancel, &|id| {
+        for view in inheritance::interface_upcast_targets(applied, ty, self.cancel, &|id| {
             self.catalog.trait_contract(id).map(TraitDef::ancestry)
         })? {
             self.spend(1)?;

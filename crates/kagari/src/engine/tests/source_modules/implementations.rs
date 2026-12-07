@@ -2,6 +2,7 @@ use super::*;
 use crate::engine::tests::source_snapshots::standard_session;
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
+use crate::test_support::execution::prepare_source_jit;
 use crate::{context::JitPolicy, program::Compilation};
 use kagari_bytecode::{
     artifact::{ArtifactValidationError, KbcArtifact},
@@ -132,7 +133,10 @@ fn imported_applied_trait_impl_runs_through_source_artifact_and_jit() {
     );
     let mut context = ExecutionContext::default();
 
-    let artifact = compile(&engine, root);
+    let checked = engine
+        .compile_snapshot(engine.source_snapshot(), root, &Default::default())
+        .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
 
     verify_program(&artifact.program, &Default::default()).unwrap();
     let mut wrong_contract = artifact.program.clone();
@@ -156,7 +160,7 @@ fn imported_applied_trait_impl_runs_through_source_artifact_and_jit() {
             BytecodeVerificationError::InvalidInterfaceTable
         ))
     ));
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
@@ -168,8 +172,11 @@ fn imported_applied_trait_impl_runs_through_source_artifact_and_jit() {
             JitPolicy::Disabled
         };
         let mut runtime = engine.runtime(context.clone());
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())
             .unwrap();
@@ -213,8 +220,11 @@ fn imported_generic_trait_method_specializes_across_execution_routes() {
     );
     let mut context = ExecutionContext::default();
 
-    let artifact = compile(&engine, root);
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    let checked = engine
+        .compile_snapshot(engine.source_snapshot(), root, &Default::default())
+        .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
@@ -226,8 +236,11 @@ fn imported_generic_trait_method_specializes_across_execution_routes() {
             JitPolicy::Disabled
         };
         let mut runtime = engine.runtime(context.clone());
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())
             .unwrap();
@@ -271,8 +284,11 @@ fn dependency_defined_trait_impl_dispatches_through_bound_call() {
     );
     let mut context = ExecutionContext::default();
 
-    let artifact = compile(&engine, root);
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    let checked = engine
+        .compile_snapshot(engine.source_snapshot(), root, &Default::default())
+        .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
@@ -284,8 +300,11 @@ fn dependency_defined_trait_impl_dispatches_through_bound_call() {
             JitPolicy::Disabled
         };
         let mut runtime = engine.runtime(context.clone());
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())
             .unwrap();
@@ -472,8 +491,11 @@ fn dependency_generic_implementation_is_specialized_for_reachable_calls() {
     );
     let mut context = ExecutionContext::default();
 
-    let artifact = compile(&engine, root);
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    let checked = engine
+        .compile_snapshot(engine.source_snapshot(), root, &Default::default())
+        .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
@@ -485,8 +507,11 @@ fn dependency_generic_implementation_is_specialized_for_reachable_calls() {
             JitPolicy::Disabled
         };
         let mut runtime = engine.runtime(context.clone());
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())
             .unwrap();
@@ -622,8 +647,11 @@ fn facade_call_signatures_supply_context_to_nominal_constructors() {
     );
     let mut context = ExecutionContext::default();
 
-    let artifact = compile(&engine, root);
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    let checked = engine
+        .compile_snapshot(engine.source_snapshot(), root, &Default::default())
+        .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
@@ -635,8 +663,11 @@ fn facade_call_signatures_supply_context_to_nominal_constructors() {
             JitPolicy::Disabled
         };
         let mut runtime = engine.runtime(context.clone());
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())
             .unwrap();

@@ -65,11 +65,13 @@ for untrusted code; see <a href={source('docs/spec/security.md')}>execution cont
 
 ## Native execution is a limited optional mode
 
-The interpreter is the default CLI path. The optional Cranelift JIT supports a
-small scalar subset and selects interpreter fallback before entry for unsupported
-functions. A successful run with JIT requested is not proof that the program ran
-natively. The <a href={source('docs/spec/jit.md')}>JIT specification</a> owns current
-coverage and fallback rules.
+The interpreter is the default CLI path. The optional Cranelift JIT works from
+source and selects interpreter fallback before entry for unsupported functions.
+A successful source run with JIT requested is not proof that it ran natively.
+Source-free `.kbc` execution stays interpreter-only until MC03; explicitly asking
+for `--jit` on an artifact exits 2. The
+<a href={source('docs/spec/jit.md')}>JIT specification</a> owns current coverage
+and fallback rules.
 
 AOT is a separate, feature-gated trusted-bundle workflow for the documented
 x86_64 Windows MSVC scalar subset. It is not general cross-compilation or a

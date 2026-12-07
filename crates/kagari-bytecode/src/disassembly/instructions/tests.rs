@@ -113,7 +113,6 @@ impl Fixture {
                         methods: vec![declared_method.clone()],
                     }))],
                     interface_tables: vec![InterfaceTableRecord {
-                        view: None,
                         key: table.clone().into(),
                         arguments: vec![t()],
                         methods: vec![],

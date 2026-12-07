@@ -245,7 +245,6 @@ fn rooted_operation_application_releases_its_old_provider_graph_after_reload() {
                     signature: operation.signature.clone(),
                     scoped_signature: None,
                     environment: Some(environment.facts().clone()),
-                    result_adapter: None,
                 }),
                 &[MetadataSource::AdmittedEnvironment(&environment)],
             )

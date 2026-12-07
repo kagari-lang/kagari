@@ -120,11 +120,7 @@ impl Runtime {
             .map_err(|_| RuntimeError::resource_limit("method binder sources"))?;
         let binders = self.alloc_environment(execution, binders, protected)?;
         protected.push(MetadataSource::Environment(binders.source()));
-        let result_adapter = view.result_adapter().map(|adapter| {
-            let mut adapter = adapter.clone();
-            adapter.environment = Some(binders.facts().clone());
-            adapter
-        });
+
         let params = self.type_arguments(
             view.proof_implementation(),
             Some(binders.facts().types.clone()),
@@ -151,7 +147,6 @@ impl Runtime {
             signature,
             scoped_signature,
             environment: Some(binders.facts().clone()),
-            result_adapter,
         })
     }
 }

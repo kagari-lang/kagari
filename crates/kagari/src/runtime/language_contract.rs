@@ -74,11 +74,10 @@ enum Route {
     Source,
     Artifact,
     Jit,
-    ArtifactJit,
 }
 
 impl Route {
-    const ALL: [Self; 4] = [Self::Source, Self::Artifact, Self::Jit, Self::ArtifactJit];
+    const ALL: [Self; 3] = [Self::Source, Self::Artifact, Self::Jit];
 }
 
 #[derive(Debug)]
@@ -268,7 +267,7 @@ impl RoutePrograms {
     fn get(&self, route: Route) -> &Compilation {
         match route {
             Route::Source | Route::Jit => &self.source,
-            Route::Artifact | Route::ArtifactJit => &self.encoded,
+            Route::Artifact => &self.encoded,
         }
     }
 }
@@ -332,7 +331,7 @@ fn execute_route(
     prepared: Option<&PreparedNativeEntry>,
 ) -> Result<ExecutionReport, RuntimeError> {
     match route {
-        Route::Jit | Route::ArtifactJit => {
+        Route::Jit => {
             let prepared = prepared.expect("native route is prepared before execution admission");
             if case.require_native {
                 assert!(
@@ -463,7 +462,7 @@ fn run(
     }
     let context = ExecutionContext {
         jit_policy: match route {
-            Route::Jit | Route::ArtifactJit => JitPolicy::Enabled,
+            Route::Jit => JitPolicy::Enabled,
             Route::Source | Route::Artifact => JitPolicy::Disabled,
         },
         ..Default::default()
@@ -475,7 +474,7 @@ fn run(
     };
     let mut compiler = NativeCompiler::default();
     let mut backend = CraneliftBackend::for_host().unwrap();
-    let prepared = matches!(route, Route::Jit | Route::ArtifactJit).then(|| {
+    let prepared = matches!(route, Route::Jit).then(|| {
         prepare_native(
             &mut vm,
             &mut compiler,
@@ -486,7 +485,7 @@ fn run(
         )
     });
     let old_native = case.published_reload.as_ref().and_then(|reload| {
-        matches!(route, Route::Jit | Route::ArtifactJit).then(|| {
+        matches!(route, Route::Jit).then(|| {
             [
                 ProgramEntry::Main,
                 ProgramEntry::Export(reload.native_entry),
@@ -548,7 +547,7 @@ fn run(
             .unwrap();
         let current = loaded.clone();
         let current_selected = vm.select_program(&current).unwrap();
-        let current_native = matches!(route, Route::Jit | Route::ArtifactJit).then(|| {
+        let current_native = matches!(route, Route::Jit).then(|| {
             prepare_native(
                 &mut vm,
                 &mut compiler,

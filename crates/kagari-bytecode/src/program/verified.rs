@@ -9,7 +9,7 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 
-use kagari_exec::updates::demands::Coverage;
+use kagari_exec::updates::demands::{Coverage, Publication};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
@@ -105,7 +105,7 @@ impl VerifiedBytecodeProgram {
     /// Checked candidate products. Installed native callback evidence belongs to Runtime.
     pub fn update_coverage(&self) -> Coverage<'_> {
         Coverage {
-            evidence: &self.program().update_evidence,
+            publication: Publication::Evidence(&self.program().update_evidence),
             methods: &self.verification.update_coverage.methods,
             constructions: &self.verification.update_coverage.constructions,
             layouts: &self.verification.update_coverage.layouts,

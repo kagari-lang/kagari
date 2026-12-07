@@ -6,7 +6,10 @@ use crate::program::native::NativeCompiler;
 use crate::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
-    engine::{KagariEngine, source::CheckedModule},
+    engine::{
+        KagariEngine,
+        source::{CheckedModule, PreparationOptions},
+    },
     program::Compilation,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
@@ -16,8 +19,7 @@ use kagari_runtime::module::entry::ProgramEntry;
 pub enum Route {
     Source,
     Artifact,
-    #[allow(dead_code)] // Some consumers intentionally cover only interpreter routes.
-    ArtifactJit,
+    SourceJit,
 }
 
 pub fn assert_returns_i32(
@@ -26,19 +28,38 @@ pub fn assert_returns_i32(
     routes: &[Route],
     expected: i32,
 ) {
+    let native = routes.iter().any(|route| matches!(route, Route::SourceJit));
     let direct = routes
         .iter()
-        .any(|route| matches!(route, Route::Source))
-        .then(|| engine.prepare(&checked, Default::default()).unwrap());
+        .any(|route| matches!(route, Route::Source | Route::SourceJit))
+        .then(|| {
+            if native {
+                prepare_source_jit(engine, &checked)
+            } else {
+                engine.prepare(&checked, Default::default()).unwrap()
+            }
+        });
     let encoded = routes
         .iter()
-        .any(|route| !matches!(route, Route::Source))
+        .any(|route| matches!(route, Route::Artifact))
         .then(|| {
             let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
             let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
             Compilation::from_artifact(decoded, &Default::default(), &Default::default()).unwrap()
         });
     assert_prepared_returns_i32(engine, direct.as_ref(), encoded.as_ref(), routes, expected);
+}
+
+pub fn prepare_source_jit(engine: &KagariEngine, checked: &CheckedModule) -> Compilation {
+    engine
+        .prepare(
+            checked,
+            PreparationOptions {
+                retain_native_input: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
 }
 
 pub fn assert_artifact_returns_i32(
@@ -49,13 +70,7 @@ pub fn assert_artifact_returns_i32(
     let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let program =
         Compilation::from_artifact(decoded, &Default::default(), &Default::default()).unwrap();
-    assert_prepared_returns_i32(
-        engine,
-        None,
-        Some(&program),
-        &[Route::Artifact, Route::ArtifactJit],
-        expected,
-    );
+    assert_prepared_returns_i32(engine, None, Some(&program), &[Route::Artifact], expected);
 }
 
 fn assert_prepared_returns_i32(
@@ -67,10 +82,10 @@ fn assert_prepared_returns_i32(
 ) {
     for route in routes {
         let program = match route {
-            Route::Source => direct.unwrap(),
-            Route::Artifact | Route::ArtifactJit => encoded.unwrap(),
+            Route::Source | Route::SourceJit => direct.unwrap(),
+            Route::Artifact => encoded.unwrap(),
         };
-        let jit = matches!(route, Route::ArtifactJit);
+        let jit = matches!(route, Route::SourceJit);
         let context = ExecutionContext {
             jit_policy: if jit {
                 JitPolicy::Enabled

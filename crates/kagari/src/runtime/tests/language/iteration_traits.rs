@@ -1,6 +1,55 @@
+use crate::{
+    BytecodeArtifact, context::ExecutionContext, program::Program,
+    runtime::tests::language::library_namespaces::standard_session,
+};
+use kagari_runtime::module::entry::ProgramEntry;
+use kagari_source::source::SourceFile;
+
 mod admission;
 mod rejection;
 mod resources;
+
+#[test]
+fn iterator_only_terminals_and_boxed_iter_execute_without_source() {
+    let engine = standard_session(Default::default());
+    let source = include_str!(
+        "../../../../tests/fixtures/language/iteration_traits/iterator_only_terminals.kgr"
+    );
+    let artifact = engine
+        .compile_to_artifact(
+            SourceFile::new("iterator-only-terminals.kgr", source),
+            Default::default(),
+        )
+        .unwrap();
+    let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+    assert!(artifact.source.is_none());
+    let program =
+        Program::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+    let context = ExecutionContext::default();
+    let mut runtime = engine.runtime(context.clone());
+    let loaded = runtime.load_program(&program, Default::default()).unwrap();
+    runtime.collect_garbage().unwrap();
+    let roots = runtime.gc_stats().root_registrations;
+
+    let result = runtime
+        .execute(&loaded, ProgramEntry::Main, &[], &context)
+        .unwrap();
+    assert_eq!(result.return_value.as_i32().unwrap(), 42);
+    drop(result);
+
+    // Both returned tuples remain rooted during their respective counts. An extra
+    // live object in the iterated pair means iter() reboxed the cursor.
+    let objects = ["copied_pair", "iterated_pair"].map(|entry| {
+        let pair = runtime.execute(&loaded, entry, &[], &context).unwrap();
+        runtime.collect_garbage().unwrap();
+        let objects = runtime.gc_stats().objects;
+        drop(pair);
+        runtime.collect_garbage().unwrap();
+        assert_eq!(runtime.gc_stats().root_registrations, roots, "{entry}");
+        objects
+    });
+    assert_eq!(objects[0], objects[1], "iter() must reuse the boxed cursor");
+}
 
 // Temporarily paused: stdlib restoration (NC01-NC06).
 // use crate::test_support::standard::standard_library;

@@ -24,7 +24,8 @@ use kagari_runtime::{
 };
 
 use kagari_bytecode::{program::verify_program, verifier::BytecodeVerificationError};
-use kagari_exec::exec_types::InterfaceTableApplication;
+use kagari_exec::exec_types::PublicItem;
+use kagari_types::{language::Protocol, ty::TyKind};
 
 use std::sync::{
     Arc,
@@ -164,7 +165,7 @@ const AUTHORED_DYNAMIC_LIST: &str = concat!(
 );
 
 #[test]
-fn dynamic_list_iteration_adapts_the_concrete_cursor_result() {
+fn dynamic_list_iteration_returns_a_boxed_cursor() {
     let (mut vm, loaded) = compile(AUTHORED_DYNAMIC_LIST, None);
     let _loaded_program = loaded;
     let loaded = vm.select_program(&_loaded_program).unwrap();
@@ -178,11 +179,10 @@ fn dynamic_list_iteration_adapts_the_concrete_cursor_result() {
 }
 
 #[test]
-fn dynamic_iterator_adapters_round_trip_and_reject_forged_tables() {
-    let program = compile_program(AUTHORED_DYNAMIC_LIST, None);
-    let decoded = round_trip_program(program.clone());
+fn dynamic_list_round_trips_and_requires_its_iterable_parent_table() {
+    let mut program = round_trip_program(compile_program(AUTHORED_DYNAMIC_LIST, None));
     let mut runtime = authored_standard::STANDARD.runtime(Default::default());
-    let loaded = load_bytecode(&mut runtime, "round-trip", decoded).unwrap();
+    let loaded = load_bytecode(&mut runtime, "round-trip", program.clone()).unwrap();
     let _loaded_program = loaded;
     let loaded = runtime.select_program(&_loaded_program).unwrap();
     let mut vm = runtime;
@@ -193,46 +193,41 @@ fn dynamic_iterator_adapters_round_trip_and_reject_forged_tables() {
             .as_i32(),
         Some(42)
     );
-    let (owner, table) = program
+    let iterable = Protocol::Iterable.definition();
+    let (table, parent) = program
         .modules
-        .iter()
-        .enumerate()
-        .find_map(|(owner, module)| {
-            module
-                .interface_tables
-                .iter()
-                .position(|table| {
-                    table
-                        .view
-                        .as_ref()
-                        .is_some_and(|view| !view.results.is_empty())
-                })
-                .map(|table| (owner, table))
+        .iter_mut()
+        .find_map(|module| {
+            let key = module.public_items.iter().find_map(|item| {
+                let PublicItem::InterfaceTable(table) = item else {
+                    return None;
+                };
+                let TyKind::Trait(interface) = table.trait_type.kind() else {
+                    return None;
+                };
+                (interface.declaration.name() == Some("List")).then_some(&table.key)
+            })?;
+            module.interface_tables.iter_mut().find_map(|table| {
+                if &table.key != key {
+                    return None;
+                }
+                let parent = table
+                    .parents
+                    .iter()
+                    .position(|parent| parent.interface.declaration == iterable)?;
+                Some((table, parent))
+            })
         })
-        .unwrap();
-    for corruption in 0..5 {
-        let mut forged = program.clone();
-        let table = &mut forged.modules[owner].interface_tables[table];
-        let application = InterfaceTableApplication {
-            key: table.key.clone(),
-            arguments: table.arguments.clone(),
-        };
-        let view = table.view.as_mut().unwrap();
-        match corruption {
-            0 => view.results.clear(),
-            1 => view.results[0].implementation = application,
-            2 => view.results.push(view.results[0].clone()),
-            3 => view.interface.associated_types.clear(),
-            _ => table.view = None,
-        }
-        assert!(
-            matches!(
-                verify_program(&forged, &Default::default()),
-                Err(BytecodeVerificationError::InvalidInterfaceTable)
-            ),
-            "corruption {corruption}"
-        );
-    }
+        .expect("authored List table with an Iterable parent");
+    table.parents.remove(parent);
+    let result = verify_program(&program, &Default::default());
+    assert!(
+        matches!(
+            result,
+            Err(BytecodeVerificationError::InvalidInterfaceTable)
+        ),
+        "expected rejection of the missing Iterable parent table: {result:?}"
+    );
 }
 
 #[test]
@@ -295,7 +290,7 @@ fn dynamic_iteration_preserves_gc_roots_and_detects_invalidation() {
 }
 
 #[test]
-fn script_iterator_results_use_the_same_dynamic_adapter() {
+fn script_iterables_return_boxed_cursors_through_dynamic_dispatch() {
     let (mut vm, loaded) = compile(
         include_str!("../../../../tests/fixtures/native/dynamic-script-iterator.kgr"),
         None,

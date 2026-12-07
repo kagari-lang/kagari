@@ -10,18 +10,22 @@ mod memory;
 
 use kagari::{
     context::{ExecutionContext, JitPolicy},
-    engine::{KagariEngine, source::ArtifactOptions},
-    program::Compilation,
+    engine::{KagariEngine, source::PreparationOptions},
+    program::Program,
 };
-use kagari_bytecode::artifact::{ArtifactBuildOptions, KbcArtifact};
+use kagari_bytecode::artifact::KbcArtifact;
 use kagari_codegen::{BackendFunctionInput, CodegenBackend};
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_compiler::native_input::verify_native_input;
+use kagari_compiler::source::{admission::CheckedCompilation, program::lower_program_to_mir};
 use kagari_exec::native::NativeCompilationProduct;
 
 use kagari_mir::{ids::InstanceId, verify::verify_mir};
 use kagari_runtime::execution::JitExecutionStatus;
-use kagari_source::source::SourceFile;
+use kagari_sema::db::SemanticDb;
+use kagari_source::{
+    source::SourceFile,
+    source_database::{SourceDatabase, SourceLayer},
+};
 use memory::{CountingAllocator, live_bytes};
 use std::{hint::black_box, time::Instant};
 
@@ -46,8 +50,8 @@ fn sample(mut action: impl FnMut(), label: &str, count: usize) {
     );
 }
 
-fn prepare(bytes: &[u8]) -> Compilation {
-    Compilation::from_artifact(
+fn prepare(bytes: &[u8]) -> Program {
+    Program::from_artifact(
         KbcArtifact::from_bytes(bytes).unwrap(),
         &Default::default(),
         &Default::default(),
@@ -80,9 +84,7 @@ fn sharing(engine: &KagariEngine, bytes: &[u8], count: usize, shared: bool) {
         }
         let program = programs.last().unwrap();
         let mut runtime = engine.runtime(context());
-        let loaded = runtime
-            .load_program(program.program(), Default::default())
-            .unwrap();
+        let loaded = runtime.load_program(program, Default::default()).unwrap();
         runtimes.push((runtime, loaded));
     }
     let bytes = live_bytes() - before;
@@ -116,25 +118,19 @@ fn main() {
         "cold_engine_source_to_artifact",
         21,
     );
-    // Obtain the diagnostic (unoptimized) MIR through the same checked provider
-    // handoff used for bytecode emission; keep decoding outside the measurements.
-    let diagnostic = engine
-        .compile_to_artifact(
-            SourceFile::new("baseline.kgr", SOURCE),
-            ArtifactOptions {
-                lowering: Default::default(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .into_verified(&Default::default(), &Default::default())
+    // Measure diagnostic MIR analysis on the provider-free scalar body.
+    let cancel = Default::default();
+    let mut sources = SourceDatabase::default();
+    let root = sources
+        .set("baseline.kgr", SOURCE.into(), SourceLayer::Base)
         .unwrap();
-    let mir_program = verify_native_input(
-        &diagnostic.portable_mir().unwrap().bytes,
-        diagnostic.bytecode(),
-        &Default::default(),
-    )
-    .unwrap();
+    let checked = SemanticDb::default()
+        .snapshot(sources.snapshot(), &cancel)
+        .unwrap()
+        .check_program(root, &cancel)
+        .unwrap();
+    let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
+    let mir_program = lower_program_to_mir(&input, &Default::default()).unwrap();
     let mir = mir_program
         .modules()
         .iter()
@@ -157,36 +153,19 @@ fn main() {
         .compile_to_artifact(SourceFile::new("baseline.kgr", SOURCE), Default::default())
         .unwrap();
     let bytes = artifact.to_bytes().unwrap();
-    let bytecode_only = KbcArtifact::from_program(
-        artifact.program.clone(),
-        ArtifactBuildOptions::default(),
-        &Default::default(),
-    )
-    .unwrap()
-    .to_bytes()
-    .unwrap();
-    println!(
-        "artifact_bytes={} bytecode_only_bytes={} portable_mir_payload_bytes={}",
-        bytes.len(),
-        bytecode_only.len(),
-        artifact.portable_mir.as_ref().unwrap().bytes.len()
-    );
+    println!("artifact_bytes={}", bytes.len());
     sample(
         || {
             black_box(prepare(&bytes));
         },
-        "decode_and_native_verify",
+        "decode_and_verify_bytecode",
         101,
     );
     let program = prepare(&bytes);
     sample(
         || {
             let mut runtime = engine.runtime(context());
-            black_box(
-                runtime
-                    .load_program(program.program(), Default::default())
-                    .unwrap(),
-            );
+            black_box(runtime.load_program(&program, Default::default()).unwrap());
         },
         "new_runtime_and_shared_program_link",
         101,
@@ -209,6 +188,15 @@ fn main() {
         jit_policy: JitPolicy::Enabled,
         ..context.clone()
     };
+    let program = engine
+        .compile(
+            SourceFile::new("baseline.kgr", SOURCE),
+            PreparationOptions {
+                retain_native_input: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let mut runtime = engine.runtime(native_context.clone());
     let loaded = runtime
         .load_program(program.program(), Default::default())

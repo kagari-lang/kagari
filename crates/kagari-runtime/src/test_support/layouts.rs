@@ -142,7 +142,6 @@ pub fn interface_value_with(
                 ],
                 interface_tables: vec![InterfaceTableRecord {
                     parents: vec![],
-                    view: None,
                     arguments: Vec::new(),
                     key: impl_id.into(),
                     methods: vec![],

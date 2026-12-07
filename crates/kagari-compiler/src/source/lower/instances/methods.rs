@@ -22,7 +22,6 @@ use kagari_mir::instruction::CallTarget;
 use kagari_sema::{
     aggregates::traits::MethodDefault,
     callable::AppliedCallSignature,
-    language::semantics as traits,
     resolver::resolved::ResolvedName,
     typeck::GenericBounds,
     types::{TyExt, TypeSubstitution},
@@ -306,8 +305,7 @@ impl InstancePlanner<'_> {
             });
         }
         let parents = if let TyKind::Trait(child) = receiver.kind() {
-            self.catalog
-                .interface_closure(child, &receiver, &self.options.cancel)?
+            self.dynamic_ancestry(child, &receiver)?
         } else {
             Vec::new()
         };
@@ -354,8 +352,8 @@ impl InstancePlanner<'_> {
             .iter()
             .map(|param| instantiate(&param.ty))
             .collect::<Vec<_>>();
-        // An interface value can itself implement another trait (e.g. identity
-        // Iterable for Iterator). Only its own inherited slots use its vtable.
+        // Only the interface's own ancestry uses its vtable. A separate impl
+        // for the boxed interface type (such as Iterable for Iterator) is static.
         if parents.contains(&interface) {
             if !arguments.is_empty() {
                 return Err(MirLoweringError::MissingBinding(
@@ -480,25 +478,7 @@ impl InstancePlanner<'_> {
                 operation: MethodOperation::Call(target),
             });
         }
-        if protocol == Some(Protocol::Iterable)
-            && result == receiver
-            && traits::iterator_requirement(self.catalog, &interface, &receiver).is_some_and(
-                |required| {
-                    traits::intrinsic_applies(
-                        &required,
-                        &receiver,
-                        self.catalog,
-                        &Default::default(),
-                        &self.options.cancel,
-                    )
-                },
-            )
-        {
-            return Ok(MethodPlan {
-                result,
-                operation: MethodOperation::Identity,
-            });
-        }
+
         let operation = match protocol {
             Some(protocol) if protocol.binary_operator() => {
                 let (op, source_op) = match protocol {

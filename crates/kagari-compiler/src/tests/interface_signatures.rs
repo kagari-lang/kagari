@@ -22,13 +22,8 @@ pub fn main() -> i32 {
 
 /* Temporarily paused: stdlib restoration (NC01-NC06).
 #[test]
-fn applied_interface_associated_signatures_survive_both_artifact_boundaries() {
+fn applied_interface_associated_signatures_survive_the_artifact_boundary() {
     let mir = common::mir_ok(SOURCE);
-    let mir = decode_program(
-        &encode_program(&mir, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
     let artifact = KbcArtifact::from_program(
         lower_program_to_bytecode(&mir, &Default::default())
             .map(|program| program.into_unverified())

@@ -3,8 +3,8 @@ mod applications;
 mod associated;
 mod callables;
 mod methods;
+pub mod parents;
 pub(crate) mod preparation;
-pub mod views;
 
 use crate::{
     instruction::{
@@ -12,7 +12,7 @@ use crate::{
         ScalarOperand,
     },
     module::BytecodeModule,
-    program::BytecodeProgram,
+    program::{BytecodeProgram, ModuleRef},
     trait_bounds::{
         associated::associated_bounds_match,
         preparation::{VerificationResources, VerificationScope},
@@ -30,7 +30,7 @@ use kagari_exec::{
     declarations::{TraitDef, callable::CallableImplementation},
     exec_types as abi,
     exec_types::{PublicItem, proofs::ProofCatalog, verify},
-    native_import::foundation::FoundationNative,
+    native_import::{NativeImport, foundation::FoundationNative, result::NativeResultAdapter},
 };
 use kagari_types::{
     language::Protocol,
@@ -54,27 +54,18 @@ fn contract<'a>(id: &DefinitionId, closure: &[&'a BytecodeModule]) -> Option<&'a
     )
 }
 
-/// Read the bounded applied parent closure from portable trait contracts.
+/// Read the exact checked parent closure from portable trait contracts.
 pub fn interface_ancestors(
     interface: &NominalTy,
     receiver: &Ty,
     closure: &[&BytecodeModule],
 ) -> Option<Vec<NominalTy>> {
-    trait_inheritance::trait_closure(interface, receiver, &CancellationToken::default(), &|id| {
-        contract(id, closure).map(TraitDef::ancestry)
-    })
-    .ok()
-}
-
-/// Checked dynamic surfaces; concrete implementation proofs use raw ancestry.
-pub fn interface_views(
-    interface: &NominalTy,
-    receiver: &Ty,
-    closure: &[&BytecodeModule],
-) -> Option<Vec<NominalTy>> {
-    trait_inheritance::interface_views(interface, receiver, &CancellationToken::default(), &|id| {
-        contract(id, closure).map(TraitDef::ancestry)
-    })
+    trait_inheritance::interface_upcast_targets(
+        interface,
+        receiver,
+        &CancellationToken::default(),
+        &|id| contract(id, closure).map(TraitDef::ancestry),
+    )
     .ok()
 }
 
@@ -84,6 +75,39 @@ fn executable_interface(
     cancel: &CancellationToken,
 ) -> bool {
     dynamic_interface_valid(&[], applied, &|id| contract(id, closure), cancel).unwrap_or(false)
+}
+
+/// Locate the exact preselected concrete table for a Native result.
+pub fn native_result_target(
+    adapter: &NativeResultAdapter,
+    closure: &[&BytecodeModule],
+) -> Option<(ModuleRef, usize)> {
+    let (owner_index, owner) = closure.iter().enumerate().find(|(_, owner)| {
+        owner
+            .interface_tables
+            .iter()
+            .any(|linked| linked.key == adapter.implementation.key)
+    })?;
+    let table_index = owner.interface_tables.iter().position(|linked| {
+        linked.key == adapter.implementation.key
+            && linked.arguments == adapter.implementation.arguments
+    })?;
+    Some((ModuleRef::new(owner_index), table_index))
+}
+
+fn native_result_valid(
+    import: &NativeImport,
+    closure: &[&BytecodeModule],
+    cancel: &CancellationToken,
+) -> bool {
+    let Some(adapter) = &import.result_adapter else {
+        return true;
+    };
+    let TyKind::Trait(interface) = import.signature.result.kind() else {
+        return false;
+    };
+    native_result_target(adapter, closure).is_some()
+        && executable_interface(interface, closure, cancel)
 }
 
 fn declarations(
@@ -165,7 +189,9 @@ fn linked_bounds_match(
     let declarations = &resources.declarations[index];
     let tables = &resources.tables[index];
     applications::validate(catalog, module, closure, cancel)?;
-    if !views::valid(module, closure, cancel).map_err(|_| LinkedValidationError::InterfaceTable)? {
+    if !parents::valid(module, closure, cancel)
+        .map_err(|_| LinkedValidationError::InterfaceTable)?
+    {
         return Err(LinkedValidationError::InterfaceTable);
     }
     if !methods::valid(module, catalog, cancel)
@@ -373,7 +399,7 @@ fn linked_bounds_match(
             return Err(LinkedValidationError::Path);
         }
         if !import.matches_declaration(declaration, catalog, cancel)?
-            || !views::native_result_valid(import, closure, cancel)
+            || !native_result_valid(import, closure, cancel)
         {
             return Ok(false);
         }

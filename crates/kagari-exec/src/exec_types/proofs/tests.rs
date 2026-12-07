@@ -3,12 +3,19 @@ use crate::declarations::{
     FnDecl, callable::CallableImplementation, module::ImplDecl, ownership::ReceiverOwners,
 };
 use crate::{
-    exec_types::InterfaceTable, layout::EnumVariantLayout, protocol_exec::primitive as intrinsic,
+    effects::EffectSet,
+    exec_types::{
+        ConcreteFunctionIdentity, GeneratedEntry, InterfaceTable, bridges::ProtocolHelper,
+    },
+    layout::EnumVariantLayout,
+    native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
+    protocol_exec::primitive as intrinsic,
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
+    callable::Signature,
     declaration::{AssociatedTypeDef, AssociatedTypeFamily, FnSignatureCore, Param},
-    language::{Protocol, binding},
+    language::{Protocol, binding, operation::NativeCallableRequirement},
     scalar::BuiltinType,
     ty::{GenericParam, Ty, TyKind},
 };
@@ -814,52 +821,122 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
 }
 
 #[test]
-fn carried_iterator_outputs_supply_identity_iterable_and_reject_forged_items() {
+fn iterator_and_iterable_require_independent_proofs_for_the_same_receiver() {
     let cancel = CancellationToken::default();
-    let iterator = Ty::array(Box::new(scalar()));
-    let mut implemented = intrinsic::applied(Protocol::Iterator, vec![]).unwrap();
-    implemented.associated_types.insert(
-        implemented
+    let cursor = Ty::structure(nominal(id(DefinitionKind::Struct, "Cursor"), vec![]));
+    let applied = |protocol| {
+        let mut interface = intrinsic::applied(protocol, vec![]).unwrap();
+        let item = interface
             .declaration
             .child(DefinitionKind::AssociatedType, "Item", 0)
-            .unwrap(),
-        scalar(),
-    );
-    let implementation = table("iterator", implemented, iterator.clone());
-    let mut required = intrinsic::applied(Protocol::Iterable, vec![]).unwrap();
-    required.associated_types.insert(
-        required
-            .declaration
-            .child(DefinitionKind::AssociatedType, "Item", 0)
-            .unwrap(),
-        scalar(),
-    );
-    required.associated_types.insert(
-        required
-            .declaration
-            .child(DefinitionKind::AssociatedType, "Iter", 0)
-            .unwrap(),
-        iterator.clone(),
-    );
-    let catalog = ProofCatalog::new(vec![(&implementation).into()], [], [], [], &cancel).unwrap();
-    assert!(catalog.holds(&required, &iterator, &[], &cancel).unwrap());
-    for (member, value) in &required.associated_types {
-        let projection = Ty::new(TyKind::Projection {
-            receiver: Box::new(iterator.clone()),
-            interface: Box::new(required.clone()),
-            member: member.clone(),
-            arguments: vec![],
-        });
-        assert_eq!(catalog.normalize(&projection, &cancel).unwrap(), *value);
-    }
-    required.associated_types.insert(
-        required
-            .declaration
-            .child(DefinitionKind::AssociatedType, "Item", 0)
-            .unwrap(),
-        Ty::builtin(BuiltinType::Bool),
-    );
-    assert!(!catalog.holds(&required, &iterator, &[], &cancel).unwrap());
+            .unwrap();
+        interface.associated_types.insert(item, scalar());
+        interface
+    };
+    let iterator = applied(Protocol::Iterator);
+    let iterable = applied(Protocol::Iterable);
+    let next = table("cursor_iterator", iterator.clone(), cursor.clone());
+    let iter = table("cursor_iterable", iterable.clone(), cursor.clone());
+
+    let one = ProofCatalog::new(vec![(&next).into()], [], [], [], &cancel).unwrap();
+    assert!(one.holds(&iterator, &cursor, &[], &cancel).unwrap());
+    assert!(!one.holds(&iterable, &cursor, &[], &cancel).unwrap());
+
+    let both =
+        ProofCatalog::new(vec![(&next).into(), (&iter).into()], [], [], [], &cancel).unwrap();
+    assert!(both.overrides_valid(&cancel).unwrap());
+    assert!(both.holds(&iterator, &cursor, &[], &cancel).unwrap());
+    assert!(both.holds(&iterable, &cursor, &[], &cancel).unwrap());
+}
+
+#[test]
+fn native_next_callback_must_match_the_boxed_cursor_application() {
+    let cancel = CancellationToken::default();
+    let protocol = Protocol::Iterator;
+    let owner = protocol.definition();
+    let item = owner
+        .child(DefinitionKind::AssociatedType, "Item", 0)
+        .unwrap();
+    let member = owner.child(DefinitionKind::Method, "next", 0).unwrap();
+    let this = Ty::self_type(owner.clone());
+    let projected = Ty::new(TyKind::Projection {
+        receiver: Box::new(this.clone()),
+        interface: Box::new(nominal(owner.clone(), vec![])),
+        member: item.clone(),
+        arguments: vec![],
+    });
+    let declaration = TraitDef {
+        conversion_adapter: None,
+        name: "Iterator".into(),
+        generic_params: vec![],
+        bounds: vec![],
+        supertraits: vec![],
+        associated_consts: vec![],
+        associated_types: vec![AssociatedTypeDef {
+            declaration: item.clone(),
+            generic_params: vec![],
+            parameter_bounds: vec![],
+            bounds: vec![],
+        }],
+        methods: vec![FnDecl {
+            host_policy: None,
+            method_policy: Default::default(),
+            implementation: CallableImplementation::Required,
+            signature: FnSignatureCore {
+                name: "next".into(),
+                generic_params: vec![],
+                bounds: vec![],
+                params: vec![Param {
+                    name: "self".into(),
+                    ty: this,
+                    mutable: false,
+                }],
+                return_type: binding::option(projected),
+            },
+        }],
+    };
+    let applied = |ty| NominalTy {
+        declaration: owner.clone(),
+        arguments: vec![],
+        associated_types: [(item.clone(), ty)].into(),
+    };
+    let receiver = Ty::interface(applied(scalar()));
+    let callback = |output: Ty| {
+        let interface = applied(output.clone());
+        NativeCallableApplication {
+            origin: NativeCallableOrigin::ProtocolAdapter,
+            requirement: NativeCallableRequirement {
+                receiver: receiver.clone(),
+                interface: interface.clone(),
+                member: member.clone(),
+                arguments: vec![],
+            },
+            instance: ConcreteFunctionIdentity {
+                declaration: DefinitionId::root(ModuleIdentity::single_file("proof.kgr")).unwrap(),
+                arguments: vec![],
+                generated: Some(
+                    GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
+                        protocol,
+                        receiver: receiver.clone(),
+                        interface: Some(interface),
+                    })
+                    .into(),
+                ),
+            },
+            implementation: CallableImplementation::Script,
+            signature: Signature {
+                params: vec![receiver.clone()],
+                result: binding::option(output),
+            },
+            effects: EffectSet::native_call(),
+        }
+    };
+    let matching = callback(scalar());
+    let forged = callback(Ty::builtin(BuiltinType::Bool));
+    let catalog = ProofCatalog::new(vec![], [], [(owner, &declaration)], [], &cancel).unwrap();
+    assert!(matching.valid(&catalog, &cancel).unwrap());
+    assert!(forged.structurally_valid());
+    assert!(!forged.valid(&catalog, &cancel).unwrap());
 }
 
 #[test]

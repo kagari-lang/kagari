@@ -2,7 +2,6 @@
 use crate::{
     exec_types::ConcreteFunctionIdentity,
     updates::{
-        DemandEnvelope,
         demands::Walker,
         limits::{Budget, UpdateError},
     },
@@ -61,7 +60,6 @@ impl Walker<'_> {
     pub(super) fn native(
         &mut self,
         index: usize,
-        envelope: &DemandEnvelope,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
         let native = &self.coverage.natives[index];
@@ -73,12 +71,12 @@ impl Walker<'_> {
         }
         if let Some(callbacks) = native.callbacks {
             for callback in callbacks {
-                self.call(callback, envelope, budget)?;
+                self.call(callback, budget)?;
             }
         }
         // None remains unknown. This traversal proves coverage, not sealed closure.
         for operation in &import.callables {
-            self.operation(operation, envelope, budget)?;
+            self.operation(operation, budget)?;
         }
         if let Some(adapter) = &import.result_adapter {
             self.construction(&adapter.implementation, budget)?;

@@ -30,16 +30,22 @@ SDK features are independent:
 | Feature | Capability |
 | --- | --- |
 | `native` | Existing verified-MIR JIT preparation through a supplied backend |
-| `aot-build` | Verified-MIR object preparation and bundle publication; enables `native` and `aot-load` |
+| `aot-build` | Verified-MIR object preparation and bundle publication; enables `native` and `aot-load`. Enable `source` to produce build inputs. |
 | `aot-load` | Trusted bundle loading and installation without compiler/MIR/source dependencies |
 
 Concrete backends remain host-supplied compilation dependencies. Disable SDK
-defaults for a compiler-free host. `AotBuild::compile` verifies bytecode/MIR
-correspondence, resolves `ProgramEntry` from checked exports and emits through
-`ObjectBackend`. `CraneliftBackend::for_aot` selects the baseline target;
-`for_host` remains the native-CPU JIT option. AOT builds reject host-tuned
-configurations; the current bundle format admits no optional CPU extensions. `NativeObjectProduct` contains object
-bytes and symbolic executable metadata, separate from live page-owning products.
+defaults for a compiler-free host. On the build machine, use `KagariEngine::compile`
+with `PreparationOptions::retain_native_input` enabled, then pass the resulting
+`Compilation` to `AotBuild::compile`. The SDK uses verified bytecode and MIR from
+that same source compilation. An artifact or a caller-assembled pair is not a build
+input, and a compilation without retained native input is rejected. `AotBuild::compile`
+resolves `ProgramEntry` from checked exports, emits through `ObjectBackend`, and
+exports the already verified bytecode with its diagnostic origins.
+`CraneliftBackend::for_aot` selects the baseline target; `for_host` remains the
+native-CPU JIT option. AOT builds reject host-tuned configurations; the current
+bundle format admits no optional CPU extensions. `NativeObjectProduct` contains
+object bytes and symbolic executable metadata, separate from live page-owning
+products.
 
 `AotBuild::publish` runs a caller-supplied linker callback in a fresh sibling
 staging directory. Only successful linking and complete manifest/bytecode writes
@@ -63,9 +69,9 @@ to silently retry in the interpreter.
 ## Bundle and trust contract
 
 The bundle contains `program.kbc`, `program.dll` and `native.kgm`; any linker import
-library is a build byproduct, not a runtime requirement. Deployment bytecode has no
-portable MIR payload. It retains the complete dependency Program and diagnostic
-origins; source text is unnecessary for execution.
+library is a build byproduct, not a runtime requirement. The deployment artifact
+retains the complete dependency Program and diagnostic origins without MIR or
+source text.
 
 The bounded manifest format includes format/build identifiers, runtime/helper ABI,
 backend configuration, target/pointer width/CPU requirements, BLAKE3 digests of
@@ -78,7 +84,7 @@ safepoints `0..N`, strictly increasing in-range overflow origins, and the loader
 requires `N == function.metadata.origins.len()` alongside the checked entry signature
 and suspension restriction. Bytecode validation independently checks the bounded,
 ordered origin-to-final-PC mapping and actual-origin selections. These checks occur
-before opening the DLL, without portable MIR, source text or compiler reconstruction.
+before opening the DLL, without MIR, source text or compiler reconstruction.
 An origin reference is never accepted merely because its numeric value is an
 in-range final PC.
 Manifest, image and bytecode reads have byte limits; collection counts are bounded
@@ -147,9 +153,10 @@ $env:KAGARI_AOT_LINKER = 'C:\Program Files\LLVM\bin\lld-link.exe'
 .\target\debug\kg.exe run --aot release-answer
 ```
 
-`build --aot` requires an explicit output directory. `run --aot` is the only CLI
-route that loads a native bundle; it reports the execution route and returned
-value. Use it only for an authenticated, immutable deployment directory.
+`build --aot` takes Kagari source and requires an explicit output directory.
+`run --aot` is the only CLI route that loads a native bundle; it reports the
+execution route and returned value. Use it only for an authenticated, immutable
+deployment directory.
 `kg run <BUNDLE_DIR>` without `--aot` is a usage error (exit 2); it never probes
 or loads native libraries. The [compiler-free host example](../../crates/kagari/examples/aot_host.rs)
 loads the same bundle with SDK defaults disabled and `aot-load` enabled.

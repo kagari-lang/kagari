@@ -77,7 +77,6 @@ impl Runtime {
                 table: table_index,
                 arguments: &arguments,
                 environment: None,
-                view: false,
             },
             &data,
         )?;

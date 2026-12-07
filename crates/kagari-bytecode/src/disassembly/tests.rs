@@ -9,7 +9,6 @@ use crate::{
         Slot,
     },
     module::{BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord},
-    native_input::PortableMir,
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_base::identity::definition::DefinitionId;
@@ -234,9 +233,7 @@ fn source_free_preparation_retains_names_and_deterministic_output() {
     assert!(output.contains("runtime_abi: \""));
     assert!(output.contains(" helper_abi: \""));
     assert!(output.contains("content_hash: "));
-    assert!(
-        output.contains("root: @1 fixture::app\nmodules: 2, functions: 5\nportable_mir: absent\n")
-    );
+    assert!(output.contains("root: @1 fixture::app\nmodules: 2, functions: 5\n"));
     assert!(output.ends_with(include_str!(
         "../../tests/fixtures/disassembly/directory-tail.txt"
     )));
@@ -470,27 +467,6 @@ fn preparation_rejects_decode_compatibility_hash_and_unselected_code_failures() 
         PreparedDisassembly::from_bytes(&invalid),
         Err(DisassemblyError::Validation(_))
     ));
-}
-
-#[test]
-fn portable_mir_is_reported_but_never_interpreted() {
-    let artifact = fixture();
-    let artifact = KbcArtifact::from_program(
-        artifact.program,
-        ArtifactBuildOptions {
-            portable_mir: Some(PortableMir {
-                bytes: b"not a MIR program".to_vec(),
-            }),
-            ..Default::default()
-        },
-        &Default::default(),
-    )
-    .unwrap();
-    let prepared = PreparedDisassembly::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
-    assert!(directory(&prepared).contains("portable_mir: present, not semantically checked\n"));
-    let output = disassembly(&prepared, Some("@1:0"));
-    assert!(output.contains("portable_mir: present, not semantically checked\n"));
-    assert!(output.contains("  0000  move s0, s1"));
 }
 
 struct FailingWriter {

@@ -332,7 +332,7 @@ impl Runtime {
         let verified = artifact
             .into_verified(compatibility, &self.execution_options().cancellation)
             .map_err(ReloadValidationError::Artifact)?;
-        let (bytecode, _, source) = verified.into_parts();
+        let (bytecode, source) = verified.into_parts();
         let mut program = VerifiedProgram::from_bytecode(bytecode);
         if let Some(source) = source {
             program = program

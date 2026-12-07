@@ -17,8 +17,7 @@ pub(crate) fn expanded_bounds<'a>(
         return Err(TypeTransformError::LimitExceeded);
     }
     cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-    // A bound also promises its immediate associated-type contracts. In
-    // particular Iterable supplies the selected next for its Iter projection.
+
     let copier = TypeSubstitution::default();
     let mut expanded = bounds
         .iter()

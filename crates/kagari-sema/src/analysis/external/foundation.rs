@@ -5,6 +5,7 @@ use crate::{
     db::{ModuleView, SemanticDb},
     resolver::resolved::ResolvedName,
     tests::{edit_source, with_standard_sources},
+    typeck::table::ResolvedInterfaceImplementation,
 };
 use kagari_base::identity::DefinitionKind;
 use kagari_core_source::packaged_modules;
@@ -15,7 +16,7 @@ use kagari_source::{
 use kagari_types::{
     language::{Protocol, binding, role::LangRole},
     scalar::BuiltinType,
-    ty::{Ty, TyKind},
+    ty::Ty,
 };
 use std::sync::Arc;
 
@@ -108,40 +109,41 @@ fn authored_foundation_roles_and_forwarders_control_application() {
         );
     }
     let facts = file.analyze(&Default::default()).unwrap().facts();
-    let iteration = facts
-        .lowered
-        .module
-        .nodes
+    let table = facts.typed.type_table();
+    let expressions = &facts.lowered.module.nodes;
+    let iterations: Vec<_> = expressions
         .expressions()
-        .find_map(|(id, _)| facts.typed.type_table().iteration(id))
-        .unwrap();
-    assert_eq!(
-        Some(iteration.into_interface.declaration.clone()),
-        Some(Protocol::Iterable.definition())
-    );
-    assert_eq!(
-        Some(iteration.next_interface.declaration.clone()),
-        Some(Protocol::Iterator.definition())
-    );
-    let TyKind::Struct(iterator) = iteration.iterator.kind() else {
-        panic!(
-            "map should use its authored adapter, got {:?}",
-            iteration.iterator
-        );
-    };
-    let definitions = file.declarations();
-    let owner = definitions
-        .source_root(&Protocol::Iterator.module())
-        .unwrap();
-    assert_eq!(
-        Some(iterator.declaration.clone()),
-        definitions
-            .member(owner, DefinitionKind::Struct, "MapIterator", 0)
-            .cloned()
-    );
+        .filter_map(|(id, _)| table.iteration(id))
+        .collect();
+    assert_eq!(iterations.len(), 3);
+    let iterable = Protocol::Iterable.definition();
+    let iterator = Protocol::Iterator.definition();
     let item = Ty::builtin(BuiltinType::I32);
-    assert_eq!(iterator.arguments, [item.clone(), item.clone()]);
-    assert_eq!(iteration.item, item);
+    let next_item = file
+        .declarations()
+        .member(&iterator, DefinitionKind::AssociatedType, "Item", 0)
+        .unwrap();
+    for iteration in iterations {
+        assert_eq!(iteration.into_interface.declaration, iterable);
+        assert_eq!(iteration.next_interface.declaration, iterator);
+        assert_eq!(
+            iteration.iterator,
+            Ty::interface(iteration.next_interface.clone())
+        );
+        assert_eq!(iteration.next_interface.associated_types[next_item], item);
+        assert_eq!(iteration.item, item);
+    }
+    assert!(
+        expressions
+            .expressions()
+            .filter_map(|(id, _)| table.interface_coercion(id))
+            .any(|coercion| {
+                matches!(
+                    coercion.implementation,
+                    ResolvedInterfaceImplementation::Upcast
+                ) && coercion.interface_type.declaration == iterable
+            })
+    );
 
     let ops = packaged_modules()
         .iter()

@@ -34,6 +34,7 @@ use std::collections::HashMap;
 mod abi;
 mod debug;
 mod expr;
+mod finish;
 mod function;
 mod future;
 mod host;
@@ -42,7 +43,6 @@ mod interface_bridges;
 mod layouts;
 mod lifecycle;
 mod place;
-mod snapshot;
 mod state;
 mod statics;
 mod stmt;
@@ -207,7 +207,7 @@ fn scope_module_catalog<'a>(
 /// Retained, unoptimized lowering products for one output module.
 ///
 /// Initialize once, process demand deltas with the current deterministic prefix
-/// allowance, then snapshot at a candidate barrier. Ordinary function IDs remain
+/// allowance, then move closed products into one candidate. Ordinary function IDs remain
 /// stable; bridge wrappers receive candidate-local tail IDs. Processing errors
 /// invalidate this state; discard it rather than attempting partial publication.
 pub(crate) struct ModuleLowering<'a> {
@@ -241,7 +241,7 @@ pub(crate) struct ModuleLoweringUsage {
 /// Product slice indices remain stable across successful processing steps; ABI
 /// function origins are derived in canonical order rather than append order. Bridge IDs
 /// are tail-relative here, not module function IDs; their outgoing local targets
-/// always index `functions`. Only a snapshot assigns their final module IDs.
+/// always index `functions`. Finishing the module assigns their final module IDs.
 pub(crate) struct ModuleLoweringProducts<'a> {
     pub functions: &'a [MirFunction],
     pub bridge_functions: &'a [MirFunction],
@@ -251,7 +251,6 @@ pub(crate) struct ModuleLoweringProducts<'a> {
     pub enumerations: &'a [EnumLayout],
     pub abi: &'a ModuleContract,
     pub classifications: &'a [(ConcreteFunctionIdentity, BodyClassification)],
-    pub source_bodies: &'a [(DefinitionId, ConcreteFunctionIdentity)],
 }
 
 /// Project a checked source module's declarations for source-independent products.
@@ -266,9 +265,8 @@ pub fn module_contract(
     Ok(contract)
 }
 
-/// Unoptimized lowering records. The program candidate must complete their
-/// executable dependency edges and check them before extracting publication evidence.
-pub(crate) struct ModuleSnapshot {
+/// Closed unoptimized products awaiting linked candidate assembly and verification.
+pub(crate) struct FinishedModule {
     pub module: MirModule,
     pub classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
     pub source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,

@@ -1,21 +1,17 @@
-use super::{
-    ProgramRecord, calls::CallTargetRecord, function::MirModuleRecord,
-    instruction::InstructionRecord,
-};
 use crate::{
-    codec::{Header, MirCodecError, decode_program, encode_program, options},
     debug::{MirFunctionDebugMetadata, MirLexicalScope},
     function::{BasicBlock, MirFunction, MirModule, MirTemp},
     ids::{BlockId, InstanceId, TempId},
-    instruction::{CallTarget, Constant, Instruction, MirValue, RuntimeHelper, Terminator},
-    program::{ProgramErrorKind, records::MirProgram, verify_program},
+    instruction::{Constant, Instruction, MirValue, Terminator},
+    program::{
+        ProgramError, ProgramErrorKind, VerifiedMirProgram,
+        records::MirProgram,
+        updates::{empty, fixtures::evidence},
+        verify_program,
+    },
     verify::{MirVerificationErrorKind, verify_mir},
 };
-use bincode::Options;
-use kagari_base::identity::{
-    DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
-    references::DefinitionReferences, wire::PortableDefinitionTable,
-};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
     abi::representation::ValueType,
     contracts::ContractError,
@@ -24,21 +20,17 @@ use kagari_exec::{
         host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
     },
     exec_types::{ConcreteFunctionIdentity, PublicItem},
-    exports::wire::ProgramExportsRecord,
     layout::{EnumLayout, EnumVariantLayout},
     numeric_exec::NumericConversion,
     operations::BinaryOp,
     statics::{StaticContract, StaticDescriptor},
-    updates::{limits::Budget, wire::UpdateEvidenceRecord},
 };
 use kagari_types::{
     declaration::VariantDef,
-    range::RangeKind,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
     visibility::Visibility,
 };
-use std::collections::HashSet;
 
 fn module(name: &str) -> MirModule {
     let identity = ModuleIdentity::single_file(name);
@@ -89,105 +81,22 @@ fn module(name: &str) -> MirModule {
     }
 }
 
-// Test-only access to the real file records permits malformed semantic facts
-// without exposing an unverified encoder through the production codec API.
-fn forged(modules: &[MirModule]) -> Vec<u8> {
-    let cancel = Default::default();
-    let mut modules = modules.to_vec();
-    // Malformed extraction inputs are intentional on this unverified encoder route.
-    // Successful fixtures carry real evidence; malformed ones still cross all
-    // ordinary executable validation before the mandatory evidence boundary.
-    let update_evidence = crate::program::updates::fixtures::evidence(&mut modules)
-        .unwrap_or_else(|_| crate::program::updates::empty());
-    let mut references = HashSet::new();
-    let mut visit = |id: &DefinitionId| {
-        references.insert(id.clone());
-        Ok(())
-    };
-    modules.visit_definition_ids(&mut visit, &cancel).unwrap();
-    update_evidence
-        .visit_definition_ids(&mut visit, &cancel)
-        .unwrap();
-    let encoding = PortableDefinitionTable::encode(&references).unwrap();
-    let record = ProgramRecord {
-        root: modules[0].identity.clone(),
-        modules: modules
-            .iter()
-            .map(|module| MirModuleRecord::encode(module, &encoding, &cancel).unwrap())
-            .collect(),
-        exports: ProgramExportsRecord::encode(&Default::default(), &encoding, &cancel).unwrap(),
-        update_evidence: UpdateEvidenceRecord::encode(
-            &update_evidence,
-            &encoding,
-            &mut Budget::new(Default::default(), &cancel).unwrap(),
-        )
-        .unwrap(),
-        definitions: encoding.table,
-    };
-    options().serialize(&(Header::current(), record)).unwrap()
-}
-
-#[test]
-fn retired_instruction_tag_is_rejected_without_renumbering_make_range() {
-    let encoding = PortableDefinitionTable::encode([]).unwrap();
-    let instruction = Instruction::MakeRange {
-        dst: MirValue {
-            temp: TempId::new(0),
-            ty: ValueType::HeapObject,
+fn verify_modules(mut modules: Vec<MirModule>) -> Result<VerifiedMirProgram, ProgramError> {
+    // Deliberately malformed bodies must still reach the executable verifier.
+    let update_evidence = evidence(&mut modules).unwrap_or_else(|_| empty());
+    verify_program(
+        MirProgram {
+            root: modules[0].identity.clone(),
+            modules,
+            exports: Default::default(),
+            update_evidence,
         },
-        start: Some(MirValue {
-            temp: TempId::new(1),
-            ty: ValueType::I32,
-        }),
-        end: None,
-        ty: Ty::range(Box::new(Ty::builtin(BuiltinType::I32)), RangeKind::From),
-    };
-    let cancel = Default::default();
-    let record = InstructionRecord::encode(&instruction, &encoding, &cancel).unwrap();
-    let decoding = encoding.table.decode().unwrap();
-    let bytes = options().serialize(&record).unwrap();
-    assert_eq!(bytes[..4], 14u32.to_le_bytes());
-    let decoded: InstructionRecord = options().deserialize(&bytes).unwrap();
-    assert!(matches!(
-        decoded.decode(&decoding, &cancel).unwrap(),
-        Instruction::MakeRange { dst, start: Some(start), end: None, ty }
-            if dst.temp == TempId::new(0) && dst.ty == ValueType::HeapObject
-                && start.temp == TempId::new(1) && start.ty == ValueType::I32
-                && ty == Ty::range(Box::new(Ty::builtin(BuiltinType::I32)), RangeKind::From)));
-
-    let retired: InstructionRecord = options().deserialize(&13u32.to_le_bytes()).unwrap();
-    assert!(options().serialize(&retired).is_err());
-    assert!(matches!(
-        retired.decode(&decoding, &cancel),
-        Err(DefinitionReferenceError::InvalidContract)
-    ));
+        &Default::default(),
+    )
 }
 
 #[test]
-fn dynamic_call_wire_tag_survives_retired_reflection_helpers() {
-    let encoding = PortableDefinitionTable::encode([]).unwrap();
-    let cancel = Default::default();
-    let target = CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall);
-    let record = CallTargetRecord::encode(&target, &encoding, &cancel).unwrap();
-    let decoding = encoding.table.decode().unwrap();
-    let bytes = [7, 0, 0, 0, 4, 0, 0, 0];
-    assert_eq!(options().serialize(&record).unwrap(), bytes);
-    let decoded: CallTargetRecord = options().deserialize(&bytes).unwrap();
-    assert!(matches!(
-        decoded.decode(&decoding, &cancel).unwrap(),
-        CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall)
-    ));
-
-    let retired: CallTargetRecord = options().deserialize(&[7, 0, 0, 0, 0, 0, 0, 0]).unwrap();
-    assert!(options().serialize(&retired).is_err());
-    assert!(matches!(
-        retired.decode(&decoding, &cancel),
-        Err(DefinitionReferenceError::InvalidContract)
-    ));
-}
-
-#[test]
-fn wire_ancestor_cannot_supply_a_missing_body_owner() {
+fn definition_ancestor_cannot_supply_a_missing_body_owner() {
     let cancel = Default::default();
     let mut module = module("body-owner");
     verify_mir(module.clone(), &cancel).unwrap();
@@ -195,18 +104,15 @@ fn wire_ancestor_cannot_supply_a_missing_body_owner() {
     let root = function.instance.declaration.parent().unwrap();
     let absent = root.child(DefinitionKind::Function, "absent", 0).unwrap();
     function.instance.declaration = absent.child(DefinitionKind::Function, "main", 0).unwrap();
-    let bytes = forged(&[module]);
-    let error = decode_program(&bytes, &cancel).unwrap_err();
     assert!(matches!(
-        error,
-        MirCodecError::Verification(error)
-            if matches!(error.kind, ProgramErrorKind::Verification(ref cause)
-                if cause.kind == MirVerificationErrorKind::InvalidInstance)
+        verify_modules(vec![module]).unwrap_err().kind,
+        ProgramErrorKind::Verification(error)
+            if error.kind == MirVerificationErrorKind::InvalidInstance
     ));
 }
 
 #[test]
-fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() {
+fn private_enum_payloads_require_exact_declaration_authority() {
     let mut module = module("private-enum");
     module.functions.clear();
     let root = DefinitionId::root(module.identity.clone()).unwrap();
@@ -262,24 +168,7 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
             payload: vec![payload.clone()],
         }],
     });
-    let bytes = forged(&[module.clone()]);
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    let owner = &decoded.modules()[0];
-    assert!(owner.abi.public_items.is_empty());
-    assert!(owner.external_types.is_empty());
-    assert!(owner.structures.is_empty());
-    assert_eq!(owner.abi.private_types.len(), 2);
-    let definition = &owner.abi.private_types[0];
-    assert_eq!(
-        definition.definition.generic_params[0].owner.authored(),
-        Some(&definition.declaration)
-    );
-    assert_eq!(definition.definition.variants[0].payload[0], payload);
-    assert_eq!(owner.enumerations[0].variants[0].payload[0], payload);
-    assert_eq!(
-        encode_program(&decoded, &Default::default()).unwrap(),
-        bytes
-    );
+    verify_modules(vec![module.clone()]).unwrap();
     for corruption in 0..5 {
         let mut invalid = module.clone();
         match corruption {
@@ -302,17 +191,17 @@ fn private_types_codec_checks_enum_payloads_without_exporting_the_declaration() 
             }
             _ => unreachable!(),
         }
-        let error = decode_program(&forged(&[invalid]), &Default::default()).unwrap_err();
+        let error = verify_modules(vec![invalid]).unwrap_err();
         assert!(
-            matches!(&error, MirCodecError::Verification(error) if matches!(&error.kind,
-            ProgramErrorKind::Verification(error) if error.kind == MirVerificationErrorKind::InvalidPublicAbi)),
+            matches!(&error.kind,
+            ProgramErrorKind::Verification(error) if error.kind == MirVerificationErrorKind::InvalidPublicAbi),
             "corruption {corruption}: {error:?}"
         );
     }
 }
 
 #[test]
-fn char_codec_roundtrips_scalar_endpoints_and_rejects_invalid_payloads() {
+fn char_constants_cannot_be_used_as_numeric_values() {
     let mut module = module("char");
     let function = &mut module.functions[0];
     function.return_type = ValueType::Char;
@@ -336,47 +225,7 @@ fn char_codec_roundtrips_scalar_endpoints_and_rejects_invalid_payloads() {
     block.instruction_spans.push(Default::default());
     block.instruction_scopes.push(0);
     block.terminator = Some(Terminator::Return(Some(value)));
-    for scalar in ['\0', '\u{d7ff}', '\u{e000}', '🙂', '\u{10ffff}'] {
-        module.functions[0].blocks[0].instructions[0] = Instruction::LoadConst {
-            dst: value,
-            constant: Constant::Char(scalar),
-        };
-        let bytes = forged(&[module.clone()]);
-        let decoded = decode_program(&bytes, &Default::default()).unwrap();
-        assert!(matches!(
-            &decoded.modules()[0].functions[0].blocks[0].instructions[0],
-            Instruction::LoadConst { constant: Constant::Char(found), .. } if *found == scalar
-        ));
-        assert_eq!(
-            bytes,
-            encode_program(&decoded, &Default::default()).unwrap()
-        );
-    }
-    // Serde char uses canonical UTF-8, not an integer with unchecked high bits.
-    let bytes = forged(&[module.clone()]);
-    let needle = options().serialize(&Constant::Char('\u{10ffff}')).unwrap();
-    let positions: Vec<_> = bytes
-        .windows(needle.len())
-        .enumerate()
-        .filter_map(|(index, window)| (window == needle).then_some(index))
-        .collect();
-    // The executable and its canonical/actual evidence each retain the constant.
-    assert_eq!(positions.len(), 3);
-    for payload in [
-        &[0xed, 0xa0, 0x80][..],         // U+D800 surrogate
-        &[0xf4, 0x90, 0x80, 0x80],       // U+110000
-        &[0xc0, 0x80],                   // overlong NUL
-        &[0xf8, 0x80, 0x80, 0x80, 0x80], // oversized scalar
-    ] {
-        // Modules precede evidence in ProgramRecord: mutate the executable char.
-        let mut invalid = bytes.clone();
-        let start = positions[0] + 4; // appended enum tag, followed by UTF-8
-        invalid.splice(start..positions[0] + needle.len(), payload.iter().copied());
-        assert!(matches!(
-            decode_program(&invalid, &Default::default()),
-            Err(MirCodecError::Encoding(_))
-        ));
-    }
+    verify_mir(module.clone(), &Default::default()).unwrap();
     for invalid_operation in [
         Instruction::Binary {
             dst: value,
@@ -407,8 +256,9 @@ fn char_codec_roundtrips_scalar_endpoints_and_rejects_invalid_payloads() {
         block.instruction_spans.push(Default::default());
         block.instruction_scopes.push(0);
         assert!(matches!(
-            decode_program(&forged(&[invalid]), &Default::default()),
-            Err(MirCodecError::Verification(_))
+            verify_mir(invalid, &Default::default()),
+            Err(error) if error.instruction == Some(1)
+                && matches!(error.kind, MirVerificationErrorKind::Contract(_))
         ));
     }
     // A valid scalar in the wrong physical domain must also reject in memory.
@@ -416,11 +266,14 @@ fn char_codec_roundtrips_scalar_endpoints_and_rejects_invalid_payloads() {
         dst: value,
         constant: Constant::I64(65),
     };
-    assert!(verify_mir(module, &Default::default(),).is_err());
+    assert!(matches!(
+        verify_mir(module, &Default::default()),
+        Err(error) if error.instruction == Some(0)
+    ));
 }
 
 #[test]
-fn codec_preserves_static_identity_supplier_and_hidden_initializer_contract() {
+fn static_imports_require_exact_supplier_and_initializer_contracts() {
     let mut owner = module("owner");
     let root = DefinitionId::root(owner.identity.clone()).unwrap();
     let contract = StaticContract {
@@ -444,21 +297,7 @@ fn codec_preserves_static_identity_supplier_and_hidden_initializer_contract() {
     owner.dependencies.push(importer.identity.clone());
     verify_mir(owner.clone(), &Default::default()).unwrap();
     let modules = vec![owner, importer];
-    let decoded = decode_program(&forged(&modules), &Default::default()).unwrap();
-    let records = decoded.into_unverified();
-    let descriptor = &records.modules[0].module_slots[0];
-    assert_eq!(descriptor.contract.supplier, modules[0].identity);
-    assert_eq!(
-        descriptor.contract.declaration,
-        modules[0].module_slots[0].contract.declaration
-    );
-    assert_eq!(descriptor, &records.modules[1].module_slots[0]);
-    assert_eq!(
-        records.modules[0].functions[descriptor.initializer.index()]
-            .instance
-            .declaration,
-        descriptor.contract.declaration
-    );
+    verify_modules(modules.clone()).unwrap();
     for mutation in 0..4 {
         let mut invalid = modules.clone();
         match mutation {
@@ -467,35 +306,24 @@ fn codec_preserves_static_identity_supplier_and_hidden_initializer_contract() {
             2 => invalid[1].dependencies.clear(),
             _ => invalid[1].module_slots[0].contract.mutable = true,
         }
+        let error = verify_modules(invalid).unwrap_err();
         assert!(
-            decode_program(&forged(&invalid), &Default::default()).is_err(),
-            "static contract mutation {mutation}"
+            matches!(error.kind, ProgramErrorKind::InvalidGraph),
+            "{mutation}: {error:?}"
         );
-        if mutation < 2 {
-            assert!(verify_mir(invalid[0].clone(), &Default::default()).is_err());
-        }
     }
 }
 
 #[test]
-fn codec_rejects_forged_control_flow_instead_of_accepting_serialized_proof() {
+fn program_admission_rejects_out_of_bounds_control_flow() {
     let mut module = module("root");
-    verify_program(
-        crate::program::updates::fixtures::certify(MirProgram {
-            update_evidence: crate::program::updates::empty(),
-            root: module.identity.clone(),
-            modules: vec![module.clone()],
-            exports: Default::default(),
-        }),
-        &Default::default(),
-    )
-    .unwrap();
-    module.functions[0].blocks[0].terminator = Some(Terminator::Jump(BlockId::new(999)));
+    verify_modules(vec![module.clone()]).unwrap();
+    let invalid = BlockId::new(999);
+    module.functions[0].blocks[0].terminator = Some(Terminator::Jump(invalid));
     assert!(matches!(
-        decode_program(&forged(&[module]), &Default::default()),
-        Err(MirCodecError::Verification(error)) if matches!(error.kind,
-            ProgramErrorKind::Verification(ref error)
-                if error.kind == MirVerificationErrorKind::InvalidBlock(BlockId::new(999)))
+        verify_modules(vec![module]).unwrap_err().kind,
+        ProgramErrorKind::Verification(error)
+            if error.kind == MirVerificationErrorKind::InvalidBlock(invalid)
     ));
 }
 
@@ -548,16 +376,15 @@ fn source_free_array_elements_require_exact_host_identity_in_consumer_closure() 
         .instruction_spans
         .push(Default::default());
     function.blocks[0].instruction_scopes.push(0);
-    let mut modules = [entry, provider, consumer, facade];
-    decode_program(&forged(&modules), &cancel).unwrap();
+    let mut modules = vec![entry, provider, consumer, facade];
+    verify_modules(modules.clone()).unwrap();
 
-    // The provider and its exact declaration are still in the program and in
-    // the wire table, but only the entry module can reach it now.
+    // The provider is in the program, but only the entry module can reach it now.
     modules[3].dependencies.clear();
     verify_mir(modules[2].clone(), &cancel).unwrap();
     assert!(matches!(
-        decode_program(&forged(&modules), &cancel),
-        Err(MirCodecError::Verification(error)) if *error.module == modules[2].identity
+        verify_modules(modules.clone()),
+        Err(error) if *error.module == modules[2].identity
             && matches!(error.kind, ProgramErrorKind::Verification(ref cause)
                 if cause.kind == MirVerificationErrorKind::InvalidInstance)
     ));
@@ -565,14 +392,12 @@ fn source_free_array_elements_require_exact_host_identity_in_consumer_closure() 
     modules[3].dependencies.push(provider);
 
     modules[2].functions[0].blocks[0].instructions[0] = array(structure);
-    let Err(error) = decode_program(&forged(&modules), &cancel) else {
-        panic!("wrong-kind element was admitted");
-    };
+    let error = verify_modules(modules).expect_err("wrong-kind element was admitted");
     assert!(
-        matches!(&error, MirCodecError::Verification(error) if matches!(&error.kind,
+        matches!(&error.kind,
             ProgramErrorKind::Verification(error) if error.instruction == Some(0) && error.kind ==
                 MirVerificationErrorKind::Contract(ContractError::InvalidOperation { reason: "invalid array element type" })
-        )),
+        ),
         "{error:?}"
     );
 }
@@ -607,27 +432,17 @@ fn whole_program_analysis_budget_cannot_be_reset_by_splitting_modules() {
             module
         })
         .collect::<Vec<_>>();
-    verify_program(
-        crate::program::updates::fixtures::certify(MirProgram {
-            update_evidence: crate::program::updates::empty(),
-            root: modules[0].identity.clone(),
-            modules: vec![modules[0].clone()],
-            exports: Default::default(),
-        }),
-        &Default::default(),
-    )
-    .unwrap();
+    verify_modules(vec![modules[0].clone()]).unwrap();
     modules[0].dependencies = modules
         .iter()
         .skip(1)
         .map(|module| module.identity.clone())
         .collect();
-    let error = decode_program(&forged(&modules), &Default::default()).unwrap_err();
-    assert!(
-        matches!(error, MirCodecError::Verification(error) if matches!(error.kind,
-            ProgramErrorKind::Verification(ref error) if matches!(error.kind,
-                MirVerificationErrorKind::Limit { resource: "MIR analysis state bytes", .. }
-            )
-        ))
-    );
+    let error = verify_modules(modules).unwrap_err();
+    assert!(matches!(
+        error.kind,
+        ProgramErrorKind::Verification(error) if matches!(error.kind,
+            MirVerificationErrorKind::Limit { resource: "MIR analysis state bytes", .. }
+        )
+    ));
 }

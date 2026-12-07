@@ -1,14 +1,16 @@
-//! Public-path evidence survives source-free MIR/KBC decoding.
+//! Public-path evidence survives source-free KBC loading.
 
-use crate::tests::{common::compilation_with, provider};
+use crate::tests::{
+    common::{compilation_with, source_free_bytecode},
+    provider,
+};
 use crate::{bytecode::lower_program_to_bytecode, source::program::lower_program_to_mir};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    artifact::KbcArtifact, program::verify_program as verify_bytecode,
-    verifier::BytecodeVerificationError,
+    program::verify_program as verify_bytecode, verifier::BytecodeVerificationError,
 };
 use kagari_exec::{
     declarations::{
@@ -19,7 +21,6 @@ use kagari_exec::{
     exports::{ExportNamespace, TypeExport},
 };
 use kagari_mir::{
-    codec::{decode_program, encode_program},
     program::{ProgramErrorKind, VerifiedMirProgram, records::MirProgram, verify_program},
     verify::{MirVerificationError, MirVerificationErrorKind},
 };
@@ -215,85 +216,9 @@ fn assert_type_exports(namespace: &ExportNamespace) {
 
 #[test]
 fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
-    let program = compiled();
-    let bytes = encode_program(&program, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    assert_eq!(
-        bytes,
-        encode_program(&decoded, &Default::default()).unwrap()
-    );
-    let editable = decoded.into_unverified();
-    let root = &editable.root;
-    assert_type_exports(&editable.exports.namespaces[root]);
-    let hidden = editable
-        .modules
-        .iter()
-        .find(|module| module.identity.path_eq(&["hidden"]))
-        .unwrap();
-    for name in ["User", "Packet", "Marker"] {
-        assert!(
-            hidden
-                .abi
-                .public_items
-                .iter()
-                .any(|item| item.name() == name)
-        );
-    }
-    assert!(!editable.exports.namespaces.contains_key(&hidden.identity));
-    let damage = function(&editable, &["hidden"], "calculate");
-    assert_eq!(
-        editable.exports.function(root, "damage"),
-        Some(damage.clone())
-    );
-    assert_eq!(
-        editable.exports.function(root, "again::again::damage"),
-        Some(damage)
-    );
-    assert_eq!(
-        editable.exports.function(root, "api"),
-        Some(function(&editable, &[], "api"))
-    );
-    assert_eq!(
-        editable.exports.function(root, "api::tick"),
-        Some(function(&editable, &["api"], "tick"))
-    );
-    assert_eq!(
-        editable.exports.function(root, "wrapper"),
-        Some(function(&editable, &[], "wrapper"))
-    );
-    assert_eq!(
-        editable.exports.entry,
-        Some(function(&editable, &[], "main"))
-    );
-    for private in [
-        "main",
-        "hidden::calculate",
-        "secret",
-        "private_generic",
-        "::damage",
-        "damage::",
-    ] {
-        assert_eq!(editable.exports.function(root, private), None, "{private}");
-    }
-    assert_eq!(
-        editable
-            .exports
-            .function(root, &format!("{}damage", "again::".repeat(64))),
-        None
-    );
-    let mir = verify_program(editable, &Default::default()).unwrap();
-    let bytecode = lower_program_to_bytecode(&mir, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
-    let artifact =
-        KbcArtifact::from_program(bytecode, Default::default(), &Default::default()).unwrap();
-    let bytes = artifact.to_bytes().unwrap();
-    let artifact = KbcArtifact::from_bytes(&bytes).unwrap();
-    assert_eq!(bytes, artifact.to_bytes().unwrap());
-    let verified = artifact
-        .into_verified(&Default::default(), &Default::default())
-        .unwrap()
-        .into_bytecode();
+    let mir = compiled();
+    let verified = source_free_bytecode(&mir, &Default::default());
+    assert_eq!(verified.program().exports, *mir.exports());
     let program = verified.program();
     let root = &program.modules[program.root.index()].identity;
     assert_type_exports(&program.exports.namespaces[root]);
@@ -314,7 +239,7 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
     assert!(opaque.public_items.iter().any(|item| matches!(item, PublicItem::Type(ty) if ty.name == "Token" && matches!(ty.kind, TypeDefKind::Host(_)))));
     for (path, name) in [
         ("damage", "calculate"),
-        ("again::damage", "calculate"),
+        ("again::again::damage", "calculate"),
         ("api", "api"),
         ("api::tick", "tick"),
         ("wrapper", "wrapper"),
@@ -338,8 +263,22 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
         program.exports.function(root, "unused_alias"),
         program.exports.function(root, "unused")
     );
-    assert!(program.exports.function(root, "private_generic").is_none());
-    assert!(program.exports.function(root, "main").is_none());
+    for private in [
+        "main",
+        "hidden::calculate",
+        "secret",
+        "private_generic",
+        "::damage",
+        "damage::",
+    ] {
+        assert_eq!(program.exports.function(root, private), None, "{private}");
+    }
+    assert_eq!(
+        program
+            .exports
+            .function(root, &format!("{}damage", "again::".repeat(64))),
+        None
+    );
     let entry = verified.export_targets()[program.exports.entry.as_ref().unwrap()];
     assert_eq!(entry.module, program.root);
     assert_eq!(
@@ -351,14 +290,12 @@ fn source_free_exports_preserve_aliases_cycles_and_separate_entry() {
 #[test]
 fn executable_export_validation_rejects_forged_authority_and_dangling_graphs() {
     let program = compiled();
-    let bytes = encode_program(&program, &Default::default()).unwrap();
+
     let bytecode = lower_program_to_bytecode(&program, &Default::default())
         .map(|program| program.into_unverified())
         .unwrap();
     verify_bytecode(&bytecode, &Default::default()).unwrap();
-    let raw = decode_program(&bytes, &Default::default())
-        .unwrap()
-        .into_unverified();
+    let raw = program.into_unverified();
     for corruption in 0..10 {
         let mut forged = raw.clone();
         let hidden = function(&forged, &["hidden"], "secret");

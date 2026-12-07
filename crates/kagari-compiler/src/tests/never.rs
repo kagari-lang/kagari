@@ -1,18 +1,17 @@
-use crate::tests::common;
-use crate::tests::common::lower_root;
+use crate::source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir};
+use crate::tests::common::{self, lower_root};
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, Slot},
     program::verify_program,
     verifier::BytecodeVerificationError,
 };
-
-use {kagari_exec::abi::representation::ValueType, kagari_exec::contracts::ContractError};
-
+use kagari_exec::{abi::representation::ValueType, contracts::ContractError};
 use kagari_mir::{
     ids::TempId,
-    instruction::{MirValue, Terminator},
+    instruction::{CallTarget, Instruction, MirValue, Terminator},
     verify::MirVerificationErrorKind,
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn never_functions_reject_even_never_typed_return_operands() {
@@ -81,4 +80,54 @@ fn never_calls_terminate_without_emitting_following_effects() {
     );
     let bytecode = common::bytecode_with_edited_root(&input, &mir);
     verify_program(&bytecode, &Default::default()).unwrap();
+}
+
+#[test]
+fn specialized_never_operand_does_not_admit_later_calls_or_layouts() {
+    let source = common::bare_program(include_str!(
+        "../../tests/fixtures/specialized-call-reachability.kgr"
+    ));
+    let options = MirLoweringOptions {
+        // Only `collect<!>` fits; its callback's result is symbolic before specialization.
+        max_generic_instances: 1,
+        optimization: None,
+        ..Default::default()
+    };
+    let program = lower_program_to_mir(&common::bare_compilation(&source), &options).unwrap();
+    let module = program
+        .modules()
+        .iter()
+        .find(|module| &module.identity == program.root())
+        .unwrap();
+    let collect = module
+        .functions
+        .iter()
+        .find(|function| function.instance.declaration.name() == Some("collect"))
+        .unwrap();
+    assert_eq!(
+        collect.instance.arguments,
+        [Ty::builtin(BuiltinType::Never)]
+    );
+    let entry = &collect.blocks[collect.entry.index()];
+    assert!(entry.instructions.iter().any(|instruction| matches!(
+        instruction,
+        Instruction::Call {
+            callee: CallTarget::Closure {
+                return_type: ValueType::Never,
+                ..
+            },
+            ..
+        }
+    )));
+    assert!(matches!(entry.terminator, Some(Terminator::Unreachable)));
+    assert!(module.functions.iter().all(|function| !matches!(
+        function.instance.declaration.name(),
+        Some("late" | "finish")
+    )));
+    assert!(
+        module
+            .structures
+            .iter()
+            .all(|layout| layout.declaration.name() != Some("Payload"))
+    );
 }

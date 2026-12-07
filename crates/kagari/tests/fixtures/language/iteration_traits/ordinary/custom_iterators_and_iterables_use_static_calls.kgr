@@ -5,6 +5,7 @@ struct Counter {
 
 impl Iterator for Counter {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         if self.value >= self.end {
             None
@@ -23,8 +24,8 @@ struct Range {
 
 impl Iterable for Range {
     type Item = i32;
-    type Iter = Counter;
-    fn iter(self) -> Counter {
+
+    fn iter(self) -> Iterator<Item = i32> {
         Counter { value: self.start, end: self.end }
     }
 }

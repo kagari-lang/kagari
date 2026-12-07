@@ -5,13 +5,18 @@ use kagari_sema::{
     aggregates::implementations::{ImplementationSearchContext, ImplementationSearchLimits},
     language::semantics::ProtocolSemantics,
     typeck::GenericBounds,
-    types::{NominalTyExt, TyExt, TypeSubstitution},
+    types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution},
 };
 use kagari_types::{
+    declaration::AssociatedTypeDef,
     language::{Protocol, operation::NativeCallableRequirement},
-    ty::{NominalTy, Ty, TyKind},
+    ty::{
+        NominalTy, Ty, TyKind,
+        inheritance::{TraitAncestry, interface_upcast_targets},
+        substitution::TypeTransformError,
+    },
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Select only the recursive composition that needs script-aware equality/hash.
 pub(crate) enum ProtocolPlan {
@@ -26,6 +31,71 @@ pub(crate) enum ProtocolPlan {
 }
 
 impl InstancePlanner<'_> {
+    pub(super) fn dynamic_ancestry(
+        &self,
+        source: &NominalTy,
+        receiver: &Ty,
+    ) -> Result<Vec<NominalTy>, MirLoweringError> {
+        let cancel = &self.options.cancel;
+        let mut contracts = HashMap::new();
+        // Materialize portable ancestry inputs only for declarations reachable
+        // from this value, rather than rebuilding the scoped catalog's ABI.
+        for parent in self.catalog.trait_closure(source, receiver, cancel)? {
+            self.check()?;
+            let declaration = parent.declaration;
+            if contracts.contains_key(&declaration) {
+                continue;
+            }
+            let signature =
+                self.catalog
+                    .trait_(&declaration)
+                    .ok_or(MirLoweringError::MissingBinding(
+                        "checked interface ancestry declaration",
+                    ))?;
+            let parameters: Vec<_> = signature
+                .generic_params
+                .iter()
+                .map(NamedGenericParam::identity)
+                .collect();
+            let outputs: Vec<_> = signature
+                .associated_types
+                .keys()
+                .map(|member| AssociatedTypeDef {
+                    declaration: member.clone(),
+                    generic_params: signature
+                        .associated_type_parameters
+                        .get(member)
+                        .map(|inputs| {
+                            inputs
+                                .parameters
+                                .iter()
+                                .map(NamedGenericParam::identity)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    parameter_bounds: vec![],
+                    bounds: vec![],
+                })
+                .collect();
+            contracts.insert(declaration, (parameters, &signature.supertraits, outputs));
+        }
+        interface_upcast_targets(source, receiver, cancel, &|id| {
+            let (generic_params, supertraits, associated_types) = contracts.get(id)?;
+            Some(TraitAncestry {
+                generic_params,
+                supertraits,
+                associated_types,
+            })
+        })
+        .map_err(|error| match error {
+            TypeTransformError::Cancelled => MirLoweringError::Cancelled,
+            TypeTransformError::LimitExceeded => {
+                MirLoweringError::ImplementationSearchLimitExceeded
+            }
+            _ => MirLoweringError::MissingBinding("exact interface ancestry"),
+        })
+    }
+
     pub(crate) fn protocol_adapter_result(
         &self,
         interface: &NominalTy,
@@ -66,8 +136,7 @@ impl InstancePlanner<'_> {
         bounds: &GenericBounds,
     ) -> Result<ProtocolPlan, MirLoweringError> {
         let dynamic = if let TyKind::Trait(child) = ty.kind() {
-            self.catalog
-                .interface_closure(child, ty, &self.options.cancel)?
+            self.dynamic_ancestry(child, ty)?
                 .iter()
                 .any(|parent| Protocol::from_definition(&parent.declaration) == Some(protocol))
         } else {

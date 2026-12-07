@@ -90,7 +90,8 @@ impl NativeCompiler {
     /// Resolve a verified entry and compile once for its exact product/configuration.
     /// No Runtime, script effect or local execution policy participates. Missing
     /// entries, cancellation, malformed backend products and cache exhaustion reject
-    /// without inserting a decision. Unsupported bodies retain a checked fallback.
+    /// without inserting a decision. Missing retained source MIR or unsupported bodies
+    /// select a checked interpreter fallback.
     pub fn prepare<'a>(
         &mut self,
         compilation: &Compilation,
@@ -114,7 +115,9 @@ impl NativeCompiler {
                 "resume bodies require the owned interpreter driver".into(),
             ])
         } else if compilation.mir.is_none() {
-            CachedFunction::Unsupported(vec!["artifact has no portable native input".into()])
+            CachedFunction::Unsupported(vec![
+                "no retained native input from source compilation".into(),
+            ])
         } else {
             let key = NativeCacheKey {
                 revision: revision.clone(),

@@ -27,9 +27,8 @@ struct Factors {
 
 impl Iterable for Factors {
     type Item = i32;
-    type Iter = Cursor;
 
-    fn iter(self) -> Cursor {
+    fn iter(self) -> Iterator<Item = i32> {
         Cursor { values: self.values, index: 0 }
     }
 }

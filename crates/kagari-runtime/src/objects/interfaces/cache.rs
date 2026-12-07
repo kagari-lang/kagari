@@ -16,7 +16,7 @@ use std::{
 pub(crate) struct DescriptionKey {
     pub(crate) owner: ModuleKey,
     pub(crate) table: usize,
-    pub(crate) view: bool,
+
     pub(crate) arguments: Vec<Arc<TypeIdentity>>,
     pub(crate) constructions: ConstructionIdentity,
     pub(crate) operations: Option<Arc<Vec<OperationSegment>>>,

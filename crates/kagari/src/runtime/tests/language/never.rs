@@ -1,6 +1,7 @@
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
+use crate::test_support::execution::prepare_source_jit;
 use crate::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
@@ -19,10 +20,11 @@ fn execute_entries(source: &str, entries: &[(ProgramEntry<'_>, i32)]) {
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
     let engine = standard_engine(config);
-    let artifact = engine
-        .compile_to_artifact(SourceFile::new("never.kgr", source), Default::default())
+    let checked = engine
+        .compile_source(SourceFile::new("never.kgr", source))
         .unwrap();
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
@@ -37,8 +39,11 @@ fn execute_entries(source: &str, entries: &[(ProgramEntry<'_>, i32)]) {
             ..Default::default()
         };
         let mut runtime = engine.runtime(context.clone());
-        let prepared =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let prepared = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(prepared.program(), Default::default())
             .unwrap();

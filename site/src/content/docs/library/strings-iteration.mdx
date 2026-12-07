@@ -175,23 +175,35 @@ Transformations such as `map`, `filter` and `take` are lazy. Terminal operations
 such as `collect`, `fold`, `sum` and `count` consume items. For `collect`, `sum`
 and `product`, a destination type annotation or explicit method type argument
 must determine the result type. `find`, `any` and `all` can stop early, without
-an extra pull after the answer is known.
+an extra pull after the answer is known. Native numeric `Sum` and `Product`
+obtain the iterator once and pull through its checked `next` method in order.
+Empty input gives zero for sum and one for product; integer overflow traps.
 
 `take` and `skip` accept `u64` logical counts; `count()` returns `u64`, and
 `enumerate()` pairs each item with a `u64` index. Counts remain wide even when the
 host has narrower addresses. Taking a large prefix of a short iterator does not
 allocate a buffer of that size; collection and allocation remain separate steps.
 
-These are ordinary `Iterator` methods. A container that implements `Iterable`
+`Iterator` supplies fixed-signature methods; `IteratorExt` supplies generic
+helpers such as `map` and `collect`. A container that implements `Iterable`
 starts the chain with `values.iter().map(f)`; a cursor calls `map(f)` directly.
-Calling `iter()` on a cursor returns the same iterator at its current position.
+These helpers work on concrete cursors that implement only `Iterator`.
+`collect`, `sum` and `product` pass the current cursor as an `Iterator` interface
+to the selected destination, without restarting the traversal.
 
 ## Implement ordinary iteration
 
-Implement `Iterable::iter` on your collection to supply a cursor; its `Item`
-must agree with the collection's `Item`. Implement `Iterator::next` on the
-cursor to return `Some(item)` or `None`. Implement `FromIterator` on a
-destination to let callers collect into it, as the script collection does.
+Implement `Iterable::iter` on your collection with return type
+`Iterator<Item = Self::Item>`. `Item` is the only associated type; it must match
+exactly on the returned ordinary iterator interface. Implement `Iterator::next`
+on the concrete cursor to return `Some(item)` or `None`. If that cursor itself
+should work as a `for` source, give it an explicit `Iterable` implementation or
+convert it to `Iterator<Item = T>` first. The applied interface already implements
+`Iterable` by returning itself without reboxing. The core adapters also explicitly
+implement `Iterable` and preserve their current progress.
+
+Implement `FromIterator` on a destination to let callers collect into it, as the
+script collection does.
 
 A `for` loop evaluates its source once, calls `iter` once, then calls `next`
 until `None`. `continue` asks for the next item; `break` stops without another

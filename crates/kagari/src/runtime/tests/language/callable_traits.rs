@@ -3,7 +3,7 @@ mod diagnostics;
 mod lifecycle;
 
 /* Temporarily paused: stdlib restoration (NC01-NC06).
-use crate::test_support::standard::standard_library;
+use crate::test_support::{execution::prepare_source_jit, standard::standard_library};
 
 #[rstest]
 fn ordinary_execution(
@@ -20,13 +20,9 @@ fn ordinary_execution(
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
     let engine = KagariEngine::with_native_modules(config, standard_library().modules().unwrap()).unwrap();
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("standard-traits.kgr", &source),
-            Default::default(),
-        )
-        .unwrap();
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    let checked = engine.compile_source(SourceFile::new("standard-traits.kgr", &source)).unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             BytecodeArtifact::from_bytes(
                 &artifact.to_bytes().unwrap(),
@@ -44,8 +40,11 @@ fn ordinary_execution(
             ..Default::default()
         };
         let mut runtime = engine.runtime(context.clone());
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())
             .unwrap();

@@ -22,7 +22,7 @@ use kagari::{
         source::{ArtifactOptions, PreparationOptions},
     },
     error::EmbeddingError,
-    program::{Compilation, CompilationPreparationError, ProgramPreparationError},
+    program::{Compilation, Program, ProgramPreparationError},
     runtime::{LoadOptions, Runtime},
 };
 use kagari_bytecode::artifact::ArtifactCompatibility;
@@ -94,8 +94,14 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
             run_source(&source, cli.jit)
         }
         Command::RunArtifact { artifact } => {
+            if cli.jit {
+                return Err(CliError::message(
+                    2,
+                    "`.kbc` artifacts are bytecode-only until MC03; run without `--jit`, use `kg run --jit <FILE.kgr>`, or use `kg run --aot <BUNDLE_DIR>`",
+                ));
+            }
             require_run_target(&artifact, false)?;
-            run_artifact(&artifact, cli.jit)
+            run_artifact(&artifact)
         }
         Command::Inspect { artifact, mode } => disassembly::run(&artifact, &mode),
     }
@@ -162,7 +168,7 @@ fn run_source(path: &Path, jit: bool) -> Result<(), CliError> {
     )
 }
 
-fn run_artifact(path: &Path, jit: bool) -> Result<(), CliError> {
+fn run_artifact(path: &Path) -> Result<(), CliError> {
     let bytes = fs::read(path).map_err(|error| {
         CliError::message(
             1,
@@ -171,7 +177,7 @@ fn run_artifact(path: &Path, jit: bool) -> Result<(), CliError> {
     })?;
     let artifact = BytecodeArtifact::from_bytes(&bytes)
         .map_err(|error| CliError::message(1, error.to_string()))?;
-    let program = Compilation::from_artifact(
+    let program = Program::from_artifact(
         artifact,
         &ArtifactCompatibility::default(),
         &Default::default(),
@@ -179,7 +185,16 @@ fn run_artifact(path: &Path, jit: bool) -> Result<(), CliError> {
     .map_err(print_program_error)?;
     let installation = portable::installation(Some(output_bindings()), &Default::default())
         .map_err(print_embedding_error)?;
-    run_prepared_program(&installation, &program, LoadOptions::default(), jit)
+    run_program(
+        &installation,
+        RunInput::Interpreter(&program),
+        LoadOptions::default(),
+    )
+}
+
+enum RunInput<'a> {
+    Interpreter(&'a Program),
+    Jit(&'a Compilation),
 }
 
 fn run_prepared_program(
@@ -188,40 +203,45 @@ fn run_prepared_program(
     load_options: LoadOptions,
     jit: bool,
 ) -> Result<(), CliError> {
+    let input = if jit {
+        RunInput::Jit(program)
+    } else {
+        RunInput::Interpreter(program.program())
+    };
+    run_program(installation, input, load_options)
+}
+
+fn run_program(
+    installation: &NativeInstallation,
+    input: RunInput<'_>,
+    load_options: LoadOptions,
+) -> Result<(), CliError> {
+    let (program, jit_policy) = match input {
+        RunInput::Interpreter(program) => (program, JitPolicy::Disabled),
+        RunInput::Jit(compilation) => (compilation.program(), JitPolicy::Enabled),
+    };
     let context = ExecutionContext {
-        jit_policy: if jit {
-            JitPolicy::Enabled
-        } else {
-            JitPolicy::Disabled
-        },
+        jit_policy,
         ..Default::default()
     };
     let mut runtime = installation.runtime(Default::default());
     runtime.set_default_context(context.clone());
     let loaded = runtime
-        .load_program(program.program(), load_options)
+        .load_program(program, load_options)
         .map_err(print_embedding_error)?;
 
-    let report = execute_entry(&mut runtime, program, &loaded, &context, jit)?;
+    let report = match input {
+        RunInput::Interpreter(_) => runtime
+            .execute(&loaded, ProgramEntry::Main, &[], &context)
+            .map_err(print_embedding_error),
+        RunInput::Jit(compilation) => {
+            execute_entry_with_jit(&mut runtime, compilation, &loaded, &context)
+        }
+    }?;
     if let Some(failure) = report.failure {
         return Err(CliError::message(1, format!("Result::Err: {failure}")));
     }
     Ok(())
-}
-
-fn execute_entry(
-    runtime: &mut Runtime,
-    program: &Compilation,
-    loaded: &InstalledProgram,
-    context: &ExecutionContext,
-    jit: bool,
-) -> Result<ExecutionReport, CliError> {
-    if !jit {
-        return runtime
-            .execute(loaded, ProgramEntry::Main, &[], context)
-            .map_err(print_embedding_error);
-    }
-    execute_entry_with_jit(runtime, program, loaded, context)
 }
 
 #[cfg(feature = "jit")]
@@ -319,14 +339,12 @@ fn print_source_error(engine: &KagariEngine, error: EmbeddingError) -> CliError 
     }
 }
 
-fn print_program_error(error: CompilationPreparationError) -> CliError {
+fn print_program_error(error: ProgramPreparationError) -> CliError {
     match error {
-        CompilationPreparationError::Program(ProgramPreparationError::Artifact(error)) => {
+        ProgramPreparationError::Artifact(error) => {
             print_embedding_error(EmbeddingError::ArtifactValidation { error })
         }
-        CompilationPreparationError::Program(ProgramPreparationError::Cancelled) => {
-            print_embedding_error(EmbeddingError::Cancelled)
-        }
+        ProgramPreparationError::Cancelled => print_embedding_error(EmbeddingError::Cancelled),
         other => CliError::message(1, format!("program preparation failed: {other}")),
     }
 }
@@ -554,7 +572,7 @@ mod tests {
         let encoded = run_cli(Cli {
             command: Command::RunArtifact { artifact },
 
-            jit: cfg!(feature = "jit"),
+            jit: false,
         })
         .unwrap_err();
         assert_eq!(direct.to_string(), encoded.to_string());

@@ -18,7 +18,7 @@ use kagari_base::{
 };
 use kagari_types::ty::{
     GenericBound, GenericParam, NominalTy, Ty, TyKind,
-    inheritance::{interface_views, trait_closure},
+    inheritance::trait_closure,
     substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
     validation::types_in_scope,
 };
@@ -370,7 +370,7 @@ pub fn dynamic_interface_valid<'a>(
     if preserved != erased {
         return Ok(false);
     }
-    for view in interface_views(interface, &erased_receiver, cancel, &ancestry)? {
+    for view in erased {
         let Some(contract) = lookup(&view.declaration) else {
             return Ok(false);
         };

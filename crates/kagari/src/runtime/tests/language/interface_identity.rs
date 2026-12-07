@@ -27,7 +27,7 @@ fn ordinary_execution(
         &[
             execution::Route::Source,
             execution::Route::Artifact,
-            execution::Route::ArtifactJit,
+            execution::Route::SourceJit,
         ],
         42,
     );

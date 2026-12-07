@@ -9,7 +9,7 @@ use kagari_exec::{
     exec_types::{
         PublicItem,
         applications::{
-            validate_declarations, validate_function, validate_layouts, validate_slots,
+            validate_declarations, validate_layouts, validate_native_declaration, validate_slots,
             validate_types,
         },
         named::{NamedContract, origins},
@@ -82,6 +82,7 @@ pub(super) fn validate(
     );
     validate_declarations(
         &validator,
+        &module.identity,
         &module.public_items,
         &module.trait_contracts,
         &module.private_types,
@@ -89,12 +90,7 @@ pub(super) fn validate(
         cancel,
     )?;
     for declaration in &module.native_declarations {
-        validate_function(&validator, &declaration.function, cancel)?;
-        for required in &declaration.callable_requirements {
-            validator.validate_type(&required.receiver)?;
-            validator.trait_application(&required.interface)?;
-            validator.types(&required.arguments)?;
-        }
+        validate_native_declaration(&validator, declaration, cancel)?;
     }
     for import in &module.native_imports {
         validator.types(&import.instance.arguments)?;

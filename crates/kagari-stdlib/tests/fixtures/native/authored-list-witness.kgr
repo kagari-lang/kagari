@@ -38,9 +38,8 @@ mod list_witness {
     }
     impl<T> Iterable for Sequence<T> {
         type Item = T;
-        type Iter = Cursor<T>;
 
-        fn iter(self) -> Cursor<T> {
+        fn iter(self) -> Iterator<Item = T> {
             Cursor { source: self, generation: self.generation, index: 0 }
         }
     }

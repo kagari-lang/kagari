@@ -1,7 +1,5 @@
 use std::collections::{List, MutableList};
 
-use std::iter::{CollectionCursor};
-
 use std::ops::{Index};
 
 struct Sequence {
@@ -10,6 +8,7 @@ struct Sequence {
 
 impl Index<u64> for Sequence {
     type Output = i32;
+
     fn index(self, index: u64) -> i32 {
         1 / 0
     }
@@ -17,8 +16,8 @@ impl Index<u64> for Sequence {
 
 impl Iterable for Sequence {
     type Item = i32;
-    type Iter = CollectionCursor<i32>;
-    fn iter(self) -> CollectionCursor<i32> {
+
+    fn iter(self) -> Iterator<Item = i32> {
         self.items.iter()
     }
 }
@@ -27,9 +26,11 @@ impl List<i32> for Sequence {
     fn len(self) -> u64 {
         self.items.len()
     }
+
     fn is_empty(self) -> bool {
         self.items.is_empty()
     }
+
     fn get(self, index: u64) -> Option<i32> {
         self.items.get(index)
     }
@@ -39,18 +40,23 @@ impl MutableList<i32> for Sequence {
     fn push(self, value: i32) {
         self.items.push(value);
     }
+
     fn pop(self) -> Option<i32> {
         self.items.pop()
     }
+
     fn insert(self, index: u64, value: i32) {
         self.items.insert(index, value);
     }
+
     fn remove(self, index: u64) -> Option<i32> {
         self.items.remove(index)
     }
+
     fn clear(self) {
         self.items.clear();
     }
+
     fn set(self, index: u64, value: i32) {
         self.items[index] = value;
     }

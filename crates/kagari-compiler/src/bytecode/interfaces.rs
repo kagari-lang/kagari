@@ -197,7 +197,6 @@ pub(super) fn collect_interface_tables(
             }
             Ok(InterfaceTableRecord {
                 parents: vec![],
-                view: None,
                 key: instance.key,
                 arguments: instance.arguments,
                 methods,

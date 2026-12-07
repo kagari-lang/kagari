@@ -26,8 +26,8 @@ use crate::{
     updates::{
         admission::{Inventory, validate_executable_edges, validate_inventory},
         demands::{
-            Coverage, NativeClosure, check_coverage, expand_requests, publication_demands,
-            union_demands,
+            Coverage, NativeClosure, Publication, check_coverage, expand_requests,
+            publication_demands, union_demands,
         },
         initializers::compare_initializers,
         limits::{Budget, Limits, UpdateError},
@@ -166,7 +166,7 @@ impl Fixture {
 
 fn coverage(evidence: &UpdateEvidence) -> Coverage<'_> {
     Coverage {
-        evidence,
+        publication: Publication::Evidence(evidence),
         methods: &[],
         constructions: &[],
         layouts: &[],

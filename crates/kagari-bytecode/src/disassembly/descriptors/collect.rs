@@ -199,11 +199,6 @@ impl References {
                 for parent in &table.parents {
                     self.interface(resolution, &parent.implementation, pending);
                 }
-                if let Some(view) = &table.view {
-                    for adapter in &view.results {
-                        self.interface(resolution, &adapter.implementation, pending);
-                    }
-                }
             }
             Category::Native => {
                 let import = &module.native_imports[slot];

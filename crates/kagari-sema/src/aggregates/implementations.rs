@@ -230,7 +230,6 @@ pub struct ImplementationSignature {
 
 enum ImplementationMatch {
     NotApplicable,
-    OutputMismatch,
     Exact(TypeSubstitution),
 }
 
@@ -238,12 +237,6 @@ impl ImplementationMatch {
     fn is_exact(&self) -> bool {
         matches!(self, Self::Exact(_))
     }
-}
-
-#[derive(Default)]
-struct ApplicationScan<'a> {
-    exact: Vec<(&'a ImplementationSignature, TypeSubstitution)>,
-    output_mismatches: usize,
 }
 
 impl<'a> CatalogView<'a> {
@@ -293,20 +286,7 @@ impl<'a> CatalogView<'a> {
         let Some(protocol) = protocol else {
             return Ok(None);
         };
-        if protocol.iteration() {
-            let other = if protocol == Protocol::Iterator {
-                Protocol::Iterable
-            } else {
-                Protocol::Iterator
-            };
-            if let Some(other) = self.protocol(other) {
-                for candidate in self.trait_implementations(other, None, cancel) {
-                    if possibly_overlapping_impls(&candidate?.for_type, &implementation.for_type) {
-                        return Ok(Some("Iterator already supplies identity Iterable"));
-                    }
-                }
-            }
-        }
+
         if matches!(protocol, Protocol::Debug | Protocol::Display) {
             return Ok(
                 matches!((implementation.for_type).kind(), TyKind::Builtin(_))
@@ -457,11 +437,7 @@ impl<'a> CatalogView<'a> {
                     }
                 }
             }
-            if protocol == Protocol::Iterable
-                && self.standard_holds(Protocol::Iterator, ty, visiting, budget)?
-            {
-                return Ok(true);
-            }
+
             if !protocol.equality_protocol() {
                 return Ok(traits::intrinsic_holds(
                     protocol,
@@ -775,26 +751,15 @@ impl<'a> CatalogView<'a> {
         budget: &mut SearchBudget<'_>,
     ) -> Result<usize, ImplementationSearchError> {
         let mut visiting = HashSet::default();
-        let applications = self.scan_applications(trait_type, receiver, &mut visiting, budget)?;
-        let mut count = applications.exact.len();
+        let mut count = self
+            .explicit_applications(trait_type, receiver, &mut visiting, budget)?
+            .len();
         // Ordinary declarations have already been searched with this budget.
         if count == 0
             && let Some(protocol) = Protocol::from_definition(&trait_type.declaration)
         {
             let intrinsic = if protocol.iteration() {
-                // A unique explicit Iterable owns these outputs even if the request
-                // rejected them. Dynamic interface values instead use their own view.
-                let explicit_precedes_adaptation = protocol == Protocol::Iterable
-                    && applications.output_mismatches == 1
-                    && !matches!(receiver.kind(), TyKind::Trait(_));
-                !explicit_precedes_adaptation
-                    && self.iteration_applies_after_search(
-                        protocol,
-                        trait_type,
-                        receiver,
-                        &mut visiting,
-                        budget,
-                    )?
+                self.iteration_interface_holds(trait_type, receiver, budget)?
             } else if protocol.equality_protocol()
                 && trait_type.arguments.is_empty()
                 && trait_type.associated_types.is_empty()
@@ -818,95 +783,22 @@ impl<'a> CatalogView<'a> {
         Ok(count)
     }
 
-    fn iteration_applies_after_search(
+    fn iteration_interface_holds(
         &self,
-        protocol: Protocol,
-        interface: &NominalTy,
+        required: &NominalTy,
         receiver: &Ty,
-        visiting: &mut HashSet<(NominalTy, Ty)>,
         budget: &mut SearchBudget<'_>,
     ) -> Result<bool, ImplementationSearchError> {
-        if !interface.arguments.is_empty()
-            || self.protocol(protocol) != Some(&interface.declaration)
-        {
-            return Ok(false);
-        }
-        if let TyKind::Trait(view) = receiver.kind() {
-            let inherited = self.interface_closure(view, receiver, budget.cancel)?;
-            return Ok(
-                traits::iteration_view_outputs(protocol, receiver, self, &inherited).is_some_and(
-                    |outputs| {
-                        for output in outputs.values() {
-                            budget.observe_type(output);
-                        }
-                        traits::iteration_outputs_match(interface, &outputs)
-                    },
-                ),
-            );
-        }
-        let Some(mut iterator) = traits::iterator_requirement(self, interface, receiver) else {
+        let TyKind::Trait(interface) = receiver.kind() else {
             return Ok(false);
         };
-        let expected_item = iterator.associated_types.pop_first();
-        if let Some(outputs) = self.assumed_iteration_outputs(protocol, receiver, budget)? {
-            if traits::iteration_outputs_match(interface, &outputs) {
+        for parent in self.trait_closure(interface, receiver, budget.cancel)? {
+            budget.observe_application(&parent);
+            if parent.satisfies(required) {
                 return Ok(true);
             }
-            // An assumption can name Item symbolically; resolve that projection only if needed.
-            let Some((_, expected)) = expected_item else {
-                return Ok(false);
-            };
-            let Some(item) = self
-                .associated_member(&interface.declaration, "Item")
-                .and_then(|member| outputs.get(member))
-            else {
-                return Ok(false);
-            };
-            return Ok(self.normalize_for_search(item, visiting, budget)? == expected);
         }
-
-        budget
-            .cancel
-            .check()
-            .map_err(|_| ImplementationSearchError::Cancelled)?;
-        budget.nested(|budget| {
-            // Select Iterator without the Item filter: an output constraint must not
-            // turn an ambiguous iterator into an available identity adaptation.
-            let applications = self.explicit_applications(&iterator, receiver, visiting, budget)?;
-            let [(implementation, substitution)] = applications.as_slice() else {
-                return Ok(false);
-            };
-            let Some((member, expected)) = expected_item else {
-                return Ok(true);
-            };
-            let Some(output) = implementation.trait_type.associated_types.get(&member) else {
-                return Ok(false);
-            };
-            budget.check_expansion(output, substitution)?;
-            let item =
-                self.normalize_for_search(&output.substitute(substitution), visiting, budget)?;
-            Ok(item == expected)
-        })
-    }
-
-    fn assumed_iteration_outputs(
-        &self,
-        protocol: Protocol,
-        receiver: &Ty,
-        budget: &mut SearchBudget<'_>,
-    ) -> Result<Option<BTreeMap<DefinitionId, Ty>>, ImplementationSearchError> {
-        // Unlike `iteration_outputs`, this helper does no independent search or
-        // normalization. Its symbolic Item is normalized by the caller if needed.
-        budget.check_cancel()?;
-        let outputs =
-            traits::assumed_iteration_outputs(protocol, receiver, self, budget.assumptions);
-        if let Some(outputs) = &outputs {
-            for output in outputs.values() {
-                budget.observe_type(output);
-            }
-        }
-        budget.check_cancel()?;
-        Ok(outputs)
+        Ok(false)
     }
 
     fn explicit_applications(
@@ -916,19 +808,7 @@ impl<'a> CatalogView<'a> {
         visiting: &mut HashSet<(NominalTy, Ty)>,
         budget: &mut SearchBudget<'_>,
     ) -> Result<Vec<(&ImplementationSignature, TypeSubstitution)>, ImplementationSearchError> {
-        Ok(self
-            .scan_applications(interface, receiver, visiting, budget)?
-            .exact)
-    }
-
-    fn scan_applications(
-        &self,
-        interface: &NominalTy,
-        receiver: &Ty,
-        visiting: &mut HashSet<(NominalTy, Ty)>,
-        budget: &mut SearchBudget<'_>,
-    ) -> Result<ApplicationScan<'_>, ImplementationSearchError> {
-        let mut applications = ApplicationScan::default();
+        let mut applications = Vec::new();
         budget.observe_application(interface);
         budget.observe_type(receiver);
         budget.observe_candidate_receiver(receiver);
@@ -936,20 +816,12 @@ impl<'a> CatalogView<'a> {
             self.implementation_candidates(&interface.declaration, receiver, budget.cancel)
         {
             let implementation = candidate.map_err(|_| ImplementationSearchError::Cancelled)?;
-            match self.check_implementation(
-                implementation,
-                interface,
-                receiver,
-                visiting,
-                budget,
-            )? {
-                ImplementationMatch::NotApplicable => {}
-                ImplementationMatch::OutputMismatch => applications.output_mismatches += 1,
-                ImplementationMatch::Exact(substitution) => {
-                    applications.exact.push((implementation, substitution));
-                    if applications.exact.len() == 2 {
-                        break;
-                    }
+            if let ImplementationMatch::Exact(substitution) =
+                self.check_implementation(implementation, interface, receiver, visiting, budget)?
+            {
+                applications.push((implementation, substitution));
+                if applications.len() == 2 {
+                    break;
                 }
             }
         }
@@ -997,8 +869,7 @@ impl<'a> CatalogView<'a> {
                 }
             }
             let intrinsic = if protocol.iteration() {
-                self.assumed_iteration_outputs(protocol, actual, budget)?
-                    .is_some_and(|outputs| traits::iteration_outputs_match(&required, &outputs))
+                self.iteration_interface_holds(&required, actual, budget)?
             } else {
                 traits::intrinsic_applies_bounded(&required, actual, self, budget.assumptions)
             };
@@ -1006,28 +877,10 @@ impl<'a> CatalogView<'a> {
                 return Ok(true);
             }
         }
-        let matches = self.explicit_applications(&required, actual, visiting, budget)?;
-        if !matches.is_empty() {
-            return Ok(matches.len() == 1);
-        }
-        if let Some(iterator) = traits::iterator_requirement(self, &required, actual) {
-            return self.assumed_or_declared(&iterator, actual, visiting, budget);
-        }
-        Ok(false)
-    }
-
-    fn assumed_or_declared(
-        &self,
-        required: &NominalTy,
-        actual: &Ty,
-        visiting: &mut HashSet<(NominalTy, Ty)>,
-        budget: &mut SearchBudget<'_>,
-    ) -> Result<bool, ImplementationSearchError> {
-        Ok(budget.assumes(required, actual)
-            || self
-                .explicit_applications(required, actual, visiting, budget)?
-                .len()
-                == 1)
+        Ok(self
+            .explicit_applications(&required, actual, visiting, budget)?
+            .len()
+            == 1)
     }
 
     fn check_implementation(
@@ -1101,14 +954,14 @@ impl<'a> CatalogView<'a> {
             }
             for (member, expected) in &requested.associated_types {
                 let Some(output) = implemented.associated_types.get(member) else {
-                    return Ok(ImplementationMatch::OutputMismatch);
+                    return Ok(ImplementationMatch::NotApplicable);
                 };
                 budget.check_expansion(output, &matched)?;
                 let actual =
                     self.normalize_for_search(&output.substitute(&matched), visiting, budget)?;
                 let expected = self.normalize_for_search(expected, visiting, budget)?;
                 if actual != expected || actual.is_unresolved() {
-                    return Ok(ImplementationMatch::OutputMismatch);
+                    return Ok(ImplementationMatch::NotApplicable);
                 }
             }
             Ok(ImplementationMatch::Exact(matched))

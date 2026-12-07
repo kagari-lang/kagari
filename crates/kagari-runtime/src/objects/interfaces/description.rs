@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 #[derive(Debug)]
 pub(crate) struct InterfaceMethodBinding {
     pub(crate) identity: OnceLock<MethodIdentity>,
-    pub(crate) result_adapter: Option<InterfaceResultBinding>,
+
     pub(crate) method: DefinitionId,
     pub(crate) target: CallableTarget,
     pub(crate) parameter_types: Vec<Ty>,
@@ -22,7 +22,7 @@ pub(crate) struct InterfaceMethodBinding {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct InterfaceResultBinding {
+pub(crate) struct InterfaceTableBinding {
     pub(crate) owner: ExecutableModule,
     pub(crate) table: usize,
     pub(crate) arguments: Vec<Ty>,
@@ -32,13 +32,12 @@ pub(crate) struct InterfaceResultBinding {
 #[derive(Debug, Clone)]
 pub(crate) struct InterfaceParentBinding {
     pub(crate) interface: NominalTy,
-    pub(crate) binding: InterfaceResultBinding,
-    pub(crate) view: bool,
+    pub(crate) binding: InterfaceTableBinding,
 }
 
 #[derive(Debug)]
 pub(crate) struct InterfaceDescription {
-    pub(crate) receiver_table: InterfaceResultBinding,
+    pub(crate) receiver_table: InterfaceTableBinding,
     pub(crate) parents: Vec<InterfaceParentBinding>,
     pub(crate) concrete_type: Ty,
     pub(crate) concrete_expression: Ty,
@@ -72,17 +71,7 @@ impl InterfaceDescription {
             }
             visit(MetadataEdge::Binding(&parent.binding))?;
         }
-        for (index, method) in self.methods.iter().enumerate() {
-            if index.is_multiple_of(1024) {
-                resources.poll_closed()?;
-            }
-            if let Some(adapter) = method
-                .as_ref()
-                .and_then(|method| method.result_adapter.as_ref())
-            {
-                visit(MetadataEdge::Binding(adapter))?;
-            }
-        }
+
         Ok(())
     }
 

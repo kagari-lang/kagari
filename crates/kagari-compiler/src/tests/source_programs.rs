@@ -1,4 +1,4 @@
-use crate::tests::common::compilation;
+use crate::tests::common::{bare_compilation, compilation};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -27,7 +27,6 @@ use kagari_bytecode::{
 };
 use kagari_exec::exec_types::{ConcreteFunctionIdentity, GeneratedEntry, PublicItem};
 use kagari_mir::{
-    codec::{decode_program, encode_program},
     instruction::{CallTarget, Constant, Instruction},
     program::{ProgramErrorKind, VerifiedMirProgram, verify_program},
     verify::{MirVerificationError, MirVerificationErrorKind},
@@ -79,7 +78,7 @@ fn source_products_ignore_prior_declaration_query_order() {
         "root",
         "pub use pkg::facade as api; use pkg::generic::pass; pub type TokenCell = pkg::generic::Cell<api::Token>; pub type IntCell = pkg::generic::Cell<i32>; pub fn run() -> i32 { pass(api::value()) }",
     );
-    let input = capture(sources.snapshot());
+    let input = sources.snapshot();
     let products = [None, Some(root), Some(generic)].map(|seed| {
         let mut analysis = SemanticDb::default();
         if let Some(seed) = seed {
@@ -97,14 +96,12 @@ fn source_products_ignore_prior_declaration_query_order() {
         let identity = checked.root().lowered.source.module_identity();
         let exported = checked.exports().function(identity, "api::value").unwrap();
         assert_eq!(checked.source_function(exported).unwrap().1.name, "value");
-        let mir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
-        let bytecode = lower_program_to_bytecode(&mir, &Default::default())
+        let mir = lower_program_to_mir(&bare_compilation(&checked), &Default::default()).unwrap();
+        let code = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
+        KbcArtifact::from_verified(code, Default::default(), &Default::default())
             .unwrap()
-            .into_unverified();
-        (
-            encode_program(&mir, &Default::default()).unwrap(),
-            encode_program_facts(&bytecode, &Default::default()).unwrap(),
-        )
+            .to_bytes()
+            .unwrap()
     });
     assert_eq!(products[0], products[1]);
     assert_eq!(products[0], products[2]);
@@ -236,13 +233,6 @@ fn imported_generic_methods_have_distinct_program_instances_and_share_the_limit(
     );
     let checked = checked(&db, root);
     let ir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
-    let wire = encode_program(&ir, &Default::default()).unwrap();
-    let decoded = decode_program(&wire, &Default::default()).unwrap();
-    assert_eq!(wire, encode_program(&decoded, &Default::default()).unwrap());
-    assert_eq!(
-        encode_program_facts(&bytecode(&ir), &Default::default()).unwrap(),
-        encode_program_facts(&bytecode(&decoded), &Default::default()).unwrap(),
-    );
     let model = ir
         .modules()
         .iter()
@@ -1001,12 +991,8 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     let checked = checked(&db, root);
 
     let ir = lower_program_to_mir(&compilation(&checked), &Default::default()).unwrap();
-    let wire = encode_program(&ir, &Default::default()).unwrap();
-    let decoded = decode_program(&wire, &Default::default()).unwrap();
-    assert_eq!(wire, encode_program(&decoded, &Default::default()).unwrap());
     let artifact =
-        KbcArtifact::from_program(bytecode(&decoded), Default::default(), &Default::default())
-            .unwrap();
+        KbcArtifact::from_program(bytecode(&ir), Default::default(), &Default::default()).unwrap();
     let artifact = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let verified = artifact
         .into_verified(&Default::default(), &Default::default())
@@ -1097,7 +1083,7 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
         Err(BytecodeVerificationError::InvalidHostInterface(_))
     ));
 
-    let mut forged = decoded.into_unverified();
+    let mut forged = ir.into_unverified();
     forged
         .modules
         .iter_mut()

@@ -1,4 +1,4 @@
-//! Scalar operators, callable output and Iterator's identity Iterable rule.
+//! Scalar operators and callable output.
 //! Collections and library traits are proved from carried implementation records.
 use kagari_base::{
     cancellation::CancellationToken,
@@ -52,12 +52,7 @@ pub fn requirements(
             })
             .then(Vec::new));
     }
-    Ok(identity_iterator(interface, receiver).map(|required| {
-        vec![GenericBound {
-            ty: receiver.clone(),
-            constraints: vec![required],
-        }]
-    }))
+    Ok(None)
 }
 
 pub fn associated_output(
@@ -127,35 +122,4 @@ fn operator_output(interface: &NominalTy, receiver: &Ty) -> Option<Ty> {
         _ => kind.binary_operator() && lhs == rhs && lhs.number_type().is_some(),
     };
     binary.then(|| receiver.clone())
-}
-
-pub fn identity_iterator(interface: &NominalTy, receiver: &Ty) -> Option<NominalTy> {
-    if Protocol::from_definition(&interface.declaration) != Some(Protocol::Iterable)
-        || !interface.arguments.is_empty()
-    {
-        return None;
-    }
-    let mut required = applied(Protocol::Iterator, vec![]).ok()?;
-    for (member, ty) in &interface.associated_types {
-        if Some(member.clone())
-            == (interface.declaration)
-                .child(DefinitionKind::AssociatedType, "Item", 0)
-                .ok()
-        {
-            required.associated_types.insert(
-                (required.declaration)
-                    .child(DefinitionKind::AssociatedType, "Item", 0)
-                    .ok()?,
-                ty.clone(),
-            );
-        } else if Some(member.clone())
-            != (interface.declaration)
-                .child(DefinitionKind::AssociatedType, "Iter", 0)
-                .ok()
-            || ty != receiver
-        {
-            return None;
-        }
-    }
-    Some(required)
 }

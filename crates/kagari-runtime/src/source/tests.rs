@@ -299,7 +299,7 @@ fn source_free_packages_stripping_mismatch_and_locator_authority(#[case] retaine
         .unwrap()
         .into_verified(&ArtifactCompatibility::default(), &Default::default())
         .unwrap();
-    let (bytecode, _, source) = verified.into_parts();
+    let (bytecode, source) = verified.into_parts();
     let code = VerifiedProgram::from_bytecode(bytecode);
     let code = match source {
         Some(source) => code

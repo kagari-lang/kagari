@@ -2,12 +2,11 @@
 use crate::tests::common::compilation;
 use crate::{
     bytecode::lower_program_to_bytecode,
-    native_input::verify_native_input,
     source::{lower::instances::MirLoweringOptions, program::lower_program_to_mir},
     tests::common,
 };
 use kagari_bytecode::instruction::BytecodeInstruction as I;
-use kagari_mir::codec::encode_program;
+
 use rstest::rstest;
 
 #[rstest]
@@ -38,8 +37,7 @@ fn scalar_recurrence_commits_to_homes_without_transport_instructions(
     )
     .unwrap();
     let code = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
-    let wire = encode_program(&mir, &Default::default()).unwrap();
-    verify_native_input(&wire, &code, &Default::default()).unwrap();
+
     let program = code.program();
     let function = program.modules[program.root.index()]
         .functions

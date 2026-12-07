@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
-    artifact::{ArtifactCompatibility, KbcArtifact},
+    artifact::{
+        ArtifactBuildOptions, ArtifactCompatibility, ArtifactSectionId, DebugMetadata, KbcArtifact,
+    },
     instruction::BytecodeInstruction,
     module::{BytecodeFunction, BytecodeModule, FunctionRecord, InstructionOrigin},
     program::{ModuleRef, updates},
@@ -97,35 +99,60 @@ fn source_free_optional_transport_preserves_text_and_executable_identity() {
         .into_verified(&ArtifactCompatibility::default(), &cancel)
         .unwrap();
     assert!(stripped.source_package().is_none());
-    let artifact = KbcArtifact::with_source_package(artifact, &source, &cancel).unwrap();
-    assert!(artifact.debug.is_none());
-    assert!(artifact.portable_mir.is_none());
-    let bytes = artifact.to_bytes().unwrap();
-
-    let loaded = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .into_verified(&ArtifactCompatibility::default(), &cancel)
-        .unwrap();
-    let (program, mir, source) = loaded.into_parts();
-    assert!(mir.is_none());
-    let source = source.unwrap();
-    assert_eq!(source.records().documents[0].text, "// π\r\nfn run() {}");
-    assert_eq!(
-        source.records().executable_fingerprint,
-        ArtifactFingerprint::of_program(program.program())
-            .unwrap()
-            .0
-    );
-    assert_eq!(
-        source.records().executables[0].target,
-        program.program().update_evidence.bodies[0]
-            .requirement
-            .origin
-    );
-    assert_eq!(
-        source.records().executables[0].origin,
-        ExecutableOrigin::Named
-    );
+    let debug = DebugMetadata {
+        stripped: false,
+        source_files: vec!["source-free.kgr".into()],
+        debug_names: vec!["run".into()],
+        functions: vec![],
+    };
+    let with_debug = KbcArtifact::from_verified(
+        stripped.into_bytecode(),
+        ArtifactBuildOptions {
+            debug: Some(debug.clone()),
+            ..Default::default()
+        },
+        &cancel,
+    )
+    .unwrap();
+    for (artifact, expected_debug) in [(artifact, None), (with_debug, Some(debug))] {
+        let artifact = artifact.with_source_package(&source, &cancel).unwrap();
+        let loaded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+        assert_eq!(loaded.debug, expected_debug);
+        let sections = &loaded.tables.sections;
+        assert_eq!(
+            sections
+                .iter()
+                .any(|section| section.id == ArtifactSectionId::Debug),
+            expected_debug.is_some()
+        );
+        assert!(
+            sections
+                .iter()
+                .any(|section| section.id == ArtifactSectionId::ExactSource)
+        );
+        let loaded = loaded
+            .into_verified(&ArtifactCompatibility::default(), &cancel)
+            .unwrap();
+        let (program, source) = loaded.into_parts();
+        let source = source.unwrap();
+        assert_eq!(source.records().documents[0].text, "// π\r\nfn run() {}");
+        assert_eq!(
+            source.records().executable_fingerprint,
+            ArtifactFingerprint::of_program(program.program())
+                .unwrap()
+                .0
+        );
+        assert_eq!(
+            source.records().executables[0].target,
+            program.program().update_evidence.bodies[0]
+                .requirement
+                .origin
+        );
+        assert_eq!(
+            source.records().executables[0].origin,
+            ExecutableOrigin::Named
+        );
+    }
 }
 
 #[test]

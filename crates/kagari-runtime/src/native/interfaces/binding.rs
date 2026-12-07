@@ -19,7 +19,7 @@ use kagari_exec::{
     call_contracts::interface::InterfaceCallContract, declarations::TraitDef,
     exec_types::PublicItem,
 };
-use kagari_types::ty::{Ty, TyKind, inheritance::interface_views};
+use kagari_types::ty::{Ty, TyKind, inheritance::interface_upcast_targets};
 use std::{
     any::TypeId,
     collections::BTreeMap,
@@ -165,7 +165,7 @@ fn resolve_member(
         return Err(invalid());
     }
     let lookup = |id: &DefinitionId| contracts.get(id).map(|(contract, _)| contract.ancestry());
-    let ancestry = interface_views(
+    let ancestry = interface_upcast_targets(
         root,
         &Ty::interface(root.clone()),
         &Default::default(),
@@ -195,7 +195,7 @@ fn resolve_member(
                 let TyKind::Trait(root) = expression.kind() else {
                     return None;
                 };
-                let ancestry = interface_views(
+                let ancestry = interface_upcast_targets(
                     root,
                     &Ty::interface(root.clone()),
                     &Default::default(),

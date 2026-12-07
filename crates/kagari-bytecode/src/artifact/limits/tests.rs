@@ -130,7 +130,6 @@ fn resource_preflight_rejects_deep_intrinsic_keys_without_other_type_copies() {
         .interface_tables
         .push(InterfaceTableRecord {
             key: table.clone(),
-            view: None,
             arguments: vec![],
             methods: vec![],
             parents: vec![],

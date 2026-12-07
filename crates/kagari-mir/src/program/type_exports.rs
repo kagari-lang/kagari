@@ -1,7 +1,6 @@
 //! MIR export admission is independent of bytecode and source compilation.
 
 use crate::{
-    codec::{decode_program, encode_program},
     function::MirModule,
     program::{ProgramErrorKind, records::MirProgram, verify_program},
     verify::MirVerificationErrorKind,
@@ -35,7 +34,7 @@ fn empty_module(identity: ModuleIdentity) -> MirModule {
 }
 
 #[test]
-fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
+fn type_exports_mir_require_declaration_and_layout_authority() {
     let identity = ModuleIdentity::single_file("types.kgr");
     let root = DefinitionId::root(identity.clone()).unwrap();
     let id = root.child(DefinitionKind::Struct, "Record", 0).unwrap();
@@ -82,14 +81,8 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
             variants: vec![],
         }));
     let verified = verify_program(program.clone(), &Default::default()).unwrap();
-    let bytes = encode_program(&verified, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    assert_eq!(
-        encode_program(&decoded, &Default::default()).unwrap(),
-        bytes
-    );
-    assert_eq!(decoded.exports().namespaces.len(), 1);
-    assert!(decoded.modules()[0].functions.is_empty());
+    assert_eq!(verified.exports().namespaces.len(), 1);
+    assert!(verified.modules()[0].functions.is_empty());
 
     // A layout is not a declaration inventory. This now fails at module
     // membership before the other mutations exercise export validation itself.
@@ -164,15 +157,7 @@ fn type_exports_mir_codec_retains_authority_and_rejects_layout_free_forgery() {
         .next()
         .unwrap()
         .types = [("Record".into(), TypeExport::Declaration(id))].into();
-    let verified = verify_program(specialized, &Default::default()).unwrap();
-    let bytes = encode_program(&verified, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    assert_eq!(decoded.modules()[0].abi.private_types.len(), 1);
-    assert_eq!(decoded.modules()[0].abi.public_items.len(), 1);
-    assert_eq!(
-        encode_program(&decoded, &Default::default()).unwrap(),
-        bytes
-    );
+    verify_program(specialized, &Default::default()).unwrap();
 }
 
 #[test]

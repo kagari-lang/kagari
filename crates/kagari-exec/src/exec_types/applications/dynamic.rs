@@ -1,11 +1,71 @@
-//! Dynamic admission for value positions, independently of declaration binders.
+//! Dynamic admission for value positions in executable records and declarations.
 use crate::call_contracts::interface::dynamic_interface_valid;
 use crate::declarations::TraitDef;
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::ty::{
     GenericParam, Ty, TyKind,
-    substitution::{MAX_TYPE_NODES, TypeTransformError},
+    substitution::{MAX_TYPE_NODES, TypeSubstitution, TypeTransformError},
+    validation::{Parameters, type_valid},
 };
+
+pub(super) fn validate_declared<'ty, 'binder, 'declaration>(
+    types: impl IntoIterator<Item = &'ty Ty>,
+    parameters: impl IntoIterator<Item = &'binder GenericParam>,
+    self_owner: Option<&DefinitionId>,
+    lookup: &impl Fn(&DefinitionId) -> Option<&'declaration TraitDef>,
+    cancel: &CancellationToken,
+) -> Result<(), TypeTransformError> {
+    cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+    let mut scope = Parameters::new();
+    for parameter in parameters {
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        if scope.len() >= MAX_TYPE_NODES {
+            return Err(TypeTransformError::LimitExceeded);
+        }
+        let owner = parameter
+            .owner
+            .authored()
+            .ok_or(TypeTransformError::InvalidContract)?;
+        if !scope.insert((owner.clone(), parameter.position)) {
+            return Err(TypeTransformError::InvalidContract);
+        }
+    }
+    // Abstract the enclosing Self only after checking the authored scope. The
+    // fresh parameter cannot bind an erased Self introduced by the nested
+    // interface's own methods, even when both traits have the same identity.
+    let abstract_self = self_owner
+        .map(|owner| {
+            let position = scope.len();
+            if scope.contains(&(owner.clone(), position)) {
+                return Err(TypeTransformError::InvalidContract);
+            }
+            Ok(Ty::parameter(GenericParam {
+                owner: owner.into(),
+                position,
+            }))
+        })
+        .transpose()?;
+    let mut substitution = TypeSubstitution::default();
+    if let (Some(owner), Some(abstract_self)) = (self_owner, &abstract_self) {
+        substitution.bind_receiver(owner, abstract_self);
+    }
+    for ty in types {
+        if !type_valid(ty, &scope, self_owner, cancel) {
+            cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+            return Err(TypeTransformError::InvalidContract);
+        }
+        if !ty.contains_interface() {
+            continue;
+        }
+        if self_owner.is_some() && ty.contains_self_type() {
+            let applied = substitution.apply(ty, cancel)?;
+            validate([&applied], lookup, cancel)?;
+        } else {
+            validate([ty], lookup, cancel)?;
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn validate<'ty, 'declaration>(
     types: impl IntoIterator<Item = &'ty Ty>,
@@ -69,8 +129,8 @@ pub(super) fn validate<'ty, 'declaration>(
                 return Err(TypeTransformError::LimitExceeded);
             }
         }
-        // Binder ownership is checked by declaration/body validation. Admission
-        // preserves these already scoped parameters while rejecting erased Self.
+        // Scope validation has already admitted these parameters; using the
+        // ones present keeps concrete types closed even inside generic signatures.
         for interface in interfaces {
             if !dynamic_interface_valid(&parameters, interface, lookup, cancel)? {
                 return Err(TypeTransformError::InvalidContract);

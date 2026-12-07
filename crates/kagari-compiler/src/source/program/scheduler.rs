@@ -3,15 +3,22 @@
 use crate::source::{
     admission::{CheckedCompilation, CheckedModule},
     lower::{
-        MirLoweringError, ModuleLowering, ModuleLoweringInputs, ModuleLoweringUsage,
-        ModuleSnapshot, instances::MirLoweringOptions,
+        FinishedModule, MirLoweringError, ModuleLowering, ModuleLoweringInputs,
+        ModuleLoweringUsage, instances::MirLoweringOptions,
     },
-    program::{SourceProgramError, discovery::Discovery, update_requests::RequestQueue},
+    program::{
+        SourceProgramError, demand_planning::DemandSummaries, discovery::Discovery,
+        update_requests::RequestQueue,
+    },
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
+    call_contracts::construction::ConstructionMethod,
     exec_types::ConcreteFunctionIdentity,
-    updates::{BodyClassification, DemandRequests},
+    updates::{
+        BodyClassification, DemandEnvelope, DemandRequests,
+        limits::{Budget, UpdateError},
+    },
 };
 use kagari_mir::{
     function::MirModule,
@@ -24,11 +31,12 @@ use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 mod tests;
 
 pub(super) struct ScheduledModule<'a> {
+    pub identity: &'a ModuleIdentity,
     pub state: ModuleLowering<'a>,
     pub usage: ModuleLoweringUsage,
 }
 
-pub(super) struct ProgramSnapshot {
+pub(super) struct FrozenProgram {
     pub modules: Vec<MirModule>,
     pub classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
     pub source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
@@ -65,8 +73,30 @@ impl<'a> Scheduler<'a> {
         })
     }
 
-    /// Reach a product fixed point without making candidates or rescanning old MIR.
-    pub fn close(&mut self) -> Result<(), SourceProgramError> {
+    /// Close both the current products and all historical requests before freezing.
+    pub fn close_demands(
+        &mut self,
+        retained: &DemandEnvelope,
+        budget: &mut Budget<'_>,
+    ) -> Result<(), SourceProgramError> {
+        let mut summaries = DemandSummaries::default();
+        loop {
+            let methods = self.close()?;
+            let batch = summaries.expand(&self.states, &methods, retained, self.options, budget)?;
+            if batch.is_empty() {
+                return Ok(());
+            }
+            if !self.apply(batch)? {
+                return Err(SourceProgramError::Update {
+                    stage: "materialize retained requests",
+                    error: UpdateError::MissingCoverage,
+                });
+            }
+        }
+    }
+
+    /// Reach a local product fixed point without making candidates or rescanning old MIR.
+    fn close(&mut self) -> Result<Vec<ConstructionMethod>, SourceProgramError> {
         loop {
             #[cfg(test)]
             crate::source::work_metrics::round();
@@ -92,14 +122,14 @@ impl<'a> Scheduler<'a> {
                 }
                 continue;
             }
-            if !self.discovery.close_constructions(
+            if let Some(methods) = self.discovery.close_constructions(
                 &self.states,
                 self.modules,
                 &mut self.requests,
                 self.root,
                 self.options,
             )? {
-                return Ok(());
+                return Ok(methods);
             }
         }
     }
@@ -119,7 +149,11 @@ impl<'a> Scheduler<'a> {
                 let usage = state
                     .process(&delta, &self.inputs, &available)
                     .map_err(|error| lowering_error(identity, error, self.options))?;
-                self.states.push(ScheduledModule { state, usage });
+                self.states.push(ScheduledModule {
+                    identity,
+                    state,
+                    usage,
+                });
                 processed = true;
             } else {
                 let retained = &mut self.states[index];
@@ -141,36 +175,36 @@ impl<'a> Scheduler<'a> {
         Ok(processed)
     }
 
-    pub fn apply(&mut self, batch: DemandRequests) -> Result<bool, SourceProgramError> {
+    fn apply(&mut self, batch: DemandRequests) -> Result<bool, SourceProgramError> {
         self.requests
             .apply(batch, &self.options.cancel)
             .map_err(|error| lowering_error(self.root, error, self.options))
     }
 
-    /// Clone retained products only at a candidate barrier.
-    pub fn snapshot(&self) -> Result<ProgramSnapshot, SourceProgramError> {
+    /// Consume discovery state and move closed products into one candidate.
+    pub fn finish(self) -> Result<FrozenProgram, SourceProgramError> {
         let mut available = self.options.clone();
-        let mut snapshot = ProgramSnapshot {
+        let mut frozen = FrozenProgram {
             modules: Vec::new(),
             classifications: Vec::new(),
             source_bodies: Vec::new(),
         };
-        for (source, retained) in self.modules.iter().zip(&self.states) {
+        for (source, retained) in self.modules.iter().zip(self.states) {
             let identity = source.source().module_identity();
-            let ModuleSnapshot {
+            let FinishedModule {
                 module,
                 classifications,
                 source_bodies,
             } = retained
                 .state
-                .snapshot(&self.inputs, &available)
+                .finish(&self.inputs, &available)
                 .map_err(|error| lowering_error(identity, error, self.options))?;
-            snapshot.modules.push(module);
-            snapshot.classifications.extend(classifications);
-            snapshot.source_bodies.extend(source_bodies);
+            frozen.modules.push(module);
+            frozen.classifications.extend(classifications);
+            frozen.source_bodies.extend(source_bodies);
             debit(&mut available, retained.usage, identity, self.options)?;
         }
-        Ok(snapshot)
+        Ok(frozen)
     }
 }
 

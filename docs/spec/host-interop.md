@@ -263,8 +263,8 @@ Run `cargo run -p kagari-runtime --example offline_host`.
 `NativeModule::to_declaration` produces cold, address-free `ModuleDecl` metadata
 for executable authoring and validation, not HIR. Its names can be used directly
 with other checked declarations, but required owners and contracts must still be
-supplied and validated. KBC and portable MIR serialize the common native, external
-schema and path contracts through codec-owned records.
+supplied and validated. KBC serializes the common native, external schema and
+path contracts through codec-owned records.
 The standalone host declaration format and its reader are removed.
 
 Loading checks all required common declarations against installed bindings without

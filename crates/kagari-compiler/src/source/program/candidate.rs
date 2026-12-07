@@ -4,7 +4,7 @@ use crate::source::{
     lower::instances::MirLoweringOptions,
     program::{
         SourceProgramError,
-        scheduler::{ProgramSnapshot, lowering_error},
+        scheduler::FrozenProgram,
         trait_requirements,
         update_records::{self, SourceInputs},
         update_requests,
@@ -15,18 +15,12 @@ use kagari_exec::{
     exports::ProgramExports,
     source::manifest::SourceManifest,
     updates::{
-        DemandEnvelope, DemandRequests,
-        demands::{
-            NativeClosure, check_coverage, expand_requests, publication_demands, union_demands,
-        },
+        DemandEnvelope,
+        demands::{NativeClosure, check_coverage, publication_demands, union_demands},
         limits::Budget,
     },
 };
-use kagari_mir::{
-    function::MirModule,
-    program::{VerifiedMirProgram, records::MirProgram, updates, verify_program},
-    verify::{VerifiedMirModule, verify_mir},
-};
+use kagari_mir::program::{VerifiedMirProgram, records::MirProgram, updates, verify_program};
 
 pub(super) struct CandidateInputs<'a> {
     pub root: &'a ModuleIdentity,
@@ -37,18 +31,22 @@ pub(super) struct CandidateInputs<'a> {
 }
 
 pub(super) fn build(
-    snapshot: ProgramSnapshot,
+    frozen: FrozenProgram,
     inputs: &CandidateInputs<'_>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
-    let ProgramSnapshot {
-        modules,
+    #[cfg(test)]
+    crate::source::work_metrics::candidate();
+    let FrozenProgram {
+        mut modules,
         classifications,
         source_bodies,
-    } = snapshot;
+    } = frozen;
     let root = inputs.root;
     let options = inputs.options;
     let source_inputs = inputs.sources;
-    let modules = prepare_modules(modules, options)?;
+    // Specializations can refer to caller declarations. Attach those edges before
+    // verifying for optimization or sealing the final linked program.
+    trait_requirements::attach(&mut modules, &options.cancel)?;
 
     let mut evidence = updates::build(
         &modules,
@@ -80,9 +78,7 @@ pub(super) fn build(
                 error,
             }
         })?;
-    #[cfg(test)]
-    crate::source::work_metrics::candidate();
-    let candidate = verify_program(
+    verify_program(
         MirProgram {
             root: root.clone(),
             modules,
@@ -91,35 +87,15 @@ pub(super) fn build(
         },
         &options.cancel,
     )
-    .map_err(SourceProgramError::Verification)?;
-    Ok(candidate)
+    .map_err(SourceProgramError::Verification)
 }
 
-fn prepare_modules(
-    mut modules: Vec<MirModule>,
-    options: &MirLoweringOptions,
-) -> Result<Vec<MirModule>, SourceProgramError> {
-    // A specialization stays with its implementation but can use declarations
-    // from the caller. Derive those edges from the emitted records before the
-    // local check would otherwise treat the module as standalone.
-    trait_requirements::attach(&mut modules, &options.cancel)?;
-    modules
-        .into_iter()
-        .map(|module| {
-            let owner = module.identity.clone();
-            verify_mir(module, &options.cancel)
-                .map(VerifiedMirModule::into_unverified)
-                .map_err(|error| lowering_error(&owner, error.into(), options))
-        })
-        .collect()
-}
-
-pub(super) fn expand(
+pub(super) fn check_retained(
     candidate: &VerifiedMirProgram,
-    retained: &mut DemandEnvelope,
+    retained: &DemandEnvelope,
     update_budget: &mut Budget<'_>,
     inputs: &CandidateInputs<'_>,
-) -> Result<DemandRequests, SourceProgramError> {
+) -> Result<(), SourceProgramError> {
     let options = inputs.options;
     let current =
         publication_demands(candidate.update_evidence(), update_budget).map_err(|error| {
@@ -128,7 +104,7 @@ pub(super) fn expand(
                 error,
             }
         })?;
-    *retained = union_demands(retained, &current, update_budget).map_err(|error| {
+    let retained = union_demands(retained, &current, update_budget).map_err(|error| {
         SourceProgramError::Update {
             stage: "union retained demands",
             error,
@@ -145,27 +121,24 @@ pub(super) fn expand(
         .collect::<Vec<_>>();
     let mut coverage = candidate.update_coverage();
     coverage.natives = &natives;
-    let proofs =
-        update_requests::proof_catalog(candidate.modules(), &options.cancel).map_err(|error| {
-            SourceProgramError::Update {
-                stage: "prepare candidate retained-demand proofs",
-                error: error.into(),
-            }
-        })?;
-    let batch = expand_requests(retained, &coverage, &proofs, update_budget).map_err(|error| {
+    let proofs = update_requests::proof_catalog(
+        candidate.modules().iter().map(|module| {
+            (
+                &module.identity,
+                &module.abi,
+                module.enumerations.as_slice(),
+            )
+        }),
+        &options.cancel,
+    )
+    .map_err(|error| SourceProgramError::Update {
+        stage: "prepare candidate retained-demand proofs",
+        error: error.into(),
+    })?;
+    check_coverage(&retained, &coverage, &proofs, update_budget).map_err(|error| {
         SourceProgramError::Update {
-            stage: "expand retained requests",
+            stage: "validate final retained coverage",
             error,
         }
-    })?;
-    if batch.is_empty() {
-        check_coverage(retained, &coverage, &proofs, update_budget).map_err(|error| {
-            SourceProgramError::Update {
-                stage: "validate final retained coverage",
-                error,
-            }
-        })?;
-        return Ok(batch);
-    }
-    Ok(batch)
+    })
 }

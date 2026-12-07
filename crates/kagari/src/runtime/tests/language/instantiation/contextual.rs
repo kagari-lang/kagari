@@ -10,7 +10,7 @@ fn execute_contextual_source(source: &str, expected: i32) {
     execution::assert_returns_i32(
         &engine,
         artifact,
-        &[Route::Source, Route::Artifact, Route::ArtifactJit],
+        &[Route::Source, Route::Artifact, Route::SourceJit],
         expected,
     );
 }

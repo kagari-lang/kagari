@@ -168,7 +168,7 @@ pub(crate) fn lower_protocol<'a>(
             .nominal(planner.catalog)
             .expect("registered protocol identity"),
     };
-    let iteration_result = if protocol.iteration() || protocol == Protocol::Fn {
+    let adapter_result = if matches!(protocol, Protocol::Iterator | Protocol::Fn) {
         Some(planner.protocol_adapter_result(&interface, &receiver)?)
     } else {
         None
@@ -178,9 +178,7 @@ pub(crate) fn lower_protocol<'a>(
         name: String::new(),
         params: Default::default(),
         return_type: match protocol {
-            Protocol::Iterable | Protocol::Iterator | Protocol::Fn => {
-                iteration_result.expect("protocol result")
-            }
+            Protocol::Iterator | Protocol::Fn => adapter_result.expect("protocol result"),
             Protocol::Neg
             | Protocol::Add
             | Protocol::Sub
@@ -201,7 +199,6 @@ pub(crate) fn lower_protocol<'a>(
 
     let mut lowerer = FunctionLowerer::new(module, catalog, &typed, None, instance, planner)?;
     let member_name = match protocol {
-        Protocol::Iterable => "iter",
         Protocol::Iterator => "next",
         Protocol::PartialEq => "eq",
         Protocol::Ord => "cmp",
@@ -303,20 +300,10 @@ pub(crate) fn lower_protocol<'a>(
         | Protocol::Mul
         | Protocol::Div
         | Protocol::Rem
-        | Protocol::Iterable
         | Protocol::Iterator
         | Protocol::Fn
         | Protocol::From => {
-            if protocol == Protocol::Iterable && typed.return_type == receiver {
-                args[0]
-            } else {
-                lowerer.lower_applied_operator(
-                    interface,
-                    receiver.clone(),
-                    &required.member,
-                    &args,
-                )?
-            }
+            lowerer.lower_applied_operator(interface, receiver, &required.member, &args)?
         }
         Protocol::PartialOrd => lowerer.emit_intrinsic(
             RuntimePrimitive::ValuePartialCmp,

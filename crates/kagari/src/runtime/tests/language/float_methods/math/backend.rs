@@ -2,21 +2,29 @@
 use crate::program::native::NativeCompiler;
 use crate::{
     context::{ExecutionContext, JitPolicy},
-    runtime::tests::language::float_methods::{engine, programs},
+    engine::source::PreparationOptions,
+    runtime::tests::language::float_methods::engine,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_runtime::execution::{JitExecutionStatus, native::PreparedNativeEntry};
 use kagari_runtime::module::entry::ProgramEntry;
+use kagari_source::source::SourceFile;
 
 #[test]
 fn math_body_is_rejected_before_native_entry_then_runs_in_interpreter_fallback() {
     // A single direct body, not a wrapper whose ordinary script call could itself
-    // force fallback. The encoded route retains portable MIR, unlike the helper's
-    // default direct preparation, so missing input cannot explain rejection.
-    let [_direct, (route, program)] = programs("fn main() -> f64 { (0.0f64).sin() }");
-    assert_eq!(route, "encoded");
-    assert!(program.has_native_input());
+    // force fallback. Retain MIR so the request reaches the backend.
     let consumer = engine();
+    let program = consumer
+        .compile(
+            SourceFile::new("float-methods.kgr", "fn main() -> f64 { (0.0f64).sin() }"),
+            PreparationOptions {
+                retain_native_input: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(program.has_native_input());
     let context = ExecutionContext {
         jit_policy: JitPolicy::Enabled,
         ..Default::default()
@@ -40,7 +48,7 @@ fn math_body_is_rejected_before_native_entry_then_runs_in_interpreter_fallback()
     let PreparedNativeEntry::Unsupported { diagnostics, .. } = &prepared else {
         panic!("expected pre-entry rejection of the float math body, got {prepared:?}");
     };
-    // Exclude policy-disabled or missing-portable-input fallback: it must be
+    // Exclude policy-disabled or missing-input fallback: it must be
     // the real backend's capability rejection of this body.
     assert!(
         diagnostics

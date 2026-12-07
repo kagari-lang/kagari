@@ -2,7 +2,7 @@
 //!
 //! Preparation checks the entire envelope and bytecode graph without source files,
 //! native providers or a runtime. It does not authenticate signatures, establish
-//! host linkability or interpret the optional portable MIR payload.
+//! host linkability.
 
 mod body;
 mod descriptors;
@@ -34,13 +34,12 @@ use std::{
 
 /// A verified bytecode program and the small envelope summary needed for inspection.
 ///
-/// The program owns its definition names. The envelope and optional MIR bytes
-/// are released before preparation returns.
+/// The program owns its definition names. The envelope is released before
+/// preparation returns.
 #[derive(Debug)]
 pub struct PreparedDisassembly {
     program: VerifiedBytecodeProgram,
     header: ArtifactHeader,
-    has_portable_mir: bool,
 }
 
 impl PreparedDisassembly {
@@ -48,21 +47,16 @@ impl PreparedDisassembly {
     ///
     /// Uses the codec's byte/count/depth limits and current compatibility defaults.
     /// Every function is validated before any selection or output is possible.
-    /// Returns decode or envelope/bytecode validation errors;
-    /// optional MIR is retained only as a presence flag, not semantically checked.
+    /// Returns decode or envelope/bytecode validation errors.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, DisassemblyError> {
         let artifact = KbcArtifact::from_bytes(bytes).map_err(DisassemblyError::Decode)?;
         let header = artifact.header.clone();
-        let has_portable_mir = artifact.portable_mir.is_some();
+
         let program = artifact
             .into_verified(&ArtifactCompatibility::default(), &Default::default())
             .map_err(|error| DisassemblyError::Validation(Box::new(error)))?
             .into_bytecode();
-        Ok(Self {
-            program,
-            header,
-            has_portable_mir,
-        })
+        Ok(Self { program, header })
     }
 
     /// Writes selected function bodies and their referenced descriptors offline.
@@ -170,15 +164,6 @@ impl PreparedDisassembly {
                 .iter()
                 .map(|module| module.functions.len())
                 .sum::<usize>()
-        )?;
-        writeln!(
-            writer,
-            "portable_mir: {}",
-            if self.has_portable_mir {
-                "present, not semantically checked"
-            } else {
-                "absent"
-            }
         )
     }
 

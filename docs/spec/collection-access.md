@@ -33,8 +33,9 @@ arrays; their length is established at construction and is absent from the type.
 Arrays permit bounded element replacement and share identity through assignment,
 arguments and returns. They do not implement List/MutableList or expose growth,
 removal, capacity or detached sequence edits. Their core registrations supply
-len/is_empty and Index independently of Vec's declarations. Builtin Iterable
-registration awaits a library-owned cursor; custom Iterator/Iterable calls remain supported.
+len/is_empty and Index independently of Vec's declarations. Builtin arrays do
+not currently implement `Iterable`; custom `Iterable` implementations remain
+supported.
 
 `Vec<T>` is distinct nominal native sequence storage. It implements List and
 MutableList through ordinary checked registrations. Use `Vec::from(array)` or
@@ -153,10 +154,13 @@ its data object and execution version. Views do not copy collection storage.
 | `Set<T>` | `len`, `is_empty`, `contains`; inherits `Iterable<Item=T>` |
 | `MutableSet<T>` | `insert`, `remove`, `clear` |
 
-`Iterable` declares its associated `Iter` with an `Iterator<Item = Item>` bound.
-Concrete implementations supply their own iterator type; the contract does not
-require a particular optional `Iter<T>` class. Checked interface metadata retains
-actual associated outputs and targets for static and dynamic dispatch.
+`Iterable` binds only `Item` and returns an ordinary `Iterator<Item = Self::Item>`
+interface. Concrete implementations choose the cursor behind that interface; the
+contract requires no particular cursor class. A generic `C: List<T>` has the
+applied `Iterable<Item = T>` bound, and a `List<T>` interface value upcasts to that
+same parent interface through the ordinary parent view. The parent view retains the
+collection receiver, not a copy or a cursor. Calling `iter()` on it obtains the
+cursor with exactly the declared item type.
 
 Standard collection lengths and capacities use `u64`. List interface indices use
 `u64`; unsuffixed literals receive that context. Nominal Vec indexing uses its

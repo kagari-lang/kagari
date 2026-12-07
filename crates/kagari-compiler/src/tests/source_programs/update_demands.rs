@@ -1,10 +1,11 @@
 use super::{checked, insert};
-use crate::tests::common::compilation;
+use crate::tests::common::{compilation, source_free_bytecode};
 use crate::{
     bytecode::lower_program_to_bytecode,
     source::{
-        lower::instances::MirLoweringOptions,
-        program::{lower_program_to_mir, lower_program_to_mir_with_demands},
+        lower::{MirLoweringError, instances::MirLoweringOptions},
+        program::{SourceProgramError, lower_program_to_mir, lower_program_to_mir_with_demands},
+        work_metrics,
     },
 };
 use kagari_base::cancellation::CancellationToken;
@@ -14,10 +15,7 @@ use kagari_exec::{
     },
     updates::{BodyClassification, DemandEnvelope, demands::publication_demands, limits::Budget},
 };
-use kagari_mir::{
-    codec::{decode_program, encode_program},
-    program::VerifiedMirProgram,
-};
+use kagari_mir::program::VerifiedMirProgram;
 use kagari_source::source_database::SourceDatabase;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::collections::HashSet;
@@ -54,7 +52,7 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
     insert(
         &mut sources,
         "provider",
-        "pub fn kept<T>(value: T) -> T { value }",
+        include_str!("../../../tests/fixtures/updates/retained-cross-module-provider.kgr"),
     );
     let root = insert(
         &mut sources,
@@ -101,9 +99,15 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
             .iter()
             .any(|target| target.body == kept.instance)
     );
-    let bytes = encode_program(&candidate, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    let bytecode = lower_program_to_bytecode(&decoded, &Default::default()).unwrap();
+    let bytecode = source_free_bytecode(&candidate, &Default::default());
+    assert!(
+        bytecode
+            .program()
+            .update_evidence
+            .targets
+            .iter()
+            .any(|target| target.body == kept.instance)
+    );
     assert_eq!(
         bytecode.program().update_evidence.sources.len(),
         candidate.update_evidence().sources.len()
@@ -112,7 +116,7 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
         bytecode.program().update_evidence.bodies.len(),
         candidate.update_evidence().bodies.len()
     );
-    for (before, after) in decoded
+    for (before, after) in candidate
         .update_evidence()
         .bodies
         .iter()
@@ -131,15 +135,39 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
             .is_err()
     );
     insert(&mut sources, "provider", "pub fn other() -> i32 { 0 }");
-    assert!(
-        lower_program_to_mir_with_demands(
-            &compilation(&checked(&sources, root)),
-            &options,
-            &history,
-            &headers
-        )
-        .is_err()
+    work_metrics::reset();
+    let error = lower_program_to_mir_with_demands(
+        &compilation(&checked(&sources, root)),
+        &options,
+        &history,
+        &headers,
+    )
+    .unwrap_err();
+    assert!(matches!(error, SourceProgramError::Lowering {
+        module,
+        error: MirLoweringError::MissingBinding("concrete interface slot application"),
+    } if module.path_eq(&["provider"])));
+    assert_eq!(work_metrics::snapshot().candidates, 0);
+
+    // The named application is available again, but v1's retained layout is not.
+    insert(
+        &mut sources,
+        "provider",
+        "pub fn kept<T>(value: T) -> T { value }",
     );
+    work_metrics::reset();
+    let error = lower_program_to_mir_with_demands(
+        &compilation(&checked(&sources, root)),
+        &options,
+        &history,
+        &headers,
+    )
+    .unwrap_err();
+    assert!(matches!(error, SourceProgramError::Lowering {
+        module,
+        error: MirLoweringError::MissingBinding("struct layout template"),
+    } if module.path_eq(&["provider"])));
+    assert_eq!(work_metrics::snapshot().candidates, 0);
 }
 
 #[test]

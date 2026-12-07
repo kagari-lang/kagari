@@ -25,6 +25,14 @@ impl Iterator for Requests {
     }
 }
 
+impl Iterable for Requests {
+    type Item = i32;
+
+    fn iter(self) -> Iterator<Item = i32> {
+        self
+    }
+}
+
 pub struct Job {
     pub var total: i32
 }

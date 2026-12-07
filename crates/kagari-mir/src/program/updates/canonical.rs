@@ -1,29 +1,26 @@
 //! Complete normalized MIR instructions, not a digest or an edge-only summary.
-use crate::codec::wire::wire_error;
+mod instruction;
+mod operands;
+
 use crate::{
-    codec::wire::instruction::InstructionRecord,
     function::{MirFunction, MirModule},
     ids::{InstanceId, ModuleSlotId},
-    instruction::{CallTarget, ConstructionTarget, Instruction, RuntimeHelper},
-    program::updates::{call, context::Context, reference_error},
+    instruction::{CallTarget, Instruction, RuntimeHelper},
+    program::updates::{
+        call, canonical::instruction::InstructionRecord, context::Context, definition_table_error,
+        edges::requirement, reference_error,
+    },
 };
 use bincode::{serialize, serialized_size};
 use kagari_base::identity::{references::DefinitionReferences, wire::PortableDefinitionTable};
 use kagari_exec::{
-    call_contracts::construction::evidence::{
-        ConstructionRequirement, ConstructionSelection, ConstructionWitness,
-    },
-    exec_types::{ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication},
+    exec_types::GeneratedEntry,
     updates::{
-        BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
-        CanonicalOperand, UnknownReason,
+        BodyClassification, BodyRecord, BodyRequirement, CanonicalInstruction, CanonicalOperand,
         limits::{Budget, UpdateError},
     },
 };
-use kagari_types::{
-    callable::Signature,
-    ty::{Ty, TyKind},
-};
+use kagari_types::{callable::Signature, ty::Ty};
 use serde::Serialize;
 use std::collections::HashSet;
 
@@ -112,74 +109,27 @@ pub(super) fn extract(
             budget.visit()?;
             let mut normalized = instruction.clone();
             let mut operands = Vec::new();
+            if let Some(required) = requirement(instruction, function, &module.functions, |body| {
+                context.is_named(body)
+            })? {
+                operands.push(call(&mut body.requirement.calls, required, budget)?);
+            }
             match &mut normalized {
-                Instruction::Call { callee, .. } => {
-                    let requirement = match callee {
-                        CallTarget::Function(target) => {
-                            let target = module
-                                .functions
-                                .get(target.index())
-                                .ok_or(UpdateError::InvalidEvidence)?;
-                            let requirement = function_call(context, target);
-                            *callee = CallTarget::Function(InstanceId::new(0));
-                            Some(requirement)
-                        }
-                        CallTarget::SourceFunction(contract) => {
-                            Some(CallRequirement::Direct(ConcreteFunctionIdentity {
-                                generated: None,
-                                declaration: contract.declaration.clone(),
-                                arguments: contract.arguments.clone(),
-                            }))
-                        }
-                        CallTarget::InterfaceMethod(contract) => {
-                            Some(CallRequirement::Interface(contract.clone()))
-                        }
-                        CallTarget::Native(import) => Some(CallRequirement::Native(import.clone())),
-                        CallTarget::Value(_) | CallTarget::Closure { .. } => {
-                            Some(CallRequirement::Unknown(UnknownReason::FunctionValue))
-                        }
-                        CallTarget::RuntimeHelper(_) => {
-                            Some(CallRequirement::Unknown(UnknownReason::NativeReentry))
-                        }
-                        CallTarget::RuntimePrimitive(_) => {
-                            Some(CallRequirement::Unknown(UnknownReason::NativeReentry))
-                        }
-                    };
-                    if let Some(requirement) = requirement {
-                        add_call(&mut body, &mut operands, requirement, budget)?;
-                    }
-                    // The checked call operand owns the full semantic contract. The
-                    // byte record retains dynamic registers and physical signatures.
-                    if matches!(
-                        callee,
-                        CallTarget::InterfaceMethod(_)
-                            | CallTarget::Native(_)
-                            | CallTarget::SourceFunction(_)
-                    ) {
+                Instruction::Call { callee, .. } => match callee {
+                    CallTarget::Function(target) => *target = InstanceId::new(0),
+                    CallTarget::InterfaceMethod(_)
+                    | CallTarget::Native(_)
+                    | CallTarget::SourceFunction(_) => {
                         *callee = CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall);
                     }
-                }
+                    _ => {}
+                },
                 Instruction::MakeClosure {
                     function: target, ..
                 }
                 | Instruction::MakeFuture {
                     function: target, ..
-                } => {
-                    let target_function = module
-                        .functions
-                        .get(target.index())
-                        .ok_or(UpdateError::InvalidEvidence)?;
-                    let requirement = if matches!(instruction, Instruction::MakeClosure { .. })
-                        && let Some(application) =
-                            context.named_application(&target_function.instance)
-                    {
-                        CallRequirement::Direct(application)
-                    } else {
-                        CallRequirement::RetainedBody(target_function.instance.clone())
-                    };
-                    add_call(&mut body, &mut operands, requirement, budget)?;
-                    *target = InstanceId::new(0);
-                }
+                } => *target = InstanceId::new(0),
                 Instruction::LoadModule { slot, .. } | Instruction::StoreModule { slot, .. } => {
                     let declaration = module
                         .module_slots
@@ -199,76 +149,8 @@ pub(super) fn extract(
                         return Err(UpdateError::InvalidEvidence);
                     }
                     path.debug_name.clear();
-                    add_call(
-                        &mut body,
-                        &mut operands,
-                        CallRequirement::Unknown(UnknownReason::NativeReentry),
-                        budget,
-                    )?;
                 }
                 _ => {}
-            }
-            if let Instruction::MakeInterface { dst, value, target } = instruction {
-                let witness = match target {
-                    ConstructionTarget::Declared {
-                        implementation,
-                        arguments,
-                        operations,
-                        constructions,
-                    } => {
-                        let receiver = function
-                            .semantic
-                            .registers
-                            .get(&value.temp.index())
-                            .ok_or(UpdateError::InvalidEvidence)?;
-                        let Some(TyKind::Trait(interface)) =
-                            (function.semantic.registers.get(&dst.temp.index())).map(Ty::kind)
-                        else {
-                            return Err(UpdateError::InvalidEvidence);
-                        };
-                        ConstructionWitness {
-                            requirement: ConstructionRequirement {
-                                receiver: receiver.clone(),
-                                interface: interface.clone(),
-                            },
-                            selection: ConstructionSelection::Declared {
-                                implementation: InterfaceTableApplication {
-                                    key: implementation.clone(),
-                                    arguments: arguments.clone(),
-                                },
-                                operations: operations.clone(),
-                                constructions: constructions.clone(),
-                            },
-                        }
-                    }
-                };
-                add_call(
-                    &mut body,
-                    &mut operands,
-                    CallRequirement::Construction(Box::new(witness)),
-                    budget,
-                )?;
-            }
-            let layout = match instruction {
-                Instruction::MakeStruct { structure, .. } => Some(Ty::structure(structure.clone())),
-                Instruction::MakeEnum { enumeration, .. }
-                | Instruction::TestEnumVariant { enumeration, .. }
-                | Instruction::ReadEnumPayload { enumeration, .. } => {
-                    Some(Ty::enumeration(enumeration.clone()))
-                }
-                Instruction::ReadAggregateField { field, .. }
-                | Instruction::WriteAggregateField { field, .. } => {
-                    Some(Ty::structure(field.owner.clone()))
-                }
-                _ => None,
-            };
-            if let Some(layout) = layout {
-                add_call(
-                    &mut body,
-                    &mut operands,
-                    CallRequirement::Layout(layout),
-                    budget,
-                )?;
             }
             let mut references = HashSet::new();
             normalized.visit_definition_ids(
@@ -279,10 +161,19 @@ pub(super) fn extract(
                 },
                 cancel,
             )?;
-            let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
+            let encoding =
+                PortableDefinitionTable::encode(&references).map_err(definition_table_error)?;
             let mut references = references
                 .into_iter()
-                .map(|id| Ok((encoding.reference(&id).map_err(wire_error)?.index(), id)))
+                .map(|id| {
+                    Ok((
+                        encoding
+                            .reference(&id)
+                            .map_err(definition_table_error)?
+                            .index(),
+                        id,
+                    ))
+                })
                 .collect::<Result<Vec<_>, UpdateError>>()?;
             references.sort_by_key(|(index, _)| *index);
             operands.push(CanonicalOperand::Unsigned(references.len() as u64));
@@ -314,24 +205,6 @@ pub(super) fn extract(
     }
     body.instructions = body.actual_instructions.clone();
     Ok(body)
-}
-
-fn function_call(context: &Context<'_>, function: &MirFunction) -> CallRequirement {
-    if let Some(application) = context.named_application(&function.instance) {
-        CallRequirement::Direct(application)
-    } else {
-        CallRequirement::RetainedBody(function.instance.clone())
-    }
-}
-
-fn add_call(
-    body: &mut BodyRecord,
-    operands: &mut Vec<CanonicalOperand>,
-    requirement: CallRequirement,
-    budget: &mut Budget<'_>,
-) -> Result<(), UpdateError> {
-    operands.push(call(&mut body.requirement.calls, requirement, budget)?);
-    Ok(())
 }
 
 fn classification_contract(

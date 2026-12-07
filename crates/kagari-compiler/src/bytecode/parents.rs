@@ -1,8 +1,8 @@
-//! Carry preselected interface links into the executable product.
+//! Attach ordinary parent-interface table links to the executable product.
 use crate::bytecode::BytecodeLoweringError;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    module::BytecodeModule, trait_bounds::views, verifier::BytecodeVerificationError,
+    module::BytecodeModule, trait_bounds::parents, verifier::BytecodeVerificationError,
 };
 use kagari_types::ty::substitution::TypeTransformError;
 
@@ -17,7 +17,7 @@ pub(super) fn populate(
             links.push((
                 owner,
                 index,
-                views::links(module, table, &closure, cancel).map_err(|error| match error {
+                parents::links(module, table, &closure, cancel).map_err(|error| match error {
                     TypeTransformError::Cancelled => {
                         BytecodeLoweringError::Verification(BytecodeVerificationError::Cancelled)
                     }
@@ -26,10 +26,8 @@ pub(super) fn populate(
             ));
         }
     }
-    for (owner, index, links) in links {
-        let table = &mut modules[owner].interface_tables[index];
-        table.parents = links.parents;
-        table.view = links.view;
+    for (owner, index, parents) in links {
+        modules[owner].interface_tables[index].parents = parents;
     }
     Ok(())
 }

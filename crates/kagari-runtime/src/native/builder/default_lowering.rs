@@ -27,8 +27,8 @@ use std::{
 ///
 /// Types remain in the authored trait/method scope. Each ordered `arguments` entry
 /// lifts a distinct `SelfType`, `Parameter`, or `Projection` to a template parameter.
-/// For example, List's sorted-by-key body supplies `Self, T, K, Self::Iter`;
-/// Iterable zip supplies `Self, Self::Item, R, R::Item, Self::Iter, R::Iter`.
+/// For example, a custom collection trait can supply `Self`, its element projection,
+/// and a method's key parameter.
 /// Callers supply traversal bounds and callable requirements, including associated
 /// equalities; the lowerer does not infer library policy or implementation evidence.
 pub struct DefaultTemplateSpec<'a> {
@@ -329,7 +329,7 @@ impl Lowering<'_> {
 }
 
 // Refinements remain in the authored contracts, not the projection's identity.
-// In particular, Iterable<Item=T>::Iter and Iterable::Iter name the same output.
+// For example, `Collection<Item = T>::Cursor` and `Collection::Cursor` name the same output.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ProjectionKey {
     receiver: Ty,

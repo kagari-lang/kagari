@@ -9,7 +9,6 @@ use kagari::{
     declaration_export::ModuleDecl,
     engine::{
         KagariEngine,
-        source::{ArtifactOptions, NativeInputExport},
         source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
     },
     program::Program,
@@ -170,15 +169,7 @@ fn emit(
         .prepare_snapshot(source, [root.package()], cancel)
         .unwrap();
     let checked = engine.compile_snapshot(source, file, cancel).unwrap();
-    let artifact = engine
-        .emit_artifact(
-            &checked,
-            ArtifactOptions {
-                native_input: NativeInputExport::BytecodeOnly,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     artifact.to_bytes().unwrap()
 }
 

@@ -9,10 +9,7 @@ use crate::{
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_hir::collections::HashSet;
-use kagari_types::{
-    language::Protocol,
-    ty::{NominalTy, Ty, TyKind},
-};
+use kagari_types::ty::{NominalTy, Ty, TyKind};
 use std::cell::Cell;
 
 impl ImplementationSignature {
@@ -72,25 +69,9 @@ impl CatalogView<'_> {
                 return Some(output);
             }
 
-            if arguments.is_empty()
-                && let Some(kind) = Protocol::from_definition(&interface.declaration)
-                && kind.iteration()
-            {
-                // Legacy iteration normalization can use independent selections,
-                // discard their errors, and recurse into declaration normalization.
-                // Preserve that rule with empty assumptions, but never replay it.
-                replay_safe.set(false);
-                if let Some(outputs) =
-                    traits::iteration_outputs(kind, receiver, self, &Default::default())
-                    && let Some(output) = outputs.get(member)
-                {
-                    return Some(output.clone());
-                }
-            }
-
             if let TyKind::Trait(actual) = receiver.kind() {
                 let closure = self
-                    .interface_closure(actual, receiver, cancel)
+                    .trait_closure(actual, receiver, cancel)
                     .ok()
                     .or_else(|| {
                         // Declaration normalization historically keeps this projection
@@ -98,13 +79,17 @@ impl CatalogView<'_> {
                         replay_safe.set(false);
                         None
                     })?;
-                let parent = closure
+                if let Some(parent) = closure
                     .into_iter()
-                    .find(|parent| parent.satisfies(interface))?;
-                if parent.is_unresolved() {
-                    replay_safe.set(false);
+                    .find(|parent| parent.satisfies(interface))
+                {
+                    if parent.is_unresolved() {
+                        replay_safe.set(false);
+                    }
+                    if let Some(output) = parent.associated_types.get(member) {
+                        return Some(output.clone());
+                    }
                 }
-                return parent.associated_types.get(member).cloned();
             }
             let mut matches = self
                 .trait_implementations(&interface.declaration, Some(receiver), cancel)
@@ -211,13 +196,13 @@ impl CatalogView<'_> {
             }
             if let TyKind::Trait(view) = receiver.as_ref().kind() {
                 let parent = self
-                    .interface_closure(view, receiver, budget.cancel)?
+                    .trait_closure(view, receiver, budget.cancel)?
                     .into_iter()
                     .find(|parent| parent.satisfies(interface));
-                return Ok(parent.and_then(|parent| {
+                if let Some(parent) = parent {
                     budget.observe_application(&parent);
-                    parent.associated_types.get(member).cloned()
-                }));
+                    return Ok(parent.associated_types.get(member).cloned());
+                }
             }
         }
         let applications = self.explicit_applications(interface, receiver, visiting, budget)?;
@@ -225,21 +210,7 @@ impl CatalogView<'_> {
             [(implementation, substitution)] => {
                 Ok(implementation.project(member, arguments, substitution))
             }
-            [] if arguments.is_empty()
-                && let Some(iterator) = traits::iterator_requirement(self, interface, receiver)
-                && self.assumed_or_declared(&iterator, receiver, visiting, budget)? =>
-            {
-                let assumptions = [(receiver.as_ref().clone(), vec![iterator])]
-                    .into_iter()
-                    .collect();
-                Ok(traits::assumed_iteration_outputs(
-                    Protocol::Iterable,
-                    receiver,
-                    self,
-                    &assumptions,
-                )
-                .and_then(|outputs| outputs.get(member).cloned()))
-            }
+
             [] => Ok(None),
             _ => {
                 budget.exclude_replay();

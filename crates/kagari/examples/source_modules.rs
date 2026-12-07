@@ -6,14 +6,7 @@ use kagari_types::ty::TyKind;
 use kagari_exec::exec_types::PublicItem;
 use kagari_runtime::module::entry::ProgramEntry;
 
-use kagari::{
-    context::ExecutionContext,
-    engine::{
-        KagariEngine,
-        source::{ArtifactOptions, NativeInputExport},
-    },
-    program::Program,
-};
+use kagari::{context::ExecutionContext, engine::KagariEngine, program::Program};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::KbcArtifact;
 
@@ -97,15 +90,7 @@ fn main() {
     let checked = engine
         .compile_snapshot(engine.source_snapshot(), root.file, &Default::default())
         .unwrap();
-    let artifact = engine
-        .emit_artifact(
-            &checked,
-            ArtifactOptions {
-                native_input: NativeInputExport::BytecodeOnly,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let encoded = artifact.to_bytes().unwrap();
     let decoded = KbcArtifact::from_bytes(&encoded).unwrap();
     let decoded_program = &decoded.program;

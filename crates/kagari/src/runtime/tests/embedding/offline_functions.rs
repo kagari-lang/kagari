@@ -1,6 +1,7 @@
 use super::providers::{bind_host, check, declaration, dependency, provider_engine};
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
+use crate::test_support::execution::prepare_source_jit;
 use crate::{
     context::{ExecutionContext, JitPolicy},
     engine::{
@@ -146,7 +147,7 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
             assert_eq!(policy.effects, Default::default());
         }
     }
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
@@ -195,8 +196,11 @@ fn offline_host_facades_preserve_linking_and_backend_call_traces() {
                 .is_err()
         );
         let mut runtime = engine.runtime(context.clone());
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), LoadOptions::default())
             .unwrap();

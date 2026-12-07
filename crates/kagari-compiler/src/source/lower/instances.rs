@@ -67,7 +67,6 @@ mod results;
 pub(crate) mod selection;
 pub(super) mod state;
 mod statics;
-mod views;
 
 #[derive(Debug, Clone)]
 pub struct MirLoweringOptions {
@@ -665,7 +664,7 @@ impl<'a> InstancePlanner<'a> {
                 key: declaration.clone().into(),
                 arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
             });
-            self.require_iterator_view(declaration, arguments, span)?;
+
             if let Some(contract) = self.catalog.implementation_signature(declaration) {
                 let substitution = contract
                     .generic_params

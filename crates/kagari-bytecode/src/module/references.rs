@@ -1,7 +1,7 @@
 //! Definition reference traversal for the owning records.
 use crate::module::{
     BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, InterfaceMethodSlot,
-    InterfaceParentRecord, InterfaceResultAdapter, InterfaceTableRecord, InterfaceViewRecord,
+    InterfaceParentRecord, InterfaceTableRecord,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -112,9 +112,7 @@ impl DefinitionReferences for InterfaceTableRecord {
         cancel: &CancellationToken,
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
-        if let Some(value0) = self.view.as_ref() {
-            (value0).visit_definition_ids(visit, cancel)?;
-        }
+
         for value0 in &self.arguments {
             (value0).visit_definition_ids(visit, cancel)?;
         }
@@ -138,34 +136,6 @@ impl DefinitionReferences for InterfaceParentRecord {
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         self.interface.visit_definition_ids(visit, cancel)?;
-        self.implementation.visit_definition_ids(visit, cancel)?;
-        Ok(())
-    }
-}
-
-impl DefinitionReferences for InterfaceViewRecord {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        self.interface.visit_definition_ids(visit, cancel)?;
-        for value0 in &self.results {
-            (value0).visit_definition_ids(visit, cancel)?;
-        }
-        Ok(())
-    }
-}
-
-impl DefinitionReferences for InterfaceResultAdapter {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        visit(&self.method)?;
         self.implementation.visit_definition_ids(visit, cancel)?;
         Ok(())
     }

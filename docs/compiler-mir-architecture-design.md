@@ -37,20 +37,23 @@ compile/execution paths:
    `.kbc` is 100% concrete — retiring all symbolic/shared machinery while
    retaining verified concrete `NativeCallableApplication` bindings on
    `NativeImport::callables` (for `[MyType]::eq`, `Sum`/`Product`, etc.).
-2. **1:1 MIR ↔ Bytecode mirroring, unused MIR wire codec, and 4–6× redundant
-   verification:**
+2. **1:1 MIR ↔ Bytecode mirroring, transitional `PortableMir` wire codec, and
+   redundant candidate/pass verification:**
    [kagari-mir/src/instruction.rs](../crates/kagari-mir/src/instruction.rs) and
    [kagari-bytecode/src/instruction.rs](../crates/kagari-bytecode/src/instruction.rs)
    mirror nearly identical enum variants, two full wire codecs
-   (`kagari-mir/src/codec/wire` is 1.7k lines referenced by **only 4 test
-   files** across the entire workspace), two ~3k-line dataflow verifiers, and
+   (`kagari-mir/src/codec/wire` is 1.7k lines serving `NativeInputExport::PortableMir`
+   so source-free `.kbc` artifacts can re-decode MIR, re-lower to bytecode, and
+   byte-compare before Cranelift JIT), two ~3k-line dataflow verifiers, and
    two `program/updates` engines. Worse, a single compilation in
-   [candidate.rs](../crates/kagari-compiler/src/source/program/candidate.rs#L51-L94)
+   [candidate.rs](../crates/kagari-compiler/src/source/program/candidate.rs#L51-L115)
    and [passes.rs](../crates/kagari-mir/src/passes.rs#L70-L79) runs `verify_mir`
    in `prepare_modules` (immediately discarding the seal via
-   `into_unverified()`), runs `verify_mir` twice more inside `optimize()`, runs
-   `verify_program`, and then runs bytecode `verify_module` + `verify_program`
-   — repeating full CFG/dataflow verification 4–6 times on the same program.
+   `into_unverified()` before `update_records::optimize` calls `verify_mir`
+   again), runs analysis refreshes inside `optimize()` for `dead::find`, runs
+   `verify_program` (producing `FunctionAnalysis` consumed by `bytecode.rs`),
+   and repeats the entire candidate cycle whenever `candidate::expand` emits a
+   new batch.
 3. **Flat non-SSA `locals + temps` MIR with coarse physical types:**
    `MirFunction` stores flat `locals` and `temps` where every local access emits
    `LoadLocal` / `StoreLocal`. Every optimization pass must reconstruct
@@ -136,7 +139,7 @@ compile/execution paths:
 
 | Reference | Mechanism Adopted | Kagari Assumptions That Differ |
 | --- | --- | --- |
-| `rustc` (`rustc_monomorphize::collector`) | Single upfront reachability worklist collecting all concrete mono-items before codegen; frozen canonical ordering for parallel per-item codegen. | Kagari supports **hot reload**: the collector must also seed from the baseline installation's concrete `RetainedDemandSet` (reachable from parked `Future`s / `Closure`s) and enforce deterministic compile budgets + `CancellationToken`. |
+| [rustc `rustc_monomorphize::collector`](https://github.com/rust-lang/rust/blob/5f4effd57950/compiler/rustc_monomorphize/src/collector.rs) | Rooted worklist discovering concrete uses from `instance_mir` before code generation. | Kagari owns specialization and reachability in body lowering itself. MC01 closes over each newly lowered body's edges before linked assembly rather than introducing a second pre-MIR representation. Reload also seeds cumulative published demands and checks dynamic slots against the current implementations, including newly added receivers. |
 | Cranelift CLIF / MLIR / Swift SIL | **Block-Parameter SSA** (`Jump(bb, [args])`, typed block params, no fragile `Phi` nodes) and `mem2reg` promotion of non-captured locals. | Kagari's captured mutable locals are already boxed into heap `Cell`s by HIR/sema, so `mem2reg` needs no escape analysis. Kagari checked integer arithmetic (`+`, `-`, `*`, `/`, `%`) can **trap**, constraining LICM and DCE order. |
 | Poletto & Sarkar / Wimmer & Franz LSRA | Single backward liveness pass + `O(N log N)` Linear Scan register allocation with interval coalescing hints. | Kagari's VM enforces a **signature-fixed Dual-Bank frame ABI** (`refs`: `[0..ref_param_count) \| [ref_param_count..total_refs)` and `scalars`: `[0..scalar_param_count) \| [scalar_param_count..total_scalars)`), so LSRA runs two strictly disjoint pools (`ref` vs. `scalar`) with independent top-of-bank outgoing call windows — enabling simultaneous zero-copy overlapping call windows for both reference and scalar arguments while keeping GC root scanning a single `[0..ref_top)` slice with zero stack maps. |
 | Lua 5.4 / Luau & WebAssembly validation | Compile-time register allocation, compact 4-byte bytecode instructions (with inline 2-word branch/call extensions), and single-pass `O(N)` linear load-time validation without iterative dataflow solvers. | Kagari bytecode carries exact cold `FuncDebugInfo` for traps/lazy `ErrorOriginTable` traces plus hot-reloadable logical call slots relocated at link time; `PreparedFunc::park_liveness` is never trusted from untrusted `.kbc` and is instead derived independently by the verifier only for `is_async` functions. |
@@ -211,13 +214,13 @@ pub fn total_damage(targets: [Unit], level: i32, tag: String) -> i32 {
 ```text
 Frozen Sema (CheckedProgram / SE01-SE04)
   │
-  ▼  [Stage A: Upfront Concrete Monomorphization Collector — Serial, Deterministic]
-  │  Seeds = public exports ∪ static initializers ∪ baseline RetainedDemandSet
-  │  Output = Frozen ConcreteWorklist + Final IDs (FuncId / LayoutId / VTableId / StaticId)
+  ▼  [Stage A: Incremental Concrete Monomorphization — Serial, Deterministic]
+  │  Lower each discovered body once; close current and cumulative retained demands
+  │  Output = frozen lowered products (per-module IDs in MC01; global IDs in MC03)
   │
-  ▼  [Stage B: Per-Function Parallel Lowering & Optimization — kagari-mir (In-Memory Only)]
-  │  1. Desugar HIR+Sema → Concrete Block-Parameter SSA (exact MirTy per ValueId)
-  │  2. mem2reg → Sealed-Foundation & Private-Leaf Inline + Tier-0 Intrinsics → Devirtualize
+  ▼  [Stage B: One Linked Candidate & Optimization — kagari-mir (In-Memory Only)]
+  │  1. Assemble, optimize and independently verify the frozen products
+  │  2. MC02+: Block-Parameter SSA, mem2reg, sealed inlining, Tier-0 intrinsics, devirtualization
   │  3. SCCP → CFG Cleanup & JumpTable → Local CSE / Load & Constructor Forward → Rotate & Guarded LICM
   │  4. Idiom Recognition (StrConcatN / Counted Loop / Full-Type TCO) → Global DCE
   │
@@ -239,8 +242,8 @@ Frozen Sema (CheckedProgram / SE01-SE04)
 | Layer | Owning Crate(s) | Sole Responsibility | Explicitly Excluded |
 | --- | --- | --- | --- |
 | **Frontend & Sema** | `kagari-syntax`, `kagari-hir`, `kagari-sema` (`SE01–SE04`) | Parsing, name resolution, type inference, trait solving, diagnostics. | Monomorphization, IR lowering, runtime layouts. |
-| **Monomorphization Collector** | `kagari-compiler` (Stage A) | One-pass concrete reachability from exports + `NativeImport` signatures + statics + reload retained demands; freezes canonical `FuncId` / `LayoutId` / `VTableId` tables (zero runtime generic layout synthesis). | Generating instructions, fixed-point candidate rebuild loops, shared-generic witnesses, open declaration layout templates. |
-| **Compiler IR & Passes** | `kagari-mir` (in-memory only) | Concrete Block-Parameter SSA (`MirTy` on every `ValueId`, incl. unboxed `Option` niches) and dual-benefit semantic optimizations (`mem2reg`, sealed-foundation & private-leaf inline, devirt, SCCP, CFG/`Switch`, CSE + constructor forwarding, rotate/guarded LICM, `StrConcatN`, TCO, DCE). | Wire codec (`kagari-mir::codec` deleted), shared generics, register allocation, release-mode repeated full verification. |
+| **Concrete Lowering & Demand Closure** | `kagari-compiler` (Stage A) | Once-only incremental body lowering and executable-demand closure from existing roots and cumulative published reload history. Freeze after lowering and before candidate assembly; retain per-module numbering in MC01 and promote global IDs in MC03. | Duplicate pre-MIR recipes, candidate rebuild loops, shared-generic witnesses, and open executable layout slots (cold verified declaration schemas remain for checked Host/Native application). |
+| **Compiler IR & Passes** | `kagari-mir` (in-memory only) | Concrete Block-Parameter SSA (`MirTy` on every `ValueId`, incl. unboxed `Option` niches) and dual-benefit semantic optimizations (`mem2reg`, sealed-foundation & private-leaf inline, devirt, SCCP, CFG/`Switch`, CSE + constructor forwarding, rotate/guarded LICM, `StrConcatN`, TCO, DCE). | Wire codec (`PortableMir` and `kagari-mir::codec` explicitly retired in `MC01`), shared generics, register allocation, throwaway redundant verification. |
 | **Bytecode Emission** | `kagari-compiler` (Stage B emitter) | Two-Pool Dual-Bank LSRA (`refs` + `scalars` signature-fixed prefixes & outgoing windows), SSA parallel-copy resolution, dual call-window coalescing, single-pass `O(N)` peephole fusion → compact `.kbc` (versioned by `ISA_VERSION`). | Cross-block semantic analysis, scalar-only legacy `placement.rs` / `transfers.rs` / `selection.rs`, serializing untrusted `park_liveness` masks. |
 | **Portable Artifact & Validation** | `kagari-bytecode` | Compact `.kbc` wire format (and post-`RE04` modular `.kbc` archive), disassembly, **single-pass `O(N)` structural & segment-type verifier**, and independent load-time `park_liveness` derivation for `is_async` functions only. | Iterative fixpoint dataflow solver on sync functions, `trait_bounds` proof verifier, `SharedCall` / `OperationWitness`. |
 | **Runtime Load & Execute** | `kagari-runtime` (`RE01–RE04`) | `O(N)` relocation/linking (`FuncId`, field offsets, `VTable`, `NativeEntry`, `StringLiteralPool`) into `ProgramImage` + `CompactOp(u32)` interpreter loop. | Redoing LSRA, liveness analysis, or peephole fusion at load time. |
@@ -248,78 +251,83 @@ Frozen Sema (CheckedProgram / SE01-SE04)
 
 ---
 
-## 4. Stage A — Upfront Concrete Monomorphization Collector (`MC01`)
+## 4. Stage A — Incremental Concrete Monomorphization and Freeze (`MC01`)
 
-Replace [program.rs](../crates/kagari-compiler/src/source/program.rs#L142-L160)'s
-`Scheduler` → `candidate::build` → `candidate::expand` rebuild loop with a
-single upfront `rustc`-style collector:
+[Source program lowering](../crates/kagari-compiler/src/source/program.rs)
+reaches a worklist fixed point over newly lowered products before building a
+linked candidate. Body emission owns specialization reachability: in
+`finish(callback(), late(Payload { value: 7 }))`, a specialization where
+`callback()` returns `!` does not lower `late` or `Payload`. Planning consumes the
+reachable executable edges rather than rediscovering them from unlowered facts.
 
-1. **Deterministic seed set:**
-   - All `pub` exported functions, methods, and entrypoints in the root/package
-     (including concrete types appearing in exported and `NativeImport`
-     signatures).
-   - All reachable `static` initializers.
-   - On hot reload: the complete baseline **`RetainedDemandSet`** (every concrete
-     function, layout, constructor, and interface vtable still reachable from
-     live `ClosureObj` / `FutureObj` instances in the running `SharedProgram`).
-2. **Single worklist closure (no body lowering yet, zero open layout templates):**
-   - Walk checked signatures and `BodyCheckResult` call/construction/coercion
-     facts under the active `TypeSubstitution` to discover transitive concrete
-     `ConcreteFunctionIdentity`, `StructLayout`, `EnumLayout`, `InterfaceTable`,
-     `NativeImport`, and `StaticDescriptor` dependencies.
-   - **Retire runtime generic enum layout synthesis:** Built-in language enums
-     (`Option`, `Result`, `ControlFlow`, `Bound`) use fixed compiler/runtime
-     representations known statically to `IntoSlot`/`FromSlot`, while user
-     generic `enum`s emit concrete `EnumLayout`s only for types reachable from
-     exported signatures, `NativeImport` signatures, `static`s, retained reload
-     demands, and script bodies (source-free dynamic paths reject uninstantiated
-     open user types rather than synthesizing layouts from declaration schemas).
-   - Enforce deterministic compile budgets (`max_generic_instances`,
-     `max_type_nodes`, `max_type_depth`) and `CancellationToken` checks in
-     canonical discovery order.
-   - On hot reload, if any baseline retained demand cannot be satisfied by the
-     new source (e.g., deleted declaration or incompatible signature), fail
-     immediately **before** lowering or optimizing a single function body.
-3. **Freeze canonical IDs:**
-   - Sort and assign final dense `FuncId`, `LayoutId`, `VTableId`, `StaticId`,
-     and `NativeImportId` indices once.
-   - Freeze the collector output as an immutable `Sync` `ConcreteProgramPlan`.
-     Stage B can now lower, optimize, and emit every `ConcreteFunctionIdentity`
-     independently (sequentially or in parallel via
-     [parallel-compilation-design.md](parallel-compilation-design.md)'s
-     host-controlled executor) with byte-for-byte identical output.
-4. **Slimming `kagari-exec` (30.3k → ~3–5k pure POD) and `elaborate`:**
-   - After `RE00`, retire `SharedCall`, `GenericBody`,
-     `ConstructionTarget::Bound`, symbolic `OperationWitness::{SharedMethod,
-     SharedAdapter, Forward}`, symbolic `ConstructionWitness` paths, shared-only
-     proofs in `kagari-exec/src/exec_types/proofs/` and
-     `kagari-bytecode/src/trait_bounds/`, `RuntimeHelper::DynamicCall`, and
-     redundant shadow declaration/update verification engines & duplicate wire
-     codecs inside `kagari-exec` — while **explicitly retaining concrete
-     `NativeCallableApplication` callback bindings on `NativeImport::callables`
-     and their independent source-free verification** (for `[MyType]::eq`,
-     `Sum`/`Product`, and collection equality). `kagari-exec` converges to
-     ~3–5k lines of pure concrete POD contracts (`ConcreteFunctionIdentity`,
-     `StructLayout`, `EnumLayout`, `VTableSpec`, `StaticDescriptor`,
-     `NativeSignature`, `NativeCallableApplication`, `HostTypeDescriptor`,
-     `RetainedDemandSet`, `NumericOp`, `AbiVersion`).
-   - Slim hot-reload compilation input down to three explicit structs:
-     `BaselineAnchor { installation_id, base_epoch }`, `RetainedDemandSet`, and
-     `PublicAbiFingerprint` + `StaticContract` table.
-   - Re-evaluate `kagari-compiler/src/source/elaborate` (`CheckedBody`, 1.8k
-     lines) once `SE01–SE04` stabilizes `BodyCheckResult`: retain only thin
-     desugaring (`for`, `?`, compound assignment, string interpolation) or lower
-     directly from `(Body, BodyCheckResult, TypeSubstitution)` into Block-Param
-     SSA in one pass to eliminate an unnecessary intermediate allocation tree.
+1. **Deterministic seed set (preserving existing compilation roots):**
+   - Existing module/program compilation roots (including exported `pub` items,
+     entrypoints, private/test roots preserved by the current scheduler, and
+     concrete types appearing in exported and `NativeImport` signatures) —
+     `MC01` does **not** narrow existing private roots.
+   - Preserve existing static-initializer roots (all admitted module statics
+     reserved by the current planner — `MC01` does not shrink static roots).
+   - On hot reload: the installation's **cumulative published `RetainedDemands`
+     history** (accumulated across prior successful publications in
+     `crates/kagari-runtime/src/reload/updates.rs`, independent of whether
+     historical closures/objects are still live on heap) plus dynamic interface
+     slot coverage across surviving v1 and newly added v2 implementations.
+2. **Demand closure over lowered products:**
+   - Drain requests through the existing module scheduler and keep emitted bodies.
+     The delta scanner discovers calls, concrete bridges, layouts/vtables and
+     native uses; newly lowered bodies also supply small update-edge summaries,
+     without canonical instruction encoding. The bounded demand walker examines
+     those summaries alongside publication history and can queue missing current
+     products. It does not ask for historical code to be generated again.
+   - **Closed executable layouts (preserving cold Host/Native declaration
+     schemas):** Frame slots and executable enum instructions reference **only**
+     concrete closed layouts. Verified cold declaration-owned generic
+     `EnumLayout` blueprints (e.g., `Option<T>`, `Result<T, E>`, `Choice<T>`)
+     remain strictly as cold metadata for checked source-free Host/Native
+     `prepare_enum_layout` requests (which a static collector cannot predict)
+     until/unless the public Host construction contract is explicitly narrowed.
+   - Enforce existing root sets, deterministic compile budgets
+     (`max_generic_instances`, `max_instructions`, `max_type_nodes`,
+     `max_type_depth`), and `CancellationToken` checks in canonical order.
+   - On hot reload, distinguish **current targets & layout requirements**
+     (`Direct`, `Interface`, `Native`, `Operation`, `Construction`, `Layout`)
+     from **historical bodies (`CallRequirement::RetainedBody`)**: fail fast
+     before candidate assembly when any required current target or layout cannot
+     be satisfied by v2. Follow `RetainedBody` using exact body evidence, including
+     preserved v1 closure/resume edges when no v2 body replaces them. Provisional
+     summaries never become publication evidence.
+3. **Freeze after body lowering, before linked assembly:**
+   - In `MC01`, consume the scheduler and move its products, preserving ordinary
+     module-local IDs and appending bridge IDs at the end. Assemble and optimize
+     once, independently verify the linked executable, and check retained
+     coverage on the actual verified products. There is no rebuild fallback.
+   - In `MC03` (alongside `.kbc` v2), promote to final global dense `FuncId`,
+     `LayoutId`, `VTableId`, `StaticId` and `NativeImportId` indices. Later
+     [parallel compilation](parallel-compilation-design.md) must preserve
+     deterministic output; it does not prescribe a pre-MIR recipe for MC01.
+4. **Deferred convergence in `MC02`/`RE04` (NOT part of `MC01`):**
+   - **In `MC02`:** Re-evaluate `kagari-compiler/src/source/elaborate`
+     (`CheckedBody`, 1.8k lines) when lowering directly into Block-Param SSA
+     (retaining only thin desugaring for `for`, `?`, compound assignment, and
+     string interpolation).
+   - **In `RE04`:** Once `.kbc` v2 and the zero-`RefCell` kernel replace legacy
+     runtime/update machinery, slim `kagari-exec` (30.3k → ~3–5k pure concrete
+     POD contracts, retaining verified concrete `NativeCallableApplication`
+     bindings) and collapse hot-reload compilation input to
+     `BaselineAnchor`, `RetainedDemandSet`, and `PublicAbiFingerprint` +
+     `StaticContract`.
 
 ---
 
 ## 5. `kagari-mir` — In-Memory Concrete Block-Parameter SSA & Optimization Suite (`MC02`)
 
-### 5.1 IR Representation (Delete `kagari-mir::codec`)
+### 5.1 IR Representation (In-Memory Only — `PortableMir` / `kagari-mir::codec` Retired in `MC01`)
 
-Delete `crates/kagari-mir/src/codec/` completely (1,658 lines, currently used only
-in 4 tests). `kagari-mir` becomes a lean, strictly in-memory compiler IR:
+Because `MC01` explicitly retires the transitional `PortableMir` artifact
+contract and `crates/kagari-mir/src/codec/` (1,658 lines — Route A, Rhythm 1),
+`MC02` redesigns `kagari-mir` as a lean, strictly in-memory compiler IR with
+zero wire-codec rewrite burden (and `MC03` restores source-free `.kbc` JIT by
+lifting `.kbc` v2 directly into Cranelift):
 
 ```text
 /// Exact concrete value type carried directly on every SSA ValueId and LocalSlot.
@@ -380,8 +388,10 @@ pub enum MirTerminator {
 
 **Verification discipline:** Keep a crisp structural + SSA-dominance + type
 `verify_mir` helper active in `#[cfg(debug_assertions)]`, unit tests, and an
-opt-in strict audit mode, rather than running 4–6 full CFG/dataflow verifier
-passes in release builds.
+opt-in strict audit mode for internal `MC02` SSA passes (once `MC02` SSA no
+longer depends on `verify_mir` to compute downstream liveness/bytecode facts);
+never gate analysis passes required by downstream consumers or any untrusted
+input boundary behind debug assertions.
 
 ### 5.2 Pure-Interpreter High-ROI Optimization Pipeline (Enabled by Default)
 
@@ -601,11 +611,16 @@ directly into Phase 2's concrete Block-Parameter SSA `MirFunction` without
 routing through `.kbc` (avoiding LSRA slot reuse and interpreter peephole
 fusions):
 
-- **Direct MIR lowering:**
-  - **Cranelift:** Near-1:1 lowering into CLIF blocks, block parameters, and
-    typed ops. (Optional future source-free JIT from `.kbc` can reconstruct SSA
-    linearly via `cranelift_frontend::FunctionBuilder` `Variable`s using the
-    cold `[MirTy]` bank headers and unfolding the ~4 fused loop/branch opcodes.)
+- **Direct MIR lowering (AOT & source-backed sessions) vs. `.kbc` v2 lifting
+  (source-free JIT — Route A):**
+  - **Cranelift:** Uses 1:1 Block-Parameter SSA MIR lowering for source-backed
+    sessions and `kg build --aot` in `MC02`, and in **`MC03`** adds direct
+    source-free lifting from verified `.kbc` v2 via
+    `cranelift_frontend::FunctionBuilder` `Variable`s using the cold `[MirTy]`
+    bank headers (unfolding the ~4 fused loop/branch opcodes). This makes
+    `.kbc` v2 the single verified source of truth for both interpretation and
+    source-free JIT, permanently eliminating `PortableMir` and
+    `kagari-mir::codec`.
   - **LLVM AOT:** Mechanical Block-Parameter → block-head `phi` translation;
     exact `MirTy` widths (`i8`..`f64`, `bool`, `Ref`) and `Switch` terminators
     directly feed LLVM's checked-overflow intrinsics (`llvm.sadd.with.overflow.*`),
@@ -703,9 +718,9 @@ This sequence avoids any throwaway bridge between compiler and runtime:
 | Stage | Scope | Retires / Replaces | Primary Unlock |
 | --- | --- | --- | --- |
 | **`RE00` (Master Prerequisite)** | Whole-trait object-safe dynamic interfaces (`IteratorExt` blanket trait), complete compile-time monomorphization (incl. concrete deduplicated tuple bridges & baseline retained-demand coverage on reload), and retirement of symbolic shared-generic execution. | `SharedCall`, `CallTarget::Shared`, `GenericBody`, `ConstructionTarget::Bound`, `SharedTuple` templates, symbolic `OperationWitness::{SharedMethod, SharedAdapter, Forward}`, symbolic `ConstructionWitness` paths, and shared-only proofs (retaining closed `Iterable` views until `MC01`, plus concrete `NativeCallableApplication` callback bindings and concrete `TypeNormalization` verification until `MC03`/`RE04`). | Cuts ~30–40% complexity across 4 crates; unlocks concrete frames (`RE01`) and concrete MIR (`MC01`). |
-| **`MC01` — Upfront Collector, Object-Safe `Iterable` & Pipeline Cleanup** | Replace fixed-point `Scheduler` rebuild loop with upfront `rustc`-style concrete collector (pre-establishing concrete layouts for all exported, `NativeImport`, `static`, reload, and body types); simplify `core::iter::Iterable` by dropping `type Iter` (`fn iter(self) -> Iterator<Item = Self::Item>`) so all collection traits (`List`/`MutableList`/`Map`/`MutableMap`/`Set`/`MutableSet`) and user sub-traits stay natively object-safe under exact associated types; delete `kagari-mir::codec`; move internal `verify_mir` to debug/test/strict mode. | `program.rs` candidate rebuild loop, declaration-level generic layout synthesis, `Iterable::Iter` + `InterfaceViewRecord` / `InterfaceResultAdapter` / `instances/views.rs`, `kagari-mir/src/codec/wire` (1.7k lines), 4–6× release-mode redundant verification. | Fast single-pass compilation; pure 1D `VTable`s; zero collection-hierarchy special cases; ready for Stage 7 per-function parallelism. |
-| **`MC02` — Concrete Block-Param SSA MIR & Opt Suite** | Replace flat non-SSA `MirFunction` + `SemanticSlots` with typed Block-Param SSA (`MirTy` incl. unboxed `OptionScalar32`/`OptionRef` niches); enable default `mem2reg`, sealed-foundation & private-leaf inline, Tier-0 intrinsics, devirt, SCCP, CFG/`Switch`, CSE + constructor-projection forwarding, rotate/guarded LICM, `StrConcatN`, counted loops, full-type TCO, global DCE. | Flat `locals + temps`, `SemanticSlots`, `project_scalar_facts`, block-local `constants.rs`/`copies.rs`, charge-point-blocked `dead.rs`, heap `EnumObj` churn on `Option`/iterator loops. | Major dynamic instruction, call & allocation reduction for pure interpreter + 1:1 CLIF match for Cranelift. |
-| **`MC03` — Compile-Time Dual-Bank LSRA + Peephole `.kbc` & `O(N)` Verifier** | Emit Dual-Bank `CompactOp(u32)` `.kbc` (with inline 2-word `Call*`/`JumpIf*`/`ForLoop*` + cold `[MirTy]` bank headers) directly from MIR; replace iterative bytecode verifier with ~600–800 line linear validator (+ async-only independent `park_liveness` derivation; pairs naturally with `RE03` and modular `.kbc` archive / `bincode` replacement). | Scalar-only `placement.rs`, `transfers.rs`, `selection.rs`, `tail.rs`; 3k-line iterative bytecode verifier; duplicate runtime load-time LSRA; hot-path `CallSite` side-table indirection. | Sub-millisecond `ProgramImage` load (`O(N)` validate + link only); 3–5× smaller `.kbc`; seamless handoff into `RE03`/`RE04`. |
+| **`MC01` — Object-Safe `Iterable` Migration, `PortableMir`/`codec` Retirement & Freeze-Plan Collector** | Full `Protocol::Iterable` migration dropping `type Iter` (`fn iter(self) -> Iterator<Item = Self::Item>`, incl. language-item contract, identity impl, and `Sum`/`Product` callbacks); explicit retirement of `PortableMir` & `kagari-mir::codec` (Route A, Rhythm 1); pre-freeze concrete collector eliminating `program.rs` candidate rebuild loops (keeping per-module IDs, cumulative published reload `RetainedDemands`, and cold Host/Native enum schemas) + removing throwaway `candidate.rs` `verify_mir`. | `program.rs` candidate rebuild loop, `Iterable::Iter` + `InterfaceViewRecord` / `InterfaceResultAdapter` / `instances/views.rs`, `PortableMir` + `kagari-mir/src/codec` (1.7k lines), throwaway `candidate.rs` `verify_mir`. | Single-candidate compilation with zero `codec` rewrite tax in `MC02`; pure 1D `VTable`s; zero collection-hierarchy special cases. |
+| **`MC02` — Concrete Block-Param SSA MIR & Opt Suite** | Replace flat non-SSA `MirFunction` + `SemanticSlots` with typed Block-Param SSA (`MirTy` incl. unboxed `OptionScalar32`/`OptionRef` niches); enable default `mem2reg`, sealed-foundation & private-leaf inline, Tier-0 intrinsics, devirt, SCCP, CFG/`Switch`, CSE + constructor-projection forwarding, rotate/guarded LICM, `StrConcatN`, counted loops, full-type TCO, global DCE. | Flat `locals + temps`, `SemanticSlots`, `project_scalar_facts`, block-local `constants.rs`/`copies.rs`, charge-point-blocked `dead.rs`, heap `EnumObj` churn on `Option`/iterator loops. | Major dynamic instruction, call & allocation reduction for pure interpreter + 1:1 CLIF match for Cranelift (with zero MIR codec maintenance). |
+| **`MC03` — Compile-Time Dual-Bank LSRA + Peephole `.kbc` v2, `O(N)` Verifier & `.kbc` v2 → Cranelift JIT** | Emit Dual-Bank `CompactOp(u32)` `.kbc` v2 (with global dense IDs, inline 2-word `Call*`/`JumpIf*`/`ForLoop*`, and cold `[MirTy]` bank headers) directly from MIR; replace iterative bytecode verifier with ~600–800 line linear validator (+ async-only independent `park_liveness` derivation); switch Cranelift JIT to lift `.kbc` v2 directly (Route A end-state, restoring source-free `.kbc` JIT with zero `PortableMir`). | Scalar-only `placement.rs`, `transfers.rs`, `selection.rs`, `tail.rs`; 3k-line iterative bytecode verifier; duplicate runtime load-time LSRA; hot-path `CallSite` side-table indirection. | Sub-millisecond `ProgramImage` load (`O(N)` validate + link only); 3–5× smaller `.kbc`; single-artifact interpreter + JIT; seamless handoff into `RE03`/`RE04`. |
 
 ### Coordination with `RE01`–`RE04`
 

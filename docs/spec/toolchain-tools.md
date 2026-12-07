@@ -14,6 +14,17 @@ and required language checks as CLI compilation; neither emits MIR, bytecode or
 native products. See [CLI loading](module-loading.md#cli-loading) for dependency
 resolution, filesystem boundaries, output defaults and execution commands.
 
+## Native execution options
+
+With the CLI `jit` feature, `kg run --jit <FILE.kgr>` requests source-backed JIT;
+unsupported functions can still fall back before native entry. During MC01–MC02,
+`.kbc` artifacts are bytecode-only. `kg run --jit <FILE.kbc>` exits 2 with a usage
+diagnostic; it does not silently interpret the artifact. Use `kg run <FILE.kbc>`
+for ordinary artifact interpretation, or `kg run --aot <BUNDLE_DIR>` for a trusted
+native bundle. `kg build --aot <FILE.kgr> -o <OUT_DIR>` uses a checked source
+compilation, not a `.kbc` input. See the [JIT](jit.md) and [AOT](aot.md) contracts
+for feature, preparation and deployment limits.
+
 ## Editor declaration inputs
 
 The editor checks effective project buffers, bundled core/alloc and authored

@@ -15,7 +15,7 @@ use crate::{
     frame::types::{TypeEnvironment, arguments::ScopedSignature},
     module::dispatch::SelectedTarget,
     native::stored_selection::StoredSelection,
-    objects::{interfaces::description::InterfaceResultBinding, method_view::MethodFacts},
+    objects::method_view::MethodFacts,
 };
 use kagari_gc::{error::GcError, object::Gc, root::Root};
 use kagari_types::callable::Signature;
@@ -25,9 +25,8 @@ use std::sync::Arc;
 pub(crate) struct MethodApplication {
     pub(crate) signature: Signature,
     pub(crate) scoped_signature: Option<ScopedSignature>,
-    /// Closed signature and adapter dependencies stay in the relationship's publication.
+    /// Closed signature dependencies stay in the relationship's publication.
     pub(crate) environment: Option<TypeEnvironment>,
-    pub(crate) result_adapter: Option<InterfaceResultBinding>,
 }
 
 /// An admitted computation, separate from reusable semantic application facts.
@@ -51,12 +50,7 @@ impl ApplicationRecord {
         F: FnMut(MetadataEdge<'a>) -> Result<(), E> + ?Sized,
     {
         let environment = match self {
-            Self::Semantic(application) => {
-                if let Some(adapter) = &application.result_adapter {
-                    visit(MetadataEdge::Binding(adapter))?;
-                }
-                &application.environment
-            }
+            Self::Semantic(application) => &application.environment,
             Self::Admitted(computation) => {
                 computation.relationship.trace(visit)?;
                 visit(MetadataEdge::Program(computation.selected.owner()))?;
@@ -207,11 +201,7 @@ impl Runtime {
             ApplicationRecord::Admitted(computation) => {
                 self.validate_executable_module(computation.selected.owner())?
             }
-            ApplicationRecord::Semantic(application) => {
-                if let Some(adapter) = &application.result_adapter {
-                    self.validate_executable_module(&adapter.owner)?;
-                }
-            }
+            ApplicationRecord::Semantic(_) => {}
             ApplicationRecord::StoredSelections(selections) => {
                 for (index, selection) in selections.iter().enumerate() {
                     if index.is_multiple_of(1024) {

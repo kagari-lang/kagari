@@ -109,25 +109,17 @@ pub(super) fn valid(owner: &DefinitionId, actual: &TraitDef) -> Option<bool> {
         }
         ("next", binding::option(projection(member)))
     } else {
-        let iter = owner
-            .child(DefinitionKind::AssociatedType, "Iter", 0)
-            .ok()?;
-        if actual.associated_types.len() != 2
-            || actual.methods.len() != 1
-            || actual
-                .associated_types
-                .iter()
-                .find(|a| a.declaration == iter)?
-                .bounds
-                != [bound(
-                    iterator.clone(),
-                    item(&iterator)?,
-                    projection(member),
-                )]
-        {
+        if actual.associated_types.len() != 1 || actual.methods.len() != 1 {
             return None;
         }
-        ("iter", projection(iter))
+        (
+            "iter",
+            Ty::interface(bound(
+                iterator.clone(),
+                item(&iterator)?,
+                projection(member),
+            )),
+        )
     };
     Some(required_method(method, name, &[("self", this)], &result))
 }

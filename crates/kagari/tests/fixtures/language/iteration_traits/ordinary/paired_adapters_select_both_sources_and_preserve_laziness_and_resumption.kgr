@@ -18,8 +18,8 @@ fn make(log: Vec<i32>, id: i32) -> Source {
 
 impl Iterable for Source {
     type Item = i32;
-    type Iter = Cursor;
-    fn iter(self) -> Cursor {
+
+    fn iter(self) -> Iterator<Item = i32> {
         self.log.push(self.id + 10);
         Cursor { log: self.log, id: self.id, step: 0 }
     }
@@ -27,6 +27,7 @@ impl Iterable for Source {
 
 impl Iterator for Cursor {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         self.step += 1;
         self.log.push(self.id + 20);
@@ -35,6 +36,14 @@ impl Iterator for Cursor {
         } else {
             None
         }
+    }
+}
+
+impl Iterable for Cursor {
+    type Item = i32;
+
+    fn iter(self) -> Iterator<Item = i32> {
+        self
     }
 }
 
@@ -101,13 +110,13 @@ fn main() -> i32 {
     if skipped.next() != None || skipped.next() != None {
         return 0;
     }
-    val counted: Iterable<Item = i32, Iter = Cursor> = Source { log: Vec::new(), id: 0 };
-    val erased: Iterator<Item = String> = ["a", "b"].iter();
+    val counted: Iterable<Item = i32> = Source { log: Vec::new(), id: 0 };
+    val erased: Iterator<Item = String> = Vec::from(["a", "b"]).iter();
     if pairs(counted, erased) != 1u64 {
         return 0;
     }
     val list: List<i32> = Vec::from([10, 20]);
-    val output: Vec<(u64, (i32, String))> = list.iter().zip(["a", "b"]).enumerate().collect();
+    val output: Vec<(u64, (i32, String))> = list.iter().zip(Vec::from(["a", "b"])).enumerate().collect();
     if output[0][0] != 0u64 || output[1][0] != 1u64 || output[1][1][0] != 20 ||
         output[1][1][1] != "b" {
         return 0;

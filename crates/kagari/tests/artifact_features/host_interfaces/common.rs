@@ -3,8 +3,10 @@ use kagari::{
     declaration_export::ModuleDecl,
     engine::{
         KagariEngine,
+        source::{CheckedModule, PreparationOptions},
         source_bindings::{NativeBindings, NativeCallableContract, NativeTarget},
     },
+    program::Compilation,
 };
 use kagari_base::identity::{
     DefinitionKind, ModuleIdentity, PackageId,
@@ -112,6 +114,19 @@ impl Fixture {
         self.provider.compile(&self.engine, client)
     }
 
+    pub fn prepare_jit(&self, client: &str) -> Compilation {
+        let checked = self.provider.check(&self.engine, client);
+        self.engine
+            .prepare(
+                &checked,
+                PreparationOptions {
+                    retain_native_input: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    }
+
     pub fn decoded_artifact(&self) -> BytecodeArtifact {
         let bytes = self.artifact.to_bytes().unwrap();
         BytecodeArtifact::from_bytes(&bytes).unwrap()
@@ -203,6 +218,11 @@ impl Provider {
     }
 
     pub fn compile(&self, engine: &KagariEngine, client: &str) -> BytecodeArtifact {
+        let checked = self.check(engine, client);
+        engine.emit_artifact(&checked, Default::default()).unwrap()
+    }
+
+    fn check(&self, engine: &KagariEngine, client: &str) -> CheckedModule {
         let root = module("host-interface", &[]);
         let documents = [(&root, client)]
             .into_iter()
@@ -223,8 +243,7 @@ impl Provider {
             .replace_captured(documents, self.packages(Some(root.package())), &cancel)
             .unwrap();
         let file = snapshot.module(&root).unwrap().id();
-        let checked = engine.compile_snapshot(snapshot, file, &cancel).unwrap();
-        engine.emit_artifact(&checked, Default::default()).unwrap()
+        engine.compile_snapshot(snapshot, file, &cancel).unwrap()
     }
 
     fn packages(&self, client: Option<&PackageId>) -> PackageEnvironment {

@@ -1,6 +1,7 @@
 use crate::program::native::NativeCompiler;
 use crate::runtime::tests::language::library_namespaces::standard_session;
 use crate::test_support::cancellation as support;
+use crate::test_support::execution::prepare_source_jit;
 use crate::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
@@ -71,17 +72,19 @@ fn interpreter_traps_capture_frames_and_original_source_locations() {
 #[test]
 fn native_overflow_reports_the_same_instruction_as_the_interpreter() {
     let engine = standard_session(Default::default());
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new(
-                "native-origin.kgr",
-                "fn main()->i32 {\n\n    2147483647+1\n}",
-            ),
-            Default::default(),
-        )
+    let checked = engine
+        .compile_source(SourceFile::new(
+            "native-origin.kgr",
+            "fn main()->i32 {\n\n    2147483647+1\n}",
+        ))
         .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+    let encoded =
+        Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+    let source = prepare_source_jit(&engine, &checked);
     let mut traces = vec![];
-    for jit in [false, true] {
+    for (program, jit) in [(&encoded, false), (&source, true)] {
         let context = ExecutionContext {
             jit_policy: if jit {
                 JitPolicy::Enabled
@@ -91,22 +94,19 @@ fn native_overflow_reports_the_same_instruction_as_the_interpreter() {
             ..Default::default()
         };
         let mut runtime = engine.runtime(context.clone());
-        let loaded_program =
-            Compilation::from_artifact(artifact.clone(), &Default::default(), &Default::default())
-                .unwrap();
         let loaded = runtime
-            .load_program(loaded_program.program(), Default::default())
+            .load_program(program.program(), Default::default())
             .unwrap();
         let error = if jit {
             let mut backend = CraneliftBackend::for_host().unwrap();
             let prepared = NativeCompiler::default()
                 .prepare(
-                    &loaded_program,
+                    program,
                     ProgramEntry::Main,
                     &mut backend,
                     &context.cancellation,
                 )
-                .and_then(|native_code| (native_code).install(&mut runtime, &loaded))
+                .and_then(|native_code| native_code.install(&mut runtime, &loaded))
                 .unwrap();
             assert!(matches!(prepared, PreparedNativeEntry::Native(_)));
             runtime.execute_prepared(&loaded, ProgramEntry::Main, &[], &context, &prepared)
@@ -129,13 +129,11 @@ fn run_failure(
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
     let engine = standard_session(config);
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("result-origin.kgr", source),
-            Default::default(),
-        )
+    let checked = engine
+        .compile_source(SourceFile::new("result-origin.kgr", source))
         .unwrap();
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
@@ -150,8 +148,11 @@ fn run_failure(
             ..Default::default()
         };
         let mut runtime = engine.runtime(context.clone());
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())
             .unwrap();

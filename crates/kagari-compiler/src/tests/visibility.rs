@@ -8,10 +8,7 @@ use kagari_exec::{
     statics::{StaticContract, StaticDescriptor},
     updates::{BodyClassification, UpdateEvidence},
 };
-use kagari_mir::{
-    codec::{decode_program, encode_program},
-    program::verify_program as verify_mir_program,
-};
+use kagari_mir::program::verify_program as verify_mir_program;
 use kagari_types::{
     declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty, visibility::Visibility,
 };
@@ -29,19 +26,8 @@ pub fn make() -> Player { Player { secret: 1, internal: 2, package_value: 3, hp:
 #[test]
 fn field_visibility_survives_source_free_artifacts() {
     let mir = common::mir_ok(SOURCE);
-    let bytes = encode_program(&mir, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    let bytecode = lower_program_to_bytecode(&decoded, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
-    let artifact =
-        KbcArtifact::from_program(bytecode, Default::default(), &Default::default()).unwrap();
-    let bytes = artifact.to_bytes().unwrap();
-    let decoded = KbcArtifact::from_bytes(&bytes)
-        .unwrap()
-        .into_verified(&Default::default(), &Default::default())
-        .unwrap();
-    let program = decoded.bytecode().program();
+    let decoded = common::source_free_bytecode(&mir, &Default::default());
+    let program = decoded.program();
     let module = &program.modules[program.root.index()];
     let layout = module
         .structures
@@ -126,21 +112,8 @@ pub fn main() -> i32 { val player = Player::create(100); player.damage(20) + pla
 #[test]
 fn inherent_visibility_and_receiver_survive_source_free_artifacts() {
     let mir = common::mir_ok(METHODS);
-    let decoded = decode_program(
-        &encode_program(&mir, &Default::default()).unwrap(),
-        &Default::default(),
-    )
-    .unwrap();
-    let bytecode = lower_program_to_bytecode(&decoded, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
-    let artifact =
-        KbcArtifact::from_program(bytecode, Default::default(), &Default::default()).unwrap();
-    let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap())
-        .unwrap()
-        .into_verified(&Default::default(), &Default::default())
-        .unwrap();
-    let program = decoded.bytecode().program();
+    let decoded = common::source_free_bytecode(&mir, &Default::default());
+    let program = decoded.program();
     let module = &program.modules[program.root.index()];
     let tables = module
         .public_items

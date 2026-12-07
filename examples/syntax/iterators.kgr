@@ -7,6 +7,7 @@ struct Counter {
 
 impl Iterator for Counter {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         if self.current >= self.end {
             return None;
@@ -24,8 +25,8 @@ struct Range {
 
 impl Iterable for Range {
     type Item = i32;
-    type Iter = Counter;
-    fn iter(self) -> Counter {
+
+    fn iter(self) -> Iterator<Item = i32> {
         Counter { current: self.start, end: self.end }
     }
 }
@@ -36,7 +37,7 @@ fn sum<C: Iterable<Item = i32>>(values: C) -> i32 {
 
 fn main() -> i32 {
     val range = Range { start: 0, end: 7 };
-    val indexed: Vec<(u64, i32)> = [20, 1].iter().enumerate().collect();
+    val indexed: Vec<(u64, i32)> = Vec::from([20, 1]).iter().enumerate().collect();
     val iter = indexed.iter().map(|entry| entry[1]);
     sum(range) + sum(iter)
 }

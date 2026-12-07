@@ -7,7 +7,6 @@ use crate::{
     },
     native_import::callables::NativeCallableApplication,
     updates::{
-        DemandEnvelope,
         demands::{Walker, requests::Request},
         limits::{Budget, UpdateError},
     },
@@ -17,25 +16,22 @@ impl Walker<'_> {
     pub(super) fn operation(
         &mut self,
         value: &NativeCallableApplication,
-        envelope: &DemandEnvelope,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
-        self.evidence(EvidenceRef::Operation(value), envelope, budget)
+        self.evidence(EvidenceRef::Operation(value), budget)
     }
 
     pub(super) fn witness(
         &mut self,
         value: &ConstructionWitness,
-        envelope: &DemandEnvelope,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
-        self.evidence(EvidenceRef::Construction(value), envelope, budget)
+        self.evidence(EvidenceRef::Construction(value), budget)
     }
 
     fn evidence(
         &mut self,
         root: EvidenceRef<'_>,
-        envelope: &DemandEnvelope,
         budget: &mut Budget<'_>,
     ) -> Result<(), UpdateError> {
         root.check_shape(budget.cancel)?;
@@ -46,9 +42,7 @@ impl Walker<'_> {
                 EvidenceRef::Operation(call) => {
                     let instance = call.instance.clone();
                     match call.implementation {
-                        CallableImplementation::Script => {
-                            self.direct(instance, envelope, budget)?
-                        }
+                        CallableImplementation::Script => self.direct(instance, budget)?,
                         CallableImplementation::Native(ref binding) => {
                             let natives = self.find_natives(&instance, Some(binding), budget)?;
                             if natives.is_empty() {
@@ -58,7 +52,7 @@ impl Walker<'_> {
                                 if self.coverage.natives[index].import.signature != call.signature {
                                     return Err(UpdateError::InvalidEvidence);
                                 }
-                                self.native(index, envelope, budget)?;
+                                self.native(index, budget)?;
                             }
                         }
                         _ => return Err(UpdateError::InvalidEvidence),

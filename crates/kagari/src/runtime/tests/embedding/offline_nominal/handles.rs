@@ -4,6 +4,7 @@ use super::{
 };
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
+use crate::test_support::execution::prepare_source_jit;
 use crate::{
     context::{ExecutionContext, JitPolicy},
     engine::KagariEngine,
@@ -191,11 +192,12 @@ fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once()
         }),
     );
     let engine = schema.engine(bindings, None).unwrap();
-    let artifact = schema.artifact(
+    let checked = schema.check(
         &engine,
         "method.kgr",
         "use left as api; fn main() -> i32 { api::make().add(api::rhs()) } pub fn nested(value: api::Item) -> i32 { value.add(0) }",
     );
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     assert!(trace.lock().unwrap().is_empty());
     let contract = artifact
         .program
@@ -213,13 +215,16 @@ fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once()
         contract.function.host_policy.as_ref().unwrap().passing[0],
         HostPassingStyle::UniqueBorrow
     );
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         trace.lock().unwrap().clear();
         total.store(40, Ordering::SeqCst);
         let artifact = round_trip(&artifact, encoded);
         let context = context(jit);
-        let program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         assert!(
             KagariEngine::default()
                 .runtime(context.clone())
@@ -299,11 +304,12 @@ fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
     );
     let expected = schema.required_types();
     let engine = schema.engine(bindings, None).unwrap();
-    let artifact = schema.artifact(
+    let checked = schema.check(
         &engine,
         "nominal.kgr",
         "use left::Item; use left as api; pub fn pass(value: Item) -> api::Item { value } fn id<T>(value: T) -> T { value } fn main() -> i32 { val value: Item = api::make(); api::take(pass(id(value))) }",
     );
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let artifact = adopt_artifact(artifact);
     let module = &artifact.program.modules[artifact.program.root.index()];
     assert_eq!(module.external_types.len(), expected.len());
@@ -319,7 +325,7 @@ fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
     let mut invalid = artifact.program.clone();
     invalid.modules[invalid.root.index()].external_types.clear();
     assert!(KbcArtifact::from_program(invalid, Default::default(), &Default::default()).is_err());
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         trace.lock().unwrap().clear();
         let context = context(jit);
         let mut runtime = engine.runtime(context.clone());
@@ -327,12 +333,16 @@ fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
         runtime
             .register_host_root(HostObjectId(7), ty, HostSchemaEpoch::new(0))
             .unwrap();
-        let program = Compilation::from_artifact(
-            round_trip(&artifact, encoded),
-            &Default::default(),
-            &Default::default(),
-        )
-        .unwrap();
+        let program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(
+                round_trip(&artifact, encoded),
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap()
+        };
         let loaded = runtime
             .load_program(program.program(), Default::default())
             .unwrap();

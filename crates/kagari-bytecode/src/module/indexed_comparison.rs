@@ -4,8 +4,7 @@ use crate::{
     module::{
         BytecodeFunction, BytecodeInstructionBuffer, BytecodeModule, BytecodeModuleSlotBuffer,
         BytecodeSemanticSlots, ConstantPool, FunctionRecord, FunctionTable, InterfaceMethodSlot,
-        InterfaceParentRecord, InterfaceResultAdapter, InterfaceTableRecord, InterfaceViewRecord,
-        PathTable, TypeLayoutBuffer,
+        InterfaceParentRecord, InterfaceTableRecord, PathTable, TypeLayoutBuffer,
     },
 };
 use kagari_base::{
@@ -242,24 +241,8 @@ fn normalize_interface(
             Ok(InterfaceParentRecord {
                 interface: parent.interface.normalize_definitions(map)?,
                 implementation: parent.implementation.normalize_definitions(map)?,
-                view: parent.view,
             })
         })?,
-        view: table
-            .view
-            .as_ref()
-            .map(|view| {
-                Ok::<_, DefinitionReferenceError>(InterfaceViewRecord {
-                    interface: view.interface.normalize_definitions(map)?,
-                    results: map_records(&view.results, |result| {
-                        Ok(InterfaceResultAdapter {
-                            method: map.reference(&result.method)?,
-                            implementation: result.implementation.normalize_definitions(map)?,
-                        })
-                    })?,
-                })
-            })
-            .transpose()?,
     })
 }
 

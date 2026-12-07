@@ -5,7 +5,7 @@ use crate::{
     execution::roots::ExecutionRoots,
     execution_metadata::{
         MetadataEdge,
-        application_key::{AdapterIdentity, InterfaceMethodIdentity, MethodIdentity},
+        application_key::{InterfaceMethodIdentity, MethodIdentity},
         applications::{AdmittedApplication, ApplicationRecord, MethodApplication},
         groups::OperationId,
         groups::group::OperationGroup,
@@ -20,7 +20,7 @@ use crate::{
         },
     },
     module::{ExecutableModule, dispatch::SelectedTarget},
-    objects::interfaces::description::{InterfaceDescription, InterfaceResultBinding},
+    objects::interfaces::description::InterfaceDescription,
     value::view::ValueView,
     value_check::scoped::{self, CheckError},
 };
@@ -295,20 +295,6 @@ impl MethodFacts {
         }
     }
 
-    pub(crate) fn result_adapter(&self) -> Option<&InterfaceResultBinding> {
-        if let Some(application) = self.application() {
-            return application.result_adapter.as_ref();
-        }
-        match &self.selection {
-            SelectionView::Interface { description, slot } => description.methods[*slot]
-                .as_ref()
-                .expect("checked interface slot")
-                .result_adapter
-                .as_ref(),
-            SelectionView::Operation { .. } => None,
-        }
-    }
-
     pub(crate) fn scoped_signature(&self) -> Option<&ScopedSignature> {
         self.application()
             .and_then(|application| application.scoped_signature.as_ref())
@@ -332,18 +318,6 @@ impl MethodFacts {
                             .environment
                             .as_ref()
                             .map(|environment| environment.id),
-                        result_adapter: description.methods[*slot]
-                            .as_ref()
-                            .and_then(|method| method.result_adapter.as_ref())
-                            .map(|adapter| AdapterIdentity {
-                                owner: adapter.owner.key(),
-                                table: adapter.table,
-                                arguments: adapter.arguments.clone(),
-                                environment: adapter
-                                    .environment
-                                    .as_ref()
-                                    .map(|environment| environment.id),
-                            }),
                     }))
                 })
                 .clone(),

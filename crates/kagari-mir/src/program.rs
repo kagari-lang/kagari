@@ -1,4 +1,6 @@
 //! Verified executable modules and concrete instance-to-module/function link bindings.
+#[cfg(test)]
+mod admission_tests;
 mod applications;
 pub(crate) mod bridges;
 pub mod construction;
@@ -40,7 +42,7 @@ use kagari_exec::{
     layout::LayoutValidationError,
     updates::{
         UpdateEvidence,
-        demands::Coverage,
+        demands::{Coverage, Publication},
         limits::{MAX_APPLICATIONS, UpdateError},
     },
 };
@@ -97,10 +99,10 @@ impl VerifiedMirProgram {
         &self.exports
     }
 
-    /// Checked candidate products for compiler retained-demand planning.
+    /// Verified products for the final retained-coverage check.
     pub fn update_coverage(&self) -> Coverage<'_> {
         Coverage {
-            evidence: &self.update_evidence,
+            publication: Publication::Evidence(&self.update_evidence),
             methods: &self.update_coverage.methods,
             constructions: &self.update_coverage.constructions,
             layouts: &self.update_coverage.layouts,

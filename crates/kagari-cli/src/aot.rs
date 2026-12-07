@@ -6,6 +6,7 @@ use crate::{cli_engine, output_bindings, print_embedding_error, print_source_err
 use kagari::{
     aot::{AotBundle, AotError},
     context::{ExecutionContext, JitPolicy},
+    engine::source::PreparationOptions,
     program::aot::AotBuild,
 };
 #[cfg(feature = "aot")]
@@ -21,21 +22,21 @@ use std::{env, process::Command};
 #[cfg(feature = "aot")]
 pub(super) fn build(source: &Path, output: &Path) -> Result<(), CliError> {
     let engine = cli_engine()?;
-    let artifact = engine
-        .compile_to_artifact(read_source(source)?, Default::default())
+    let options = PreparationOptions {
+        retain_native_input: true,
+        ..Default::default()
+    };
+    let cancel = options.lowering.cancel.clone();
+    let compilation = engine
+        .compile(read_source(source)?, options)
         .map_err(|error| print_source_error(&engine, error))?;
     let mut backend =
         CraneliftBackend::for_aot().map_err(|e| CliError::message(1, e.to_string()))?;
-    let build = AotBuild::compile(
-        artifact,
-        ProgramEntry::Main,
-        &mut backend,
-        &Default::default(),
-    )
-    .map_err(|e| CliError::message(1, e.to_string()))?;
+    let build = AotBuild::compile(compilation, ProgramEntry::Main, &mut backend, &cancel)
+        .map_err(|e| CliError::message(1, e.to_string()))?;
     let linker = env::var_os("KAGARI_AOT_LINKER").unwrap_or_else(|| "lld-link".into());
     build
-        .publish(output, &Default::default(), |object, image, symbol| {
+        .publish(output, &cancel, |object, image, symbol| {
             let result = Command::new(&linker)
                 .args([
                     "/DLL",

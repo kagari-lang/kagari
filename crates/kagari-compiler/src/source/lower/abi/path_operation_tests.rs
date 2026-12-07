@@ -1,5 +1,4 @@
 use crate::{
-    bytecode::lower_program_to_bytecode,
     source::program::lower_program_to_mir,
     tests::{common, provider},
 };
@@ -19,7 +18,7 @@ use kagari_exec::declarations::{
         NativePathOperationKind::{Add, Read, Set},
     },
 };
-use kagari_mir::codec::{decode_program, encode_program};
+
 use kagari_runtime::native::{
     assembly::authoring::PendingBinding,
     installation::{NativeInstallation, source::HostRegistrations},
@@ -162,11 +161,12 @@ fn native_path_calls_require_only_the_selected_path_and_its_schema_closure() {
         .unwrap();
     let input = common::compilation_with(&checked, installation.executable_modules());
     let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
-    // Bytecode selection must need no HIR or registration lookup after MIR was exported.
-    let bytes = encode_program(&mir, &Default::default()).unwrap();
-    let restored = decode_program(&bytes, &Default::default()).unwrap();
-    let bytecode = lower_program_to_bytecode(&restored, &Default::default()).unwrap();
-    let program = bytecode.into_unverified();
+    // Bytecode selection and artifact verification need neither HIR nor registration lookup.
+    drop(input);
+    drop(checked);
+    drop(installation);
+    let decoded = common::source_free_bytecode(&mir, &cancel);
+    let program = decoded.program();
     let provider = program
         .modules
         .iter()

@@ -3,7 +3,7 @@ use crate::{
     Runtime,
     error::RuntimeError,
     execution::roots::SessionId,
-    execution_metadata::{application_key::AdapterIdentity, managed::sources::MetadataSource},
+    execution_metadata::{application_key::TableBindingIdentity, managed::sources::MetadataSource},
     frame::types::{
         EnvironmentRecord, TypeEnvironment,
         bindings::AssociatedInterface,
@@ -80,7 +80,7 @@ impl Runtime {
             let key = ConstructionKey {
                 receiver: receiver_identity,
                 interface: interface_identity,
-                selection: selection.as_ref().map(|binding| AdapterIdentity {
+                selection: selection.as_ref().map(|binding| TableBindingIdentity {
                     owner: binding.owner.key(),
                     table: binding.table,
                     arguments: binding.arguments.clone(),

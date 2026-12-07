@@ -1,6 +1,7 @@
 use super::providers::{bind_host, check, declaration, provider_engine};
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
+use crate::test_support::execution::prepare_source_jit;
 use crate::{
     context::{ExecutionContext, JitPolicy},
     engine::source_bindings::{NativeBindings, NativeTarget},
@@ -89,7 +90,7 @@ fn offline_composite_calls_preserve_shapes_and_gc_roots_across_execution_routes(
     )
     .unwrap();
     let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
@@ -105,8 +106,11 @@ fn offline_composite_calls_preserve_shapes_and_gc_roots_across_execution_routes(
         };
         let mut runtime = engine.runtime(context.clone());
         trace.lock().unwrap().clear();
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), LoadOptions::default())
             .unwrap();
@@ -249,20 +253,28 @@ fn offline_host_parameters_supply_context_and_skip_calls_after_terminating_opera
         )
         .unwrap();
         let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-        for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+        for (encoded, jit) in [(false, false), (true, false), (false, true)] {
             let artifact = if encoded {
                 KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
             } else {
                 artifact.clone()
             };
             let context = ExecutionContext {
+                jit_policy: if jit {
+                    JitPolicy::Enabled
+                } else {
+                    JitPolicy::Disabled
+                },
                 ..Default::default()
             };
             let mut runtime = engine.runtime(context.clone());
             *count.lock().unwrap() = 0;
-            let loaded_program =
+            let loaded_program = if jit {
+                prepare_source_jit(&engine, &checked)
+            } else {
                 Compilation::from_artifact(artifact, &Default::default(), &Default::default())
-                    .unwrap();
+                    .unwrap()
+            };
             let loaded = runtime
                 .load_program(loaded_program.program(), LoadOptions::default())
                 .unwrap();

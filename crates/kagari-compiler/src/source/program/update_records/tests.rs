@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::common::compilation;
+use crate::tests::common::{compilation, source_free_bytecode};
 use crate::tests::standard::capture;
 use crate::{
     bytecode::lower_program_to_bytecode,
@@ -26,7 +26,6 @@ use kagari_exec::{
     },
 };
 use kagari_mir::{
-    codec::{decode_program, encode_program},
     instruction::Instruction,
     program::{ProgramErrorKind, VerifiedMirProgram, verify_program as verify_mir_program},
     verify::verify_mir,
@@ -173,11 +172,9 @@ fn lexical_program(text: &str) -> VerifiedMirProgram {
 
 fn initializer_program(text: &str) -> VerifiedBytecodeProgram {
     let mir = lexical_program(text);
-    // Source-free projection carries the preserved MIR and independently checked
-    // bytecode recipes, so comparison exercises both executable vocabularies.
-    let bytes = encode_program(&mir, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    lower_program_to_bytecode(&decoded, &Default::default()).unwrap()
+    // The loaded artifact carries both the preserved MIR recipes and the
+    // independently checked bytecode recipes used for update comparison.
+    source_free_bytecode(&mir, &Default::default())
 }
 
 fn compare_static_programs(
@@ -454,19 +451,14 @@ fn callable_adapters_at_one_site_keep_distinct_generic_parent_instances() {
         verify_mir_program(forged_mir, &cancel).unwrap_err().kind,
         ProgramErrorKind::Updates(UpdateError::InvalidEvidence)
     ));
-    let mir_bytes = encode_program(&mir, &cancel).unwrap();
-    let restored = decode_program(&mir_bytes, &cancel).unwrap();
-    assert_eq!(adapters(restored.update_evidence()), expected);
-    for program in [&mir, &restored] {
-        for identity in &expected {
-            let target = program.function(identity).unwrap();
-            let function = &program.modules()[target.module].functions[target.function.index()];
-            assert_eq!(&function.instance, identity);
-            assert_eq!(function.debug.source_span, span);
-        }
+    for identity in &expected {
+        let target = mir.function(identity).unwrap();
+        let function = &mir.modules()[target.module].functions[target.function.index()];
+        assert_eq!(&function.instance, identity);
+        assert_eq!(function.debug.source_span, span);
     }
 
-    let bytecode = lower_program_to_bytecode(&restored, &Default::default()).unwrap();
+    let bytecode = lower_program_to_bytecode(&mir, &cancel).unwrap();
     let mut forged_bytecode = bytecode.to_unverified();
     swap_parent(&mut forged_bytecode.update_evidence);
     assert_eq!(
@@ -503,7 +495,7 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
     state
         .process(&Default::default(), &inputs, &options)
         .unwrap();
-    let lowered = state.snapshot(&inputs, &options).unwrap();
+    let lowered = state.finish(&inputs, &options).unwrap();
     for name in ["named", "inner", "asynchronous"] {
         assert!(
             lowered
@@ -615,7 +607,7 @@ fn body_classification_distinguishes_capture_free_named_closure_and_resume_bodie
 
     let cancel = &options.cancel;
     let mir = lower_program_to_mir(&input, &options).unwrap();
-    let mir = decode_program(&encode_program(&mir, cancel).unwrap(), cancel).unwrap();
+
     let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
     let artifact = KbcArtifact::from_verified(bytecode, Default::default(), cancel).unwrap();
     let loaded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap())

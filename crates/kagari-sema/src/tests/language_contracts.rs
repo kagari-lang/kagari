@@ -9,15 +9,18 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_source::source_database::{SourceDatabase, SourceLayer, SourceSnapshot};
+use kagari_source::{
+    diagnostic::DiagnosticKind,
+    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
+};
 use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
-    ty::{NominalTy, Ty, TyKind, inheritance},
+    ty::{NominalTy, Ty, inheritance, substitution::TypeTransformError},
 };
 
 #[test]
-fn portable_collection_view_preserves_concrete_iterator_proofs() {
+fn portable_collection_upcast_requires_exact_associated_bindings() {
     let cancel = CancellationToken::default();
     let list_path = DefinitionId::root(ModuleIdentity::new("kagari-std", ["collections"]).unwrap())
         .unwrap()
@@ -56,38 +59,32 @@ fn portable_collection_view_preserves_concrete_iterator_proofs() {
         associated_types: Default::default(),
     };
     let receiver = Ty::interface(list.clone());
-    let original = inheritance::trait_closure(&list, &receiver, &cancel, &lookup).unwrap();
-    let views = inheritance::interface_views(&list, &receiver, &cancel, &lookup).unwrap();
-    let iter = Protocol::Iterable
-        .definition()
-        .child(DefinitionKind::AssociatedType, "Iter", 0)
+    let targets =
+        inheritance::interface_upcast_targets(&list, &receiver, &cancel, &lookup).unwrap();
+    let declaration = Protocol::Iterable.definition();
+    let item = declaration
+        .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
-    let original = original
-        .iter()
-        .find(|parent| Protocol::from_definition(&parent.declaration) == Some(Protocol::Iterable))
-        .unwrap();
-    assert!(!original.associated_types.contains_key(&iter));
-    let view = views
-        .iter()
-        .find(|parent| Protocol::from_definition(&parent.declaration) == Some(Protocol::Iterable))
-        .unwrap();
-    assert!(
-        matches!((view.associated_types[&iter]).kind(), TyKind::Trait(iterator)
-        if Protocol::from_definition(&iterator.declaration) == Some(Protocol::Iterator)
-            && iterator.associated_types[&iterator.declaration.child(DefinitionKind::AssociatedType, "Item", 0).unwrap()] == Ty::builtin(BuiltinType::I32))
-    );
-    let mut actual = original.clone();
-    actual
-        .associated_types
-        .insert(iter, Ty::array(Box::new(Ty::builtin(BuiltinType::I32))));
-    let receiver = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
+    let expected = NominalTy {
+        declaration,
+        arguments: vec![],
+        associated_types: [(item, Ty::builtin(BuiltinType::I32))].into(),
+    };
+    assert!(targets.contains(&expected), "{targets:?}");
+    let mut missing = expected;
+    missing.associated_types.clear();
     assert_eq!(
-        inheritance::interface_views(&actual, &receiver, &cancel, &lookup).unwrap()[0],
-        actual
+        inheritance::interface_upcast_targets(
+            &missing,
+            &Ty::interface(missing.clone()),
+            &cancel,
+            &lookup
+        ),
+        Err(TypeTransformError::InvalidContract)
     );
 }
 
-fn diagnostics(text: &str) -> Vec<String> {
+fn diagnostics(text: &str) -> Vec<DiagnosticKind> {
     let mut sources = SourceDatabase::default();
     let id = sources
         .set("contracts.kgr", text.into(), SourceLayer::Base)
@@ -105,53 +102,29 @@ fn diagnostics(text: &str) -> Vec<String> {
         .unwrap()
         .diagnostics()
         .iter()
-        .map(|diagnostic| format!("{:?}", diagnostic.kind))
+        .map(|diagnostic| diagnostic.kind.clone())
         .collect()
 }
 
 #[test]
-fn iterable_requires_a_real_iterator_with_the_same_item() {
-    let errors = diagnostics(
-        r#"
-        struct Items {}
-        impl Iterable for Items {
-            type Item = i32;
-            type Iter = i32;
-            fn iter(self) -> i32 { 0 }
-        }
-    "#,
-    );
+fn iteration_rejects_missing_implementation_and_wrong_cursor_item() {
+    let errors = diagnostics(include_str!(
+        "../../tests/fixtures/typeck/iteration-wrong-result.kgr"
+    ));
     assert!(
-        errors
-            .iter()
-            .any(|error| error.contains("InvalidAssociatedType")
-                && error.contains("Iter")
-                && error.contains("declared bound")),
+        errors.iter().any(|error| matches!(error,
+            DiagnosticKind::ReturnTypeMismatch { function_name, expected, found }
+                if function_name == "iter" && expected.contains("Iterator<Item = i32>") && found == "Cursor"
+        )),
         "{errors:#?}"
     );
-    let errors = diagnostics(
-        r#"
-        struct Cursor {}
-        impl Iterator for Cursor {
-            type Item = bool;
-            fn next(self) -> Option<bool> { None }
-        }
-        struct Items {}
-        impl Iterable for Items {
-            type Item = i32;
-            type Iter = Cursor;
-            fn iter(self) -> Cursor { Cursor {} }
-        }
-    "#,
-    );
     assert!(
-        errors
-            .iter()
-            .any(|error| error.contains("InvalidAssociatedType")
-                && error.contains("Iter")
-                && error.contains("declared bound")),
+        errors.iter().any(|error| matches!(error,
+            DiagnosticKind::InvalidForIterable { type_name } if type_name == "T"
+        )),
         "{errors:#?}"
     );
+    assert_eq!(errors.len(), 2, "{errors:#?}");
 }
 
 #[test]

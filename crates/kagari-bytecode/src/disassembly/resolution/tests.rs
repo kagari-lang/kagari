@@ -318,7 +318,6 @@ fn indexes_preserve_owner_native_signature_exact_table_and_local_layout_selectio
             arguments,
             methods: vec![],
             parents: vec![],
-            view: None,
         });
     }
     let layout = StructLayout {

@@ -4,6 +4,7 @@ use crate::{
     declaration_export::ModuleDecl,
     engine::{
         KagariEngine,
+        source::CheckedModule,
         source_bindings::{NativeBindings, NativeTarget},
     },
     runtime::tests::embedding::providers::{bind_host, declaration},
@@ -220,13 +221,17 @@ impl NominalSchema {
     }
 
     pub fn artifact(&self, engine: &KagariEngine, filename: &str, text: &str) -> BytecodeArtifact {
+        let checked = self.check(engine, filename, text);
+        engine.emit_artifact(&checked, Default::default()).unwrap()
+    }
+
+    pub fn check(&self, engine: &KagariEngine, filename: &str, text: &str) -> CheckedModule {
         let file = engine
             .set_source(filename, text.into(), SourceLayer::Base)
             .unwrap();
-        let checked = engine
+        engine
             .compile_snapshot(self.source(engine, file), file, &Default::default())
-            .unwrap();
-        engine.emit_artifact(&checked, Default::default()).unwrap()
+            .unwrap()
     }
 
     pub fn count_path(&self) -> &HostPathDeclaration {

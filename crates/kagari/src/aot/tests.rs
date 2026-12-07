@@ -2,10 +2,7 @@
 use super::*;
 use crate::{
     context::{ExecutionContext, JitPolicy},
-    engine::{
-        KagariEngine,
-        source::{ArtifactOptions, NativeInputExport},
-    },
+    engine::{KagariEngine, source::PreparationOptions},
     program::aot::AotBuild,
 };
 use bincode::{DefaultOptions, Options};
@@ -64,13 +61,16 @@ fn standard_engine() -> KagariEngine {
 }
 
 fn compile(engine: &KagariEngine, source: &str, entry: ProgramEntry<'_>) -> AotBuild {
-    let mut options = ArtifactOptions::default();
+    let mut options = PreparationOptions {
+        retain_native_input: true,
+        ..Default::default()
+    };
     options.lowering.optimization = None;
-    let artifact = engine
-        .compile_to_artifact(SourceFile::new("deployment.kgr", source), options)
+    let compilation = engine
+        .compile(SourceFile::new("deployment.kgr", source), options)
         .unwrap();
     AotBuild::compile(
-        artifact,
+        compilation,
         entry,
         &mut CraneliftBackend::for_aot().unwrap(),
         &Default::default(),
@@ -255,6 +255,7 @@ fn deployed_failures_keep_origins_cleanup_and_pre_entry_observer_routing() {
     let prepared = overflow.install(&mut runtime, &loaded).unwrap();
     let expected_origin = *overflow.manifest.overflow_points.last().unwrap() as usize;
     let bytecode = overflow.program().bytecode();
+    assert!(bytecode.source_package().is_none());
     let function = bytecode.modules()[bytecode.root().index()]
         .functions
         .iter()
@@ -402,10 +403,7 @@ fn malformed_deployments_are_rejected_before_loading_native_code() {
     let bytecode_only = engine
         .compile_to_artifact(
             SourceFile::new("deployment.kgr", "fn main() -> i64 { 42i64 }"),
-            ArtifactOptions {
-                native_input: NativeInputExport::BytecodeOnly,
-                ..Default::default()
-            },
+            Default::default(),
         )
         .unwrap();
     let bytes = bytecode_only.to_bytes().unwrap();
@@ -421,12 +419,22 @@ fn malformed_deployments_are_rejected_before_loading_native_code() {
 fn publication_is_complete_and_build_errors_preserve_existing_deployments() {
     let directory = Directory::new();
     let engine = standard_engine();
-    let host_specific = engine
-        .compile_to_artifact(
-            SourceFile::new("host.kgr", "fn main() -> i32 { 42 }"),
-            Default::default(),
-        )
-        .unwrap();
+    let source = || SourceFile::new("host.kgr", "fn main() -> i32 { 42 }");
+    let without_native_input = engine.compile(source(), Default::default()).unwrap();
+    let error = AotBuild::compile(
+        without_native_input,
+        ProgramEntry::Main,
+        &mut CraneliftBackend::for_aot().unwrap(),
+        &Default::default(),
+    )
+    .unwrap_err();
+    assert!(error.0.contains("retained native input"), "{error}");
+
+    let native_options = PreparationOptions {
+        retain_native_input: true,
+        ..Default::default()
+    };
+    let host_specific = engine.compile(source(), native_options.clone()).unwrap();
     let error = AotBuild::compile(
         host_specific,
         ProgramEntry::Main,
@@ -483,22 +491,21 @@ fn publication_is_complete_and_build_errors_preserve_existing_deployments() {
         JitExecutionStatus::Native
     );
     assert_eq!(report.return_value.as_i32(), Some(42));
-    let artifact = engine
-        .compile_to_artifact(
+    let unsupported = engine
+        .compile(
             SourceFile::new(
                 "unsupported.kgr",
                 "fn main() -> i32 { var x = 1; x += 2; x }",
             ),
-            Default::default(),
+            native_options,
         )
         .unwrap();
-    assert!(
-        AotBuild::compile(
-            artifact,
-            ProgramEntry::Main,
-            &mut CraneliftBackend::for_aot().unwrap(),
-            &Default::default()
-        )
-        .is_err()
-    );
+    let error = AotBuild::compile(
+        unsupported,
+        ProgramEntry::Main,
+        &mut CraneliftBackend::for_aot().unwrap(),
+        &Default::default(),
+    )
+    .unwrap_err();
+    assert!(error.0.contains("native object compilation"), "{error}");
 }

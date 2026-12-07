@@ -28,16 +28,15 @@ LF-only on Windows. See the [testing guide](../../../../docs/testing.md#existing
 
 `target/fixtures/feature_artifact.kbc` is the disposable current-format artifact emitted from the exact
 `feature_artifact.kgr` text with source name `memory://feature-artifact.kgr`.
-It contains bytecode, carried declarations/dependencies and portable MIR, without
-source text. The emitter checks the authored [`external` providers](feature_providers)
+It contains bytecode and carried declarations/dependencies, without source text. The emitter checks the authored [`external` providers](feature_providers)
 with the standard library. All four standalone SDK feature routes consume the same
 bytes: artifact-only, `source`, `native`, and `source,native`. The reader installs
 its own portable standard library and custom Native callbacks; it never builds
 its own input file.
 
-`main` remains the two-step scalar function used by both the trusted static ABI
-fixture and real Cranelift compilation. Keep heap operations and calls out of this
-entry: the static backend accepts only its exact constant/return contract.
+`main` is a scalar entry that can run without host calls. Even when JIT is
+requested by a native-enabled SDK, the artifact supplies no native input and
+this entry executes via interpreter fallback.
 `declaration_patterns` separately exercises nested generic struct/tuple bindings,
 explicit rest omission and captured mutable leaves.
 `default_update_values` separately exercises ordinary core scalar, array and Option
@@ -63,8 +62,7 @@ FromResidual callbacks with a source-defined nested payload. `standard_residual_
 exercises Option, converted Result errors and ControlFlow breaks. Their already-checked
 selected calls execute in every feature combination, including consumers with no
 frontend dependency.
-Native preparation explicitly falls back before entry for unsupported library calls;
-the scalar entry must still execute actual native code.
+Actual native execution is covered separately by source-backed SDK tests.
 
 `artifact_features::portable_fixture_matches_source_emission` checks canonical
 bytes against current compilation without rewriting the fixture. Regenerate the
@@ -74,8 +72,7 @@ fixture after source or contract changes from the repository root:
 cargo run -p kagari --features stdlib --example regenerate_feature_artifact
 cargo test -p kagari --features stdlib --test artifact_features portable_fixture_matches_source_emission
 cargo test -p kagari --no-default-features --test artifact_features portable_artifact_executes_without_source_compilation
-cargo test -p kagari --no-default-features --features native --test artifact_features native_artifact_preparation_and_execution_need_no_frontend
-cargo test -p kagari --no-default-features --features native --test artifact_features real_cranelift_compiles_portable_artifact_without_source
+cargo test -p kagari --no-default-features --features native --test artifact_features artifact_interprets_without_native_input_even_when_jit_is_enabled
 ```
 
 The default producer also emits `target/fixtures/reverse_conversions.kbc` from the
@@ -95,7 +92,7 @@ selected Script call chain, rejects missing or forged blanket evidence, and
 executes the exact payload/effect checks and a native scalar conversion sample.
 
 `uv run python scripts/check_features.py --mixed-only` emits a fresh mixed fixture
-and checks it in a standalone frontend-free consumer. The focused commands preserve
-both native scalar-entry contracts without running the complete CI feature matrix.
+and checks it in a standalone frontend-free consumer. The focused commands sample
+artifact execution without running the complete CI feature matrix.
 Regeneration replaces the current fixture; it does not add a compatibility reader
 or relax version checks. Keep canonical-byte, rejection and execution assertions.

@@ -25,7 +25,7 @@ impl CatalogView<'_> {
             .check()
             .map_err(|_| ImplementationSearchError::Cancelled)?;
         let mut roots = if let TyKind::Trait(interface) = ty.kind() {
-            self.interface_closure(interface, ty, cancel)?
+            self.trait_closure(interface, ty, cancel)?
         } else {
             Vec::new()
         };

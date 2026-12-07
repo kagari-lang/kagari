@@ -25,7 +25,7 @@ pub(crate) struct InterfaceMethodIdentity {
     pub(crate) table: usize,
     pub(crate) slot: usize,
     pub(crate) interface: Ty,
-    pub(crate) result_adapter: Option<AdapterIdentity>,
+
     pub(crate) arguments: Vec<Ty>,
     pub(crate) environment: Option<EnvironmentId>,
 }
@@ -72,7 +72,7 @@ impl ApplicationArguments {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct AdapterIdentity {
+pub(crate) struct TableBindingIdentity {
     pub(crate) owner: ModuleKey,
     pub(crate) table: usize,
     pub(crate) arguments: Vec<Ty>,

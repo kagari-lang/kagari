@@ -164,16 +164,14 @@ impl Default for PreparationOptions {
     }
 }
 
+/// Options for bytecode export with optional debug and source attachments.
 #[derive(Debug, Clone)]
 pub struct ArtifactOptions {
-    /// Explicitly export the exact authored source package. Independent of debug/MIR options.
-    /// Editor declaration export is independent of this source package.
+    /// Export the exact authored source package, independently of debug information
+    /// and editor declaration export.
     pub retain_source: bool,
     pub build: ArtifactBuildOptions,
     pub lowering: MirLoweringOptions,
-    /// Controls native input generated from the same verified MIR as bytecode.
-    /// Supersedes any opaque payload in `build.portable_mir`.
-    pub native_input: NativeInputExport,
 }
 
 impl Default for ArtifactOptions {
@@ -185,17 +183,8 @@ impl Default for ArtifactOptions {
                 optimization: Some(PassOptions::default()),
                 ..MirLoweringOptions::default()
             },
-            native_input: NativeInputExport::default(),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum NativeInputExport {
-    #[default]
-    PortableMir,
-    /// This artifact cannot be compiled natively without fresh compiler input.
-    BytecodeOnly,
 }
 
 impl KagariEngine {
@@ -518,7 +507,7 @@ impl KagariEngine {
             .map(PreparedCompilation::into_program)
     }
 
-    /// Explicitly export checked source as an editable portable artifact.
+    /// Export checked source as portable bytecode, without native compilation input.
     ///
     /// As with [`Self::prepare`], an importer must carry its captured installation's
     /// exact source-trait ABI even when the program calls none of its methods.

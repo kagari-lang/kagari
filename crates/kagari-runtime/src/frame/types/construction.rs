@@ -3,14 +3,14 @@ use crate::{
     Runtime,
     error::RuntimeError,
     execution_metadata::{
-        MetadataEdge, application_key::AdapterIdentity, managed::sources::MetadataSource,
+        MetadataEdge, application_key::TableBindingIdentity, managed::sources::MetadataSource,
     },
     frame::types::{TypeEnvironment, bindings::AssociatedInterface, compatibility::TypeIdentity},
     module::{
         ExecutableModule, ModuleKey,
         dispatch::{SelectedTarget, identity::PublicationDefinitions},
     },
-    objects::interfaces::description::InterfaceResultBinding,
+    objects::interfaces::description::InterfaceTableBinding,
 };
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ use std::sync::Arc;
 pub(crate) struct ConstructionKey {
     pub(crate) receiver: Arc<TypeIdentity>,
     pub(crate) interface: Arc<TypeIdentity>,
-    pub(crate) selection: Option<AdapterIdentity>,
+    pub(crate) selection: Option<TableBindingIdentity>,
 }
 
 #[derive(Debug, Clone)]
@@ -26,7 +26,7 @@ pub(crate) struct ConstructionBinding {
     pub(crate) lookup_scope: Option<Arc<PublicationDefinitions>>,
     pub(crate) key: ConstructionKey,
     pub(crate) owner: ExecutableModule,
-    pub(crate) selection: Option<InterfaceResultBinding>,
+    pub(crate) selection: Option<InterfaceTableBinding>,
     pub(crate) associated: AssociatedInterface,
 }
 

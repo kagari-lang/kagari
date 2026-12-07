@@ -18,7 +18,7 @@ use kagari_exec::{
 };
 use kagari_types::ty::{NominalTy, Ty};
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, iter};
+use std::{borrow::Cow, fmt, iter};
 
 pub mod uses;
 
@@ -91,6 +91,30 @@ impl MirFunction {
             .map(|(index, _)| TempId::new(index))
             .collect();
         (locals, temps)
+    }
+}
+
+impl fmt::Display for MirFunction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            f,
+            "fn {:?} @{} -> {:?} (entry bb{}):",
+            self.name,
+            self.id.index(),
+            self.return_type,
+            self.entry.index()
+        )?;
+        for (index, block) in self.blocks.iter().enumerate() {
+            writeln!(f, "  bb{index}:")?;
+            for instruction in &block.instructions {
+                writeln!(f, "    {instruction:?}")?;
+            }
+            match &block.terminator {
+                Some(terminator) => writeln!(f, "    {terminator:?}")?,
+                None => writeln!(f, "    <missing terminator>")?,
+            }
+        }
+        Ok(())
     }
 }
 

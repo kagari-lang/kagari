@@ -1,0 +1,27 @@
+use pkg::model::Wrapper;
+
+fn total<I: Iterable<Item = i32>>(values: I) -> i32 {
+    var total = 0;
+    for item in values {
+        total += item;
+    }
+    total
+}
+
+fn propagate() -> Result<i32, Wrapper<i32>> {
+    val value: Result<i32, i32> = Err(42);
+    Ok(value?)
+}
+
+fn main() -> i32 {
+    match propagate() {
+        Err(cursor) => {
+            val value = total(cursor);
+            if val Some(_) = cursor.next() {
+                return -1;
+            }
+            value
+        },
+        Ok(_) => -2
+    }
+}

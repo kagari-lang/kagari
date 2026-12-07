@@ -297,7 +297,6 @@ fn interface_instruction_module() -> BytecodeModule {
     });
     module.interface_tables = vec![InterfaceTableRecord {
         parents: vec![],
-        view: None,
         arguments: Vec::new(),
         key: impl_id.into(),
         methods: vec![],

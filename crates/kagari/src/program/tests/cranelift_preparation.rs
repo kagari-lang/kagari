@@ -2,15 +2,14 @@ use crate::program::native::NativeCompiler;
 use crate::program::tests::source_preparation::standard_engine;
 
 use crate::{
-    BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
     declaration_export::ModuleDecl,
     engine::{
         KagariEngine,
-        source::{ArtifactOptions, PreparationOptions},
+        source::PreparationOptions,
         source_bindings::{NativeBindings, NativeTarget},
     },
-    program::{Compilation, native::NativePreparationError},
+    program::native::NativePreparationError,
     runtime::Runtime as SdkRuntime,
 };
 use kagari_base::identity::{ModuleIdentity, PackageId};
@@ -108,14 +107,14 @@ fn scalar(runtime: &mut SdkRuntime, loaded: &InstalledProgram, entry: &str) -> i
 }
 
 #[test]
-fn source_and_encoded_mir_use_real_native_code_after_backend_and_program_drop() {
+fn source_mir_uses_real_native_code_after_backend_and_program_drop() {
     let package = PackageId::new("test");
     let declaration = ModuleDecl::from_source(
         ModuleIdentity::new(package.clone(), ["native_player"]).unwrap(),
         include_str!("../../../tests/fixtures/native_player.kgr"),
     )
     .unwrap();
-    for encoded in [false, true] {
+    {
         let first_value = Arc::new(AtomicI32::new(101));
         let second_value = Arc::new(AtomicI32::new(201));
         let first_host = Arc::downgrade(&first_value);
@@ -148,22 +147,15 @@ fn source_and_encoded_mir_use_real_native_code_after_backend_and_program_drop() 
             let checked = engine
                 .compile_snapshot(snapshot.with_packages(packages), file, &Default::default())
                 .unwrap();
-            if encoded {
-                let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
-                let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
-                Compilation::from_artifact(artifact, &Default::default(), &Default::default())
-                    .unwrap()
-            } else {
-                engine
-                    .prepare(
-                        &checked,
-                        PreparationOptions {
-                            retain_native_input: true,
-                            ..Default::default()
-                        },
-                    )
-                    .unwrap()
-            }
+            engine
+                .prepare(
+                    &checked,
+                    PreparationOptions {
+                        retain_native_input: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
         };
         let program = prepare(PLAYER_SOURCE);
         assert_eq!(PLAYER_SOURCE.matches("40 + 2 % 5").count(), 1);
@@ -375,14 +367,13 @@ fn unsupported_mir_selects_interpreter_before_any_script_instruction(
     let engine = standard_engine();
     // Preserve unsupported MIR operations for this backend-boundary fixture.
     // The native test above separately covers default constant folding.
-    let mut options = ArtifactOptions::default();
-    options.lowering.optimization = None;
-    let artifact = engine
-        .compile_to_artifact(SourceFile::new("fallback.kgr", source), options)
+    let options = PreparationOptions {
+        lowering: Default::default(),
+        retain_native_input: true,
+    };
+    let program = engine
+        .compile(SourceFile::new("fallback.kgr", source), options)
         .unwrap();
-    let artifact = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
-    let program =
-        Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
     let context = ExecutionContext {
         jit_policy: JitPolicy::Enabled,
         ..Default::default()
@@ -400,7 +391,15 @@ fn unsupported_mir_selects_interpreter_before_any_script_instruction(
         )
         .and_then(|native_code| (native_code).install(&mut runtime, &loaded))
         .unwrap();
-    assert!(matches!(prepared, PreparedNativeEntry::Unsupported { .. }));
+    let PreparedNativeEntry::Unsupported { diagnostics, .. } = &prepared else {
+        panic!("expected Cranelift to decline the body: {prepared:?}");
+    };
+    assert!(
+        diagnostics
+            .iter()
+            .any(|message| message.contains("Cranelift baseline")),
+        "{diagnostics:?}"
+    );
     runtime.collect_garbage().unwrap();
     let roots = runtime.gc_stats().root_registrations;
 
@@ -421,18 +420,15 @@ fn unsupported_mir_selects_interpreter_before_any_script_instruction(
 fn real_native_entries_keep_their_values_after_reload_and_collect_at_safepoints() {
     let engine = standard_engine();
     let prepare = |value| {
-        let artifact = engine
-            .compile_to_artifact(
+        engine
+            .compile(
                 SourceFile::new("versioned.kgr", format!("fn main() -> i32 {{ {value} }}")),
-                Default::default(),
+                PreparationOptions {
+                    retain_native_input: true,
+                    ..Default::default()
+                },
             )
-            .unwrap();
-        Compilation::from_artifact(
-            BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap(),
-            &Default::default(),
-            &Default::default(),
-        )
-        .unwrap()
+            .unwrap()
     };
     let old_program = prepare(42);
     let candidate = prepare(43);

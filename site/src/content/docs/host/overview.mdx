@@ -46,8 +46,9 @@ startup or requires a native code generator.
    selects the checked public entry and converts its argument tuple and result.
 
 Source compilation requires the SDK's `source` feature. A host loading a verified
-artifact instead needs neither the frontend nor packaged `.kgr` files. It still
-needs a matching provider for a native call such as `split_once`. See the
+artifact instead needs neither the frontend nor packaged `.kgr` files. It runs
+through the interpreter and still needs a matching provider for a native call
+such as `split_once`. See the
 <a href={source('docs/spec/artifacts.md')}>artifact feature boundaries</a>.
 
 ## Choose the entry and the argument list
@@ -78,8 +79,8 @@ should retain structured errors instead of treating every failure as a bad scrip
 - Compilation can return `EmbeddingError::Diagnostics` with source-aware records.
   Fixing a misspelled imported function happens here, before loading or effects.
 - Artifact preparation returns **`ProgramPreparationError`**, not `EmbeddingError`.
-  Cancellation, identity, artifact and feature-dependent native-input validation
-  failures belong to this separate preparation boundary.
+  Cancellation, identity and bytecode validation failures belong to this
+  separate preparation boundary. An artifact supplies no MIR for native preparation.
 - `LoadResult`, `RunResult` and `CompileResult` use `EmbeddingError`.
   Inspect `code()` and, where available, `error_trace()`; a missing binding at load
   time is not the same failure as a callback failing during execution.

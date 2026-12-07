@@ -24,7 +24,7 @@ use kagari_exec::{
     exec_types::named::NamedContract,
     updates::{
         CallRequirement, UpdateEvidence,
-        demands::{Coverage, expand_requests},
+        demands::{Coverage, Publication, expand_requests},
         limits::Budget,
     },
 };
@@ -110,7 +110,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
         arguments: vec![],
     };
     let coverage = Coverage {
-        evidence: &evidence,
+        publication: Publication::Evidence(&evidence),
         methods: slice::from_ref(&method),
         constructions: &[],
         layouts: &[],
@@ -147,7 +147,17 @@ fn contract_batches_materialize_each_concrete_demand_product() {
     let mut budget = Budget::new(Default::default(), &cancel).unwrap();
     let input = compilation(&checked);
     let initial = lower_program_to_mir(&input, &Default::default()).unwrap();
-    let proofs = proof_catalog(initial.modules(), &cancel).unwrap();
+    let proofs = proof_catalog(
+        initial.modules().iter().map(|module| {
+            (
+                &module.identity,
+                &module.abi,
+                module.enumerations.as_slice(),
+            )
+        }),
+        &cancel,
+    )
+    .unwrap();
     let batch = expand_requests(&envelope, &coverage, &proofs, &mut budget).unwrap();
     assert_eq!(batch.functions, [function.clone(), read.clone()]);
 
@@ -166,7 +176,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
     state
         .process(queue.module(owner).unwrap(), &inputs, &options)
         .unwrap();
-    let result = state.snapshot(&inputs, &options).unwrap();
+    let result = state.finish(&inputs, &options).unwrap();
     assert!(
         result
             .module
@@ -208,7 +218,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
         ModuleLowering::initialize(module, &inputs, &limited)
             .and_then(|mut state| {
                 state.process(queue.module(owner).unwrap(), &inputs, &limited)?;
-                state.snapshot(&inputs, &limited)
+                state.finish(&inputs, &limited)
             })
             .is_err()
     );
@@ -284,7 +294,7 @@ fn retained_methods_specialize_receiver_and_method_binders_independently() {
     let inputs = ModuleLoweringInputs::new(&input, &options.cancel).unwrap();
     let mut state = ModuleLowering::initialize(module, &inputs, &options).unwrap();
     state.process(&requests, &inputs, &options).unwrap();
-    let lowered = state.snapshot(&inputs, &options).unwrap();
+    let lowered = state.finish(&inputs, &options).unwrap();
     let methods = lowered
         .module
         .functions

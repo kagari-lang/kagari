@@ -1,6 +1,7 @@
 use super::providers::{bind_host, check, declaration, provider_engine};
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
+use crate::test_support::execution::prepare_source_jit;
 use crate::{
     context::{ExecutionContext, JitPolicy},
     declaration_export::ModuleDecl,
@@ -267,7 +268,7 @@ fn assert_source_index_path(field_prefix: bool) {
             .any(|item| item.code == "KG_TYPE_ARGUMENT_TYPE_MISMATCH"),
         "{diagnostics:?}"
     );
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         trace.lock().unwrap().clear();
         state.store(10, Ordering::SeqCst);
         let artifact = if encoded {
@@ -288,8 +289,11 @@ fn assert_source_index_path(field_prefix: bool) {
         runtime
             .register_host_root(HostObjectId(1), ty, HostSchemaEpoch::new(0))
             .unwrap();
-        let program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(program.program(), Default::default())
             .unwrap();

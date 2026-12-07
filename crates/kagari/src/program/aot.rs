@@ -1,11 +1,11 @@
-//! Build a single-entry deployment bundle from checked portable compiler input.
+//! Build a single-entry deployment bundle from checked source compilation.
 use crate::{
     aot::{AotError, BUILD_CONTRACT, check_cancel, read_bounded},
     program::Compilation,
 };
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::{ArtifactBuildOptions, KbcArtifact};
+use kagari_bytecode::artifact::KbcArtifact;
 use kagari_codegen::{BackendFunctionInput, object::ObjectBackend};
 use kagari_exec::{
     abi::{
@@ -34,26 +34,24 @@ pub struct AotBuild {
 }
 
 impl AotBuild {
-    /// Verify bytecode/MIR correspondence and emit exactly one requested entry.
-    /// Unsupported input and any compiler/configuration mismatch are build errors.
+    /// Emit one entry from a checked source compilation's matched bytecode and MIR.
+    /// Requires source preparation with `retain_native_input: true`; missing input,
+    /// unsupported entries and backend contract mismatches are build errors.
     pub fn compile(
-        artifact: KbcArtifact,
+        compilation: Compilation,
         entry: ProgramEntry<'_>,
         backend: &mut dyn ObjectBackend,
         cancel: &CancellationToken,
     ) -> Result<Self, AotError> {
         check_cancel(cancel)?;
-        let program = Compilation::from_artifact(artifact.clone(), &Default::default(), cancel)
-            .map_err(|e| AotError(e.to_string()))?;
-        let target = match entry {
-            ProgramEntry::Main => program.program().bytecode().entry_function(),
-            ProgramEntry::Export(path) => program.program().bytecode().exported_function(path),
-        }
-        .ok_or_else(|| AotError("selected AOT entry does not exist".into()))?;
-        let mir = program
-            .mir
-            .as_ref()
-            .ok_or_else(|| AotError("AOT build needs portable MIR".into()))?;
+        let missing_input = || {
+            AotError("AOT build requires a source compilation with retained native input".into())
+        };
+        let bytecode = compilation.aot_bytecode().ok_or_else(missing_input)?;
+        let mir = compilation.mir.as_ref().ok_or_else(missing_input)?;
+        let target = entry
+            .resolve_program(compilation.program().bytecode())
+            .ok_or_else(|| AotError("selected AOT entry does not exist".into()))?;
         let links = NativeLinkDescription::scalar();
         let input = BackendFunctionInput::new(
             &mir.modules()[target.module.index()],
@@ -94,19 +92,11 @@ impl AotBuild {
         let ExecutableEntryPoint::Symbol(symbol) = &code.entry else {
             return Err(AotError("object entry must be symbolic".into()));
         };
-        // Rebuild the envelope after dropping compiler input; preserve runtime origins.
-        let bytecode = KbcArtifact::from_program(
-            artifact.program,
-            ArtifactBuildOptions {
-                module_epoch: artifact.header.module_epoch,
-                debug: artifact.debug,
-                ..Default::default()
-            },
-            cancel,
-        )
-        .map_err(|e| AotError(e.to_string()))?
-        .to_bytes()
-        .map_err(|e| AotError(e.to_string()))?;
+        // Export the sealed bytecode, including diagnostic origins, without source or MIR.
+        let bytecode = KbcArtifact::from_verified(bytecode.clone(), Default::default(), cancel)
+            .map_err(|e| AotError(e.to_string()))?
+            .to_bytes()
+            .map_err(|e| AotError(e.to_string()))?;
         let manifest = NativeBundleManifest {
             magic: *b"KGAO",
             format: 1,

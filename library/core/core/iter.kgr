@@ -75,7 +75,7 @@ pub trait Iterator {
     /// `0`; a count that does not fit in `u64` traps rather than wrapping.
     fn count(self) -> u64 {
         var n = 0u64;
-        for item in self {
+        while val Some(_) = self.next() {
             n += 1u64;
         }
         n
@@ -84,7 +84,7 @@ pub trait Iterator {
     /// Returns the first matching item, or `None` if no item matches before the
     /// traversal ends. The match is consumed; the next item is left for the caller.
     fn find(self, predicate: fn(Self::Item) -> bool) -> Option<Self::Item> {
-        for item in self {
+        while val Some(item) = self.next() {
             if predicate(item) {
                 return Some(item);
             }
@@ -94,7 +94,7 @@ pub trait Iterator {
 
     /// Stops at the first true result; empty input returns false.
     fn any(self, predicate: fn(Self::Item) -> bool) -> bool {
-        for item in self {
+        while val Some(item) = self.next() {
             if predicate(item) {
                 return true;
             }
@@ -104,7 +104,7 @@ pub trait Iterator {
 
     /// Stops at the first false result; empty input returns true.
     fn all(self, predicate: fn(Self::Item) -> bool) -> bool {
-        for item in self {
+        while val Some(item) = self.next() {
             if !predicate(item) {
                 return false;
             }
@@ -114,7 +114,7 @@ pub trait Iterator {
 
     /// Calls the action once per item in order, stopping at the first `None`.
     fn for_each(self, action: fn(Self::Item) ->()) {
-        for item in self {
+        while val Some(item) = self.next() {
             action(item);
         }
     }
@@ -156,14 +156,15 @@ pub trait IteratorExt: Iterator {
     /// Builds a destination from this cursor at its current position. Specify the
     /// result type or use `items.collect::<Last>()` as in the `FromIterator` example.
     fn collect<D: FromIterator<Self::Item>>(self) -> D {
-        <D as FromIterator<Self::Item>>::from_iter(self)
+        val cursor: Iterator<Item = Self::Item> = self;
+        <D as FromIterator<Self::Item>>::from_iter(cursor)
     }
 
     /// Replaces the accumulator with `step(accumulator, item)` for each item
     /// in order. Empty input returns `initial` without calling `step`.
     fn fold<A>(self, initial: A, step: fn(A, Self::Item) -> A) -> A {
         var result = initial;
-        for item in self {
+        while val Some(item) = self.next() {
             result = step(result, item);
         }
         result
@@ -172,37 +173,35 @@ pub trait IteratorExt: Iterator {
     /// Sums the remaining items using the chosen result type's `Sum` implementation.
     /// For example, `items.sum::<Total>()` uses the addition rule in the `Sum` example.
     fn sum<D: Sum<Self::Item>>(self) -> D {
-        <D as Sum<Self::Item>>::sum(self)
+        val cursor: Iterator<Item = Self::Item> = self;
+        <D as Sum<Self::Item>>::sum(cursor)
     }
 
     /// Multiplies the remaining factors using the chosen result type's `Product`
     /// implementation, which also determines what an empty product returns.
     fn product<D: Product<Self::Item>>(self) -> D {
-        <D as Product<Self::Item>>::product(self)
+        val cursor: Iterator<Item = Self::Item> = self;
+        <D as Product<Self::Item>>::product(cursor)
     }
 }
 
 impl<I: Iterator> IteratorExt for I {}
 
-/// Supplies the cursor used by `for item in source`. Implement this on a
-/// collection by choosing an `Iter` type and returning a cursor from `iter`.
-/// A loop calls `iter` once, then `next` until `None` or an early exit. An iterator
-/// is already iterable: calling `iter` on it continues at its current position.
+/// Supplies the cursor used by `for item in source`. A loop calls `iter` once,
+/// then `next` until `None` or an early exit. `Iterator<Item = T>` values are
+/// iterable without resetting the cursor. A concrete cursor must implement
+/// `Iterable` explicitly to serve as a loop source.
 #[lang = "iterable"]
 pub trait Iterable {
     /// The value bound to the loop pattern on each successful pull.
     type Item;
 
-    /// The cursor returned by `iter`; its item must agree with this source's item.
-    type Iter: Iterator<Item = Self::Item>;
-
     /// Obtains a cursor without requesting its first item.
-    fn iter(self) -> Self::Iter;
+    fn iter(self) -> Iterator<Item = Self::Item>;
 }
 
 impl<T> Iterable for Iterator<Item = T> {
     type Item = T;
-    type Iter = Iterator<Item = T>;
 
     fn iter(self) -> Iterator<Item = T> {
         self
@@ -314,6 +313,14 @@ impl<T, U> Iterator for MapIterator<T, U> {
     }
 }
 
+impl<T, U> Iterable for MapIterator<T, U> {
+    type Item = U;
+
+    fn iter(self) -> Iterator<Item = U> {
+        self
+    }
+}
+
 /// A `filter` cursor keeps matching items in source order. A source `None` ends
 /// only the current pull; a later `next` can find another match.
 pub struct FilterIterator<T> {
@@ -334,6 +341,14 @@ impl<T> Iterator for FilterIterator<T> {
     }
 }
 
+impl<T> Iterable for FilterIterator<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self
+    }
+}
+
 /// The bounded cursor returned by `take`. Aliases share the remaining allowance.
 pub struct TakeIterator<T> {
     val source: Iterator<Item = T>,
@@ -350,6 +365,14 @@ impl<T> Iterator for TakeIterator<T> {
         val item = self.source.next()?;
         self.remaining -= 1u64;
         Some(item)
+    }
+}
+
+impl<T> Iterable for TakeIterator<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self
     }
 }
 
@@ -373,6 +396,14 @@ impl<T, U> Iterator for FilterMapIterator<T, U> {
     }
 }
 
+impl<T, U> Iterable for FilterMapIterator<T, U> {
+    type Item = U;
+
+    fn iter(self) -> Iterator<Item = U> {
+        self
+    }
+}
+
 /// A `skip` cursor shares its progress with its copies. If two items have already
 /// been skipped through one copy of `items.skip(3)`, another skips only one more.
 pub struct SkipIterator<T> {
@@ -389,6 +420,14 @@ impl<T> Iterator for SkipIterator<T> {
             self.remaining -= 1u64;
         }
         self.source.next()
+    }
+}
+
+impl<T> Iterable for SkipIterator<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self
     }
 }
 
@@ -410,6 +449,14 @@ impl<T> Iterator for EnumerateIterator<T> {
     }
 }
 
+impl<T> Iterable for EnumerateIterator<T> {
+    type Item = (u64, T);
+
+    fn iter(self) -> Iterator<Item = (u64, T)> {
+        self
+    }
+}
+
 /// A `zip` cursor yields `(left, right)` only when both sides supply an item.
 /// After `None`, another `next` tries the left side again rather than caching exhaustion.
 pub struct ZipIterator<L, R> {
@@ -424,6 +471,14 @@ impl<L, R> Iterator for ZipIterator<L, R> {
         val left = self.left.next()?;
         val right = self.right.next()?;
         Some((left, right))
+    }
+}
+
+impl<L, R> Iterable for ZipIterator<L, R> {
+    type Item = (L, R);
+
+    fn iter(self) -> Iterator<Item = (L, R)> {
+        self
     }
 }
 
@@ -445,5 +500,13 @@ impl<T> Iterator for ChainIterator<T> {
             self.switched = true;
         }
         return self.right.next();
+    }
+}
+
+impl<T> Iterable for ChainIterator<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self
     }
 }

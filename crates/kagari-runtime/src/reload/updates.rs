@@ -17,7 +17,7 @@ use kagari_exec::{
     updates::{
         DemandEnvelope, UpdateEvidence,
         correspondence::import_verified_evidence,
-        demands::{Coverage, check_coverage, publication_demands, union_demands},
+        demands::{Coverage, Publication, check_coverage, publication_demands, union_demands},
         initializers::compare_initializers,
         limits::{Budget, UpdateError},
     },
@@ -191,7 +191,7 @@ fn prepare_records(
         check_coverage(
             &demands,
             &Coverage {
-                evidence: &evidence,
+                publication: Publication::Evidence(&evidence),
                 methods: &facts.methods,
                 constructions: &facts.constructions,
                 layouts: &facts.layouts,

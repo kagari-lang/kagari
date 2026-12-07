@@ -298,13 +298,12 @@ fn main() {}
         &Default::default(),
     ));
     let outputs =
-        traits::iteration_outputs(Protocol::Iterable, receiver, &catalog, &Default::default())
+        traits::iteration_outputs(Protocol::Iterator, receiver, &catalog, &Default::default())
             .unwrap();
-    let iterable = Protocol::Iterable.nominal(&catalog).unwrap();
     assert_eq!(
         outputs[definitions
             .member(
-                &iterable.declaration,
+                &interface.declaration,
                 DefinitionKind::AssociatedType,
                 "Item",
                 0
@@ -312,17 +311,7 @@ fn main() {}
             .unwrap()],
         Ty::builtin(BuiltinType::I32)
     );
-    assert_eq!(
-        outputs[definitions
-            .member(
-                &iterable.declaration,
-                DefinitionKind::AssociatedType,
-                "Iter",
-                0
-            )
-            .unwrap()],
-        *receiver
-    );
+    assert_eq!(outputs.len(), 1);
 }
 
 #[test]

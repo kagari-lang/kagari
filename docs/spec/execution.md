@@ -139,8 +139,9 @@ This tier is optional.
 ## Common executable contract
 
 Verified MIR and carried ABI facts define the shared executable contract. Bytecode
-is the interpreter target; portable MIR is independently reverified for native
-preparation and must reproduce the same complete bytecode program canonically.
+is the interpreter target. Source-backed JIT uses optional in-memory verified MIR
+paired with bytecode lowered from that same MIR. `.kbc` artifacts contain bytecode
+and metadata, not MIR; ordinary artifact execution still uses the interpreter.
 
 This means:
 

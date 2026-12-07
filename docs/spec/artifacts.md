@@ -14,15 +14,15 @@ The semantic bytecode model is defined in [bytecode.md](bytecode.md).
 
 - support precompiled script distribution and faster loading
 - make artifact compatibility explicit
-- preserve enough metadata for verification, diagnostics, hot reload, GC, and JIT
+- preserve enough metadata for verification, diagnostics, hot reload and GC
 - keep the binary encoding versioned separately from language semantics
 - reject stale or incompatible artifacts before execution
 
 ## Artifact Role
 
-A `.kbc` artifact is precompiled Kagari bytecode plus metadata.
-It is not native code. [AOT bundles](aot.md) pair verified bytecode with a separately
-trusted native image and deployment manifest.
+A `.kbc` artifact is precompiled Kagari bytecode plus metadata. It contains
+neither serialized MIR nor native code. [AOT bundles](aot.md) pair verified
+bytecode with a separately trusted native image and deployment manifest.
 It is not trusted without validation.
 
 Artifacts may be used by:
@@ -65,8 +65,8 @@ This unpublished schema uses the identifiers below without an old-schema reader.
 
 ## Current executable contract
 
-Current products use KBC format v116, `kagari-runtime-abi-v139`, `KMIR` v14
-and runtime-helper ABI v6. Native bindings use module-qualified declaration IDs;
+Current products use KBC format v116, `kagari-runtime-abi-v139` and
+runtime-helper ABI v6. Native bindings use module-qualified declaration IDs;
 the provider descriptor and its separate per-contract version are removed. Unsupported versioned products are rejected before execution without a migration
 reader. Unpublished schema changes below retain these identifiers, not old readers.
 
@@ -148,10 +148,13 @@ import references. The native import must match the exact implementation member
 and applied trait signature. Both callable targets retain their implementation
 generation and share frame, callback-return and cleanup validation.
 
-Interface construction records carry checked construction identities, applied
-arguments, parent views and result adapters. Receiver comparison capabilities
-require separately selected operation evidence. Dynamic admission
-validates the complete applied member/parent surface, including uncalled members.
+Interface construction records carry checked construction identities, exact
+applied arguments and associated outputs, and declared parent views. Ordinary
+method results use their checked types: `Iterable<Item = T>::iter` returns an
+`Iterator<Item = T>` interface without special result adaptation. Receiver
+comparison capabilities require separately selected operation evidence. Dynamic
+admission validates the complete applied member/parent surface, including
+uncalled members.
 
 Call records and declared `MakeInterface` targets retain concrete
 construction selections independently of method slots. Selected implementations
@@ -313,10 +316,8 @@ root module, module/function counts and `validation=envelope+bytecode`. The root
 module is not an assertion about public exports or an entry function. The hash is
 content identity, not authentication or a live runtime generation.
 
-Optional portable MIR is opaque: presence is reported as `present, not semantically
-checked`, and its buffer is released during preparation. Disassembly does not
-establish MIR/bytecode correspondence, native eligibility, signature authentication
-or host linkability. A valid custom-native contract can be inspected without its
+Disassembly does not establish native eligibility, signature authentication or
+host linkability. A valid custom-native contract can be inspected without its
 Rust provider, but that does not establish that it can execute in a particular host.
 See [library ownership](../architecture.md#offline-bytecode-inspection) and
 [output semantics](bytecode.md#disassembly-output).
@@ -330,8 +331,8 @@ set enables both `source` and `native`; hosts may disable defaults and select:
 | --- | --- | --- |
 | None | Validate/load/reload artifacts and interpret bytecode | No compiler, HIR, syntax, MIR, codegen or concrete backend |
 | `source` | Source analysis and artifact emission, plus bytecode execution | Compiler source/HIR/syntax/MIR enabled; no codegen required |
-| `native` | Decode verified portable MIR, compile through a trusted backend, install and execute | Compiler core/MIR/codegen enabled; no HIR or syntax |
-| `source,native` | Both paths | Combination of the above |
+| `native` | Native preparation and installation APIs; no source compilation and no native input from artifacts | Compiler core/MIR/codegen enabled; no HIR or syntax |
+| `source,native` | Source compilation can retain verified MIR for native preparation through a trusted backend, or emit bytecode for ordinary execution | Combination of the above |
 
 The optional SDK `stdlib` feature enables `source` and the authored standard
 installer; it is not part of the default set. Frontend-free hosts that need the
@@ -355,11 +356,11 @@ installation. Both use the same prepared-program validation and interpreter. Sou
 artifact bytes are bounded before admission; browser-owned results are converted
 while rooted, without exposing heap addresses.
 
-`Program::from_artifact` validates the envelope and bytecode without a frontend;
-portable MIR remains opaque beyond its envelope bounds and integrity. With
-`native` enabled, SDK `Compilation::from_artifact` also checks portable MIR and
-canonical bytecode correspondence for native preparation. A source-only build can still emit portable MIR for a
-separate native-enabled consumer. Native backends are supplied by the host.
+`Program::from_artifact` validates the envelope and bytecode without a frontend.
+SDK `Compilation::from_artifact` wraps that verified program without a source
+compilation context or native input, even with `native` enabled or with retained
+source text attached. For native preparation, keep the verified MIR paired with
+bytecode in the source-backed `Compilation` and supply a trusted backend.
 
 Loading and reload accept shared prepared programs. Runtime instances, host
 bindings and installed native handles remain separate for each runtime. CLI source
@@ -379,10 +380,10 @@ including that Runtime's production, build and host test graphs exclude stdlib.
 The full CI invocation, `uv run python scripts/check_features.py`, also builds
 standalone consumers with no features, `source`, `native` and `source,native`,
 using the repository's locked dependency versions and normal target directory.
-The native-only consumer runs real Cranelift code from the tracked portable
-artifact, without script source text or production HIR/syntax dependencies.
-Workspace dev-feature unification is not used as proof of isolation. Pending
-migrations and genuinely carried errors belong to the
+Artifact execution in these consumers is interpreter execution; native support
+does not make the artifact a JIT input. Workspace dev-feature unification is not
+used as proof of isolation. Pending migrations and genuinely carried errors
+belong to the
 [roadmap](../implementation-roadmap.md).
 
 ## Logical Layout
@@ -397,14 +398,12 @@ KbcArtifact {
   verification: VerificationMetadata,
   debug: DebugMetadata?,
   signatures: ArtifactSignatures?,
-  portable_mir: PortableMir?
 }
 ```
 
 The current format identifiers are defined in
-[artifact.rs](../../crates/kagari-bytecode/src/artifact.rs),
-[version.rs](../../crates/kagari-exec/src/abi/version.rs) and the
-[MIR codec](../../crates/kagari-mir/src/codec.rs). They remain unchanged for
+[artifact.rs](../../crates/kagari-bytecode/src/artifact.rs) and
+[version.rs](../../crates/kagari-exec/src/abi/version.rs). They remain unchanged for
 unpublished internal schema edits; development artifacts must be regenerated.
 There is no compatibility reader for retired layouts.
 
@@ -476,12 +475,6 @@ checks dynamic arguments and write access before publication. Program-local path
 slots do not select runtime descriptor IDs directly. Diagnostic labels are
 excluded from path identity and cannot retarget pinned bindings.
 
-PortableMir is an optional opaque byte payload covered by the content hash and
-section table. Its declared length is bounded before element decoding and the
-complete envelope must fit the same 64 MiB limit. The bytecode crate neither
-depends on MIR nor interprets the payload. A MIR-aware consumer validates and
-adopts it through the MIR codec and verifies the resulting executable lowering;
-bytecode-only loading still validates its envelope integrity and limits.
 
 ## Header
 
@@ -652,11 +645,10 @@ untrusted bytes were produced by a trusted compiler. They do not parse source,
 fetch files, confer call authority or weaken executable verification. Attachment to
 an already verified product requires correspondence with that product's executable
 fingerprint and retained source-manifest anchors.
-Source retention is independent of local/debug information and optional portable MIR;
-stripping either does not imply stripping source, and retaining MIR does not imply
-retaining source. Native/intrinsic provenance is diagnostic, never fabricated script
-text. Runtime snapshots retain source metadata without executable leases; see the
-[source inspection API](embedding-api.md#exact-source-inspection).
+Source retention is independent of local/debug information. Stripping debug
+information does not imply stripping source. Native/intrinsic provenance is
+diagnostic, never fabricated script text. Runtime snapshots retain source metadata
+without executable leases; see the [source inspection API](embedding-api.md#exact-source-inspection).
 
 ## Hot Reload
 
@@ -674,9 +666,11 @@ update report `MissingCompilationContext`, not reuse the previous source baselin
 
 ## JIT Interaction
 
-JIT artifacts are separate from `.kbc` artifacts.
-
-A `.kbc` artifact may include metadata useful for JIT compilation, but it does not contain machine code.
+During MC01–MC02, `.kbc` artifacts are bytecode-only and cannot be used as JIT
+input. The portable MIR section and codec have been removed, with no legacy
+reader. Ordinary verified artifact interpretation is unchanged. Source-backed
+[JIT](jit.md) and [AOT builds](aot.md) use in-memory verified MIR instead. MC03
+plans to restore source-free JIT directly from `.kbc` bytecode, not serialized MIR.
 Machine-code caching across process restarts is outside the baseline JIT scope.
 
 ## Acceptance Criteria
@@ -687,7 +681,7 @@ The artifact format is complete when:
 - incompatible artifacts are rejected before execution
 - bytecode verification runs before publication
 - debug metadata can be preserved or stripped without semantic changes
-- artifacts carry enough metadata for hot reload, GC safepoints, typed path validation, and JIT compilation
+- artifacts carry enough metadata for hot reload, GC safepoints and typed path validation
 - source loading and artifact loading produce the same module identity model
 
 Loading compares required common native declarations and external schema/path

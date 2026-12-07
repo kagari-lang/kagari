@@ -17,7 +17,7 @@ use crate::{
             cache::DescriptionKey,
             description::{
                 InterfaceDescription, InterfaceMethodBinding, InterfaceParentBinding,
-                InterfaceResultBinding,
+                InterfaceTableBinding,
             },
         },
     },
@@ -34,7 +34,6 @@ pub(crate) struct InterfaceRequest<'table> {
     pub(crate) table: usize,
     pub(crate) arguments: &'table [TypeArgument],
     pub(crate) environment: Option<&'table TypeEnvironment>,
-    pub(crate) view: bool,
 }
 
 pub(crate) struct PreparedInterface {
@@ -54,7 +53,6 @@ impl Runtime {
             table: table_index,
             arguments,
             environment: construction_environment,
-            view: use_view,
         } = request;
         self.resources.poll_execution()?;
         let invalid = || RuntimeError::module_validation("invalid interface implementation table");
@@ -109,7 +107,6 @@ impl Runtime {
         let key = DescriptionKey {
             owner: implementation.key(),
             table: table_index,
-            view: use_view,
             arguments: arguments
                 .iter()
                 .map(|argument| argument.identity(implementation).ok_or_else(invalid))
@@ -168,23 +165,13 @@ impl Runtime {
         if !concrete_type.is_concrete() {
             return Err(invalid());
         }
-        let TyKind::Trait(interface_type) = table.trait_type.kind() else {
+        let TyKind::Trait(interface) = table.trait_type.kind() else {
             return Err(invalid());
         };
         if !table.trait_type.is_concrete() {
             return Err(invalid());
         }
-        let view = if use_view {
-            Some(linked.view.as_ref().ok_or_else(invalid)?)
-        } else {
-            None
-        };
-        let view_interface = view
-            .map(|view| substitution.apply_nominal(&view.interface, &Default::default()))
-            .transpose()
-            .map_err(|_| invalid())?;
-        let interface_type = view_interface.as_ref().unwrap_or(interface_type);
-        let interface_declaration = &interface_type.declaration;
+        let interface_declaration = &interface.declaration;
         let module = interface_declaration.module();
         let trait_contract = implementation
             .members()
@@ -238,23 +225,10 @@ impl Runtime {
             if candidates.next().is_some() {
                 return Err(invalid());
             }
-            let result_adapter = view
-                .and_then(|view| {
-                    view.results
-                        .iter()
-                        .find(|adapter| adapter.method == method_id)
-                })
-                .map(|adapter| {
-                    calls::interface_binding(
-                        implementation,
-                        &adapter.implementation,
-                        environment.clone(),
-                    )
-                })
-                .transpose()?;
+
             methods.push(Some(InterfaceMethodBinding {
                 identity: Default::default(),
-                result_adapter,
+
                 method: method_id,
                 target: slot.target,
                 parameter_types: method
@@ -266,16 +240,13 @@ impl Runtime {
                 return_type: method.signature.return_type.clone(),
             }));
         }
-        let receiver_table = InterfaceResultBinding {
+        let receiver_table = InterfaceTableBinding {
             owner: implementation.clone(),
             table: table_index,
             arguments: concrete_arguments.clone(),
             environment: environment.clone(),
         };
-        let interface_type = Ty::interface(interface_type.clone());
-        if !interface_type.is_concrete() {
-            return Err(invalid());
-        }
+
         let description = Arc::new(InterfaceDescription {
             receiver_table,
             parents: linked
@@ -295,20 +266,13 @@ impl Runtime {
                             &parent.implementation,
                             environment.clone(),
                         )?,
-                        view: parent.view,
                     })
                 })
                 .collect::<Result<_, RuntimeError>>()?,
             concrete_type,
             concrete_expression: template.for_type.clone(),
-            interface_type,
-            interface_expression: match view {
-                Some(view) => Ty::interface(view.interface.clone()),
-                None => match template.trait_type.kind() {
-                    TyKind::Trait(_) => template.trait_type.clone(),
-                    _ => return Err(invalid()),
-                },
-            },
+            interface_type: table.trait_type,
+            interface_expression: template.trait_type.clone(),
             environment,
             implementation: implementation.clone(),
             methods,

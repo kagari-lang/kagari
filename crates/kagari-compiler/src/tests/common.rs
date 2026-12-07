@@ -7,11 +7,17 @@ use crate::{
         program::{SourceProgramError, lower_program_to_mir},
     },
 };
-use kagari_base::identity::{
-    ModuleIdentity,
-    definition::{DefinitionId, DefinitionSegment},
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{
+        ModuleIdentity,
+        definition::{DefinitionId, DefinitionSegment},
+    },
 };
-use kagari_bytecode::program::{BytecodeProgram, updates as bytecode_updates};
+use kagari_bytecode::{
+    artifact::KbcArtifact,
+    program::{BytecodeProgram, updates as bytecode_updates, verified::VerifiedBytecodeProgram},
+};
 use kagari_mir::{
     function::MirModule,
     program::{VerifiedMirProgram, updates as mir_updates, verify_program},
@@ -131,6 +137,20 @@ fn bytecode_from_mir(mir: &VerifiedMirProgram) -> BytecodeProgram {
     lower_program_to_bytecode(mir, &Default::default())
         .map(|program| program.into_unverified())
         .expect("program bytecode lowering should succeed")
+}
+
+/// Import the bytecode with no source attachment or retained compiler input.
+pub(crate) fn source_free_bytecode(
+    mir: &VerifiedMirProgram,
+    cancel: &CancellationToken,
+) -> VerifiedBytecodeProgram {
+    let code = lower_program_to_bytecode(mir, cancel).unwrap();
+    let artifact = KbcArtifact::from_verified(code, Default::default(), cancel).unwrap();
+    KbcArtifact::from_bytes(&artifact.to_bytes().unwrap())
+        .unwrap()
+        .into_verified(&Default::default(), cancel)
+        .unwrap()
+        .into_bytecode()
 }
 
 /// Module transformation tests revalidate the edited root within its original

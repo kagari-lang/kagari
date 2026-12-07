@@ -1,6 +1,6 @@
 use crate::program::native::NativeCompiler;
 use crate::program::tests::source_preparation::standard_engine;
-use kagari_bytecode::artifact::{ArtifactBuildOptions, KbcArtifact};
+use kagari_bytecode::artifact::KbcArtifact;
 #[cfg(feature = "native")]
 use kagari_runtime::error::RuntimeErrorKind;
 use kagari_runtime::reload::ReloadValidationError;
@@ -19,12 +19,9 @@ use std::sync::{
 
 use crate::{
     context::{ExecutionContext, JitPolicy},
-    engine::{
-        KagariEngine,
-        source::{ArtifactOptions, NativeInputExport},
-    },
+    engine::{KagariEngine, source::PreparationOptions},
     program::{
-        Compilation, CompilationPreparationError,
+        Compilation,
         native::{NativeCode, NativePreparationError},
     },
 };
@@ -166,28 +163,27 @@ fn context() -> ExecutionContext {
     }
 }
 
-fn prepare(engine: &KagariEngine, native: NativeInputExport) -> Compilation {
-    prepare_source(engine, native, "fn main() {}")
+fn prepare(engine: &KagariEngine) -> Compilation {
+    prepare_source(engine, "fn main() {}")
 }
 
-fn prepare_source(engine: &KagariEngine, native: NativeInputExport, source: &str) -> Compilation {
-    let artifact = engine
-        .compile_to_artifact(
+fn prepare_source(engine: &KagariEngine, source: &str) -> Compilation {
+    engine
+        .compile(
             SourceFile::new("shared", source),
-            ArtifactOptions {
-                native_input: native,
+            PreparationOptions {
+                retain_native_input: true,
                 ..Default::default()
             },
         )
-        .unwrap();
-    Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        .unwrap()
 }
 
 #[test]
 fn disabled_installation_validates_before_choosing_local_fallback() {
     let mut compiler = NativeCompiler::default();
     let engine = standard_engine();
-    let program = prepare(&engine, NativeInputExport::PortableMir);
+    let program = prepare(&engine);
     let mut runtime = engine.runtime(Default::default());
     let loaded = runtime
         .load_program(program.program(), Default::default())
@@ -218,7 +214,7 @@ fn disabled_installation_validates_before_choosing_local_fallback() {
     assert_eq!(&jit.diagnostics, diagnostics);
     drop(report.return_value);
 
-    let other = prepare(&engine, NativeInputExport::PortableMir);
+    let other = prepare(&engine);
     assert!(matches!(
         {
             let native_code = compiler.prepare(
@@ -280,7 +276,7 @@ impl ExecutionObserver for Observer {
 fn execution_policy_preserves_cancellation_observers_and_native_failures() {
     let mut compiler = NativeCompiler::default();
     let engine = standard_engine();
-    let program = prepare(&engine, NativeInputExport::PortableMir);
+    let program = prepare(&engine);
     let enabled = context();
     let mut runtime = engine.runtime(enabled.clone());
     let loaded = runtime
@@ -385,7 +381,6 @@ fn caches_products_across_runtimes_and_retains_them_after_backend_drop() {
     let engine = standard_engine();
     let program = prepare_source(
         &engine,
-        NativeInputExport::PortableMir,
         "mod implementation { pub fn unit() {} } pub use crate::implementation::unit as run; pub use crate as again; fn main() {}",
     );
     let copy = program.clone();
@@ -467,8 +462,8 @@ fn caches_products_across_runtimes_and_retains_them_after_backend_drop() {
 fn rejects_equal_but_distinct_versions_at_native_installation() {
     let mut compiler = NativeCompiler::default();
     let engine = standard_engine();
-    let first = prepare(&engine, NativeInputExport::PortableMir);
-    let second = prepare(&engine, NativeInputExport::PortableMir);
+    let first = prepare(&engine);
+    let second = prepare(&engine);
     let mut runtime = engine.runtime(context());
     let loaded = runtime
         .load_program(first.program(), Default::default())
@@ -495,7 +490,16 @@ fn missing_input_and_unsupported_functions_fall_back_but_compiler_errors_do_not(
     let engine = standard_engine();
     let context = context();
     let mut runtime = engine.runtime(context.clone());
-    let bytecode = prepare(&engine, NativeInputExport::BytecodeOnly);
+    let artifact = engine
+        .compile_to_artifact(
+            SourceFile::new("shared", "fn main() {}"),
+            Default::default(),
+        )
+        .unwrap();
+    let artifact = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
+    let bytecode =
+        Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+    assert!(!bytecode.has_native_input());
     let loaded = runtime
         .load_program(bytecode.program(), Default::default())
         .unwrap();
@@ -520,7 +524,7 @@ fn missing_input_and_unsupported_functions_fall_back_but_compiler_errors_do_not(
             .status,
         JitExecutionStatus::InterpreterFallback
     );
-    let program = prepare(&engine, NativeInputExport::PortableMir);
+    let program = prepare(&engine);
     let loaded = runtime
         .load_program(program.program(), Default::default())
         .unwrap();
@@ -563,7 +567,7 @@ fn missing_input_and_unsupported_functions_fall_back_but_compiler_errors_do_not(
 fn cancellation_discards_compilation_results_and_can_be_retried() {
     let mut compiler = NativeCompiler::default();
     let engine = standard_engine();
-    let program = prepare(&engine, NativeInputExport::PortableMir);
+    let program = prepare(&engine);
     let mut runtime = engine.runtime(context());
     let loaded = runtime
         .load_program(program.program(), Default::default())
@@ -595,38 +599,10 @@ fn cancellation_discards_compilation_results_and_can_be_retried() {
 }
 
 #[test]
-fn mismatched_artifact_native_input_is_rejected_before_loading() {
-    let engine = standard_engine();
-    let artifact = engine
-        .compile_to_artifact(SourceFile::new("a", "fn main() {}"), Default::default())
-        .unwrap();
-    let other = engine
-        .compile_to_artifact(
-            SourceFile::new("a", "fn main() -> i32 { 1 }"),
-            Default::default(),
-        )
-        .unwrap();
-    // Construct a valid envelope with independently supplied compiler input.
-    let artifact = KbcArtifact::from_program(
-        artifact.program,
-        ArtifactBuildOptions {
-            portable_mir: other.portable_mir,
-            ..Default::default()
-        },
-        &Default::default(),
-    )
-    .unwrap();
-    assert!(matches!(
-        Compilation::from_artifact(artifact, &Default::default(), &Default::default()),
-        Err(CompilationPreparationError::NativeInput(_))
-    ));
-}
-
-#[test]
 fn bounded_cache_keeps_existing_entries_usable_after_capacity_is_reached() {
     let mut compiler = NativeCompiler::default();
     let engine = standard_engine();
-    let program = prepare(&engine, NativeInputExport::PortableMir);
+    let program = prepare(&engine);
     let mut runtime = engine.runtime(context());
     let loaded = runtime
         .load_program(program.program(), Default::default())
@@ -678,7 +654,7 @@ fn bounded_cache_keeps_existing_entries_usable_after_capacity_is_reached() {
 fn pre_cancelled_requests_do_not_compile() {
     let mut compiler = NativeCompiler::default();
     let engine = standard_engine();
-    let program = prepare(&engine, NativeInputExport::PortableMir);
+    let program = prepare(&engine);
     let mut runtime = engine.runtime(Default::default());
     let loaded = runtime
         .load_program(program.program(), Default::default())
@@ -700,8 +676,8 @@ fn pre_cancelled_requests_do_not_compile() {
 fn reload_reuses_candidate_code_and_keeps_old_native_entries_version_pinned() {
     let mut compiler = NativeCompiler::default();
     let engine = standard_engine();
-    let old_program = prepare(&engine, NativeInputExport::PortableMir);
-    let candidate = prepare(&engine, NativeInputExport::PortableMir);
+    let old_program = prepare(&engine);
+    let candidate = prepare(&engine);
     let context = context();
     let mut runtime = engine.runtime(context.clone());
     let old = runtime

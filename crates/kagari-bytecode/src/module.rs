@@ -190,8 +190,6 @@ impl BytecodeSemanticSlots {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceTableRecord {
-    /// Optional dynamic surface that hides a concrete associated iterator.
-    pub view: Option<InterfaceViewRecord>,
     /// Ordered concrete impl arguments. An empty record for a generic template
     /// has no executable slots and cannot be selected by construction.
     pub arguments: Vec<Ty>,
@@ -204,20 +202,6 @@ pub struct InterfaceTableRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceParentRecord {
     pub interface: NominalTy,
-    pub implementation: InterfaceTableApplication,
-    pub view: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InterfaceViewRecord {
-    pub interface: NominalTy,
-    /// Only changed return representations have an adapter; raw slots remain exact.
-    pub results: Vec<InterfaceResultAdapter>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InterfaceResultAdapter {
-    pub method: DefinitionId,
     pub implementation: InterfaceTableApplication,
 }
 

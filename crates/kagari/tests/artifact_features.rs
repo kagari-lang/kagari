@@ -6,19 +6,11 @@ mod fixture_source;
 #[cfg(feature = "native")]
 use kagari::context::JitPolicy;
 #[cfg(feature = "native")]
-use kagari::program::CompilationPreparationError;
+use kagari::program::Compilation;
 #[cfg(feature = "native")]
 use kagari::program::native::NativeCompiler;
-use kagari::{
-    context::ExecutionContext,
-    program::{Compilation, Program},
-    runtime::Runtime,
-};
-use kagari_bytecode::{
-    artifact::{ArtifactBuildOptions, KbcArtifact},
-    native_input::PortableMir,
-    program::verify_program,
-};
+use kagari::{context::ExecutionContext, program::Program, runtime::Runtime};
+use kagari_bytecode::{artifact::KbcArtifact, program::verify_program};
 use kagari_runtime::{
     RuntimeConfig,
     error::RuntimeErrorKind,
@@ -406,47 +398,6 @@ fn source_free_native_imports_reject_forged_signatures() {
     }
 }
 
-#[test]
-fn native_payload_interpretation_follows_the_feature_boundary() {
-    let valid = editable_artifact();
-    let malformed = KbcArtifact::from_program(
-        valid.program,
-        ArtifactBuildOptions {
-            portable_mir: Some(PortableMir { bytes: vec![0xff] }),
-            ..Default::default()
-        },
-        &Default::default(),
-    )
-    .unwrap();
-    // The envelope is valid in both builds; only native-enabled preparation reads MIR.
-    malformed
-        .validate_for_loader(&Default::default(), &Default::default())
-        .unwrap();
-    let result = Compilation::from_artifact(malformed, &Default::default(), &Default::default());
-    #[cfg(feature = "native")]
-    assert!(matches!(
-        result,
-        Err(CompilationPreparationError::NativeInput(_))
-    ));
-    #[cfg(not(feature = "native"))]
-    {
-        let program = result.unwrap();
-        let context = ExecutionContext::default();
-        let mut runtime = fixture_runtime(Default::default(), Default::default(), context.clone());
-        let loaded = runtime
-            .load_program(program.program(), Default::default())
-            .unwrap();
-        assert_eq!(
-            runtime
-                .execute(&loaded, ProgramEntry::Main, &[], &context)
-                .unwrap()
-                .return_value
-                .as_i32(),
-            Some(42)
-        );
-    }
-}
-
 #[cfg(feature = "stdlib")]
 #[test]
 fn portable_fixture_matches_source_emission() {
@@ -455,135 +406,13 @@ fn portable_fixture_matches_source_emission() {
 }
 
 #[cfg(feature = "native")]
-mod native {
-    use super::*;
-    use kagari_codegen::{
-        BackendConfiguration, BackendFunctionInput, CodegenBackend, diagnostic::BackendCompileError,
-    };
-    use kagari_mir::instruction::{Constant, Instruction, Terminator};
-    use kagari_runtime::execution::JitExecutionStatus;
-    use kagari_runtime::jit_abi::jit_poll_execution;
-    use std::sync::Arc;
-    use {
-        kagari_exec::abi::{
-            native::{BackendId, BackendTarget, ExecutableEntryPoint, NativeCodeOwner},
-            native_call::{JIT_STATUS_OK, JitValue, NativeInvocationContext},
-        },
-        kagari_exec::{
-            ids::FunctionRef,
-            native::{ExecutableFunctionArtifact, NativeCompilationProduct},
-        },
-    };
-
-    #[derive(Debug)]
-    struct StaticCode;
-
-    impl NativeCodeOwner for StaticCode {}
-
-    struct Backend;
-
-    unsafe extern "C" fn forty_two(
-        runtime: *const NativeInvocationContext,
-        result: *mut JitValue,
-    ) -> i32 {
-        for offset in 0..2 {
-            let status =
-                unsafe { jit_poll_execution((*runtime).runtime.cast_mut().cast(), offset) };
-            if status != JIT_STATUS_OK {
-                return status;
-            }
-        }
-        unsafe {
-            result.write(JitValue::i32(42));
-        }
-        JIT_STATUS_OK
-    }
-
-    // SAFETY: only the exact two-point constant function is accepted; the process-
-    // lifetime C-ABI fixture preserves its charges and result without heap access.
-    unsafe impl CodegenBackend for Backend {
-        fn configuration(&self) -> BackendConfiguration {
-            BackendConfiguration {
-                backend: BackendId::new("artifact-fixture"),
-                target: BackendTarget::new("host-fixture", usize::BITS as u8),
-                options: vec![],
-            }
-        }
-
-        fn compile_function(
-            &mut self,
-            input: BackendFunctionInput<'_>,
-        ) -> Result<NativeCompilationProduct, BackendCompileError> {
-            assert!(input.function().params.is_empty());
-            assert_eq!(input.function().blocks.len(), 1);
-            let block = &input.function().blocks[0];
-            let [
-                Instruction::LoadConst {
-                    dst,
-                    constant: Constant::I32(42),
-                },
-            ] = block.instructions.as_slice()
-            else {
-                panic!("constant fixture");
-            };
-            assert!(
-                matches!(block.terminator, Some(Terminator::Return(Some(value))) if value == *dst)
-            );
-            let config = self.configuration();
-            let mut artifact = ExecutableFunctionArtifact::new(
-                config.backend,
-                config.target,
-                FunctionRef::new(input.function_ref().index()),
-            );
-            artifact.code.entry = ExecutableEntryPoint::Native {
-                symbol: "forty_two".into(),
-                address: forty_two as *const () as usize,
-            };
-            Ok(NativeCompilationProduct {
-                artifact,
-                owner: Arc::new(StaticCode),
-            })
-        }
-    }
-
-    #[test]
-    fn native_artifact_preparation_and_execution_need_no_frontend() {
-        let program =
-            Compilation::from_artifact(artifact(), &Default::default(), &Default::default())
-                .unwrap();
-        assert!(program.has_native_input());
-        let context = ExecutionContext {
-            jit_policy: JitPolicy::Enabled,
-            ..Default::default()
-        };
-        let mut runtime = fixture_runtime(Default::default(), Default::default(), context.clone());
-        let loaded = runtime
-            .load_program(program.program(), Default::default())
-            .unwrap();
-        let prepared = NativeCompiler::default()
-            .prepare(
-                &program,
-                ProgramEntry::Main,
-                &mut Backend,
-                &Default::default(),
-            )
-            .and_then(|native_code| (native_code).install(&mut runtime, &loaded))
-            .unwrap();
-        let report = runtime
-            .execute_prepared(&loaded, ProgramEntry::Main, &[], &context, &prepared)
-            .unwrap();
-        assert_eq!(report.return_value.as_i32(), Some(42));
-        assert_eq!(report.jit.unwrap().status, JitExecutionStatus::Native);
-    }
-}
-
-#[cfg(feature = "native")]
 #[test]
-fn real_cranelift_compiles_portable_artifact_without_source() {
+fn artifact_interprets_without_native_input_even_when_jit_is_enabled() {
     use kagari_codegen_cranelift::CraneliftBackend;
     use kagari_runtime::execution::{JitExecutionStatus, native::PreparedNativeEntry};
     let program =
         Compilation::from_artifact(artifact(), &Default::default(), &Default::default()).unwrap();
+    assert!(!program.has_native_input());
     let context = ExecutionContext {
         jit_policy: JitPolicy::Enabled,
         ..Default::default()
@@ -602,24 +431,15 @@ fn real_cranelift_compiles_portable_artifact_without_source() {
         )
         .and_then(|native_code| (native_code).install(&mut runtime, &loaded))
         .unwrap();
-    assert!(matches!(prepared, PreparedNativeEntry::Native(_)));
+    let PreparedNativeEntry::Unsupported { diagnostics, .. } = &prepared else {
+        panic!("bytecode artifact must not supply input to a native backend");
+    };
+    assert_eq!(
+        diagnostics,
+        &["no retained native input from source compilation"]
+    );
     let report = runtime
         .execute_prepared(&loaded, ProgramEntry::Main, &[], &context, &prepared)
-        .unwrap();
-    assert_eq!(report.return_value.as_i32(), Some(42));
-    assert_eq!(report.jit.unwrap().status, JitExecutionStatus::Native);
-    let prepared = NativeCompiler::default()
-        .prepare(
-            &program,
-            "required_methods",
-            &mut CraneliftBackend::for_host().unwrap(),
-            &Default::default(),
-        )
-        .and_then(|native_code| (native_code).install(&mut runtime, &loaded))
-        .unwrap();
-    assert!(matches!(prepared, PreparedNativeEntry::Unsupported { .. }));
-    let report = runtime
-        .execute_prepared(&loaded, "required_methods", &[], &context, &prepared)
         .unwrap();
     assert_eq!(report.return_value.as_i32(), Some(42));
     assert_eq!(

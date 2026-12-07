@@ -17,10 +17,10 @@ checked HIR --compiler source--> verified MIR --compiler core--> verified byteco
                            runtime installation/invocation
 ```
 
-- `kagari-mir` owns concrete typed CFGs, verification, sealed analyses, portable
-  encoding and bounded public optimization passes. It does not depend on HIR.
-- `kagari-compiler` owns source lowering, reachable monomorphization, MIR-to-bytecode
-  emission, canonical artifact correspondence and native input correspondence.
+- `kagari-mir` owns concrete typed CFGs, verification, sealed analyses and
+  bounded public optimization passes. It does not depend on HIR.
+- `kagari-compiler` owns source lowering, reachable monomorphization and
+  MIR-to-bytecode emission.
 - `kagari-exec::abi` owns physical representations, helper signatures, native calling
   conventions, version constants, physical descriptors and the executable page
   ownership interface.
@@ -56,14 +56,12 @@ the seal and re-verifying before lowering or compilation. Physical registers,
 spills and backend stack-map locations remain backend responsibilities; the backend
 must reject support when it cannot implement the verified root contract.
 
-Portable MIR carries untrusted data, never serialized trust. A native-enabled SDK
-decodes and verifies it, lowers it through compiler core and compares the canonical
-bytecode program before installation. Canonical equality includes deterministic
-slot placement, full semantic projection, parameter homes, selected predicate/
-constant forms, origin/PC correspondence and debug metadata, not merely a hash or
-instruction-count comparison. Missing native input permits an explicit
-unsupported decision. Invalid or inconsistent input is an error, not permission
-to execute either unvalidated representation.
+Source preparation pairs verified MIR with bytecode lowered from that exact MIR
+in a single `Compilation`. Native preparation uses this in-memory pair, not a
+serialized MIR payload or a caller-supplied pairing. Bytecode artifacts are
+independently verified for interpretation. Missing retained MIR permits an
+explicit unsupported JIT decision but is an error for an [AOT build](aot.md).
+Invalid or inconsistent input never authorizes unvalidated execution.
 
 ## Compilation Interface and Trust
 
@@ -193,9 +191,10 @@ loops, calls, remainder/division and other numeric families select pre-entry fal
 Each scalar helper safepoint has an empty root map. The backend allocates one JIT
 module per successful product and frees its pages on final code-owner drop.
 
-Native/interpreter tests must distinguish Native from InterpreterFallback, including
-source and encoded artifacts, overflow and cancellation behavior, exact origins, retained code,
-reload and GC boundaries. Compiler errors must not be mislabeled unsupported.
+Native/interpreter tests must distinguish Native from InterpreterFallback for
+source-backed JIT, covering overflow and cancellation behavior, exact origins,
+retained code, reload and GC boundaries. Encoded artifacts have a separate
+interpreter path. Compiler errors must not be mislabeled unsupported.
 
 ## Future Backends
 

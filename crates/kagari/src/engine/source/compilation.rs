@@ -1,14 +1,11 @@
 //! Same-generation MIR and bytecode ownership for source preparation and export.
 use crate::{
     BytecodeArtifact, CompileResult,
-    engine::source::{
-        ArtifactOptions, CheckedModule, NativeInputExport, inputs::CompilationInputs,
-    },
+    engine::source::{ArtifactOptions, CheckedModule, inputs::CompilationInputs},
     error::{CompilationPhase, EmbeddingError},
 };
 use kagari_bytecode::{
     artifact::KbcArtifact,
-    native_input::PortableMir,
     program::verified::VerifiedBytecodeProgram,
     source_package::{SourcePackageError, VerifiedSourcePackage},
 };
@@ -24,10 +21,7 @@ use kagari_exec::{
     exec_types::named::NamedDeclaration,
     updates::{DemandEnvelope, limits::UpdateError},
 };
-use kagari_mir::{
-    codec::{MirCodecError, encode_program},
-    program::{ProgramErrorKind, VerifiedMirProgram},
-};
+use kagari_mir::program::{ProgramErrorKind, VerifiedMirProgram};
 use std::sync::Arc;
 
 /// Only lowering can pair these products; callers cannot substitute either half.
@@ -141,11 +135,8 @@ impl Compilation {
     }
 
     pub(crate) fn export(self, options: ArtifactOptions) -> CompileResult<BytecodeArtifact> {
-        options
-            .lowering
-            .cancel
-            .check()
-            .map_err(|_| EmbeddingError::Cancelled)?;
+        let cancel = &options.lowering.cancel;
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let source = if options.retain_source {
             Some(
                 self.source
@@ -155,31 +146,15 @@ impl Compilation {
         } else {
             None
         };
-        let mut build = options.build;
-        build.portable_mir = match options.native_input {
-            NativeInputExport::PortableMir => Some(PortableMir {
-                bytes: encode_program(&self.mir, &options.lowering.cancel).map_err(|error| {
-                    match error {
-                        MirCodecError::Cancelled => EmbeddingError::Cancelled,
-                        error => EmbeddingError::Compilation {
-                            phase: CompilationPhase::ArtifactEncoding,
-                            message: error.to_string(),
-                        },
-                    }
-                })?,
-            }),
-            NativeInputExport::BytecodeOnly => None,
-        };
-        let artifact = KbcArtifact::from_verified(self.bytecode, build, &options.lowering.cancel)
-            .and_then(|artifact| {
-                if let Some(source) = source {
-                    KbcArtifact::with_source_package(artifact, &source, &options.lowering.cancel)
-                } else {
-                    Ok(artifact)
+        let artifact =
+            KbcArtifact::from_verified(self.bytecode, options.build, cancel).and_then(|artifact| {
+                match source {
+                    Some(source) => KbcArtifact::with_source_package(artifact, &source, cancel),
+                    None => Ok(artifact),
                 }
             });
         artifact.map_err(|error| {
-            if options.lowering.cancel.check().is_err() {
+            if cancel.check().is_err() {
                 EmbeddingError::Cancelled
             } else {
                 EmbeddingError::artifact_validation(error)

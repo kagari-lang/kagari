@@ -15,7 +15,6 @@ use kagari_base::{
 use kagari_hir::imports::ModuleImportFacts;
 use kagari_types::{
     language::{Protocol, role::LangRole},
-    scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
 
@@ -70,7 +69,7 @@ pub fn interfaces(
             }
         }
     }
-    add_iterator_view(aggregates, ty, &mut implemented);
+
     implemented
 }
 
@@ -95,78 +94,6 @@ pub fn inherent_method_substitution(
         return None;
     }
     inherent_substitution(aggregates, method, receiver, cancel)
-}
-
-fn add_iterator_view(aggregates: &CatalogView<'_>, receiver: &Ty, views: &mut Vec<NominalTy>) {
-    for kind in [Protocol::Iterator, Protocol::Iterable] {
-        if matches!(
-            (receiver).kind(),
-            TyKind::Range(_, _) | TyKind::Array(_) | TyKind::Builtin(BuiltinType::String)
-        ) && let Some(outputs) =
-            traits::iteration_outputs(kind, receiver, aggregates, &Default::default())
-        {
-            if let Some(view) = views
-                .iter_mut()
-                .find(|n| Protocol::from_definition(&n.declaration) == Some(kind))
-            {
-                view.associated_types.extend(outputs);
-                continue;
-            }
-            let Some(mut view) = kind.nominal(aggregates) else {
-                continue;
-            };
-            view.associated_types = outputs;
-            views.push(view);
-        }
-    }
-    if views
-        .iter()
-        .any(|n| Protocol::from_definition(&n.declaration) == Some(Protocol::Iterable))
-    {
-        return;
-    }
-    let Some(iterator) = views
-        .iter()
-        .find(|n| Protocol::from_definition(&n.declaration) == Some(Protocol::Iterator))
-    else {
-        return;
-    };
-    let Some(member) = aggregates
-        .associated_member(&iterator.declaration, "Item")
-        .cloned()
-    else {
-        return;
-    };
-    let item = iterator
-        .associated_types
-        .get(&member)
-        .cloned()
-        .unwrap_or_else(|| {
-            aggregates.normalize_type(&Ty::new(TyKind::Projection {
-                receiver: Box::new(receiver.clone()),
-                interface: Box::new(iterator.clone()),
-                member,
-                arguments: vec![],
-            }))
-        });
-    let Some(mut into) = Protocol::Iterable.nominal(aggregates) else {
-        return;
-    };
-    let Some(item_id) = aggregates
-        .associated_member(&into.declaration, "Item")
-        .cloned()
-    else {
-        return;
-    };
-    let Some(iter_id) = aggregates
-        .associated_member(&into.declaration, "Iter")
-        .cloned()
-    else {
-        return;
-    };
-    into.associated_types.insert(item_id, item);
-    into.associated_types.insert(iter_id, receiver.clone());
-    views.push(into);
 }
 
 /// Semantic receiver and constraint environment shared by member consumers.
@@ -202,7 +129,7 @@ impl MemberQuery<'_> {
         let bounds = match self.receiver.kind() {
             TyKind::Trait(interface) => {
                 self.aggregates
-                    .interface_closure(interface, self.receiver, self.cancel)
+                    .trait_closure(interface, self.receiver, self.cancel)
             }
             TyKind::Parameter(_) | TyKind::SelfType(_) | TyKind::Projection { .. } => self
                 .aggregates

@@ -1,0 +1,89 @@
+struct Pulse {
+    var step: i32
+}
+
+impl Iterator for Pulse {
+    type Item = i32;
+
+    fn next(self) -> Option<i32> {
+        self.step += 1;
+        match self.step {
+            1 => Some(4),
+            2 => Some(2),
+            4 => Some(42),
+            _ => None
+        }
+    }
+}
+
+struct Digits {
+    var value: i32
+}
+
+impl FromIterator<i32> for Digits {
+    fn from_iter<I: Iterable<Item = i32>>(source: I) -> Self {
+        var value = 0;
+        for item in source {
+            value = value * 10 + item;
+        }
+        Digits { value }
+    }
+}
+
+fn pulse() -> Pulse {
+    Pulse { step: 0 }
+}
+
+fn is_item(item: Option<i32>, expected: i32) -> bool {
+    match item {
+        Some(value) => value == expected,
+        None => false
+    }
+}
+
+fn main() -> i32 {
+    val short = pulse();
+    if !is_item(short.find(|item| item == 4), 4) || !short.any(|item| item == 2) ||
+        short.count() != 0u64 ||
+        !is_item(short.next(), 42) {
+        return -1;
+    }
+    val counted = pulse();
+    if counted.count() != 2u64 || !is_item(counted.next(), 42) {
+        return -2;
+    }
+    val all = pulse();
+    if all.all(|item| item < 4) || !is_item(all.next(), 2) {
+        return -3;
+    }
+    val each = pulse();
+    val seen = Digits { value: 0 };
+    each.for_each(
+        |item| {
+            seen.value = seen.value * 10 + item;
+        }
+    );
+    if seen.value != 42 || !is_item(each.next(), 42) {
+        return -4;
+    }
+    val folded = pulse();
+    if folded.fold(0, |acc, item| acc * 10 + item) != 42 || !is_item(folded.next(), 42) {
+        return -5;
+    }
+    val collect = pulse();
+    val items = collect.collect::<Digits>();
+    if items.value != 42 || !is_item(collect.next(), 42) {
+        return -6;
+    }
+    42
+}
+
+pub fn copied_pair() ->(Iterator<Item = i32>, Iterator<Item = i32>) {
+    val cursor: Iterator<Item = i32> = pulse();
+    (cursor, cursor)
+}
+
+pub fn iterated_pair() ->(Iterator<Item = i32>, Iterator<Item = i32>) {
+    val cursor: Iterator<Item = i32> = pulse();
+    (cursor, cursor.iter())
+}

@@ -27,7 +27,7 @@ fn explicit_prelude_requires_imports_and_local_names_shadow_defaults() {
         "fn future(value: Future<i32>) -> std::future::Future<i32> { val core: core::future::Future<i32> = value; core }",
         "struct Vec { val value: i32 } fn main() -> i32 { Vec { value: 42 }.value }",
         "use std::ops::Add; fn plus<T: Add<T>>(a: T, b: T) -> T::Output { a + b }",
-        "use std::iter::Iterable; fn source<T: Iterable>(value: T) -> T::Iter { value.iter() }",
+        "use std::iter::Iterable; fn source<T: Iterable>(value: T) -> Iterator<Item = T::Item> { value.iter() }",
     ] {
         engine
             .compile_to_artifact(SourceFile::new("prelude.kgr", source), Default::default())

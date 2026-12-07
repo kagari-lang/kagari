@@ -1,90 +1,17 @@
 use crate::program::tests::source_preparation::standard_engine;
-use crate::{
-    context::ExecutionContext,
-    engine::source::{ArtifactOptions, NativeInputExport},
-    program::Compilation,
-};
-use kagari_bytecode::{
-    artifact::{ArtifactBuildOptions, KbcArtifact},
-    native_input::PortableMir,
-};
+use crate::{context::ExecutionContext, program::Compilation};
+use kagari_bytecode::artifact::KbcArtifact;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    native_input::verify_native_input,
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
 };
 use kagari_runtime::module::entry::ProgramEntry;
 use kagari_runtime::reload::ReloadValidationError;
 use kagari_sema::db::SemanticDb;
-use kagari_source::{
-    source::SourceFile,
-    source_database::{SourceDatabase, SourceLayer},
-};
+use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
 #[test]
-fn source_exports_matching_native_input_or_explicit_bytecode_only_artifacts() {
-    let engine = standard_engine();
-    let checked = engine
-        .compile_source(SourceFile::new("native-export", "fn main() -> i32 { 42 }"))
-        .unwrap();
-    for native_input in [
-        NativeInputExport::PortableMir,
-        NativeInputExport::BytecodeOnly,
-    ] {
-        let artifact = engine
-            .emit_artifact(
-                &checked,
-                ArtifactOptions {
-                    native_input,
-                    // Source emission must never attach independently supplied compiler input.
-                    build: ArtifactBuildOptions {
-                        portable_mir: Some(PortableMir { bytes: vec![0xff] }),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let artifact = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
-        let verified = artifact
-            .clone()
-            .into_verified(&Default::default(), &Default::default())
-            .unwrap();
-        match native_input {
-            NativeInputExport::PortableMir => {
-                verify_native_input(
-                    &verified.portable_mir().unwrap().bytes,
-                    verified.bytecode(),
-                    &Default::default(),
-                )
-                .unwrap();
-            }
-            NativeInputExport::BytecodeOnly => assert!(artifact.portable_mir.is_none()),
-        }
-        let context = ExecutionContext::default();
-        let mut runtime = engine.runtime(context.clone());
-        let program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-        assert_eq!(
-            program.has_native_input(),
-            native_input == NativeInputExport::PortableMir
-        );
-        let loaded = runtime
-            .load_program(program.program(), Default::default())
-            .unwrap();
-        assert_eq!(
-            runtime
-                .execute(&loaded, ProgramEntry::Main, &[], &context)
-                .unwrap()
-                .return_value
-                .as_i32()
-                .unwrap(),
-            42
-        );
-    }
-}
 
-#[test]
 fn prepared_reload_preserves_abi_validation_and_the_previous_version_on_failure() {
     let engine = standard_engine();
     // Author a provider-free ABI fixture and admit only its verified artifact.

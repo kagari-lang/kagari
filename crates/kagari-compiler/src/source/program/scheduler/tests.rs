@@ -230,10 +230,11 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
     );
     assert!(scheduler.apply(requests).unwrap());
     scheduler.close().unwrap();
-    let snapshot = scheduler.snapshot().unwrap();
-    let functions = &snapshot.modules[provider].functions;
-    let closed = functions
+    let products = scheduler.states[provider].state.products();
+    let closed = products
+        .functions
         .iter()
+        .chain(products.bridge_functions)
         .find(|function| function.instance == closed)
         .unwrap();
     assert_eq!(closed.semantic.params[&0], tuple);
@@ -261,11 +262,11 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
         arguments: vec![],
     };
     let applications = [closed, constructed];
-    assert!(applications.iter().all(|application| {
-        !snapshot.modules[provider]
-            .interface_instances
-            .contains(application)
-    }));
+    assert!(
+        applications
+            .iter()
+            .all(|application| { !products.interface_instances.contains(application) })
+    );
     assert!(
         scheduler
             .apply(DemandRequests {
@@ -276,14 +277,13 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
             .unwrap()
     );
     scheduler.close().unwrap();
-    let snapshot = scheduler.snapshot().unwrap();
-    let provider = &snapshot.modules[provider];
+    let provider = scheduler.states[provider].state.products();
     for application in applications {
         assert!(provider.interface_instances.contains(&application));
         let wrapper = application.key.wrapper(&member).unwrap();
         assert!(
             provider
-                .functions
+                .bridge_functions
                 .iter()
                 .any(|body| body.instance == wrapper)
         );

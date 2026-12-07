@@ -1,10 +1,16 @@
 use crate::tests::standard::capture;
-use crate::tests::{bytecode::closed_artifact::assert_closed, common::compilation};
+use crate::tests::{
+    bytecode::closed_artifact::assert_closed,
+    common::{compilation, source_free_bytecode},
+};
 use crate::{
     source::{admission::CheckedCompilation, program::lower_program_to_mir},
     tests::bytecode::*,
 };
-use kagari_base::identity::{ModuleIdentity, PackageId};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, PackageId, definition::DefinitionId},
+};
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_bytecode::{
     instruction::{BytecodeInstruction, CallTarget as KagaribytecodeCallTarget, Slot},
@@ -15,6 +21,12 @@ use kagari_core_source::{CORE_PACKAGE_ID, packaged_modules};
 use kagari_exec::{
     call_contracts::{
         construction::evidence::ConstructionSelection, interface::InterfaceCallContract,
+    },
+    declarations::applications::ApplicationValidator,
+    exec_types::{
+        PublicItem,
+        applications::{validate_declarations, validate_types},
+        trait_contract,
     },
     ids::FunctionRef,
 };
@@ -29,7 +41,7 @@ use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
-    ty::{GenericParam, Ty, TyKind},
+    ty::{GenericParam, Ty, TyKind, substitution::TypeTransformError},
 };
 
 fn script_target(target: CallableTarget) -> FunctionRef {
@@ -40,7 +52,7 @@ fn script_target(target: CallableTarget) -> FunctionRef {
 }
 
 #[test]
-fn erased_iterator_identity_uses_only_next_from_the_cursor_vtable() {
+fn explicit_iterable_uses_ordinary_calls_and_exact_parent_links() {
     let cancel = Default::default();
     let mut sources = SourceDatabase::default();
     let root = sources
@@ -72,26 +84,78 @@ fn erased_iterator_identity_uses_only_next_from_the_cursor_vtable() {
         .unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
     let input = CheckedCompilation::from_core_image_source(&checked, &[], &cancel).unwrap();
+
     let mir = lower_program_to_mir(&input, &Default::default()).unwrap();
-    let bytecode = crate::bytecode::lower_program_to_bytecode(&mir, &cancel).unwrap();
-    let program = bytecode.into_unverified();
-    let function = program.modules[program.root.index()]
-        .functions
-        .iter()
-        .find(|f| f.name == "advance")
-        .unwrap();
-    let dynamic: Vec<_> = function
-        .instructions
-        .iter()
-        .filter_map(|instruction| match instruction {
-            BytecodeInstruction::Call {
-                callee: KagaribytecodeCallTarget::InterfaceMethod { contract, .. },
-                ..
-            } => Some((contract.interface.declaration.clone(), contract.method_slot)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(dynamic, [(Protocol::Iterator.definition(), 0)]);
+    let bytecode = source_free_bytecode(&mir, &cancel);
+    let program = bytecode.program();
+    let root = &program.modules[program.root.index()];
+    let instructions = |name| {
+        &root
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .unwrap()
+            .instructions
+    };
+    let dynamic = |name| {
+        instructions(name)
+            .iter()
+            .filter_map(|instruction| match instruction {
+                BytecodeInstruction::Call {
+                    callee: KagaribytecodeCallTarget::InterfaceMethod { contract, .. },
+                    ..
+                } => Some((contract.interface.clone(), contract.method_slot)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let iterable = Protocol::Iterable.definition();
+    let iterator = Protocol::Iterator.definition();
+    let advance = dynamic("advance");
+    assert!(matches!(advance.as_slice(), [(interface, 0)] if interface.declaration == iterator));
+    assert!(
+        instructions("advance").iter().any(|instruction| {
+            let BytecodeInstruction::Call { callee, .. } = instruction else {
+                return false;
+            };
+            let target = match callee {
+                KagaribytecodeCallTarget::ModuleFunction { module, function } => {
+                    &program.modules[module.index()].functions[function.index()]
+                }
+                KagaribytecodeCallTarget::Function(function) => &root.functions[function.index()],
+                _ => return false,
+            };
+            target.identity.as_ref().is_some_and(|identity| {
+                identity.declaration.module() == iterable.module()
+                    && identity.declaration.name() == Some("iter")
+            })
+        }),
+        "expected authored Iterable::iter call: {:?}",
+        instructions("advance")
+    );
+    let from_source = dynamic("advance_source");
+    let [(iter, 0), (next, 0)] = from_source.as_slice() else {
+        panic!("expected Iterable::iter followed by Iterator::next: {from_source:?}");
+    };
+    for (interface, declaration) in [(iter, &iterable), (next, &iterator)] {
+        assert_eq!(&interface.declaration, declaration);
+        assert_eq!(interface.associated_types.len(), 1);
+        let (member, item) = interface.associated_types.first_key_value().unwrap();
+        assert_eq!(member.name(), Some("Item"));
+        assert_eq!(*item, Ty::builtin(BuiltinType::I32));
+    }
+    assert!(instructions("advance_source").iter().any(|instruction| {
+        matches!(instruction, BytecodeInstruction::UpcastInterface { source, target, .. }
+            if source.declaration.name() == Some("CursorSource") && target == iter)
+    }));
+    assert!(
+        root.interface_tables
+            .iter()
+            .flat_map(|table| &table.parents)
+            .any(|parent| &parent.interface == iter)
+    );
+
+    assert_iterable_declaration_scope(program, &cancel);
 
     let maps = program
         .modules
@@ -116,6 +180,80 @@ fn erased_iterator_identity_uses_only_next_from_the_cursor_vtable() {
     }));
 }
 
+fn assert_iterable_declaration_scope(program: &BytecodeProgram, cancel: &CancellationToken) {
+    let iterable = Protocol::Iterable.definition();
+    let iterator = Protocol::Iterator.definition();
+    let core = program
+        .modules
+        .iter()
+        .find(|module| &module.identity == iterable.module())
+        .unwrap();
+    let lookup = |id: &DefinitionId| {
+        trait_contract(
+            &core.identity,
+            &core.public_items,
+            &core.trait_contracts,
+            id,
+        )
+    };
+    let validator = ApplicationValidator::new(cancel, lookup, |_| None);
+    let contract = lookup(&iterable).unwrap();
+    let result = &contract.methods[0].signature.return_type;
+    let TyKind::Trait(mut declared) = result.clone().into_kind() else {
+        panic!("expected an Iterator return type: {result:?}");
+    };
+    assert_eq!(declared.declaration, iterator);
+    let (item, projection) = declared.associated_types.pop_first().unwrap();
+    assert!(declared.associated_types.is_empty());
+    assert_eq!(item.name(), Some("Item"));
+    let TyKind::Projection {
+        receiver,
+        interface,
+        member,
+        arguments,
+    } = projection.into_kind()
+    else {
+        panic!("expected a symbolic Item binding");
+    };
+    assert_eq!(*receiver, Ty::self_type(iterable.clone()));
+    assert_eq!(interface.declaration, iterable);
+    assert_eq!(member.name(), Some("Item"));
+    assert!(arguments.is_empty());
+    assert_eq!(
+        validate_types(&validator, [result], cancel),
+        Err(TypeTransformError::InvalidContract)
+    );
+
+    let reject = |result| {
+        let mut edited = contract.clone();
+        edited.methods[0].signature.return_type = Ty::interface(result);
+        assert_eq!(
+            validate_declarations(
+                &validator,
+                &core.identity,
+                &[PublicItem::Trait(edited)],
+                &[],
+                &[],
+                &[],
+                cancel
+            ),
+            Err(TypeTransformError::InvalidContract)
+        );
+    };
+    // Even in a declaration, dynamic values require every output and the exact Self owner.
+    reject(declared.clone());
+    declared.associated_types.insert(
+        item,
+        Ty::new(TyKind::Projection {
+            receiver: Box::new(Ty::self_type(iterator)),
+            interface,
+            member,
+            arguments,
+        }),
+    );
+    reject(declared);
+}
+
 #[test]
 fn concrete_static_only_bound_keeps_construction_and_fixed_operation_evidence() {
     let program = common::bare_bytecode(include_str!(
@@ -124,7 +262,7 @@ fn concrete_static_only_bound_keeps_construction_and_fixed_operation_evidence() 
     let cancel = Default::default();
     let artifact = KbcArtifact::from_program(program, Default::default(), &cancel).unwrap();
     let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
-    assert!(decoded.source.is_none() && decoded.portable_mir.is_none());
+    assert!(decoded.source.is_none());
     let verified = decoded.into_verified(&Default::default(), &cancel).unwrap();
     let program = verified.bytecode().program();
     assert_closed(program);

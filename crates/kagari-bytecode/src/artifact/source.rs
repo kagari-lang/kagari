@@ -17,7 +17,7 @@ impl From<SourcePackageError> for ArtifactValidationError {
 impl KbcArtifact {
     /// Attach a matching verified source package and refresh the bounded envelope.
     ///
-    /// This is explicit export policy, independent of debug/MIR options. The returned
+    /// This is explicit export policy, independent of debug options. The returned
     /// editable artifact still requires normal validation when loaded.
     pub fn with_source_package(
         mut self,
@@ -30,7 +30,6 @@ impl KbcArtifact {
             &self.program,
             self.debug.as_ref(),
             self.signatures.as_ref(),
-            self.portable_mir.as_ref(),
             self.source.as_ref(),
         );
         self.validate_resource_limits(cancel)?;

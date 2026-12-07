@@ -23,7 +23,7 @@ use kagari_exec::{
     ids::FunctionRef,
     statics::{StaticContract, StaticDescriptor},
     updates::{
-        demands::{Coverage, check_coverage, publication_demands},
+        demands::{Coverage, Publication, check_coverage, publication_demands},
         initializers::compare_initializers,
     },
 };
@@ -139,7 +139,7 @@ fn fixture() -> BytecodeProgram {
 fn update_evidence_bytecode_requires_complete_actual_body_and_portable_certificate() {
     let program = fixture();
     let verified = VerifiedBytecodeProgram::new(program.clone(), &Default::default()).unwrap();
-    assert_eq!(verified.update_coverage().evidence.bodies.len(), 1);
+    assert_eq!(verified.program().update_evidence.bodies.len(), 1);
     let artifact =
         KbcArtifact::from_program(program.clone(), Default::default(), &Default::default())
             .unwrap();
@@ -598,7 +598,7 @@ fn update_evidence_retained_edge_needs_a_current_target_not_an_old_body() {
         .scope(&(0..program.modules.len()).collect::<Vec<_>>(), &cancel)
         .unwrap();
     let coverage = Coverage {
-        evidence: &program.update_evidence,
+        publication: Publication::Evidence(&program.update_evidence),
         methods: &[],
         constructions: &[],
         layouts: &[],

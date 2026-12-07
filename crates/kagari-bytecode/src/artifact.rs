@@ -3,7 +3,6 @@ use crate::{
     artifact::limits::{artifact_count_limit, metadata_count_limit, program_count_limit},
     instruction::{JumpTarget, PathId},
     module::{BytecodeDebugMetadata, BytecodeModule, RootSlotLayout},
-    native_input::PortableMir,
     program::{
         BytecodeProgram, updates as program_updates,
         verified::{ProgramVerification, VerifiedBytecodeProgram},
@@ -86,7 +85,7 @@ pub fn validate_program_resource_limits(
     Ok(())
 }
 
-/// Encode complete canonical program facts for exact native-input comparison.
+/// Encode complete canonical bytecode program facts for exact comparison.
 ///
 /// Canonical bytes preserve every field and floating-point payload while excluding
 /// process-local identity numbers. This carries neither an artifact header nor
@@ -134,17 +133,14 @@ pub struct KbcArtifact {
     pub verification: VerificationMetadata,
     pub debug: Option<DebugMetadata>,
     pub signatures: Option<ArtifactSignatures>,
-    pub portable_mir: Option<PortableMir>,
-    /// Optional exact source; unrelated to stepping metadata or portable MIR.
+    /// Optional exact source, independent of stepping metadata.
     pub source: Option<SourcePackage>,
 }
 
-/// Executable contents retained after complete envelope and compatibility validation.
-/// Portable MIR remains untrusted until checked against the sealed bytecode.
+/// Executable contents and optional exact source after complete artifact validation.
 #[derive(Debug)]
 pub struct VerifiedArtifact {
     bytecode: VerifiedBytecodeProgram,
-    portable_mir: Option<PortableMir>,
     source: Option<VerifiedSourcePackage>,
 }
 
@@ -153,26 +149,16 @@ impl VerifiedArtifact {
         &self.bytecode
     }
 
-    pub fn portable_mir(&self) -> Option<&PortableMir> {
-        self.portable_mir.as_ref()
-    }
-
     pub fn source_package(&self) -> Option<&VerifiedSourcePackage> {
         self.source.as_ref()
     }
 
-    /// Preserve all optional products when transferring prepared ownership.
-    pub fn into_parts(
-        self,
-    ) -> (
-        VerifiedBytecodeProgram,
-        Option<PortableMir>,
-        Option<VerifiedSourcePackage>,
-    ) {
-        (self.bytecode, self.portable_mir, self.source)
+    /// Transfer the sealed bytecode and its optional exact source.
+    pub fn into_parts(self) -> (VerifiedBytecodeProgram, Option<VerifiedSourcePackage>) {
+        (self.bytecode, self.source)
     }
 
-    /// Extract only executable bytes, deliberately discarding optional products.
+    /// Extract the sealed bytecode, deliberately discarding optional exact source.
     pub fn into_bytecode(self) -> VerifiedBytecodeProgram {
         self.bytecode
     }
@@ -180,7 +166,7 @@ impl VerifiedArtifact {
 
 impl KbcArtifact {
     /// Consume the open artifact so checked executable data cannot change between
-    /// loader validation, native correspondence and runtime adoption.
+    /// loader validation and runtime adoption.
     pub fn into_verified(
         self,
         requirements: &ArtifactCompatibility,
@@ -191,11 +177,7 @@ impl KbcArtifact {
         let source = self.source.map(|source| {
             VerifiedSourcePackage::from_validated(source, bytecode.product_identity())
         });
-        Ok(VerifiedArtifact {
-            bytecode,
-            portable_mir: self.portable_mir,
-            source,
-        })
+        Ok(VerifiedArtifact { bytecode, source })
     }
 
     /// Validate editable executable records before constructing an export envelope.
@@ -222,15 +204,6 @@ impl KbcArtifact {
             .check()
             .map_err(|_| ArtifactValidationError::Identity(DefinitionReferenceError::Cancelled))?;
         let program = program.into_unverified();
-        if options
-            .portable_mir
-            .as_ref()
-            .is_some_and(|payload| payload.bytes.len() as u64 > MAX_ARTIFACT_BYTES)
-        {
-            return Err(ArtifactValidationError::ResourceLimit(
-                "portable MIR byte limit exceeded",
-            ));
-        }
         if let Some(reason) = program_count_limit(&program) {
             return Err(ArtifactValidationError::ResourceLimit(reason));
         }
@@ -248,14 +221,8 @@ impl KbcArtifact {
         let module = &program.modules[program.root.index()];
         let debug = options.debug;
         let signatures = options.signatures;
-        let portable_mir = options.portable_mir;
-        let tables = ArtifactTables::with_metadata(
-            &program,
-            debug.as_ref(),
-            signatures.as_ref(),
-            portable_mir.as_ref(),
-            None,
-        );
+        let tables =
+            ArtifactTables::with_metadata(&program, debug.as_ref(), signatures.as_ref(), None);
         let mut artifact = Self {
             header: ArtifactHeader {
                 magic: KBC_MAGIC,
@@ -274,7 +241,6 @@ impl KbcArtifact {
             verification,
             debug,
             signatures,
-            portable_mir,
             source: None,
         };
         artifact.validate_resource_limits(cancel)?;
@@ -399,7 +365,6 @@ impl KbcArtifact {
                 &self.program,
                 self.debug.as_ref(),
                 self.signatures.as_ref(),
-                self.portable_mir.as_ref(),
                 self.source.as_ref(),
             )
         {
@@ -691,7 +656,6 @@ impl ArtifactTables {
         program: &BytecodeProgram,
         debug: Option<&DebugMetadata>,
         signatures: Option<&ArtifactSignatures>,
-        portable_mir: Option<&PortableMir>,
         source: Option<&SourcePackage>,
     ) -> Self {
         let mut tables = Self::from_program(program);
@@ -710,16 +674,6 @@ impl ArtifactTables {
                 ArtifactSectionId::Signatures,
                 signatures.signatures.len(),
             );
-        }
-        if let Some(portable_mir) = portable_mir {
-            tables.sections.push(ArtifactSection {
-                id: ArtifactSectionId::PortableMir,
-                record_count: 1,
-                fingerprint: ArtifactFingerprint::of_serialized(&(
-                    ArtifactSectionId::PortableMir,
-                    portable_mir,
-                )),
-            });
         }
         if let Some(source) = source {
             push_section(
@@ -741,26 +695,62 @@ fn push_section(sections: &mut Vec<ArtifactSection>, id: ArtifactSectionId, reco
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u32)]
+#[serde(try_from = "u32", into = "u32")]
 pub enum ArtifactSectionId {
-    Header,
-    Module,
-    Constants,
-    Types,
-    Functions,
-    PublicItems,
-    TraitContracts,
-    ModuleSlots,
-    StructLayouts,
-    EnumLayouts,
-    Paths,
-    StringTable,
-    SourceFiles,
-    DebugNames,
-    Verification,
-    Debug,
-    Signatures,
-    PortableMir,
-    ExactSource,
+    Header = 0,
+    Module = 1,
+    Constants = 2,
+    Types = 3,
+    Functions = 4,
+    PublicItems = 5,
+    TraitContracts = 6,
+    ModuleSlots = 7,
+    StructLayouts = 8,
+    EnumLayouts = 9,
+    Paths = 10,
+    StringTable = 11,
+    SourceFiles = 12,
+    DebugNames = 13,
+    Verification = 14,
+    Debug = 15,
+    Signatures = 16,
+    // ID 17 is unused so the exact-source tag and section fingerprint stay stable.
+    ExactSource = 18,
+}
+
+impl From<ArtifactSectionId> for u32 {
+    fn from(id: ArtifactSectionId) -> Self {
+        id as Self
+    }
+}
+
+impl TryFrom<u32> for ArtifactSectionId {
+    type Error = &'static str;
+
+    fn try_from(id: u32) -> Result<Self, Self::Error> {
+        Ok(match id {
+            0 => Self::Header,
+            1 => Self::Module,
+            2 => Self::Constants,
+            3 => Self::Types,
+            4 => Self::Functions,
+            5 => Self::PublicItems,
+            6 => Self::TraitContracts,
+            7 => Self::ModuleSlots,
+            8 => Self::StructLayouts,
+            9 => Self::EnumLayouts,
+            10 => Self::Paths,
+            11 => Self::StringTable,
+            12 => Self::SourceFiles,
+            13 => Self::DebugNames,
+            14 => Self::Verification,
+            15 => Self::Debug,
+            16 => Self::Signatures,
+            18 => Self::ExactSource,
+            _ => return Err("unknown artifact section ID"),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -920,7 +910,6 @@ pub struct ArtifactBuildOptions {
     pub runtime_helper_abi_version: String,
     pub debug: Option<DebugMetadata>,
     pub signatures: Option<ArtifactSignatures>,
-    pub portable_mir: Option<PortableMir>,
 }
 
 impl Default for ArtifactBuildOptions {
@@ -931,7 +920,6 @@ impl Default for ArtifactBuildOptions {
             runtime_helper_abi_version: KAGARI_RUNTIME_HELPER_ABI_VERSION.to_owned(),
             debug: None,
             signatures: None,
-            portable_mir: None,
         }
     }
 }

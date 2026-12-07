@@ -4,7 +4,7 @@ use crate::{
     declaration_export::ModuleDecl,
     engine::{
         KagariEngine,
-        source::{ArtifactOptions, CheckedModule, NativeInputExport},
+        source::CheckedModule,
         source_bindings::{BindingError, NativeBindings, NativeCallableContract, NativeTarget},
     },
     error::EmbeddingError,
@@ -162,13 +162,7 @@ fn source_free_program(
     cancel: &CancellationToken,
 ) -> Program {
     let artifact = engine
-        .emit_artifact(
-            checked,
-            ArtifactOptions {
-                native_input: NativeInputExport::BytecodeOnly,
-                ..Default::default()
-            },
-        )
+        .emit_artifact(checked, Default::default())
         .expect("emit authored Native imports");
     let bytes = artifact.to_bytes().unwrap();
     let program = Program::from_artifact(

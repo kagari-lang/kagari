@@ -58,9 +58,9 @@ I32 or I64. MIR `Constant::Char`, bytecode `ConstantOperand::Char` and runtime
 sharing storage machinery does not authorize character/integer substitution.
 Slots, fields, arguments, returns and generic values retain exact-type checks.
 
-Both portable MIR and bytecode codecs validate character constants without source
-analysis. Their scalar encoding rejects surrogate values, values above U+10FFFF,
-overlong encodings and oversized malformed payloads. Public/associated constant
+The bytecode codec validates character constants without source analysis. Its
+scalar encoding rejects surrogate values, values above U+10FFFF, overlong
+encodings and oversized malformed payloads. Public/associated constant
 metadata uses canonical `const-v1:char:` followed by exactly eight lowercase hex
 digits for a valid Unicode scalar; declaration validation rejects alternate
 spellings or mismatched declared types. In-memory scalar admission also rejects
@@ -1218,8 +1218,9 @@ tables carrying the former heap-object representation are rejected before execut
 
 ## Native iteration instructions
 
-There is no dedicated `Iter` ABI type or adapter instruction. `for` uses a
-rooted cursor and the selected `Iterable::iter` and `Iterator::next` calls.
+There is no dedicated `Iter` ABI type or adapter instruction. `for` calls the
+selected `Iterable::iter`, roots the returned ordinary `Iterator<Item = T>`
+interface, and calls its checked `next` slot.
 A core adapter such as `MapIterator` compiles to an ordinary Script struct
 and methods. A Native cursor, if installed, uses its checked bindings; its
 invalidation policy is not a bytecode rule. The existing JIT

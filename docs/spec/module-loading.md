@@ -130,7 +130,7 @@ for help, formatting, linting and offline inspection.
   Without `-o`, the standalone artifact is `<stem>.kbc` next to the source file.
 - `kg run` compiles and invokes the selected project's separate `main` entry;
   `kg run <FILE.kgr>` compiles and runs a standalone source file.
-- `kg run <FILE.kbc>` validates and executes an existing artifact without reading
+- `kg run <FILE.kbc>` validates and interprets an existing artifact without reading
   package manifests or source files.
 - `kg build --aot <FILE.kgr> -o <OUT_DIR>` builds a native bundle;
   `kg run --aot <BUNDLE_DIR>` is the only route that loads one. It is an explicit
@@ -139,7 +139,10 @@ for help, formatting, linting and offline inspection.
 Without `--aot`, an explicit `run` target must be a regular `.kgr` or `.kbc` file;
 unsupported extensions and directory operands are usage errors (exit 2). Missing
 or unreadable inputs and invalid artifact contents are input failures (exit 1).
-`--jit` and `--no-jit` apply only to `run` without `--aot`.
+`--jit` and `--no-jit` apply only to `run` without `--aot`. With the CLI `jit`
+feature, `--jit` requests native preparation for source input. During MC01–MC02,
+`kg run --jit <FILE.kbc>` is a usage error (exit 2), not interpreter fallback;
+see [native execution options](toolchain-tools.md#native-execution-options).
 Project options cannot be combined with an explicit target.
 
 For project commands, find the nearest `Kagari.toml` from the invoking directory,

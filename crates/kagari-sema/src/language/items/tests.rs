@@ -87,8 +87,13 @@ fn incorrect_role_visibility_binders_parents_and_members_are_rejected() {
             "iterator",
         ),
         (
-            "type Iter: Iterator<Item = Self::Item>;",
-            "type Iter: Iterator;",
+            "fn iter(self) -> Iterator<Item = Self::Item>;",
+            "fn iter(self) -> Iterator<Item = i32>;",
+            "iterable",
+        ),
+        (
+            "pub trait Iterable {",
+            "pub trait Iterable { type Extra;",
             "iterable",
         ),
         (

@@ -1,15 +1,17 @@
-//! MIR instruction wire tags and operands; decoding grants no execution proof.
+//! Encoding of normalized instructions in MIR update evidence.
 use crate::instruction::ConstructionTarget;
 use crate::{
-    codec::wire::calls::{AggregateFieldRefRecord, CallTargetRecord, PathRefRecord},
     ids::{InstanceId, LocalId, ModuleSlotId},
     instruction::{Constant, Instruction, MirValue, StructFieldInitBuffer, ValueBuffer},
+    program::updates::canonical::operands::{
+        AggregateFieldRefRecord, CallTargetRecord, PathRefRecord,
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
-        wire::{DefinitionDecoding, DefinitionEncoding},
+        wire::DefinitionEncoding,
     },
 };
 use kagari_exec::{
@@ -21,11 +23,11 @@ use kagari_exec::{
     operations::{BinaryOp, UnaryOp},
     type_wire::WireType,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-/// File-local Instruction facts; no verification evidence is serialized.
-#[derive(Serialize, Deserialize)]
-pub(crate) enum InstructionRecord {
+/// Positional tags and operands used by the canonical evidence format.
+#[derive(Serialize)]
+pub(super) enum InstructionRecord {
     Await {
         dst: MirValue,
         value: MirValue,
@@ -81,17 +83,16 @@ pub(crate) enum InstructionRecord {
     Call {
         dst: Option<MirValue>,
         callee: CallTargetRecord,
-        #[serde(deserialize_with = "crate::codec::small_operands")]
         args: ValueBuffer,
     },
     MakeTuple {
         dst: MirValue,
-        #[serde(deserialize_with = "crate::codec::small_operands")]
         elements: ValueBuffer,
     },
-    // Keep the retired tag in Serde's positional decoder; conversion rejects it.
+    // Preserve the positional discriminants of the canonical evidence format.
     #[serde(skip_serializing)]
-    RetiredRangeBound,
+    #[allow(dead_code, reason = "reserves an evidence tag")]
+    ReservedRangeBound,
     MakeRange {
         dst: MirValue,
         start: Option<MirValue>,
@@ -107,20 +108,17 @@ pub(crate) enum InstructionRecord {
     MakeArray {
         element: WireType,
         dst: MirValue,
-        #[serde(deserialize_with = "crate::codec::small_operands")]
         elements: ValueBuffer,
     },
     MakeFuture {
         dst: MirValue,
         function: InstanceId,
-        #[serde(deserialize_with = "crate::codec::small_operands")]
         arguments: ValueBuffer,
         future: WireType,
     },
     MakeClosure {
         dst: MirValue,
         function: InstanceId,
-        #[serde(deserialize_with = "crate::codec::small_operands")]
         captures: ValueBuffer,
     },
     MakeCell {
@@ -149,14 +147,12 @@ pub(crate) enum InstructionRecord {
     MakeStruct {
         dst: MirValue,
         structure: NominalTyRecord,
-        #[serde(deserialize_with = "crate::codec::small_operands")]
         fields: StructFieldInitBuffer,
     },
     MakeEnum {
         dst: MirValue,
         enumeration: NominalTyRecord,
         variant: usize,
-        #[serde(deserialize_with = "crate::codec::small_operands")]
         fields: ValueBuffer,
     },
     TestEnumVariant {
@@ -196,13 +192,11 @@ pub(crate) enum InstructionRecord {
         dst: MirValue,
         root_or_view: MirValue,
         path: PathRefRecord,
-        #[serde(deserialize_with = "crate::codec::small_operands")]
         dynamic_args: ValueBuffer,
     },
     SetPath {
         root_or_view: MirValue,
         path: PathRefRecord,
-        #[serde(deserialize_with = "crate::codec::small_operands")]
         dynamic_args: ValueBuffer,
         value: MirValue,
     },
@@ -210,7 +204,6 @@ pub(crate) enum InstructionRecord {
         dst: Option<MirValue>,
         root_or_view: MirValue,
         path: PathRefRecord,
-        #[serde(deserialize_with = "crate::codec::small_operands")]
         dynamic_args: ValueBuffer,
         op: BinaryOp,
         value: MirValue,
@@ -219,15 +212,13 @@ pub(crate) enum InstructionRecord {
         dst: MirValue,
         root_or_view: MirValue,
         path: PathRefRecord,
-        #[serde(deserialize_with = "crate::codec::small_operands")]
         dynamic_args: ValueBuffer,
     },
 }
 
 impl InstructionRecord {
-    /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller verifies declaration membership and semantic contracts separately.
-    pub(crate) fn encode(
+    /// Encode operands against the instruction-local definition table.
+    pub(super) fn encode(
         value: &Instruction,
         encoding: &DefinitionEncoding,
         cancel: &CancellationToken,
@@ -297,7 +288,7 @@ impl InstructionRecord {
             },
             Instruction::Call { dst, callee, args } => Self::Call {
                 dst: *dst,
-                callee: CallTargetRecord::encode(callee, encoding, cancel)?,
+                callee: CallTargetRecord::encode(callee, cancel)?,
                 args: args.clone(),
             },
             Instruction::MakeTuple { dst, elements } => Self::MakeTuple {
@@ -497,248 +488,14 @@ impl InstructionRecord {
             },
         })
     }
-
-    /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller verifies declaration membership and semantic contracts separately.
-    pub(crate) fn decode(
-        self,
-        decoding: &DefinitionDecoding,
-        cancel: &CancellationToken,
-    ) -> Result<Instruction, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        Ok(match self {
-            Self::Await { dst, value, future } => Instruction::Await {
-                dst,
-                value,
-                future: future.decode(decoding, cancel)?,
-            },
-            Self::Convert {
-                dst,
-                src,
-                conversion,
-            } => Instruction::Convert {
-                dst,
-                src,
-                conversion,
-            },
-            Self::Numeric {
-                dst,
-                operation,
-                lhs,
-                rhs,
-            } => Instruction::Numeric {
-                dst,
-                operation,
-                lhs,
-                rhs,
-            },
-
-            Self::LoadConst { dst, constant } => Instruction::LoadConst { dst, constant },
-            Self::LoadLocal { dst, local } => Instruction::LoadLocal { dst, local },
-            Self::LoadModule { dst, slot } => Instruction::LoadModule { dst, slot },
-            Self::StoreLocal { local, src } => Instruction::StoreLocal { local, src },
-            Self::StoreModule { slot, src } => Instruction::StoreModule { slot, src },
-            Self::Move { dst, src } => Instruction::Move { dst, src },
-            Self::Unary { dst, op, operand } => Instruction::Unary { dst, op, operand },
-            Self::Binary { dst, op, lhs, rhs } => Instruction::Binary { dst, op, lhs, rhs },
-            Self::Call { dst, callee, args } => Instruction::Call {
-                dst,
-                callee: callee.decode(decoding, cancel)?,
-                args,
-            },
-            Self::MakeTuple { dst, elements } => Instruction::MakeTuple { dst, elements },
-            Self::RetiredRangeBound => return Err(DefinitionReferenceError::InvalidContract),
-            Self::MakeRange {
-                dst,
-                start,
-                end,
-                ty,
-            } => Instruction::MakeRange {
-                dst,
-                start,
-                end,
-                ty: ty.decode(decoding, cancel)?,
-            },
-            Self::RepeatArray {
-                element,
-                dst,
-                value,
-                count,
-            } => Instruction::RepeatArray {
-                element: element.decode(decoding, cancel)?,
-                dst,
-                value,
-                count,
-            },
-            Self::MakeArray {
-                element,
-                dst,
-                elements,
-            } => Instruction::MakeArray {
-                element: element.decode(decoding, cancel)?,
-                dst,
-                elements,
-            },
-            Self::MakeFuture {
-                dst,
-                function,
-                arguments,
-                future,
-            } => Instruction::MakeFuture {
-                dst,
-                function,
-                arguments,
-                future: future.decode(decoding, cancel)?,
-            },
-            Self::MakeClosure {
-                dst,
-                function,
-                captures,
-            } => Instruction::MakeClosure {
-                dst,
-                function,
-                captures,
-            },
-            Self::MakeCell { dst, value } => Instruction::MakeCell { dst, value },
-            Self::ReadCell { dst, cell } => Instruction::ReadCell { dst, cell },
-            Self::WriteCell { cell, value } => Instruction::WriteCell { cell, value },
-            Self::UpcastInterface {
-                dst,
-                value,
-                source,
-                target,
-            } => Instruction::UpcastInterface {
-                dst,
-                value,
-                source: source.decode(decoding, cancel)?,
-                target: target.decode(decoding, cancel)?,
-            },
-            Self::MakeInterface { dst, value, target } => Instruction::MakeInterface {
-                dst,
-                value,
-                target: target.decode(decoding, cancel)?,
-            },
-            Self::MakeStruct {
-                dst,
-                structure,
-                fields,
-            } => Instruction::MakeStruct {
-                dst,
-                structure: structure.decode(decoding, cancel)?,
-                fields,
-            },
-            Self::MakeEnum {
-                dst,
-                enumeration,
-                variant,
-                fields,
-            } => Instruction::MakeEnum {
-                dst,
-                enumeration: enumeration.decode(decoding, cancel)?,
-                variant,
-                fields,
-            },
-            Self::TestEnumVariant {
-                dst,
-                value,
-                enumeration,
-                variant,
-            } => Instruction::TestEnumVariant {
-                dst,
-                value,
-                enumeration: enumeration.decode(decoding, cancel)?,
-                variant,
-            },
-            Self::ReadEnumPayload {
-                dst,
-                value,
-                enumeration,
-                variant,
-                index,
-            } => Instruction::ReadEnumPayload {
-                dst,
-                value,
-                enumeration: enumeration.decode(decoding, cancel)?,
-                variant,
-                index,
-            },
-            Self::ReadAggregateField { dst, base, field } => Instruction::ReadAggregateField {
-                dst,
-                base,
-                field: field.decode(decoding, cancel)?,
-            },
-            Self::WriteAggregateField { base, field, value } => Instruction::WriteAggregateField {
-                base,
-                field: field.decode(decoding, cancel)?,
-                value,
-            },
-            Self::ReadAggregateIndex { dst, base, index } => {
-                Instruction::ReadAggregateIndex { dst, base, index }
-            }
-            Self::WriteAggregateIndex { base, index, value } => {
-                Instruction::WriteAggregateIndex { base, index, value }
-            }
-            Self::ReadPath {
-                dst,
-                root_or_view,
-                path,
-                dynamic_args,
-            } => Instruction::ReadPath {
-                dst,
-                root_or_view,
-                path: path.decode(decoding, cancel)?,
-                dynamic_args,
-            },
-            Self::SetPath {
-                root_or_view,
-                path,
-                dynamic_args,
-                value,
-            } => Instruction::SetPath {
-                root_or_view,
-                path: path.decode(decoding, cancel)?,
-                dynamic_args,
-                value,
-            },
-            Self::ModifyPath {
-                dst,
-                root_or_view,
-                path,
-                dynamic_args,
-                op,
-                value,
-            } => Instruction::ModifyPath {
-                dst,
-                root_or_view,
-                path: path.decode(decoding, cancel)?,
-                dynamic_args,
-                op,
-                value,
-            },
-            Self::MakePathView {
-                dst,
-                root_or_view,
-                path,
-                dynamic_args,
-            } => Instruction::MakePathView {
-                dst,
-                root_or_view,
-                path: path.decode(decoding, cancel)?,
-                dynamic_args,
-            },
-        })
-    }
 }
 
-#[derive(Serialize, Deserialize)]
-pub(crate) enum ConstructionTargetRecord {
+#[derive(Serialize)]
+pub(super) enum ConstructionTargetRecord {
     Declared {
         implementation: InterfaceTableKeyRecord,
-        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         arguments: Vec<WireType>,
-        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         operations: Vec<NativeCallableApplicationRecord>,
-        #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
         constructions: Vec<EvidenceRecord>,
     },
 }
@@ -773,34 +530,45 @@ impl ConstructionTargetRecord {
             },
         })
     }
+}
 
-    fn decode(
-        self,
-        decoding: &DefinitionDecoding,
-        cancel: &CancellationToken,
-    ) -> Result<ConstructionTarget, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        Ok(match self {
-            Self::Declared {
-                implementation,
-                arguments,
-                operations,
-                constructions,
-            } => ConstructionTarget::Declared {
-                implementation: implementation.decode(decoding, cancel)?,
-                arguments: arguments
-                    .into_iter()
-                    .map(|ty| ty.decode(decoding, cancel))
-                    .collect::<Result<_, _>>()?,
-                operations: operations
-                    .into_iter()
-                    .map(|value| value.decode(decoding, cancel))
-                    .collect::<Result<_, _>>()?,
-                constructions: constructions
-                    .into_iter()
-                    .map(|value| value.decode_construction(decoding, cancel))
-                    .collect::<Result<_, _>>()?,
+#[cfg(test)]
+mod tests {
+    use super::{CallTargetRecord, InstructionRecord};
+    use crate::{
+        ids::TempId,
+        instruction::{CallTarget, Instruction, MirValue, RuntimeHelper},
+    };
+    use bincode::serialize;
+    use kagari_base::identity::wire::PortableDefinitionTable;
+    use kagari_exec::abi::representation::ValueType;
+    use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::Ty};
+
+    #[test]
+    fn canonical_instruction_bytes_keep_positional_tags() {
+        let encoding = PortableDefinitionTable::encode([]).unwrap();
+        let cancel = Default::default();
+        let record = InstructionRecord::encode(
+            &Instruction::MakeRange {
+                dst: MirValue {
+                    temp: TempId::new(0),
+                    ty: ValueType::HeapObject,
+                },
+                start: Some(MirValue {
+                    temp: TempId::new(1),
+                    ty: ValueType::I32,
+                }),
+                end: None,
+                ty: Ty::range(Box::new(Ty::builtin(BuiltinType::I32)), RangeKind::From),
             },
-        })
+            &encoding,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(serialize(&record).unwrap()[..4], 14u32.to_le_bytes());
+
+        let target = CallTarget::RuntimeHelper(RuntimeHelper::DynamicCall);
+        let record = CallTargetRecord::encode(&target, &cancel).unwrap();
+        assert_eq!(serialize(&record).unwrap(), [7, 0, 0, 0, 4, 0, 0, 0]);
     }
 }

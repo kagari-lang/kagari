@@ -15,7 +15,7 @@ use crate::{
     },
     frame::types::TypeEnvironment,
     module::ExecutableModule,
-    objects::interfaces::description::{InterfaceDescription, InterfaceResultBinding},
+    objects::interfaces::description::{InterfaceDescription, InterfaceTableBinding},
 };
 
 /// Immutable direct relationships consumed only with actual protected providers.
@@ -29,5 +29,5 @@ pub(crate) enum MetadataEdge<'a> {
     Operation(OperationId),
     InterfaceDescription(&'a InterfaceDescription),
     Application(ApplicationId),
-    Binding(&'a InterfaceResultBinding),
+    Binding(&'a InterfaceTableBinding),
 }

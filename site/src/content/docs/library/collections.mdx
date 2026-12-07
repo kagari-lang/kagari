@@ -22,8 +22,8 @@ storage and access contracts; they are not runnable with the current bundle. Bef
 
 `Vec::from(array)` explicitly creates independent sequence storage. It does not
 deep-copy referenced elements. An array is not implicitly a `Vec` or `List`, and
-arrays do not implement `List`/`MutableList`. Array indexing works; array traversal
-awaits a library cursor.
+arrays do not implement `List`, `MutableList` or `Iterable`. Array indexing
+works, but builtin array iteration is not available.
 
 For empty storage, use `Vec::new()`, `HashMap::new()` or `HashSet::new()`, with a
 type annotation or explicit type arguments when the element types are otherwise
@@ -42,7 +42,10 @@ sum to `42`. No snapshot was made when the view was created.
 
 The `size` function demonstrates the other use of an interface: a generic bound,
 `C: List<i32>`, accepts a concrete implementation without requiring a `List`
-variable at the call site.
+variable at the call site. `List<i32>` also upcasts to its declared parent
+`Iterable<Item = i32>` without copying the collection. Calling `iter()` on that
+parent view returns an ordinary `Iterator<Item = i32>` cursor, keeping the item
+type exact.
 
 ## Read-only does not mean frozen
 

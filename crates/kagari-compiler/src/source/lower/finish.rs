@@ -1,23 +1,18 @@
 //! Candidate-only assembly: retained bodies and bridge recipes are never regenerated.
 
 use crate::source::lower::{
-    MirLoweringError, ModuleLowering, ModuleLoweringInputs, ModuleSnapshot, host,
+    FinishedModule, MirLoweringError, ModuleLowering, ModuleLoweringInputs, host,
     instances::MirLoweringOptions,
 };
 use kagari_mir::{function::MirModule, ids::InstanceId};
 
 impl ModuleLowering<'_> {
-    /// Copy unoptimized products before the candidate completes executable dependencies.
-    ///
-    /// Call only after successful processing and after rechecking all module-prefix
-    /// allowances. Optimization may consume this snapshot, never the retained
-    /// products. Assembly can fail validation/cancellation but does not alter state
-    /// or consume lowering allowance.
-    pub fn snapshot(
-        &self,
+    /// Move closed lowering products into the candidate, assigning final bridge IDs.
+    pub fn finish(
+        self,
         inputs: &ModuleLoweringInputs<'_>,
         available: &MirLoweringOptions,
-    ) -> Result<ModuleSnapshot, MirLoweringError> {
+    ) -> Result<FinishedModule, MirLoweringError> {
         self.check_budget(available)?;
         if !self.ready
             || self.functions.len() != self.instances.instances.len()
@@ -30,40 +25,39 @@ impl ModuleLowering<'_> {
         }
         let module = self.owner;
         Self::check_owner(module, inputs)?;
-        let products = self.products();
-        let mut functions = products.functions.to_vec();
-        for bridge in products.bridge_functions {
+        let mut functions = self.functions;
+        for mut bridge in self.bridges.functions {
             available
                 .cancel
                 .check()
                 .map_err(|_| MirLoweringError::Cancelled)?;
-            let mut bridge = bridge.clone();
+
             bridge.id = InstanceId::new(functions.len());
             functions.push(bridge);
         }
         let mut mir = MirModule {
-            native_targets: products.native_targets.to_vec(),
-            interface_instances: products.interface_instances.to_vec(),
+            native_targets: self.instances.native_targets,
+            interface_instances: self.instances.interface_instances,
             external_types: Vec::new(),
             dependencies: inputs
                 .compilation
                 .dependencies(module.source().module_identity())
                 .expect("checked dependencies")
                 .to_vec(),
-            structures: products.structures.to_vec(),
-            enumerations: products.enumerations.to_vec(),
+            structures: self.layouts.structures,
+            enumerations: self.layouts.enumerations,
             identity: module.source().module_identity().clone(),
             source_name: module.source().name().to_owned(),
-            module_slots: self.instances.static_slots.clone(),
-            abi: products.abi.clone(),
+            module_slots: self.instances.static_slots,
+            abi: self.abi,
             functions,
         };
         mir.external_types =
             host::collect(inputs, &self.instances.host_types, &mir, &available.cancel)?;
-        Ok(ModuleSnapshot {
+        Ok(FinishedModule {
             module: mir,
-            classifications: products.classifications.to_vec(),
-            source_bodies: products.source_bodies.to_vec(),
+            classifications: self.classifications,
+            source_bodies: self.source_bodies,
         })
     }
 }

@@ -50,9 +50,8 @@ impl<'a> ModuleLowering<'a> {
 
     /// Admit demand deltas and finish the local body/layout/bridge fixed point.
     ///
-    /// Completed bodies
-    /// and admission charges survive it, including when a later candidate needs
-    /// additional products. Closed generated bridge applications may be delivered
+    /// Completed bodies and admission charges survive late demand batches.
+    /// Closed generated bridge applications may be delivered
     /// in `constructions`; they increase only the output debit. The parent must
     /// check that debit against the whole program allowance before publication.
     /// A failure during processing invalidates this state for further use.
@@ -289,7 +288,6 @@ impl<'a> ModuleLowering<'a> {
             enumerations: &self.layouts.enumerations,
             abi: &self.abi,
             classifications: &self.classifications,
-            source_bodies: &self.source_bodies,
         }
     }
 }

@@ -204,6 +204,11 @@ impl<'a> Context<'a> {
             .clone()
     }
 
+    pub fn is_named(&self, body: &ConcreteFunctionIdentity) -> bool {
+        body.named_declaration()
+            .is_some_and(|id| self.named.contains(id))
+    }
+
     pub fn named_application(
         &self,
         body: &ConcreteFunctionIdentity,

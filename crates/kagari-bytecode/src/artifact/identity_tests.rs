@@ -326,7 +326,7 @@ fn enum_blueprint_links_nested_generic_payload_against_its_declaration() {
     let round_trip =
         |artifact: &KbcArtifact| KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let decoded = round_trip(&artifact);
-    assert!(decoded.source.is_none() && decoded.portable_mir.is_none());
+    assert!(decoded.source.is_none());
     let verified = decoded.into_verified(&Default::default(), &cancel).unwrap();
     let program = verified.bytecode().program();
     assert!(
@@ -413,7 +413,7 @@ fn consuming_artifact_verification_rejects_changed_code_and_envelope() {
         .into_verified(&Default::default(), &Default::default())
         .unwrap();
     assert_eq!(verified.bytecode().program().modules.len(), 1);
-    assert!(verified.portable_mir().is_none());
+    assert!(verified.source_package().is_none());
 
     let mut changed = artifact.clone();
     changed.program.modules[0].source_name = "changed".into();

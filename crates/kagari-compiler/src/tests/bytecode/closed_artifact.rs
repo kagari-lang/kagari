@@ -41,19 +41,11 @@ fn bundled_artifacts_have_closed_executable_contracts() {
     ] {
         let artifact =
             KbcArtifact::from_bytes(bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
-        audit(name, artifact);
+        let verified = artifact
+            .into_verified(&Default::default(), &Default::default())
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_closed(verified.bytecode().program());
     }
-}
-
-fn audit(name: &str, artifact: KbcArtifact) {
-    assert!(
-        artifact.portable_mir.is_none(),
-        "{name}: audit expects a bytecode-only executable"
-    );
-    let verified = artifact
-        .into_verified(&Default::default(), &Default::default())
-        .unwrap();
-    assert_closed(verified.bytecode().program());
 }
 
 #[test]
@@ -64,7 +56,7 @@ fn enum_instructions_do_not_reference_declaration_layouts() {
     let artifact =
         KbcArtifact::from_program(program, Default::default(), &Default::default()).unwrap();
     let decoded = KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
-    assert!(decoded.source.is_none() && decoded.portable_mir.is_none());
+    assert!(decoded.source.is_none());
     let verified = decoded
         .into_verified(&Default::default(), &Default::default())
         .unwrap();
@@ -261,12 +253,6 @@ pub(super) fn assert_closed(program: &BytecodeProgram) {
             for parent in &table.parents {
                 assert_nominal(&parent.interface);
                 assert_table(&parent.implementation);
-            }
-            if let Some(view) = &table.view {
-                assert_nominal(&view.interface);
-                for result in &view.results {
-                    assert_table(&result.implementation);
-                }
             }
         }
     }

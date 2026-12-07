@@ -6,10 +6,10 @@ use crate::{
         ConcreteFunctionIdentity, GeneratedEntry, bridges::ProtocolHelper, proofs::ProofCatalog,
     },
 };
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_base::cancellation::CancellationToken;
 use kagari_types::{
     callable::Signature,
-    language::{Protocol, operation::NativeCallableRequirement},
+    language::operation::NativeCallableRequirement,
     ty::{Ty, TyKind, substitution::TypeTransformError, validation::types_in_scope},
 };
 use serde::{Deserialize, Serialize};
@@ -26,33 +26,7 @@ pub fn normalize_requirement(
         return Err(TypeTransformError::InvalidContract);
     };
     let receiver = catalog.normalize(&requirement.receiver, cancel)?;
-    if matches!((receiver).kind(), TyKind::Trait(_))
-        && Protocol::from_definition(&interface.declaration).is_some_and(Protocol::iteration)
-    {
-        for name in ["Item", "Iter"] {
-            if name == "Iter"
-                && Protocol::from_definition(&interface.declaration) != Some(Protocol::Iterable)
-            {
-                continue;
-            }
-            let member = (interface.declaration)
-                .child(DefinitionKind::AssociatedType, name, 0)
-                .ok()
-                .ok_or(TypeTransformError::InvalidContract)?;
-            if !interface.associated_types.contains_key(&member) {
-                let output = catalog.normalize(
-                    &Ty::new(TyKind::Projection {
-                        receiver: Box::new(receiver.clone()),
-                        interface: Box::new(interface.clone()),
-                        member: member.clone(),
-                        arguments: vec![],
-                    }),
-                    cancel,
-                )?;
-                interface.associated_types.insert(member, output);
-            }
-        }
-    }
+
     interface.remove_identity_outputs(&receiver);
     Ok(NativeCallableRequirement {
         receiver,

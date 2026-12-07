@@ -18,6 +18,7 @@ impl Bag {
         val sentinel = Node { item: 0, next: None };
         Bag { sentinel, tail: sentinel, iter_calls: 0 }
     }
+
     pub fn push(self, item: i32) {
         val node = Node { item, next: None };
         self.tail.next = Some(node);
@@ -31,8 +32,8 @@ pub struct BagCursor {
 
 impl Iterable for Bag {
     type Item = i32;
-    type Iter = BagCursor;
-    fn iter(self) -> BagCursor {
+
+    fn iter(self) -> Iterator<Item = i32> {
         self.iter_calls += 1;
         BagCursor { remaining: self.sentinel.next }
     }
@@ -40,6 +41,7 @@ impl Iterable for Bag {
 
 impl Iterator for BagCursor {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         match self.remaining {
             Some(node) => {

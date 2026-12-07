@@ -54,9 +54,9 @@ writing any throwaway runtime LSRA bridge:
 ```text
 Track 1: Compiler, MIR & Compact .kbc (existing runtime stays green throughout!)
   1. RE00 (Whole-trait object safety + IteratorExt + full monomorphization + delete shared templates)
-       └─▶ 2. MC01 (Upfront Collector + object-safe Iterable dropping type Iter + delete mir::codec & InterfaceViewRecord)
+       └─▶ 2. MC01 (Object-safe Iterable migration + retire PortableMir/mir::codec + freeze-plan collector eliminating candidate rebuilds)
              └─▶ 3. MC02 (Block-Param SSA MIR + 9 Pure-Interpreter Opt Passes + HostGet/SetField + Cranelift)
-                   └─▶ 4. MC03 (Compile-time Two-Pool LSRA + Peephole -> .kbc v2 + O(N) linear verifier)
+                   └─▶ 4. MC03 (Compile-time Two-Pool LSRA + Peephole -> .kbc v2 + O(N) linear verifier + .kbc v2 -> Cranelift JIT)
 
 Track 2: Zero-RefCell Runtime Kernel & Full Cutover (zero duplicate LSRA!)
   5. RE01 (kernel/{heap,vm,code}: 7-class paged GC + Miri, VmScratch, 24B frame, CompactOp run_loop, ProgramImage)
@@ -71,7 +71,7 @@ Track 2: Zero-RefCell Runtime Kernel & Full Cutover (zero duplicate LSRA!)
 | --- | ---: | ---: | --- |
 | `kagari-exec` | 30.3k | **~3–5k** | Pure concrete POD contracts (zero symbolic witness/proof/shadow-verifier/duplicate-wire bloat). |
 | `kagari-mir` | 11.1k | **~5–7k** | Pure in-memory Concrete Block-Param SSA + 9 interpreter/Cranelift passes (zero wire codec). |
-| `kagari-compiler` | 21.6k | **~10–13k** | Upfront concrete Collector + direct SSA lowering + compile-time Two-Pool LSRA & `O(N)` peephole. |
+| `kagari-compiler` | 21.6k | **~10–13k** | Incremental concrete demand closure + direct SSA lowering + compile-time Two-Pool LSRA & `O(N)` peephole. |
 | `kagari-bytecode` | 21.5k | **~4–6k** | Compact ~108 `CompactOp(u32)` `.kbc` v2 + ~700-line `O(N)` verifier (+ async-only `park_liveness`). |
 | `kagari-runtime` + `kagari-gc` | 114.6k | **~14–20k** | Single crate, 6 zero-`RefCell` subsystems, 7-class 4 KB paged GC, first-class `Engine`/`Runtime` API. |
 | `kagari` (SDK umbrella) | 8.4k | **~0.5–1k** | Razor-thin feature-composed SDK umbrella (zero second `Engine`/`Runtime` wrapper layer). |
@@ -82,9 +82,9 @@ Track 2: Zero-RefCell Runtime Kernel & Full Cutover (zero duplicate LSRA!)
 | # | Phase | Focus | Primary Crates | Retires / Unlocks |
 | --- | --- | --- | --- | --- |
 | 1 | **`RE00`** | Whole-trait object safety, `IteratorExt`, full monomorphization & symbolic-shared deletion | `kagari-sema`, `library/core`, `library/std`, `kagari-types`, `kagari-exec`, `kagari-compiler`, `kagari-mir`, `kagari-bytecode`, `kagari-runtime`, `kagari`, `kagari-stdlib`, `kagari-core-image`, `docs/spec/` | Retires method-generic dynamic interfaces, `SharedCall`/`GenericBody`/`ConstructionTarget::Bound`/`SharedTuple` templates & symbolic witnesses; retains concrete `NativeCallableApplication`, concrete `TypeNormalization`, closed `Iterable` views, `?`, and `Protocol::Fn`; refreshes `core.kbc` & `standard.kbc` once. |
-| 2 | **`MC01`** | Upfront concrete collector, object-safe `Iterable` (drop `type Iter`) & pipeline cleanup | `library/core`, `kagari-types`, `kagari-sema`, `kagari-compiler`, `kagari-mir`, `kagari-bytecode`, `kagari-exec`, `kagari-runtime`, `kagari-core-image`, `kagari-stdlib` | Retires `program.rs` rebuild loop, `kagari-mir::codec` (1.7k lines), `Iterable::Iter` + `InterfaceViewRecord` / `InterfaceResultAdapter` / `views.rs`, redundant `Sema` cloning, and 4–6× release `verify_mir`. |
-| 3 | **`MC02`** | Concrete Block-Param SSA `kagari-mir`, 9 pure-interpreter opt passes, `HostGetField/SetField` & Cranelift | `kagari-mir`, `kagari-compiler`, `kagari-codegen-cranelift` | Replaces flat non-SSA `MirFunction` + `SemanticSlots` + 4 legacy `Path` ops; lands default-on SSA opt suite + Opt-Off vs. Opt-On differential oracle (Gates 1–3). |
-| 4 | **`MC03`** | Compile-time Dual-Bank LSRA + peephole `.kbc` v2 & linear `O(N)` verifier | `kagari-bytecode`, `kagari-compiler` | Lands Dual-Bank (`refs`+`scalars`) `CompactOp(u32)` `.kbc` (with inline 2-word `Call*`/`JumpIf*`/`ForLoop*`), `FileId`-indexed `FuncDebugInfo`, linear `O(N)` verifier + async-only `park_liveness` derivation + Gate 4 fuzzing. |
+| 2 | **`MC01`** | Object-safe `Iterable` protocol migration, `PortableMir`/`kagari-mir::codec` retirement & freeze-plan collector | `library/core`, `kagari-types`, `kagari-sema`, `kagari-compiler`, `kagari-mir`, `kagari-bytecode`, `kagari-exec`, `kagari-runtime`, `kagari`, `kagari-core-image`, `kagari-stdlib`, `docs/spec/` | Migrates `Protocol::Iterable` (dropping `type Iter`) & `Sum`/`Product` callbacks, retires `InterfaceViewRecord` / `InterfaceResultAdapter` / `views.rs`, explicitly retires `PortableMir` + `kagari-mir::codec` (Route A rhythm 1), replaces `program.rs` candidate rebuild loop with pre-freeze discovery (retaining per-module IDs), and removes throwaway `candidate.rs` `verify_mir`. |
+| 3 | **`MC02`** | Concrete Block-Param SSA `kagari-mir`, 9 pure-interpreter opt passes, `HostGetField/SetField` & Cranelift | `kagari-mir`, `kagari-compiler`, `kagari-codegen-cranelift` | Replaces flat non-SSA `MirFunction` + `SemanticSlots` + 4 legacy `Path` ops (zero `mir::codec` rewrite overhead); lands default-on SSA opt suite + Opt-Off vs. Opt-On differential oracle (Gates 1–3). |
+| 4 | **`MC03`** | Compile-time Dual-Bank LSRA + peephole `.kbc` v2, linear `O(N)` verifier & `.kbc` v2 → Cranelift JIT | `kagari-bytecode`, `kagari-compiler`, `kagari-codegen-cranelift` | Lands Dual-Bank (`refs`+`scalars`) `CompactOp(u32)` `.kbc` v2 (with inline 2-word `Call*`/`JumpIf*`/`ForLoop*`), `FileId`-indexed `FuncDebugInfo`, linear `O(N)` verifier + async-only `park_liveness` derivation + Gate 4 fuzzing, and switches Cranelift JIT to lift `.kbc` v2 directly (restoring source-free `.kbc` JIT with zero `PortableMir`). |
 | 5 | **`RE01`** | New zero-`RefCell` runtime core (`kernel/{heap,vm,code}`) | `kagari-runtime` | 7-class 4 KB `4×u64` bitmap `tzcnt` GC (with standalone Miri/GC stress), flat `ObjHeader` + unboxed `Option` niches, Dual-Bank `VmScratch` (TLS `Vec` LIFO pool), 24B `CallFrame`, `CompactOp` `run_loop`, `ProgramImage` (`lineage_id`) + per-actor `retained_func_marks`. |
 | 6 | **`RE02`** | Async `kernel/task/` & host `kernel/host/` | `kagari-runtime` | Inline-tail Dual-Bank `FutureObj`, 4-step overlapping-window parking, `drive_bounded`, `HostStore`/`HostHandleObj` (incl. `rt.scope_host` RAII scoped borrows) + 3-gen reload GC gates. |
 | 7 | **`RE03`** | Three-Tier `native/`, first-class facade, `kagari-derive` & full workspace cutover | `kagari-runtime`, `kagari-derive`, `kagari-stdlib`, `kagari`, `kagari-cli`, `kagari-web`, `kagari-core-image` | Tier-0 / Tier-1 (`LeafRead`+`LeafMut`) / Tier-2 natives (`(r_arg_base, s_arg_base)` reentry-safe + `with_traced_mut`), first-class `Engine`/`Runtime` + `Program`-scoped `TypedFunc`, `#[derive(HostType)]` auto-fields, collapses `kagari` to ~0.5k thin umbrella, migrates stdlib/CLI/web, refreshes `core.kbc` & `standard.kbc` in `.kbc` v2. |
@@ -370,85 +370,368 @@ instance/bytecode growth check.
 
 ---
 
-## 3. Phase `MC01` — Upfront Concrete Collector, Collection `Iterable` Unification & Pipeline Cleanup
+## 3. Phase `MC01` — Object-Safe `Iterable` Protocol Migration, `PortableMir`/`codec` Retirement & Freeze-Plan Collector
 
 ### Objective
-Replace the fixed-point `Scheduler` → `candidate::build` → `candidate::expand`
-rebuild loop with a single upfront deterministic monomorphization collector
-(`ConcreteProgramPlan`), make `core::iter::Iterable` natively object-safe by
-removing `type Iter` (`fn iter(self) -> Iterator<Item = Self::Item>`) to delete
-`InterfaceViewRecord` with zero collection-hierarchy breakage, delete unused
-`kagari-mir::codec`, and eliminate 4–6× redundant release-mode `verify_mir`
-passes.
+Execute three cleanly separated, independently attributable slices ahead of
+`MC02`'s Block-Parameter SSA overhaul:
+1. **Slice 1 — Full `Iterable` protocol migration (explicit `Iterable`, zero
+   implicit `Iterator -> Iterable` magic):** Make `core::iter::Iterable`
+   natively object-safe by removing `type Iter`
+   (`fn iter(self) -> Iterator<Item = Self::Item>`), remove the implicit
+   language `Iterator -> Iterable` adaptation in favor of explicit `impl
+   Iterable` (Option A; evaluate constraint-aware blanket `impl<I: Iterator>
+   Iterable for I` after the full backend/runtime plan completes), migrate
+   language-item contracts, `IteratorExt` forwarding, and `Sum`/`Product`
+   native callbacks, and delete `InterfaceViewRecord` /
+   `InterfaceResultAdapter` / `views.rs` with zero collection-hierarchy
+   breakage.
+2. **Slice 2 — Explicit `PortableMir` & `kagari-mir::codec` retirement (Route A,
+   Rhythm 1):** Under Early Development Policy, intentionally narrow unpublished
+   source-free `.kbc` artifacts to **bytecode-only** during `MC01`–`MC02`
+   (source-backed sessions continue to retain in-memory MIR for Cranelift JIT
+   and `kg build --aot`) so `MC02` never rewrites 1.7k lines of throwaway MIR
+   wire codec; source-free `.kbc` JIT returns cleanly in `MC03` by lifting
+   `.kbc` v2 directly into Cranelift without dual representations.
+3. **Slice 3 — Incremental demand closure before one candidate & per-site
+   `verify_mir` deduplication:** Lower each body once. Close current and
+   cumulative historical demands over borrowed products, then move the frozen
+   products into one candidate. Build pre-optimization evidence, optimize
+   where enabled, and independently verify the linked program and its retained
+   coverage without a candidate rebuild loop.
 
 - **Design reference:**
-  [Compiler §4 Stage A](compiler-mir-architecture-design.md#4-stage-a--upfront-concrete-monomorphization-collector-mc01),
+  [Compiler §4 Stage A](compiler-mir-architecture-design.md#4-stage-a--incremental-concrete-monomorphization-and-freeze-mc01),
+  [Compiler §6.4 Native Backends](compiler-mir-architecture-design.md#64-future-native-backends-cranelift-jit-and-llvm-aot-readiness),
   [Parallel Compilation Stage 6–7](parallel-compilation-design.md#4-pipeline-stage-map).
 
 ### Owned Files & Key Changes
-1. **Upfront Collector (`crates/kagari-compiler/src/source/program/`):**
-   - Implement `collector.rs` producing an immutable, `Sync`, canonically sorted
-     `ConcreteProgramPlan` in one worklist closure seeded with:
-     1. Public exports & entrypoints (including concrete types appearing in
-        exported and `NativeImport` signatures — retiring declaration-level
-        runtime generic enum layout synthesis),
-     2. Reachable `static` initializers,
-     3. Optional hot-reload `BaselineAnchor { installation_id, base_epoch }` +
-        `RetainedDemandSet` (preserving **dynamic interface call demands** over
-        fixed non-generic interface slots alongside live concrete entries, so
-        coverage recomputes cleanly across live v1 impls and newly added v2
-        impls).
-   - Assign final dense `FuncId`, `LayoutId`, `VTableId`, `StaticId`, and
-     `NativeImportId` upfront before lowering a single function body; fail fast
-     on missing/incompatible retained reload demands during collection.
-   - Delete the `loop { scheduler.close(); candidate::build(); candidate::expand(); }`
-     rebuild driver and `RuntimeHelper::DynamicCall` canonicalization baggage.
-2. **Object-Safe `core::iter::Iterable` (Drop `type Iter`) & Retiring
-   `InterfaceViewRecord`:**
-   - Simplify `pub trait Iterable` in `library/core/core/iter.kgr` to:
-     `pub trait Iterable { type Item; fn iter(self) -> Iterator<Item = Self::Item>; }`
-     (dropping `type Iter`). Every collection supertrait (`List<T>`,
-     `MutableList<T>`, `Map<K, V>`, `MutableMap<K, V>`, `Set<T>`,
-     `MutableSet<T>`, user-derived sub-traits, generic bounds `C: List<T>`, and
-     dynamic `List<T> -> Iterable<Item = T>` upcasts) becomes natively object-
-     safe with **zero** changes to `library/std/std/collections.kgr`, zero
-     coherence overlap, and zero special-case erasure rules! *(Builtin
-     `for i in 0..n` and `for x in arr` compile directly to counted/indexed
-     loops in `MC02` with zero iterator allocation.)*
-   - Enforce exact associated-type specification on **all** dynamic interface
-     types with zero `Iterable` special-case in `kagari-types`, `kagari-sema`,
-     and `kagari-bytecode`, and delete `InterfaceViewRecord`,
-     `InterfaceResultAdapter`, and `instances/views.rs` across `kagari-compiler`,
-     `kagari-bytecode`, `kagari-exec`, and `kagari-runtime` (supertrait upcast
-     remains a simple static `vtable_id` swap). Regenerate `core.kbc` and
-     `standard.kbc` (two-stage `--core-only` → rebuild generator → Std →
-     `--check`).
-3. **Delete `kagari-mir::codec` & Eliminate Redundant Verification/Cloning:**
-   - Delete `crates/kagari-mir/src/codec.rs` and `crates/kagari-mir/src/codec/`
-     (1,658 lines); migrate the 4 test callers in `kagari-compiler`; add a
-     lightweight `Display` pretty-printer for `MirFunction`.
-   - Gate internal pass-boundary `verify_mir` behind `#[cfg(debug_assertions)]`
-     and an opt-in strict audit flag (untrusted `.kbc` verification remains
-     unconditional).
+1. **Slice 1 — Object-Safe `core::iter::Iterable` Protocol Migration & Retiring
+   `InterfaceViewRecord` (`library/core`, `kagari-types`, `kagari-sema`,
+   `kagari-compiler`, `kagari-bytecode`, `kagari-exec`, `kagari-runtime`,
+   `kagari-core-image`, `kagari-stdlib`):**
+   - **Language-item contract (`crates/kagari-types/src/language/iteration.rs`):**
+     Update `Protocol::Iterable` validation to expect exactly 1 associated type
+     (`Item`) and `fn iter(self) -> Iterator<Item = Self::Item>` (dropping
+     `type Iter: Iterator<Item = Self::Item>`).
+   - **Core library, `IteratorExt` & explicit `impl Iterable` (Option A —
+     `library/core/core/iter.kgr`, `kagari-sema`, `kagari-compiler`, tests):**
+     - Simplify `pub trait Iterable` to
+       `pub trait Iterable { type Item; fn iter(self) -> Iterator<Item = Self::Item>; }`.
+     - **Retire implicit `Iterator -> Iterable` adaptation completely** (delete
+       `explicit_precedes_adaptation` / `iterator_requirement` implicit fallback
+       in `kagari-sema/src/aggregates/implementations.rs`, **only** the
+       `Protocol::Iterable` branch producing `MethodOperation::Identity` in
+       `kagari-compiler/src/source/lower/instances/methods.rs` — **keep** the
+       `MethodOperation::Identity` enum variant because `From<T> for T` still
+       uses it — and the `protocol == Protocol::Iterable && typed.return_type == receiver`
+       shortcut in `function.rs`; do **not** add an overlapping blanket
+       `impl<I: Iterator> Iterable for I` here — evaluate constraint-aware
+       overlap + blanket impl after the full backend/runtime plan completes).
+       Keep builtin `[T]` and `Range` iteration status unchanged (do **not**
+       re-enable them in `MC01`).
+     - **Allow explicit `Iterator` + `Iterable` on the same type:** Remove the
+       cross-trait `Iterator` vs. `Iterable` conflict rule in both `kagari-sema`
+       and the source-free verifier (`kagari-bytecode`) so a concrete cursor can
+       explicitly implement both `Iterator` and `Iterable`, while preserving
+       same-trait overlap checks.
+     - Keep explicit `impl<T> Iterable for Iterator<Item = T>` returning `self`
+       without double-boxing, and add explicit 3-line `impl Iterable` on each
+       concrete `core::iter` adapter (`MapIterator`, `FilterIterator`,
+       `TakeIterator`, `FilterMapIterator`, `SkipIterator`, `EnumerateIterator`,
+       `ZipIterator`, `ChainIterator`) returning `self` via ordinary interface
+       boxing (`Iterator<Item = ...>` pointing to the same underlying cursor).
+     - **Migrate default methods on BOTH `Iterator` and `IteratorExt` that
+       previously relied on implicit `Self: Iterator -> Iterable`:**
+       - On `trait Iterator`: rewrite `count`, `find`, `any`, `all`, and
+         `for_each` (currently using `for item in self`) to call `self.next()`
+         directly, preserving first-`None` stop, short-circuiting, and shared
+         cursor progress.
+       - On `trait IteratorExt`: rewrite `fold` to call `self.next()` directly
+         (staying static on concrete `I: Iterator`), and update
+         `collect`/`sum`/`product` to bind
+         `val cursor: Iterator<Item = Self::Item> = self;` and pass `cursor`
+         (which satisfies `Iterable` via `impl<T> Iterable for Iterator<Item = T>`).
+     - Migrate user/test `Iterable` implementations (and custom `Iterator` test
+       cursors passed directly to `for`/`Iterable` bounds to explicit 3-line
+       `impl Iterable`). Every collection supertrait (`List<T>`,
+       `MutableList<T>`, `Map<K, V>`, `MutableMap<K, V>`, `Set<T>`,
+       `MutableSet<T>`, user-derived sub-traits, generic bounds `C: List<T>`,
+       and dynamic `List<T> -> Iterable<Item = T>` upcasts) becomes natively
+       object-safe with **zero** changes to `library/std/std/collections.kgr`,
+       zero coherence overlap, and zero special-case erasure rules. *(Builtin
+       `for i in 0..n` and `for x in arr` compile directly to counted/indexed
+       loops in `MC02` with zero iterator allocation.)*
+   - **Native `Sum`/`Product` callbacks
+     (`crates/kagari-runtime/src/native/bundled/core/numeric/aggregation.rs`):**
+     Migrate `requirements()` from projecting `<Source as Iterable>::Iter` to
+     selecting `Iterator::next` on the applied `Iterator<Item = item>`
+     interface type, keeping independent source-free callback verification
+     intact.
+   - **Delete erased view adapters & enforce exact associated types:** Enforce
+     exact associated-type specification on **all** dynamic interface types
+     with zero `Iterable` special-case in `kagari-types`, `kagari-sema`, and
+     `kagari-bytecode`, and delete `InterfaceViewRecord`,
+     `InterfaceResultAdapter`, and `instances/views.rs` across
+     `kagari-compiler`, `kagari-bytecode`, `kagari-exec`, and `kagari-runtime`
+     (keep existing parent-interface upcast view construction/caching untouched
+     in this slice). Regenerate `core.kbc` and `standard.kbc` in two-stage
+     order (`--core-only` → rebuild generator → Std → `--check`).
+2. **Slice 2 — Explicit Retirement of `PortableMir` & `kagari-mir::codec` +
+   `AotBuild` Input Cutover (Route A, Rhythm 1 — `kagari-mir`,
+   `kagari-bytecode`, `kagari-compiler`, `kagari`, `kagari-cli`,
+   `docs/spec/`):**
+   - Explicitly narrow the unpublished artifact contract (not a dead-code
+     deletion): remove `NativeInputExport::PortableMir`,
+     `ArtifactSectionId::PortableMir`, `PortableMir` payload fields/options,
+     `kagari-compiler::native_input::verify_native_input`, and
+     `crates/kagari-mir/src/codec.rs` + `crates/kagari-mir/src/codec/`
+     (1,658 lines), adding a lightweight `Display` pretty-printer for
+     `MirFunction` for diagnostics/tests.
+   - **Replace `AotBuild::compile` input API directly (no legacy `KbcArtifact`
+     overload):** Currently `crates/kagari-cli/src/aot.rs` builds a
+     `KbcArtifact` and `crates/kagari/src/program/aot.rs` extracts `PortableMir`
+     from it. Replace `AotBuild::compile` so it consumes a single
+     source-compiled, verified `Compilation` (holding the paired
+     `VerifiedProgram` + `VerifiedMirProgram` produced together by
+     `KagariEngine::compile` with `retain_native_input: true`), rejecting
+     missing native input and never accepting arbitrary caller-stitched
+     `(KbcArtifact, MIR)` pairs. Update `crates/kagari-cli/src/aot.rs` to
+     compile directly to that verified pair.
+   - **Explicit `kg run --jit <FILE.kbc>` CLI contract during `MC01`–`MC02`:**
+     Do **not** silently fall back to interpretation when the user explicitly
+     passes `--jit` on a `.kbc` file; reject `kg run --jit <FILE.kbc>` with
+     exit code `2` and a clear English message explaining that `.kbc` artifacts
+     are bytecode-only until `MC03` (run without `--jit`, use
+     `kg run --jit <FILE.kgr>`, or use `kg run --aot <BUNDLE_DIR>`).
+   - Preserve in-memory `retain_native_input` for source-backed Cranelift JIT
+     sessions (`kg run --jit <FILE.kgr>`); update `docs/spec/artifacts.md`,
+     `docs/spec/embedding-api.md`, `docs/spec/toolchain-tools.md`, examples,
+     and tests to reflect bytecode-only `.kbc` artifacts until `MC03` restores
+     source-free JIT directly from `.kbc` v2.
+3. **Slice 3 — Incremental Demand Closure & Per-Site `verify_mir`
+   Deduplication (`kagari-compiler`, `kagari-mir`, `kagari-exec`):**
+   - **Freeze after once-only incremental MIR lowering, before assembly.**
+     `Scheduler` and `Discovery` keep the emitted bodies, interface and native
+     applications, and layouts. Summarize each new body's executable update
+     edges without canonical instruction encoding; use the same bounded walker
+     as final coverage to obtain any further requests. Drain requests through the
+     existing queues until no product is missing. Consume the scheduler to move
+     the products, finalize bridge IDs and Host linkage, and assemble one
+     candidate. There is no second body recipe or speculative candidate.
+   - **Scope discipline (keep existing roots, per-module numbering & cold enum
+     schemas):**
+     - Preserve existing root sets (including private entry/test roots),
+       compile budgets (`max_generic_instances`, `max_instructions`), and
+       **per-module numbering semantics** in `MC01` — do **not** introduce
+       `MC03`/Runtime global dense IDs prematurely.
+     - **Executable layouts must be closed:** All frame slots and executable
+       enum instructions reference only concrete closed layouts; retain
+       `RE00`'s verified declaration-owned cold generic `EnumLayout` schemas
+       strictly for checked source-free Host/Native `prepare_enum_layout`
+       requests (which a static collector cannot predict) until/unless the
+       public Host construction contract is explicitly narrowed.
+     - **Cumulative hot-reload demand seeding (`RetainedBody` vs. current
+       targets):** Seed reload compilation from the installation's **cumulative
+       published `RetainedDemands` history**
+       (`crates/kagari-runtime/src/reload/updates.rs`, independent of whether
+       historical closures/objects are still live on heap) plus dynamic
+       interface slot coverage over both surviving v1 and newly introduced v2
+       implementations. Distinguish clearly between:
+       - **Current targets & layout requirements** (`Direct`, `Interface`,
+         `Native`, `Operation`, `Construction`, `Layout`): reject unsatisfied
+         current targets or layout requirements **before** freezing the lowered
+         products; and
+       - **Historical bodies (`CallRequirement::RetainedBody`)**: traverse
+         historical body edges and preserve their original evidence without
+         requiring v2 to regenerate v1 closures or resume bodies.
+       Final candidate products still pass independent coverage and program
+       verification.
+   - **Per-site `verify_mir` classification (no blind `debug_assertions`
+     gating):**
+     - **Eliminate throwaway redundancy:** Remove the discarded
+       `verify_mir(module).map(VerifiedMirModule::into_unverified)` in
+       `candidate.rs::prepare_modules` (which is immediately re-verified by
+       `update_records::optimize` when optimization is enabled), together with
+       the `N×` re-verification eliminated by removing the candidate rebuild
+       loop. Verify explicitly that pre-optimization evidence extraction
+       (`updates::build`) handles unsealed `MirModule`s cleanly when
+       `options.optimization` is `None` (where `update_records::optimize`
+       returns early without running `verify_mir`) and that final
+       `verify_program` still runs unconditionally on both `optimization: None`
+       and `optimization: Some(...)`.
+     - **Preserve required analysis and safety boundaries:** Do **not** gate
+       `verify_mir` / analysis refreshes behind `#[cfg(debug_assertions)]`
+       where downstream passes consume the produced `FunctionAnalysis`
+       (`passes.rs` CFG rewrite → `dead::find` liveness, final `bytecode.rs`
+       lowering consuming `ir.analysis(function.id)`) or on any untrusted
+       input boundary.
    - Consume `SE01`–`SE04`'s frozen `CatalogView` and `BodyCheckResult` directly
-     without cloning `Declarations` or rebuilding redundant `ModuleContract`
-     tables per module; begin slimming `kagari-exec/src/updates`.
+     where redundant `Declarations` cloning remains; avoid expanding `MC01`
+     into `MC03` IDs or `kagari-exec` POD rewrites.
 
 ### Local Acceptance (`MC01`)
-- Verify zero `kagari_mir::codec`, `InterfaceViewRecord`, or
-  `InterfaceResultAdapter` references remain in workspace.
-- Focused tests:
-  - `cargo test -p kagari-sema --lib -- typeck::interfaces` (exact associated-
-    type enforcement + `List`/`MutableList`/`Map`/`Set`/`Iterable` resolution)
-  - `cargo test -p kagari-mir --lib`
-  - `cargo test -p kagari-compiler --lib -- tests::source_programs tests::interface_signatures tests::abi_contracts`
-  - `cargo test -p kagari --lib -- runtime::tests::language::collection_interfaces runtime::tests::language::collection_access runtime::tests::language::iteration_traits`
-  - `cargo test -p kagari-stdlib --lib -- tests::execution::library_collections`
-    + `uv run python scripts/check_features.py --core-only` + regenerated
-    `core.kbc` / `standard.kbc` `--check`
-- Paired cold multi-module compile-time benchmark vs. `RE00` + byte-identical
-  `.kbc` determinism check across repeated runs.
+- **Static audits:**
+  - Zero remaining references to `InterfaceViewRecord`,
+    `InterfaceResultAdapter`, `PortableMir`, or `kagari_mir::codec` across the
+    workspace, and zero implicit `Iterator -> Iterable` fallback paths in
+    `kagari-sema` / `kagari-compiler`.
+  - Once demand closure succeeds, consume the scheduler so no code can admit
+    new instances after the freeze. Verify one candidate build on successful
+    compilation, and zero builds when a retained current target or layout is
+    missing.
+- **Focused enabled test suites (all verified active — do NOT rely on
+  0-test filters like `typeck::interfaces` or commented-out
+  `ordinary_execution` cases):**
+  - **Slice 1 (`Iterable` explicit protocol migration):**
+    - `cargo test -p kagari-sema --lib -- tests::typeck::traits typeck::trait_solver::tests tests::language_contracts`
+      (exact associated-type enforcement, `Protocol::Iterable` 1-assoc-type
+      contract, explicit-only `Iterable` rejecting an `Iterator`-only struct
+      passed directly to `for`/`Iterable` while accepting `Iterator` default
+      methods `count`/`find`/`any`/`all`/`for_each`, `IteratorExt` combinators,
+      and explicit dual `Iterator` + `Iterable` impls on the same type, plus
+      `List`/`MutableList`/`Map`/`Set`/`Iterable` resolution)
+    - `cargo test -p kagari-bytecode --lib -- verifier`
+    - `cargo test -p kagari --lib -- runtime::tests::language::conversion_traits::native_aggregation`
+      plus explicit behavioral tests covering **(1)** an `Iterator`-only cursor
+      running `count`/`find`/`any`/`all`/`for_each`/`fold`/`collect`/`sum`/`product`
+      (preserving first-`None` stop, short-circuiting, and shared progress),
+      **(2)** a concrete cursor explicitly implementing **both** `Iterator` and
+      `Iterable` passing a full source-free `.kbc` artifact round-trip (proving
+      both Sema and the source-free verifier accept dual impls and preserve
+      shared cursor progress), **(3)** an already-boxed `Iterator<Item = T>`
+      not double-boxing on `iter()`, and **(4)** source-free `Sum`/`Product`
+      callbacks passing independent verification
+    - `cargo test -p kagari-stdlib --lib -- tests::execution::library_collections tests::execution::native_boundary::native_boundary_interfaces tests::execution::source_programs`
+      (authored `List` source-free equality/dynamic-interface/GC tests)
+    - `uv run python scripts/check_features.py --core-only` + regenerated
+      `core.kbc` / `standard.kbc` `--check`
+  - **Slice 2 (`PortableMir`/`codec` retirement & `AotBuild` cutover):**
+    - `cargo test -p kagari-mir --lib`
+    - `cargo test -p kagari-cli --features jit` (explicitly enabling `jit` since
+      `kagari-cli` has `default = []`; covering explicit exit-code-2 rejection
+      of `kg run --jit <FILE.kbc>`, source JIT `kg run --jit <FILE.kgr>`, and
+      ordinary source-free `kg run <FILE.kbc>` interpreter execution) plus SDK
+      JIT execution test asserting the execution report's `Native` status
+      (CLI exit code `0` alone cannot distinguish native execution from
+      interpreter fallback)
+    - Real Windows AOT bundle build/deploy/run verification
+      (`uv run python scripts/check_aot.py` / `kagari` AOT tests) confirming
+      `AotBuild::compile` consumes the paired verified `Compilation` end-to-end
+  - **Slice 3 (Pre-freeze collector & per-site `verify_mir` deduplication):**
+    - `cargo test -p kagari-compiler --lib -- source::program::scheduler::tests source::program::update_requests::tests source::program::update_records::tests tests::source_programs::worklist tests::source_programs::update_demands tests::bytecode::interfaces tests::abi_contracts specialized_never_operand_does_not_admit_later_calls_or_layouts`
+      including **(a)** at least one late-demand multi-candidate scenario (e.g.,
+      retained-demand cross-module backfill where `3afd1a260` records
+      `counts.candidates > 1`) asserting `counts.candidates == 1` after
+      Slice 3, and **(b)** explicit coverage of **both** `optimization: None`
+      and `optimization: Some(...)` confirming unsealed pre-opt evidence
+      extraction and unconditional final `verify_program`
+    - `cargo test -p kagari --lib -- runtime::tests::embedding::generic_reload program::update::tests engine::tests::source_modules::execution`
+      (retained-demand & stale-publication reload regressions, verifying
+      `RetainedBody` historical bodies retain evidence while missing current
+      targets/layouts fail before candidate assembly)
+- **Paired compile-time & determinism benchmark vs. `3afd1a260`:**
+  - Baseline commit: **`3afd1a260`** (backend unchanged from `RE00`). Freeze a
+    fixed multi-module workload (including at least one late-demand
+    multi-candidate reload scenario where `3afd1a260` builds >1 candidate) and
+    an identical explicit artifact mode (`BytecodeOnly`, so `PortableMir`
+    removal does not distort apples-to-apples timings).
+  - Report stage timings separately (**collection**, **lower/verify**, and
+    **serialization**) plus candidate build counts to attribute gains cleanly
+    across Slice 1–3; do **not** substitute historical single-file `kg emit`
+    end-to-end numbers.
+  - Within each revision, repeat compilation and assert full byte-for-byte
+    `.kbc` equality across runs.
 - Required quality gates.
+
+### MC01 implementation and local evidence
+
+Slices 1–3 are implemented. The object-safe iterator result uses ordinary
+interface dispatch and checked source-free callbacks; explicit cursor impls do not
+restore array or range iteration. Checked declarations admit `Self::Item` in the
+iterator result only under its exact enclosing trait and binder context. Concrete
+slot admission still requires exact outputs. Both bundled images and selector
+maps were regenerated. Artifact execution is bytecode-only; the AOT builder
+consumes one source-compiled MIR/bytecode pair, and compiler-free deployment
+remains supported.
+
+The discarded pre-optimization `verify_mir` seal and the outer candidate rebuild
+loop are gone. Demand planning uses edge summaries of newly lowered bodies and a
+borrowed view of current products. Final verification runs on the actual linked
+and, when enabled, optimized candidate. Missing retained current targets and
+layouts fail before candidate assembly. The worklist samples exercise disabled
+and enabled optimization.
+
+**Freeze boundary:** The
+[`specialized-call-reachability.kgr`](../crates/kagari-compiler/tests/fixtures/specialized-call-reachability.kgr)
+regression observes `finish(callback(), late(Payload { value: 7 }))` in a generic
+body. With `T = !`, only the callback is reachable; lowering omits both direct
+calls and the `Payload<i32>` application, and the compilation fits a one-instance
+budget. With `T = i32`, all three demands are present. A flat facts scan
+invented edges; an ordered prototype found the right edges but repeated decisions
+that emission would have to make again unless it consumed the same recipe. The
+prototype was discarded; the regression remains.
+
+MC01 therefore freezes after once-only incremental MIR lowering and before
+candidate assembly, not before body lowering. Body lowering remains the sole
+owner of specialization reachability. The freeze moves completed products and
+preserves per-module numbering; final coverage uses independently verified
+records, not provisional summaries. MC02 has not started.
+
+**Matched BytecodeOnly probe vs. `3afd1a260`:** Run the
+[worklist harness](../crates/kagari-compiler/src/tests/source_programs/worklist.rs):
+
+```text
+cargo test --locked --offline --release -p kagari-compiler --lib tests::source_programs::worklist::bounded_worklist_measurements -- --exact --ignored --nocapture --test-threads=1
+```
+
+The detached baseline uses test-only instrumentation: replace its MIR encoding
+probe with `lower_program_to_bytecode` and `KbcArtifact::from_verified(...).to_bytes()`
+with `portable_mir: None`; time scheduler closure and planning separately from
+assembly. Use the same workload order, default features, default Cargo
+parallelism/target, and `optimization: None` on Windows x64 MSVC, i9-12900K,
+rustc 1.100.0 / LLVM 23.1.5. Prebuild both release probes with cached dependencies;
+start fresh source/checker/compiler inputs for each of three in-process samples
+per workload. Exclude history creation, frontend checking and Rust builds from
+MIR total. Timings are medians in µs (baseline → MC01):
+
+| Retained workload | Candidates | Bodies lowered / unique | Collection | MIR assembly / optimize / verify | MIR total | Bytecode lower / verify | KBC export |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `Chain(4)` | 2 → 1 | 5 / 5 in both | 136 → 104 | 416 → 249 | 636 → 490 | 525 → 475 | 341 → 299 |
+| `Fanout(4)` | 2 → 1 | 6 / 6 in both | 173 → 123 | 522 → 296 | 790 → 515 | 579 → 555 | 377 → 367 |
+
+Collection includes scheduling, body lowering and request expansion, but not
+final retained validation. On the baseline, request expansion also builds and
+unions provisional publication demands. MIR assembly includes snapshot copying
+on the baseline, and moving and linking on MC01. MIR total includes checked
+source admission, collection, candidate work and final retained validation.
+Bytecode verification and KBC export are timed separately. Within each revision,
+three full KBC byte sequences match exactly for each workload; cross-revision
+byte equality is not required. Encoded sizes are 13,276 → 13,275 and 16,055 →
+16,054 bytes. These small synthetic programs exercise candidate rebuild cost;
+no frontend, application-scale or serialization speedup is inferred.
+
+**Local validation:** Slice 3 focused compiler (35), Exec (28), MIR (8) and
+Bytecode (8) cases passed, plus the release measurement. The SDK reload/execution
+sample passed 24 cases; its one baseline failure is listed below. Two SDK cases
+passed for real native source JIT and imported traits through source/artifact/JIT;
+two feature-gated CLI cases passed for explicit source JIT and source-free Std
+I/O. The new layout regression fixture passes `kg fmt --check`. Image consistency,
+structure, formatting, workspace Clippy and whitespace checks passed. Earlier
+Slice 1/2 checks additionally covered compiler-free Windows AOT deployment, the
+Core-only consumer, and focused Sema, type, Runtime and Std cases.
+
+**Known failures and pending scope:**
+`complete_package_batch_adds_modules_and_preserves_state_and_failed_baseline`
+reaches `MirLowering` (`requested output module`) on both `3afd1a260` and MC01:
+removing the last use of `rules` removes that module from the checked graph while
+the retained envelope still requires its target. The assertion on SDK signature
+rejection is unchanged; review the checked-graph/retained-provider contract at the
+reload boundary, not by rebuilding a candidate. The authored Std case
+`custom_receiver_failures_preserve_completed_writes_and_removals` still relies on
+the withdrawn `Vec` provider, owned by the
+[collections plan](native-collections-plan.md). Neither baseline failure is a
+passing check. Full-workspace tests and platform matrices remain pending CI.
 
 ---
 
@@ -523,7 +806,9 @@ prove exact semantic equivalence on the existing runtime via a differential
    - Implement `crates/kagari-compiler/src/bytecode/legacy_bridge.rs` (marked
      `REMOVE IN RE04`) emitting existing `BytecodeModule` from Block-Param SSA.
    - Update `crates/kagari-codegen-cranelift` (1,055 lines) to lower directly
-     from Block-Parameter SSA (1:1 CLIF block parameters).
+     from Block-Parameter SSA (1:1 CLIF block parameters) for source-backed
+     sessions and `kg build --aot`, with zero `kagari-mir::codec` rewrite
+     overhead because `PortableMir` was retired in `MC01`.
 
 ### Local Acceptance (`MC02`)
 - **Gate 1 (Differential Semantic Oracle):** Representative language/stdlib/trap/
@@ -601,6 +886,16 @@ derivation), validated standalone before runtime cutover.
    - For `is_async` functions only: compact (~40-line) backward ref-liveness
      pass independently deriving `Vec<ParkLiveness>` over `0..total_refs` for
      every `Await` PC.
+4. **Source-Free `.kbc` v2 → Cranelift JIT Frontend (Route A End-State,
+   `crates/kagari-codegen-cranelift/`):**
+   - Lift verified `.kbc` v2 functions directly into Cranelift IR using
+     `cranelift_frontend::FunctionBuilder` `Variable`s keyed by the cold
+     `[MirTy]` bank headers (scanning branch targets for block splits and
+     unfolding the fused loop/branch ops).
+   - Restores source-free `.kbc` JIT over a single verified artifact format
+     with zero `PortableMir` payload duplication and zero `kagari-mir::codec`
+     re-lowering comparison cost. (AOT / future LLVM continues to consume
+     in-memory `MC02` Block-Parameter SSA MIR directly.)
 
 ### Local Acceptance (`MC03`)
 - **Gate 4 (Untrusted `.kbc` v2 Verifier & Fuzzing):**
@@ -613,7 +908,9 @@ derivation), validated standalone before runtime cutover.
   - Benchmark linear `O(N)` load/verify scaling and measure `.kbc` v2 vs.
     legacy `.kbc` byte size (expecting 3–5× shrinkage).
 - `cargo test -p kagari-bytecode --lib -- compact`,
-  `cargo test -p kagari-compiler --lib -- compact_emit`.
+  `cargo test -p kagari-compiler --lib -- compact_emit`,
+  `cargo test -p kagari-codegen-cranelift --lib` (including source-free
+  `.kbc` v2 → Cranelift JIT parity checks).
 - Required quality gates.
 
 ---

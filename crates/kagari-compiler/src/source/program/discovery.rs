@@ -12,7 +12,9 @@ use crate::source::{
 };
 use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
-    call_contracts::construction::{ConstructionBody, closed_constructions, native_construction},
+    call_contracts::construction::{
+        ConstructionBody, ConstructionMethod, closed_constructions, native_construction,
+    },
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::NativeImport,
 };
@@ -248,7 +250,7 @@ impl Discovery {
         requests: &mut RequestQueue,
         root: &ModuleIdentity,
         options: &MirLoweringOptions,
-    ) -> Result<bool, SourceProgramError> {
+    ) -> Result<Option<Vec<ConstructionMethod>>, SourceProgramError> {
         let views = states
             .iter()
             .zip(sources)
@@ -291,7 +293,7 @@ impl Discovery {
                 changed = true;
             }
         }
-        Ok(changed)
+        Ok((!changed).then_some(methods))
     }
 }
 

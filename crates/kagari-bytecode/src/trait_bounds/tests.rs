@@ -1,7 +1,10 @@
 use super::*;
+use crate::module::{InterfaceParentRecord, InterfaceTableRecord};
 use kagari_base::identity::ModuleIdentity;
-use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::{exec_types::InterfaceTable, protocol_exec::primitive};
+use kagari_exec::{
+    exec_types::{InterfaceTable, InterfaceTableApplication},
+    protocol_exec::primitive,
+};
 use kagari_types::{
     declaration::{AssociatedTypeDef, AssociatedTypeFamily},
     scalar::BuiltinType,
@@ -115,13 +118,36 @@ fn linked_associated_bounds_reject_corrupted_outputs_and_missing_parent_implemen
         PublicItem::InterfaceTable(Box::new(implementation)),
     ];
     assert!(!with_hash_bounds(&module));
+    let parent = applied("Parent");
+    let linked = |name| InterfaceTableRecord {
+        key: id(DefinitionKind::Impl, name).into(),
+        arguments: vec![],
+        methods: vec![],
+        parents: vec![],
+    };
     module
         .public_items
         .push(PublicItem::InterfaceTable(Box::new(table(
             "parent",
-            applied("Parent"),
+            parent.clone(),
         ))));
+    module.interface_tables = vec![linked("read"), linked("parent")];
+    assert!(!with_hash_bounds(&module));
+
+    module.interface_tables[0]
+        .parents
+        .push(InterfaceParentRecord {
+            interface: parent,
+            implementation: InterfaceTableApplication {
+                key: linked("parent").key,
+                arguments: vec![],
+            },
+        });
     assert!(with_hash_bounds(&module));
+
+    // A real table for the same receiver is not evidence for a different interface.
+    module.interface_tables[0].parents[0].implementation.key = linked("read").key;
+    assert!(!with_hash_bounds(&module));
 }
 
 #[test]

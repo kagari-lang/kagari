@@ -16,7 +16,7 @@ use kagari_sema::{
 };
 use kagari_types::{
     callable::Signature,
-    language::{Protocol, operation::NativeCallableRequirement},
+    language::operation::NativeCallableRequirement,
     ty::{Ty, TyKind, substitution::TypeSubstitution},
 };
 
@@ -84,7 +84,7 @@ impl InstancePlanner<'_> {
         mut required: NativeCallableRequirement,
     ) -> Result<NativeCallableRequirement, MirLoweringError> {
         let receiver = self.catalog.normalize_type(&required.receiver);
-        let TyKind::Trait(mut interface) = self
+        let TyKind::Trait(interface) = self
             .catalog
             .normalize_type(&Ty::interface(required.interface.clone()))
             .into_kind()
@@ -93,39 +93,7 @@ impl InstancePlanner<'_> {
                 "normalized callable interface",
             ));
         };
-        if matches!((receiver).kind(), TyKind::Trait(_))
-            && Protocol::from_definition(&interface.declaration).is_some_and(Protocol::iteration)
-        {
-            for name in ["Item", "Iter"] {
-                if name == "Iter"
-                    && Protocol::from_definition(&interface.declaration) != Some(Protocol::Iterable)
-                {
-                    continue;
-                }
-                let member = self
-                    .catalog
-                    .trait_(&interface.declaration)
-                    .and_then(|signature| {
-                        signature
-                            .associated_types
-                            .keys()
-                            .find(|id| id.name() == Some(name))
-                    })
-                    .ok_or(MirLoweringError::MissingBinding(
-                        "registered associated member",
-                    ))?
-                    .clone();
-                if !interface.associated_types.contains_key(&member) {
-                    let output = self.catalog.normalize_type(&Ty::new(TyKind::Projection {
-                        receiver: Box::new(receiver.clone()),
-                        interface: Box::new(interface.clone()),
-                        member: member.clone(),
-                        arguments: vec![],
-                    }));
-                    interface.associated_types.insert(member, output);
-                }
-            }
-        }
+
         required.receiver = self.encode_type(&receiver);
         required.interface = self.encode_nominal(&interface);
         required

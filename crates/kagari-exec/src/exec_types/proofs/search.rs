@@ -242,8 +242,7 @@ impl ProofCatalog<'_> {
             for bound in &output.bounds {
                 let bound = substitution.apply(&Ty::interface(bound.clone()), budget.cancel)?;
                 // Resolve outputs from the projection owner's checked assumption.
-                // For I: Iterable<Item = T>, I::Iter inherits Iterator<Item = T>,
-                // even when the Iter projection names the unqualified contract.
+
                 let TyKind::Trait(bound) = normalize_projections(
                     &bound,
                     &|interface, receiver, member, arguments| {
@@ -273,7 +272,7 @@ impl ProofCatalog<'_> {
             }
         }
         if let TyKind::Trait(view) = receiver.kind()
-            && inheritance::interface_views(view, receiver, budget.cancel, &|id| {
+            && inheritance::trait_closure(view, receiver, budget.cancel, &|id| {
                 self.trait_contract(id).map(TraitDef::ancestry)
             })?
             .iter()

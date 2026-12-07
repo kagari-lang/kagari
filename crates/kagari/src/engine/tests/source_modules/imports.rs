@@ -2,6 +2,7 @@ use super::*;
 use crate::engine::tests::source_snapshots::standard_session;
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
+use crate::test_support::execution::prepare_source_jit;
 use crate::{context::JitPolicy, program::Compilation};
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_runtime::execution::{JitExecutionStatus, native::PreparedNativeEntry};
@@ -21,15 +22,18 @@ fn public_source_glob_reexports_members_through_artifacts() {
         "root",
         "use pkg::facade::*; use pkg::facade::value as Item; fn main() -> i32 { val item: Item = Item { amount: 2 }; value() + item.amount }",
     );
-    let artifact = compile(&engine, root);
-    for (encoded, native) in [(false, false), (true, false), (true, true)] {
+    let checked = engine
+        .compile_snapshot(engine.source_snapshot(), root, &Default::default())
+        .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
             artifact.clone()
         };
         let context = ExecutionContext {
-            jit_policy: if native {
+            jit_policy: if jit {
                 JitPolicy::Enabled
             } else {
                 JitPolicy::Disabled
@@ -37,12 +41,15 @@ fn public_source_glob_reexports_members_through_artifacts() {
             ..Default::default()
         };
         let mut runtime = engine.runtime(context.clone());
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())
             .unwrap();
-        let report = if native {
+        let report = if jit {
             let mut backend = CraneliftBackend::for_host().unwrap();
             let prepared = NativeCompiler::default()
                 .prepare(
@@ -61,10 +68,6 @@ fn public_source_glob_reexports_members_through_artifacts() {
                 .execute_prepared(&loaded, ProgramEntry::Main, &[], &context, &prepared)
                 .unwrap();
             assert_eq!(report.jit.as_ref().unwrap().status, expected);
-            eprintln!(
-                "two-space artifact execution: {:?}",
-                report.jit.as_ref().unwrap().status
-            );
             report
         } else {
             runtime

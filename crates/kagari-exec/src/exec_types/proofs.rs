@@ -85,17 +85,6 @@ impl<'a> Budget<'a> {
 }
 
 impl<'a> ProofCatalog<'a> {
-    fn associated(
-        &self,
-        owner: DefinitionId,
-        name: &str,
-    ) -> Result<DefinitionId, TypeTransformError> {
-        (owner)
-            .child(DefinitionKind::AssociatedType, name, 0)
-            .ok()
-            .ok_or(TypeTransformError::InvalidContract)
-    }
-
     pub fn trait_contract(&self, declaration: &DefinitionId) -> Option<&'a TraitDef> {
         self.contracts.get(declaration).copied()
     }

@@ -1,8 +1,9 @@
 mod abi_contracts;
 mod analysis;
+mod artifact_constants;
 mod async_mir;
 mod bytecode;
-mod codec;
+
 pub(crate) mod common;
 mod interface_signatures;
 mod lower;

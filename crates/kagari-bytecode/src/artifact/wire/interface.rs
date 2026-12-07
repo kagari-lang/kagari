@@ -1,8 +1,7 @@
-//! File-local interface tables, parent mappings and result adapters.
+//! File-local interface tables and parent mappings.
 use crate::artifact::wire::definition_error;
 use crate::module::{
-    CallableTarget, InterfaceMethodSlot, InterfaceParentRecord, InterfaceResultAdapter,
-    InterfaceTableRecord, InterfaceViewRecord,
+    CallableTarget, InterfaceMethodSlot, InterfaceParentRecord, InterfaceTableRecord,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -21,7 +20,6 @@ use serde::{Deserialize, Serialize};
 /// File-local InterfaceTableRecord facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 pub(in crate::artifact) struct InterfaceTableRecordWire {
-    view: Option<InterfaceViewRecordWire>,
     #[serde(deserialize_with = "kagari_exec::decode_limits::nested")]
     arguments: Vec<WireType>,
     key: InterfaceTableKeyRecord,
@@ -41,11 +39,6 @@ impl InterfaceTableRecordWire {
     ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            view: value
-                .view
-                .as_ref()
-                .map(|value| InterfaceViewRecordWire::encode(value, encoding, cancel))
-                .transpose()?,
             arguments: value
                 .arguments
                 .iter()
@@ -76,10 +69,6 @@ impl InterfaceTableRecordWire {
     ) -> Result<InterfaceTableRecord, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(InterfaceTableRecord {
-            view: self
-                .view
-                .map(|value| value.decode(decoding, cancel))
-                .transpose()?,
             arguments: self
                 .arguments
                 .into_iter()
@@ -105,7 +94,6 @@ impl InterfaceTableRecordWire {
 pub(in crate::artifact) struct InterfaceParentRecordWire {
     interface: NominalTyRecord,
     implementation: InterfaceTableApplicationRecord,
-    view: bool,
 }
 
 impl InterfaceParentRecordWire {
@@ -124,7 +112,6 @@ impl InterfaceParentRecordWire {
                 encoding,
                 cancel,
             )?,
-            view: value.view,
         })
     }
 
@@ -138,96 +125,6 @@ impl InterfaceParentRecordWire {
         check_cancel(cancel)?;
         Ok(InterfaceParentRecord {
             interface: self.interface.decode(decoding, cancel)?,
-            implementation: self.implementation.decode(decoding, cancel)?,
-            view: self.view,
-        })
-    }
-}
-
-/// File-local InterfaceViewRecord facts; no verification evidence is serialized.
-#[derive(Serialize, Deserialize)]
-pub(in crate::artifact) struct InterfaceViewRecordWire {
-    interface: NominalTyRecord,
-    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
-    results: Vec<InterfaceResultAdapterRecord>,
-}
-
-impl InterfaceViewRecordWire {
-    /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
-    pub(in crate::artifact) fn encode(
-        value: &InterfaceViewRecord,
-        encoding: &DefinitionEncoding,
-        cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        Ok(Self {
-            interface: NominalTyRecord::encode(&value.interface, encoding, cancel)?,
-            results: value
-                .results
-                .iter()
-                .map(|value| InterfaceResultAdapterRecord::encode(value, encoding, cancel))
-                .collect::<Result<_, _>>()?,
-        })
-    }
-
-    /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
-    pub(in crate::artifact) fn decode(
-        self,
-        decoding: &DefinitionDecoding,
-        cancel: &CancellationToken,
-    ) -> Result<InterfaceViewRecord, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        Ok(InterfaceViewRecord {
-            interface: self.interface.decode(decoding, cancel)?,
-            results: self
-                .results
-                .into_iter()
-                .map(|value| value.decode(decoding, cancel))
-                .collect::<Result<_, _>>()?,
-        })
-    }
-}
-
-/// File-local InterfaceResultAdapter facts; no verification evidence is serialized.
-#[derive(Serialize, Deserialize)]
-pub(in crate::artifact) struct InterfaceResultAdapterRecord {
-    method: PortableDefinitionRef,
-    implementation: InterfaceTableApplicationRecord,
-}
-
-impl InterfaceResultAdapterRecord {
-    /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
-    pub(in crate::artifact) fn encode(
-        value: &InterfaceResultAdapter,
-        encoding: &DefinitionEncoding,
-        cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        Ok(Self {
-            method: encoding
-                .reference(&value.method)
-                .map_err(definition_error)?,
-            implementation: InterfaceTableApplicationRecord::encode(
-                &value.implementation,
-                encoding,
-                cancel,
-            )?,
-        })
-    }
-
-    /// Convert using the explicit file table; preserve cancellation and shape errors.
-    /// The caller retains the resulting scope and performs semantic verification.
-    pub(in crate::artifact) fn decode(
-        self,
-        decoding: &DefinitionDecoding,
-        cancel: &CancellationToken,
-    ) -> Result<InterfaceResultAdapter, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        Ok(InterfaceResultAdapter {
-            method: decoding.resolve(self.method).map_err(definition_error)?,
             implementation: self.implementation.decode(decoding, cancel)?,
         })
     }

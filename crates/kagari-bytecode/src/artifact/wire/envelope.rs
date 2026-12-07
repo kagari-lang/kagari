@@ -8,7 +8,6 @@ use crate::{
         VerificationMetadata, wire::module::BytecodeProgramRecord,
     },
     module::RootSlotLayout,
-    native_input::PortableMir,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -31,7 +30,6 @@ pub(in crate::artifact) struct KbcArtifactRecord {
     verification: VerificationMetadataRecord,
     debug: Option<DebugMetadata>,
     signatures: Option<ArtifactSignatures>,
-    portable_mir: Option<PortableMir>,
     source: Option<SourcePackageRecord>,
 }
 
@@ -55,7 +53,6 @@ impl KbcArtifactRecord {
             )?,
             debug: value.debug.clone(),
             signatures: value.signatures.clone(),
-            portable_mir: value.portable_mir.clone(),
             source: value
                 .source
                 .as_ref()
@@ -79,7 +76,6 @@ impl KbcArtifactRecord {
             verification: self.verification.decode(decoding, cancel)?,
             debug: self.debug,
             signatures: self.signatures,
-            portable_mir: self.portable_mir,
             source: self
                 .source
                 .map(|source| source.decode(decoding, cancel))

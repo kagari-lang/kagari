@@ -220,10 +220,11 @@ fn complete_package_batch_adds_modules_and_preserves_state_and_failed_baseline()
     let published = runtime.publication_token(&program).unwrap();
     let mut invalid = Update::new();
     invalid.replace_function("answer", "pub fn answer() -> bool { true }");
-    assert!(matches!(
-        publish_update(&mut runtime, &program, &mut prepared, invalid),
-        Err(EmbeddingError::ReloadValidation { .. })
-    ));
+    let rejected = publish_update(&mut runtime, &program, &mut prepared, invalid);
+    assert!(
+        matches!(rejected, Err(EmbeddingError::ReloadValidation { .. })),
+        "expected reload validation to reject the changed signature, got {rejected:?}"
+    );
     assert_eq!(runtime.publication_token(&program).unwrap(), published);
     assert_eq!(text(&runtime, &program, &answer), successful);
     assert_eq!(call(&mut runtime, &program, "bump"), 3);
@@ -477,6 +478,8 @@ fn artifact_source_is_opt_in_and_low_level_or_artifact_reload_never_reuses_old_c
     )
     .unwrap();
     assert!(artifact.program().bytecode().source_package().is_some());
+    #[cfg(feature = "native")]
+    assert!(!artifact.has_native_input());
     assert!(
         artifact
             .source_declarations()

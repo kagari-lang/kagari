@@ -88,11 +88,7 @@ impl AotBundle {
             return Err(AotError("bundle content digest mismatch".into()));
         }
         let artifact = KbcArtifact::from_bytes(&bytecode).map_err(|e| AotError(e.to_string()))?;
-        if artifact.portable_mir.is_some() {
-            return Err(AotError(
-                "deployment bytecode must not contain compiler input".into(),
-            ));
-        }
+
         let program = Program::from_artifact(artifact, &Default::default(), cancel)
             .map_err(|e| AotError(e.to_string()))?;
         let target = match manifest.export.as_deref() {

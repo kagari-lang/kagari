@@ -1,0 +1,31 @@
+pub struct Wrapper<T> {
+    pub val value: T,
+    var consumed: bool
+}
+
+impl<T> From<T> for Wrapper<T> {
+    fn from(value: T) -> Self {
+        Wrapper { value, consumed: false }
+    }
+}
+
+impl<T> Iterator for Wrapper<T> {
+    type Item = T;
+
+    fn next(self) -> Option<T> {
+        if self.consumed {
+            None
+        } else {
+            self.consumed = true;
+            Some(self.value)
+        }
+    }
+}
+
+impl<T> Iterable for Wrapper<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self
+    }
+}

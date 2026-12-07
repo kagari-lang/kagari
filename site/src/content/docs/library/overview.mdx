@@ -16,8 +16,9 @@ fn same<T: PartialEq>(left: T, right: T) -> bool { left == right }
 
 `PartialEq` is declared in Kagari. The compiler checks that the declaration
 supports `==`. A script type can implement `eq` and use `same` without installing
-a Rust callback. The same separation applies to iteration: a collection provides
-`iter()`, and its cursor gets `map` and `collect` from the core `Iterator` trait.
+a Rust callback. The same separation applies to iteration: a collection implements
+`Iterable::iter` to return an `Iterator<Item = T>` interface, and its cursor gets
+`map` and `collect` from the core `IteratorExt` trait.
 
 ## Why some names need no import
 

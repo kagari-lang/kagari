@@ -7,7 +7,7 @@ use crate::{
         requirements::HASH_METHOD,
     },
     scalar::BuiltinType,
-    ty::{NominalTy, Ty, TyKind},
+    ty::{Ty, TyKind},
 };
 use kagari_base::identity::DefinitionKind;
 
@@ -19,13 +19,7 @@ pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protoco
             .child(DefinitionKind::AssociatedType, name, 0)
             .ok()
     };
-    let enum_type = |id, arguments| {
-        Ty::enumeration(NominalTy {
-            declaration: id,
-            arguments,
-            associated_types: Default::default(),
-        })
-    };
+
     let kind = Protocol::from_definition(&required.interface.declaration)?;
     if kind == Protocol::From {
         let [input] = required.interface.arguments.as_slice() else {
@@ -132,27 +126,14 @@ pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protoco
         });
     }
     let (member, result, count) = match kind {
-        Protocol::Iterable => (
-            "iter",
-            required
-                .interface
-                .associated_types
-                .get(&member_id("Iter")?)
-                .cloned()
-                .unwrap_or_else(|| required.receiver.clone()),
-            1,
-        ),
         Protocol::Iterator if matches!((required.receiver).kind(), TyKind::Trait(_)) => (
             "next",
-            enum_type(
-                binding::option_declaration(),
-                vec![
-                    required
-                        .interface
-                        .associated_types
-                        .get(&member_id("Item")?)?
-                        .clone(),
-                ],
+            binding::option(
+                required
+                    .interface
+                    .associated_types
+                    .get(&member_id("Item")?)?
+                    .clone(),
             ),
             1,
         ),
@@ -172,17 +153,8 @@ pub fn adapter_contract(required: &NativeCallableRequirement) -> Option<(Protoco
         || required.member.occurrence() != Some(0)
         || !required.arguments.is_empty()
         || !required.interface.arguments.is_empty()
-        || if kind.iteration() {
-            required
-                .interface
-                .associated_types
-                .iter()
-                .any(|(member, ty)| {
-                    Some(member) != member_id("Item").as_ref()
-                        && (Some(member) != member_id("Iter").as_ref()
-                            || (!matches!((required.receiver).kind(), TyKind::Trait(_))
-                                && *ty != required.receiver))
-                })
+        || if kind == Protocol::Iterator {
+            required.interface.associated_types.len() != 1
         } else {
             !required.interface.associated_types.is_empty()
         }

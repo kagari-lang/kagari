@@ -1,10 +1,14 @@
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
+use crate::test_support::execution::prepare_source_jit;
 use crate::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
-    engine::source::ArtifactOptions,
+    engine::{
+        KagariEngine,
+        source::{ArtifactOptions, CheckedModule},
+    },
     error::EmbeddingError,
     program::Compilation,
 };
@@ -26,8 +30,9 @@ fn compile(source: &str) -> Result<BytecodeArtifact, EmbeddingError> {
     )
 }
 
-fn execute(artifact: BytecodeArtifact) {
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+fn execute(engine: &KagariEngine, checked: &CheckedModule) {
+    let artifact = engine.emit_artifact(checked, Default::default()).unwrap();
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
@@ -41,9 +46,12 @@ fn execute(artifact: BytecodeArtifact) {
             },
             ..Default::default()
         };
-        let mut runtime = standard_engine(Default::default()).runtime(context.clone());
-        let program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let mut runtime = engine.runtime(context.clone());
+        let program = if jit {
+            prepare_source_jit(engine, checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(program.program(), Default::default())
             .unwrap();
@@ -79,7 +87,11 @@ fn ordinary_execution(
             path.display()
         )
     });
-    execute(compile(&source).unwrap());
+    let engine = standard_engine(Default::default());
+    let checked = engine
+        .compile_source(SourceFile::new("inheritance.kgr", &source))
+        .unwrap();
+    execute(&engine, &checked);
 }
 
 #[rstest]

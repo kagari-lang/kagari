@@ -52,7 +52,9 @@ fn context(jit: bool) -> ExecutionContext {
 
 #[test]
 fn host_associated_types_and_dynamic_interfaces_share_the_host_call_boundary() {
-    let fixture = common::Fixture::new(Default::default(), |_, args| Ok(args[1]));
+    let config = common::Config::default();
+    let client = config.client;
+    let fixture = common::Fixture::new(config, |_, args| Ok(args[1]));
     let native_module = fixture
         .artifact
         .program
@@ -61,24 +63,31 @@ fn host_associated_types_and_dynamic_interfaces_share_the_host_call_boundary() {
         .find(|module| &module.identity == fixture.provider_owner())
         .unwrap();
     assert_eq!(native_module.interface_tables.len(), 1);
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         fixture.trace.lock().unwrap().clear();
-        let artifact = if encoded {
-            fixture.decoded_artifact()
-        } else {
-            fixture.artifact.clone()
-        };
         let context = context(jit);
         let mut runtime = fixture.runtime();
+        runtime.set_default_context(context.clone());
         common::register_root(&mut runtime);
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
-        assert!(
+        let loaded_program = if jit {
+            fixture.prepare_jit(client)
+        } else {
+            let artifact = if encoded {
+                fixture.decoded_artifact()
+            } else {
+                fixture.artifact.clone()
+            };
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
+        assert_eq!(loaded_program.has_native_input(), jit);
+        assert_eq!(
             loaded_program
                 .program()
                 .bytecode()
                 .source_package()
-                .is_none()
+                .is_some(),
+            jit,
+            "only the source-backed route retains the source package"
         );
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())

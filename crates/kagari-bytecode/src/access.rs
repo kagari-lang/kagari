@@ -934,7 +934,7 @@ pub(super) fn verify(
                                                 || vec![module],
                                                 |program| program.modules.iter().collect(),
                                             );
-                                            if !trait_bounds::interface_views(
+                                            if !trait_bounds::interface_ancestors(
                                                 actual,
                                                 &Ty::interface(actual.clone()),
                                                 &modules,

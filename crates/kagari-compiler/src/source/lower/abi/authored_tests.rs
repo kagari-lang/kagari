@@ -1,9 +1,9 @@
 use crate::{
-    bytecode::lower_program_to_bytecode,
     source::{
         admission::{AdmissionError, CheckedCompilation},
         program::lower_program_to_mir,
     },
+    tests::common::source_free_bytecode,
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
@@ -20,7 +20,7 @@ use kagari_exec::declarations::{
         NativePathOperationKind,
     },
 };
-use kagari_mir::codec::{decode_program, encode_program};
+
 use kagari_sema::{
     compile_input::{native::checked_native_signature, program::SourceInputError},
     db::SemanticDb,
@@ -242,10 +242,8 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     .unwrap();
     let mir = lower_program_to_mir(&admitted, &Default::default()).unwrap();
 
-    let bytes = encode_program(&mir, &cancel).unwrap();
-    let restored = decode_program(&bytes, &cancel).unwrap();
-    let compiled = lower_program_to_bytecode(&restored, &Default::default()).unwrap();
-    let program = compiled.into_unverified();
+    let decoded = source_free_bytecode(&mir, &cancel);
+    let program = decoded.program();
     let caller = &program.modules[program.root.index()];
     assert_eq!(caller.path_declarations, [path]);
     let get_import = |binding: &DefinitionId| {

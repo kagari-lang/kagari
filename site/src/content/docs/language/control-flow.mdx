@@ -66,13 +66,16 @@ also covers targets that disappear during those effects.
 
 ## Choose an iterable, not an implicit array
 
-`for` evaluates its source once, calls `Iterable::iter` once and calls `next`
-until `None`. A Script collection can implement this protocol without stdlib.
-A cursor is also iterable; looping over a partly consumed cursor continues at
-its current position. Each loop iteration introduces a fresh binding for closure capture.
+`for` requires `Iterable`. It evaluates its source once, calls `Iterable::iter`
+once, then calls `next` on the returned `Iterator<Item = T>` until `None`. A
+Script collection can implement this protocol without stdlib. A concrete cursor
+that only implements `Iterator` is not a loop source. The `Iterator<Item = T>`
+interface and core adapters explicitly implement `Iterable`, so looping over one
+of those cursors continues at its current position. Each iteration introduces a
+fresh binding for closure capture.
 
-Ranges describe bounds rather than allocating elements. Constructing `0..5`
-does not install an iterator: the range cursor provider is currently deferred. See
+Builtin arrays and ranges are not iterable. A range such as `0..5` describes
+bounds; it does not supply a cursor. See
 <a href={page('library/strings-iteration')}>strings and iteration</a> for cursors,
 adapters and mutation limits.
 

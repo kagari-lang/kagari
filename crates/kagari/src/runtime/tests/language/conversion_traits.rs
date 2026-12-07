@@ -40,7 +40,7 @@ fn ordinary_execution(
     execution::assert_returns_i32(
         &engine,
         artifact,
-        &[Route::Source, Route::Artifact, Route::ArtifactJit],
+        &[Route::Source, Route::Artifact, Route::SourceJit],
         42,
     );
 }

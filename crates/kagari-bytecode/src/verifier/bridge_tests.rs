@@ -123,7 +123,6 @@ fn tuple_wrapper_requires_the_exact_closed_table_route() {
         function
     };
     let linked = InterfaceTableRecord {
-        view: None,
         key: table.key.clone(),
         arguments: vec![],
         methods: vec![InterfaceMethodSlot {

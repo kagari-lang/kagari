@@ -45,8 +45,8 @@ Execution model rules are defined separately in [execution.md](execution.md).
 Module execution rules are defined separately in [modules.md](modules.md).
 
 The executable subset currently includes field shorthand, remainder, inherent
-method calls, tuple/struct/enum destructuring, `for` over built-in iterable
-collections, and `loop` expressions with `break` values.
+method calls, tuple/struct/enum destructuring, `for` over values that satisfy the
+`Iterable` protocol, and `loop` expressions with `break` values.
 Structural modification through aliases invalidates existing collection cursors;
 the next source read traps. Closures use lexical capture; `var` captures share a GC-managed
 cell, and `val` captures copy the value under the ordinary value model.
@@ -1064,7 +1064,9 @@ Kagari keeps Rust-like blocks and control-flow shape while using Kotlin-like `va
 - function parameters are local bindings and cannot be rebound.
 - `const` declares a compile-time immutable value.
 - writeability of fields, host paths, and host APIs is controlled by `val`/`var`, type rules, and host policy.
-- `for` syntax is Rust-like and iterates over values accepted by the language iterable protocol.
+- `for` syntax is Rust-like and requires the source to satisfy
+  [the `Iterable` protocol](builtins.md#iteration-protocols). An `Iterator` bound
+  alone is not enough; builtin arrays and ranges are not iterable.
 
 Ordinary declarations use one pattern, including simple names, `_`, tuples and
 owned structs. An initializer is required; its optional omission in the recoverable

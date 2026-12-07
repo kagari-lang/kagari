@@ -15,7 +15,7 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::ty::{
     GenericBound, GenericParam, Ty, TyKind,
-    inheritance::interface_upcast_targets,
+    inheritance::trait_closure,
     substitution::{TypeSubstitution, TypeTransformError},
 };
 
@@ -122,7 +122,7 @@ impl ProofCatalog<'_> {
         {
             return Ok(None);
         }
-        let views = interface_upcast_targets(&interface, &requirement.receiver, cancel, &|id| {
+        let views = trait_closure(&interface, &requirement.receiver, cancel, &|id| {
             self.trait_contract(id).map(TraitDef::ancestry)
         })?;
         if !views

@@ -1,7 +1,5 @@
 use std::collections::{List, list_content_equal};
 
-use std::iter::CollectionCursor;
-
 use std::ops::Index;
 
 struct Bag {
@@ -10,6 +8,7 @@ struct Bag {
 
 impl Index<u64> for Bag {
     type Output = f32;
+
     fn index(self, index: u64) -> f32 {
         self.value
     }
@@ -17,8 +16,8 @@ impl Index<u64> for Bag {
 
 impl Iterable for Bag {
     type Item = f32;
-    type Iter = CollectionCursor<f32>;
-    fn iter(self) -> CollectionCursor<f32> {
+
+    fn iter(self) -> Iterator<Item = f32> {
         Vec::from([self.value]).iter()
     }
 }
@@ -27,9 +26,11 @@ impl List<f32> for Bag {
     fn len(self) -> u64 {
         1u64
     }
+
     fn is_empty(self) -> bool {
         false
     }
+
     fn get(self, index: u64) -> Option<f32> {
         Some(self.value)
     }

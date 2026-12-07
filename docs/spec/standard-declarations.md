@@ -127,13 +127,17 @@ The iterator combinators do not depend on the deferred List edit algorithms.
 `IteratorExt::map<U>` accepts `fn(Self::Item) -> U` and returns
 `core::iter::MapIterator<Self::Item, U>`. Filter, take, filter_map, skip,
 enumerate, zip and chain return element-only adapters in the same module; the full signatures and consumption rules are in
-[builtins](builtins.md#iteration-protocols). An `Iterable` supplies only `iter`: a collection or generic iterable calls
-`iter().map(f)`, while a cursor uses `map(f)` directly. Identity iteration
-preserves the current progress of a cursor.
-Collect, sum and product delegate to FromIterator, Sum and Product on the
-requested destination. Fold consumes one cursor in source order and returns its
-initial accumulator on empty input. Concrete collection cursors remain
-responsible for rejecting stale reads after structural writes.
+[builtins](builtins.md#iteration-protocols). `Iterable::iter` returns the ordinary
+`Iterator<Item = Self::Item>` interface: a collection or generic iterable calls
+`iter().map(f)`, while a cursor uses `map(f)` directly. A concrete cursor needs
+an explicit `Iterable` impl to be used directly as an iterable. Core's identity
+impl on the applied `Iterator` interface preserves the current cursor progress.
+`collect`, `sum` and `product` pass that interface to the selected destination's
+`FromIterator`, `Sum` or `Product` implementation. Native numeric reductions
+select both the source's `iter` and `next` on its returned interface; source-free
+verification checks both callbacks. `fold` consumes one cursor in source order
+and returns its initial accumulator on empty input. Concrete collection cursors
+remain responsible for rejecting stale reads after structural writes.
 
 String and the numeric scalars also supply finite inherent methods; see the
 [String surface](builtins.md#primitive-operations-and-formatting) and

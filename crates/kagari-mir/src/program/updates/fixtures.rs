@@ -1,10 +1,7 @@
-//! Explicit evidence production for hand-authored source-free codec fixtures.
+//! Explicit evidence production for hand-authored MIR admission fixtures.
 use crate::{
     function::MirModule,
-    program::{
-        records::MirProgram,
-        updates::{self, EvidenceInputs},
-    },
+    program::updates::{self, EvidenceInputs},
 };
 use kagari_exec::{
     abi::representation::ValueType,
@@ -38,8 +35,8 @@ pub(crate) fn evidence(modules: &mut [MirModule]) -> Result<UpdateEvidence, Upda
             let initializer = module.module_slots.iter().find(|slot| {
                 slot.contract.supplier == module.identity && slot.initializer == function.id
             });
-            // Initializer result types are explicit authority, including in malformed
-            // codec fixtures; a physical carrier must not repair missing evidence.
+            // Initializer result types are explicit authority; a physical carrier
+            // must not repair missing evidence in malformed fixtures.
             if function.semantic.result.is_none() && initializer.is_none() {
                 function.semantic.result = scalar(function.return_type);
             }
@@ -141,12 +138,6 @@ pub(crate) fn evidence(modules: &mut [MirModule]) -> Result<UpdateEvidence, Upda
         },
         &Default::default(),
     )
-}
-
-pub(crate) fn certify(mut program: MirProgram) -> MirProgram {
-    program.update_evidence = evidence(&mut program.modules)
-        .expect("source-free fixture supplies true executable evidence");
-    program
 }
 
 fn scalar(value: ValueType) -> Option<Ty> {

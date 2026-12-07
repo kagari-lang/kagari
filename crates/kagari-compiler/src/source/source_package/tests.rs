@@ -72,13 +72,12 @@ fn executable_source_anchors_reject_same_document_definition_swaps() {
         KbcArtifact::from_verified(bytecode.clone(), Default::default(), &cancel).unwrap();
     let artifact = KbcArtifact::with_source_package(artifact, &package, &cancel).unwrap();
     assert!(artifact.debug.is_none());
-    assert!(artifact.portable_mir.is_none());
     let bytes = artifact.to_bytes().unwrap();
     let loaded = KbcArtifact::from_bytes(&bytes)
         .unwrap()
         .into_verified(&ArtifactCompatibility::default(), &cancel)
         .unwrap();
-    let (loaded_program, _, loaded_package) = loaded.into_parts();
+    let (loaded_program, loaded_package) = loaded.into_parts();
     let loaded_package = loaded_package.unwrap();
     for (bytecode, package) in [(&bytecode, &package), (&loaded_program, &loaded_package)] {
         for (left, right) in [("a", "b"), ("A", "B"), ("unused", "other")] {
@@ -340,7 +339,7 @@ fn intrinsic_helpers_have_no_fabricated_authored_owner_and_round_trip() {
         .unwrap()
         .into_verified(&ArtifactCompatibility::default(), &cancel)
         .unwrap();
-    let (_, _, source) = loaded.into_parts();
+    let (_, source) = loaded.into_parts();
     let source = source.unwrap();
     assert_eq!(
         source
@@ -548,14 +547,12 @@ fn generated_origins_and_source_only_artifact_round_trip() {
     assert!(artifact.source.is_none());
     let artifact = KbcArtifact::with_source_package(artifact, &package, &cancel).unwrap();
     assert!(artifact.debug.is_none());
-    assert!(artifact.portable_mir.is_none());
     let bytes = artifact.to_bytes().unwrap();
     let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
     let decoded = decoded
         .into_verified(&ArtifactCompatibility::default(), &cancel)
         .unwrap();
-    let (_, mir, retained) = decoded.into_parts();
-    assert!(mir.is_none());
+    let (_, retained) = decoded.into_parts();
     let retained = retained.unwrap();
     assert_eq!(
         text(&retained, named(&retained, "work")),

@@ -7,7 +7,9 @@ use crate::{
     typeck::GenericBounds,
     types::{TyExt, TypeSubstitution},
 };
-use kagari_base::{cancellation::CancellationToken, span::Span};
+use kagari_base::{
+    cancellation::CancellationToken, identity::definition::DefinitionId, span::Span,
+};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::ty::{NominalTy, Ty, TyKind};
 
@@ -86,7 +88,7 @@ impl CatalogView<'_> {
                 "supertrait arguments cannot depend on erased Self".into(),
             ));
         }
-        for parent in self.interface_closure(instance, &receiver, cancel)? {
+        for parent in erased {
             let Some(contract) = self.trait_(&parent.declaration) else {
                 continue;
             };
@@ -101,33 +103,46 @@ impl CatalogView<'_> {
                 .any(|member| !parent.associated_types.contains_key(member))
             {
                 Some("interface values require bindings for all associated types")
+            } else if parent.associated_types.len() != contract.associated_types.len() {
+                Some("interface values cannot bind undeclared associated types")
             } else {
                 None
             };
             if let Some(reason) = reason {
                 return Ok(Some(format!("trait `{owner}`: {reason}")));
             }
-            let substitution: TypeSubstitution = contract
+            // Mark the contract's receiver before installing caller type arguments.
+            // A caller's `Self` can occur in those arguments even for the same trait.
+            // A module root cannot own an authored `Self` type.
+            let erased_self = Ty::self_type(
+                DefinitionId::root(parent.declaration.module().clone())
+                    .map_err(|_| ImplementationSearchError::LimitExceeded)?,
+            );
+            let mut substitution: TypeSubstitution = contract
                 .generic_params
                 .iter()
                 .cloned()
                 .zip(parent.arguments.iter().cloned())
                 .collect();
             let self_type = Ty::self_type(parent.declaration.clone());
+            substitution.insert_receiver(parent.declaration.clone(), erased_self.clone());
             let apply = |ty: &Ty| {
                 ty.substitute(&substitution)
-                    .with_associated_types(&parent, &self_type)
+                    .with_associated_types(&parent, &erased_self)
             };
-            if bounds_depend_on_self(&contract.bounds, &parent, &apply) {
+            if bounds_depend_on_self(&contract.bounds, &parent, &erased_self, &apply) {
                 return Ok(Some(format!(
                     "trait `{owner}` has a constraint depending on erased Self"
                 )));
             }
             for (member, constraints) in &contract.associated_types {
-                let bound = [(parent.associated_types[member].clone(), constraints.clone())]
-                    .into_iter()
-                    .collect();
-                if bounds_depend_on_self(&bound, &parent, &apply) {
+                if bound_depends_on_self(
+                    &parent.associated_types[member],
+                    constraints,
+                    &parent,
+                    &erased_self,
+                    &apply,
+                ) {
                     return Ok(Some(format!(
                         "trait `{owner}` has an associated type constraint depending on erased Self"
                     )));
@@ -152,19 +167,19 @@ impl CatalogView<'_> {
                     .params
                     .first()
                     .is_some_and(|param| param.name == "self" && param.ty == self_type)
-                    || apply(&method.return_type).contains_self_type()
+                    || contains_receiver(&apply(&method.return_type), &erased_self)
                     || method
                         .params
                         .iter()
                         .skip(1)
-                        .any(|param| apply(&param.ty).contains_self_type())
+                        .any(|param| contains_receiver(&apply(&param.ty), &erased_self))
                 {
                     return Ok(Some(format!(
                         "method `{}` is not interface-compatible",
                         method.name
                     )));
                 }
-                if bounds_depend_on_self(&method.bounds, &parent, &apply) {
+                if bounds_depend_on_self(&method.bounds, &parent, &erased_self, &apply) {
                     return Ok(Some(format!(
                         "method `{owner}.{}` has a call constraint depending on erased Self",
                         method.name
@@ -179,19 +194,42 @@ impl CatalogView<'_> {
 fn bounds_depend_on_self(
     bounds: &GenericBounds,
     interface: &NominalTy,
+    erased_self: &Ty,
     apply: &impl Fn(&Ty) -> Ty,
 ) -> bool {
     bounds.iter().any(|(subject, constraints)| {
-        let subject = apply(subject);
-        constraints.iter().any(|constraint| {
-            let required = apply(&Ty::interface(constraint.clone()));
-            // Membership in this interface is already carried by the receiver.
-            if subject == Ty::self_type(interface.declaration.clone())
-                && matches!((required).kind(), TyKind::Trait(required) if interface.satisfies(required))
-            {
-                return false;
-            }
-            subject.contains_self_type() || required.contains_self_type()
-        })
+        bound_depends_on_self(&apply(subject), constraints, interface, erased_self, apply)
     })
+}
+
+fn bound_depends_on_self(
+    subject: &Ty,
+    constraints: &[NominalTy],
+    interface: &NominalTy,
+    erased_self: &Ty,
+    apply: &impl Fn(&Ty) -> Ty,
+) -> bool {
+    constraints.iter().any(|constraint| {
+        let required = apply(&Ty::interface(constraint.clone()));
+        // Membership in this interface is already carried by the receiver.
+        if subject == erased_self
+            && matches!(required.kind(), TyKind::Trait(required) if interface.satisfies(required))
+        {
+            return false;
+        }
+        contains_receiver(subject, erased_self) || contains_receiver(&required, erased_self)
+    })
+}
+
+fn contains_receiver(ty: &Ty, erased_self: &Ty) -> bool {
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if ty == erased_self {
+            return true;
+        }
+        if ty.contains_self_type() {
+            ty.for_each_child(|child| pending.push(child));
+        }
+    }
+    false
 }

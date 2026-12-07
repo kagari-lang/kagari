@@ -12,7 +12,7 @@ use crate::{
     },
     frame::types::{TypeEnvironment, compatibility::TypeView, operations::OperationBindings},
     module::ExecutableModule,
-    objects::interfaces::description::InterfaceResultBinding,
+    objects::interfaces::description::InterfaceTableBinding,
 };
 use std::sync::Arc;
 
@@ -28,7 +28,7 @@ pub(super) fn interface_binding(
     implementation: &ExecutableModule,
     application: &InterfaceTableApplication,
     environment: Option<TypeEnvironment>,
-) -> Result<InterfaceResultBinding, RuntimeError> {
+) -> Result<InterfaceTableBinding, RuntimeError> {
     let invalid = || RuntimeError::module_validation("invalid selected interface binding");
     let module = application.key.module();
     let owner = implementation
@@ -44,7 +44,7 @@ pub(super) fn interface_binding(
         .iter()
         .position(|table| table.key == application.key && table.arguments == application.arguments)
         .ok_or_else(invalid)?;
-    Ok(InterfaceResultBinding {
+    Ok(InterfaceTableBinding {
         owner,
         table,
         arguments: application.arguments.clone(),

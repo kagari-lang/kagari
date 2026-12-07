@@ -2,6 +2,7 @@ use super::schema::{NominalSchema, bind_make};
 use super::*;
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
+use crate::test_support::execution::prepare_source_jit;
 use crate::{context::JitPolicy, program::Compilation};
 use crate::{
     declaration_export::ModuleDecl,
@@ -54,11 +55,12 @@ fn source_field_chains_use_offline_contracts_and_evaluate_the_root_once() {
     });
     let expected = schema.required_types();
     let engine = schema.engine(bindings, Some(adapter)).unwrap();
-    let artifact = schema.artifact(
+    let checked = schema.check(
         &engine,
         "field.kgr",
         "use left as api; fn main() -> i32 { api::make().related.count }",
     );
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let artifact = adopt_artifact(artifact);
     let required = &artifact.program.modules[artifact.program.root.index()];
     assert_eq!(required.path_declarations, vec![path.clone()]);
@@ -66,7 +68,7 @@ fn source_field_chains_use_offline_contracts_and_evaluate_the_root_once() {
     for schema in &expected {
         assert!(required.external_types.contains(schema));
     }
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         let artifact = if encoded {
             KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
         } else {
@@ -102,8 +104,11 @@ fn source_field_chains_use_offline_contracts_and_evaluate_the_root_once() {
                 .is_err()
         );
         assert!(trace.lock().unwrap().is_empty());
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())
             .unwrap();
@@ -513,7 +518,7 @@ fn source_multi_index_virtual_and_trailing_field_use_one_host_path() {
     let root_module = &artifact.program.modules[artifact.program.root.index()];
     assert_eq!(root_module.path_declarations.len(), 1);
     assert_eq!(root_module.external_types.len(), 2);
-    for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+    for (encoded, jit) in [(false, false), (true, false), (false, true)] {
         state.store(10, Ordering::SeqCst);
         trace.lock().unwrap().clear();
         let artifact = if encoded {
@@ -539,8 +544,11 @@ fn source_multi_index_virtual_and_trailing_field_use_one_host_path() {
             .register_host_root(HostObjectId(1), player, HostSchemaEpoch::new(0))
             .unwrap();
         assert_eq!(runtime.host().path_descriptors().count(), 1);
-        let loaded_program =
-            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
+        let loaded_program = if jit {
+            prepare_source_jit(&engine, &checked)
+        } else {
+            Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap()
+        };
         let loaded = runtime
             .load_program(loaded_program.program(), Default::default())
             .unwrap();
@@ -709,8 +717,9 @@ fn source_host_writes_commit_after_rhs_and_preserve_completed_rhs_effects_on_fai
                     }))
                 });
             let engine = schema.engine(bindings, Some(adapter)).unwrap();
-            let artifact = schema.artifact(&engine, "write.kgr", &text);
-            for (encoded, jit) in [(false, false), (true, false), (true, true)] {
+            let checked = schema.check(&engine, "write.kgr", &text);
+            let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
+            for (encoded, jit) in [(false, false), (true, false), (false, true)] {
                 let artifact = if encoded {
                     KbcArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap()
                 } else {
@@ -736,9 +745,12 @@ fn source_host_writes_commit_after_rhs_and_preserve_completed_rhs_effects_on_fai
                 runtime
                     .register_host_root(HostObjectId(8), ty, HostSchemaEpoch::new(0))
                     .unwrap();
-                let loaded_program =
+                let loaded_program = if jit {
+                    prepare_source_jit(&engine, &checked)
+                } else {
                     Compilation::from_artifact(artifact, &Default::default(), &Default::default())
-                        .unwrap();
+                        .unwrap()
+                };
                 let loaded = runtime
                     .load_program(loaded_program.program(), Default::default())
                     .unwrap();

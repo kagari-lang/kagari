@@ -26,30 +26,6 @@ impl ProofCatalog<'_> {
         Ok(true)
     }
 
-    fn iteration_conflict(
-        &self,
-        kind: Protocol,
-        receiver: &Ty,
-        budget: &Budget<'_>,
-    ) -> Result<bool, TypeTransformError> {
-        let other = if kind == Protocol::Iterator {
-            Protocol::Iterable
-        } else {
-            Protocol::Iterator
-        };
-        for table in self.implementations.iter() {
-            budget.step(0)?;
-            if let Some(applied) = table.interface()
-                && Protocol::from_definition(&applied.declaration) == Some(other)
-                && overlapping(table.receiver(), receiver)
-            {
-                return Ok(true);
-            }
-        }
-
-        Ok(false)
-    }
-
     fn table_override_valid(
         &self,
         table: &Implementation<'_>,
@@ -111,9 +87,7 @@ impl ProofCatalog<'_> {
         let Some(kind) = kind else {
             return Ok(true);
         };
-        if kind.iteration() && self.iteration_conflict(kind, table.receiver(), budget)? {
-            return Ok(false);
-        }
+
         if !kind.host_implementable() && matches!((table.receiver()).kind(), TyKind::Host(_))
             || kind != Protocol::From && matches!((table.receiver()).kind(), TyKind::Parameter(_))
             || matches!(kind, Protocol::Debug | Protocol::Display)

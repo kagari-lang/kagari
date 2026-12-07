@@ -3,14 +3,14 @@
 //! Run measurements with `--ignored --nocapture --test-threads=1`. Each sample
 //! builds fresh deterministic sources and checked inputs; no compiler-output cache
 //! is reused. Source checking and lowering have separate clocks. History creation,
-//! portable encoding and Rust build time are excluded from the lowering clock.
-//! Counts include test-only hook overhead. These are observations, not speed gates.
-//! Encoded MIR bytes measure output size, not peak memory. Process peak RSS from
+//! bytecode emission, KBC export, and Rust build time are excluded from the MIR
+//! lowering clock. Counts include test-only hook overhead, not speed gates.
+//! Encoded KBC bytes measure output size, not peak memory. Process peak RSS from
 //! an external runner also includes checking, history, encoding and allocator
 //! retention; it cannot be attributed to lowering or an individual sample here.
 
 use super::{checked, insert, update_demands::history};
-use crate::tests::common::compilation;
+use crate::tests::common::{bare_compilation, compilation};
 use crate::{
     bytecode::lower_program_to_bytecode,
     source::{
@@ -20,11 +20,12 @@ use crate::{
         work_metrics::{self, Snapshot},
     },
 };
+use kagari_bytecode::artifact::KbcArtifact;
 use kagari_exec::{
     exec_types::{GeneratedEntry, PublicItem},
     updates::BodyClassification,
 };
-use kagari_mir::{codec::encode_program, program::VerifiedMirProgram};
+use kagari_mir::program::VerifiedMirProgram;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{identity::FileId, source_database::SourceDatabase};
 use kagari_types::{
@@ -117,28 +118,35 @@ struct Measurement {
     lowering: Duration,
 }
 
-fn measure(mut fixture: Fixture, retained: bool) -> Measurement {
-    let options = MirLoweringOptions::default();
+fn measure(mut fixture: Fixture, retained: bool, options: MirLoweringOptions) -> Measurement {
+    // The synthetic scalar fixtures have no foundation or native dependencies.
+    let check = |sources: &SourceDatabase| {
+        SemanticDb::default()
+            .snapshot(sources.snapshot(), &options.cancel)
+            .unwrap()
+            .check_program(fixture.root, &options.cancel)
+            .unwrap()
+    };
     let prior = retained.then(|| {
-        let original = lower_program_to_mir(
-            &compilation(&checked(&fixture.sources, fixture.root)),
-            &options,
-        )
-        .unwrap();
+        let original =
+            lower_program_to_mir(&bare_compilation(&check(&fixture.sources)), &options).unwrap();
         let prior = history(&original);
         insert(&mut fixture.sources, "root", &fixture.replacement);
         prior
     });
     let start = Instant::now();
-    let source = checked(&fixture.sources, fixture.root);
+    let source = check(&fixture.sources);
     let checking = start.elapsed();
     work_metrics::reset();
     let start = Instant::now();
     let program = match prior {
-        Some((demands, headers)) => {
-            lower_program_to_mir_with_demands(&compilation(&source), &options, &demands, &headers)
-        }
-        None => lower_program_to_mir(&compilation(&source), &options),
+        Some((demands, headers)) => lower_program_to_mir_with_demands(
+            &bare_compilation(&source),
+            &options,
+            &demands,
+            &headers,
+        ),
+        None => lower_program_to_mir(&bare_compilation(&source), &options),
     }
     .unwrap();
     let lowering = start.elapsed();
@@ -150,7 +158,7 @@ fn measure(mut fixture: Fixture, retained: bool) -> Measurement {
         "module initialization hook missing"
     );
     assert!(counts.bodies > 0, "body generation hook missing");
-    assert!(counts.candidates > 0, "candidate verification hook missing");
+
     assert!(counts.rounds > 0, "scheduling pass hook missing");
     Measurement {
         program,
@@ -196,8 +204,10 @@ fn assert_no_regeneration(program: &VerifiedMirProgram, counts: Snapshot) {
         unique_bodies(program),
         "extract scheduling uses once per completed body",
     );
-    // Coverage expansion may legitimately require another candidate verification.
-    // Neither candidate nor scheduler-pass counts are an exactly-once contract.
+    assert_eq!(
+        counts.candidates, 1,
+        "assemble and verify one closed candidate"
+    );
 }
 
 fn wrapper_count(program: &VerifiedMirProgram, owner: &str) -> usize {
@@ -406,7 +416,7 @@ fn worklist_fixed_slot_layout_survives_late_retained_body_without_regeneration()
 #[ignore = "bounded measurement; run explicitly with --ignored --nocapture --test-threads=1"]
 fn bounded_worklist_measurements() {
     println!(
-        "shape,retained,repetition,check_us,lower_us,initializations,body_generations,candidate_verifications,scheduling_passes,modules,unique_bodies,instructions,mir_bytes,scanned_bodies,candidate_us"
+        "shape,retained,repetition,check_us,lower_us,bytecode_us,kbc_export_us,initializations,body_generations,candidate_builds,scheduling_passes,modules,unique_bodies,mir_instructions,kbc_bytes,scanned_bodies,collection_us,candidate_us"
     );
     for shape in [Shape::Tiny]
         .into_iter()
@@ -417,8 +427,10 @@ fn bounded_worklist_measurements() {
             if retained && matches!(shape, Shape::Tiny) {
                 continue;
             }
+            let mut first_bytes = None;
             for repetition in 0..REPETITIONS {
-                let measurement = measure(fixture(shape), retained);
+                let measurement = measure(fixture(shape), retained, Default::default());
+                assert_no_regeneration(&measurement.program, measurement.counts);
                 let program = &measurement.program;
                 let instructions: usize = program
                     .modules()
@@ -427,11 +439,28 @@ fn bounded_worklist_measurements() {
                     .flat_map(|function| &function.blocks)
                     .map(|block| block.instructions.len() + usize::from(block.terminator.is_some()))
                     .sum();
-                let bytes = encode_program(program, &Default::default()).unwrap();
+                let cancel = Default::default();
+                let start = Instant::now();
+                let code = lower_program_to_bytecode(program, &cancel).unwrap();
+                let bytecode_time = start.elapsed();
+                let start = Instant::now();
+                let bytes = KbcArtifact::from_verified(code, Default::default(), &cancel)
+                    .unwrap()
+                    .to_bytes()
+                    .unwrap();
+                let export_time = start.elapsed();
+                if let Some(first) = &first_bytes {
+                    assert_eq!(
+                        &bytes, first,
+                        "non-deterministic KBC for {shape:?}, retained={retained}"
+                    );
+                }
                 println!(
-                    "{shape:?},{retained},{repetition},{},{},{},{},{},{},{},{},{instructions},{},{},{}",
+                    "{shape:?},{retained},{repetition},{},{},{},{},{},{},{},{},{},{},{instructions},{},{},{},{}",
                     measurement.checking.as_micros(),
                     measurement.lowering.as_micros(),
+                    bytecode_time.as_micros(),
+                    export_time.as_micros(),
                     measurement.counts.initializations,
                     measurement.counts.bodies,
                     measurement.counts.candidates,
@@ -440,8 +469,10 @@ fn bounded_worklist_measurements() {
                     unique_bodies(program),
                     bytes.len(),
                     measurement.counts.scanned_bodies,
+                    measurement.counts.collection_work.as_micros(),
                     measurement.counts.candidate_work.as_micros(),
                 );
+                first_bytes.get_or_insert(bytes);
             }
         }
     }
@@ -450,15 +481,22 @@ fn bounded_worklist_measurements() {
 #[test]
 fn worklist_chain_and_converging_demands_do_not_regenerate_bodies() {
     for shape in [Shape::Tiny, Shape::Chain(4), Shape::Fanout(4)] {
-        let measurement = measure(fixture(shape), false);
+        let measurement = measure(fixture(shape), false, Default::default());
         assert_no_regeneration(&measurement.program, measurement.counts);
     }
 }
 
 #[test]
 fn worklist_retained_demands_do_not_regenerate_bodies() {
-    for shape in [Shape::Chain(4), Shape::Fanout(4)] {
-        let measurement = measure(fixture(shape), true);
+    for (shape, optimization) in [
+        (Shape::Chain(4), None),
+        (Shape::Fanout(4), Some(Default::default())),
+    ] {
+        let options = MirLoweringOptions {
+            optimization,
+            ..Default::default()
+        };
+        let measurement = measure(fixture(shape), true, options);
         assert_no_regeneration(&measurement.program, measurement.counts);
     }
 }
@@ -484,6 +522,7 @@ fn worklist_recursive_dependency_reuses_the_admitted_body() {
             expected_bodies: 2,
         },
         false,
+        Default::default(),
     );
     assert_no_regeneration(&measurement.program, measurement.counts);
 }

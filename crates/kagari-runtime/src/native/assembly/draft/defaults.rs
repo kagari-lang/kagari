@@ -28,7 +28,7 @@ use std::{collections::BTreeMap, mem};
 ///
 /// Ordinary defaults accept a `MethodDefinition` directly. For associated outputs,
 /// wrap it in `DefaultDefinition::new` and supply authored arguments in template
-/// order, for example `Self, T, Self::Iter`. These are not lowered template types.
+/// order, for example `Self, T, Self::Item`. These are not lowered template types.
 /// Bounds and requirements use the same authored scope; sealing checks their proof
 /// against the complete trait graph before any native factory can run.
 pub struct DefaultDefinition {

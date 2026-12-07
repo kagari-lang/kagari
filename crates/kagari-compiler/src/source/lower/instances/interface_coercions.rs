@@ -19,8 +19,7 @@ pub(crate) struct InterfacePlan {
 }
 
 impl InstancePlanner<'_> {
-    /// Construction proofs keep exact implementation outputs; executable views
-    /// additionally fill omitted associated outputs such as Iterable::Iter.
+    /// Encode an exact interface application as a value type.
     fn interface_value(&self, interface: &NominalTy) -> Result<NominalTy, MirLoweringError> {
         let TyKind::Trait(value) = self
             .encode_type(&Ty::interface(interface.clone()))

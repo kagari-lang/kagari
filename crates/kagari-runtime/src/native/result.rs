@@ -6,7 +6,7 @@ use crate::{
     objects::interfaces::InterfaceRequest,
     value::view::ValueView,
 };
-use kagari_bytecode::{program::ModuleRef, trait_bounds::views::native_result_target};
+use kagari_bytecode::{program::ModuleRef, trait_bounds::native_result_target};
 use kagari_exec::native_import::NativeImport;
 use kagari_types::ty::Ty;
 
@@ -57,7 +57,6 @@ impl LinkedResultAdapter {
                 table: self.table,
                 arguments: &arguments,
                 environment: None,
-                view: false,
             },
             &value,
         )

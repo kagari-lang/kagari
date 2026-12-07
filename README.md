@@ -14,7 +14,7 @@ This currently means:
 - The source frontend compiles [Kagari's language core](library/core/). Native library methods and host services require explicit installation.
 - Script integers are fixed-width `i8`/`i16`/`i32`/`i64` and `u8`/`u16`/`u32`/`u64`, with no machine-width aliases. Standard lengths, counts and indices use `u64`; [memory and resource limits](docs/spec/runtime.md#machine-and-resource-boundaries) remain platform-dependent.
 - Interpreter execution is the semantic foundation.
-- The Cranelift JIT is optional and feature-gated; unsupported functions or debug-policy conflicts fall back to the interpreter.
+- The optional Cranelift JIT uses source-backed compilation; unsupported functions or debug-policy conflicts fall back to the interpreter before native entry.
 - Runtime, host interop, reload, reflection, and debugger APIs expose structural boundaries, while production polish continues beyond the current implementation slice.
 
 ## Documentation
@@ -75,7 +75,7 @@ the [roadmap](docs/implementation-roadmap.md) records pending work.
 - `kagari-analyzer`: protocol-neutral `.queries()` views and demand-built IDE indexes; separate stdio LSP lifecycle
 - `kagari-lint`: optional rules and private usage/attribute-policy projections
 - `kagari-exec`: executable declarations, checked calls/layouts, portable verification and the physical ABI
-- `kagari-mir`: concrete CFGs, verification, analyses, passes and portable encoding
+- `kagari-mir`: concrete CFGs, verification, analyses and optimization passes
 - `kagari-compiler`: checked source-to-MIR and MIR-to-bytecode lowering, native links
 - `kagari-bytecode`: interpreter model, validation, codec and `.kbc` envelope
 - `kagari-codegen`: verified MIR compilation interface
@@ -124,7 +124,12 @@ creates `FILE.kbc` next to the source unless `-o` overrides the path. `kg run`
 accepts a `.kgr` source file or a `.kbc` artifact; native bundles require an
 [explicit `--aot` flag](docs/spec/aot.md#example-and-verification).
 Installed interfaces determine available APIs; execution supports cancellation and a runtime call-depth limit.
-`--jit` requests JIT execution when the binary is built with the `jit` feature; `--no-jit` forces interpreter execution.
+Use `kg run --jit FILE.kgr` for source-backed JIT with the `jit` feature;
+`--no-jit` forces interpreter execution. `.kbc` artifacts are bytecode-only until
+MC03: `kg run --jit FILE.kbc` exits 2 instead of falling back, while ordinary
+`kg run FILE.kbc` still validates and interprets the artifact. `kg build --aot`
+compiles source, not a `.kbc` file; the SDK's `AotBuild::compile` consumes the
+source-backed `Compilation` with paired verified bytecode and retained MIR.
 
 Inspect an existing artifact without source files, installed host providers or
 execution:
@@ -146,10 +151,13 @@ in place of `kg inspect`.
 ## Standard Library
 
 Source compilation includes eleven authored modules. They define traits such as
-`PartialEq` and `Iterator`, the `Option` and `Result` enums, and Script defaults.
-A collection can supply its own cursor and call `bag.iter().map(f)` without a
-bundled collection or any Rust registration. Compiled Script code runs without
-core source files or stdlib at execution.
+`PartialEq`, `Iterable` and `Iterator`, the `Option` and `Result` enums, and Script
+defaults. A collection implements `Iterable` to return an ordinary
+`Iterator<Item = T>` interface, so `bag.iter().map(f)` needs no bundled collection
+or Rust registration. `for` requires `Iterable`: a concrete `Iterator` alone is
+not enough, and builtin array and range iteration remain unavailable. See the
+[iteration protocols](docs/spec/builtins.md#iteration-protocols). Compiled Script
+code runs without core source files or stdlib at execution.
 
 The optional `kagari-stdlib` supplies the `std` prelude and re-exports, six
 collection interfaces, and native operations such as String's `trim`. Importing

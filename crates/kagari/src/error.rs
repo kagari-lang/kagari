@@ -33,7 +33,6 @@ pub enum CompilationPhase {
     Analyze,
     MirLowering,
     BytecodeLowering,
-    ArtifactEncoding,
 }
 
 impl CompilationPhase {
@@ -43,7 +42,6 @@ impl CompilationPhase {
             Self::Analyze => "KG_COMPILE_ANALYZE",
             Self::MirLowering => "KG_COMPILE_IR_LOWERING",
             Self::BytecodeLowering => "KG_COMPILE_BYTECODE_LOWERING",
-            Self::ArtifactEncoding => "KG_COMPILE_ARTIFACT_ENCODING",
         }
     }
 }

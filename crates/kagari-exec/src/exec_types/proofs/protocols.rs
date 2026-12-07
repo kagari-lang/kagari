@@ -1,6 +1,7 @@
 //! Validate generated protocol functions against carried declarations and bounds.
 use crate::exec_types::identity::last_segment;
 use crate::{
+    call_contracts::interface::dynamic_interface_valid,
     declarations::callable::CallableImplementation,
     effects::EffectSet,
     exec_types::{GeneratedEntry, proofs::ProofCatalog},
@@ -9,9 +10,9 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::{
     callable::Signature,
-    language::{adapter::adapter_contract, operation::NativeCallableRequirement},
+    language::{Protocol, adapter::adapter_contract, operation::NativeCallableRequirement},
     ty::{
-        GenericBound,
+        GenericBound, TyKind,
         substitution::{TypeSubstitution, TypeTransformError},
     },
 };
@@ -25,11 +26,25 @@ impl ProofCatalog<'_> {
         assumptions: &[GenericBound],
         cancel: &CancellationToken,
     ) -> Result<Option<Signature>, TypeTransformError> {
-        let Some((_, expected)) = adapter_contract(required) else {
+        let Some((kind, expected)) = adapter_contract(required) else {
             return Ok(None);
         };
-        if !self.callable_requirement_valid(required)
-            || !self.holds(&required.interface, &required.receiver, assumptions, cancel)?
+        if !self.callable_requirement_valid(required) {
+            return Ok(None);
+        }
+        let proven = if kind == Protocol::Iterator {
+            // The helper dispatches on a boxed value, not on a caller's bound.
+            let TyKind::Trait(receiver) = required.receiver.kind() else {
+                return Ok(None);
+            };
+            dynamic_interface_valid(&[], receiver, &|id| self.trait_contract(id), cancel)?
+                && self
+                    .ancestry(receiver, &required.receiver, cancel)?
+                    .contains(&required.interface)
+        } else {
+            self.holds(&required.interface, &required.receiver, assumptions, cancel)?
+        };
+        if !proven
             || self.has_explicit_implementation(&required.interface, &required.receiver, cancel)?
         {
             return Ok(None);

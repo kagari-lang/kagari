@@ -6,13 +6,10 @@ use crate::{
     protocol_exec::primitive as intrinsic,
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_types::{
-    language::Protocol,
-    ty::{
-        GenericBound, NominalTy, Ty, TyKind, inheritance,
-        matching::applied_output,
-        substitution::{TypeTransformError, normalize_projections},
-    },
+use kagari_types::ty::{
+    GenericBound, NominalTy, Ty, TyKind, inheritance,
+    matching::applied_output,
+    substitution::{TypeTransformError, normalize_projections},
 };
 use std::cell::RefCell;
 
@@ -44,29 +41,7 @@ impl ProofCatalog<'_> {
                     {
                         return Ok(Some(output));
                     }
-                    if Protocol::from_definition(&interface.declaration) == Some(Protocol::Iterable)
-                        && let Some(required) = intrinsic::identity_iterator(interface, receiver)
-                        && self.prove(
-                            &required,
-                            receiver,
-                            assumptions,
-                            *search.borrow_mut(),
-                            budget,
-                            depth + 1,
-                        )?
-                    {
-                        if *member == self.associated(interface.declaration.clone(), "Iter")? {
-                            return Ok(Some(receiver.clone()));
-                        }
-                        if *member == self.associated(interface.declaration.clone(), "Item")? {
-                            return Ok(Some(Ty::new(TyKind::Projection {
-                                receiver: Box::new(receiver.clone()),
-                                member: self.associated(required.declaration.clone(), "Item")?,
-                                interface: Box::new(required),
-                                arguments: vec![],
-                            })));
-                        }
-                    }
+
                     if let Some(output) = self.assumed_output(
                         interface,
                         receiver,
@@ -77,16 +52,16 @@ impl ProofCatalog<'_> {
                     )? {
                         return Ok(Some(output));
                     }
-                    if let TyKind::Trait(view) = receiver.kind() {
-                        return Ok(inheritance::interface_views(
-                            view,
-                            receiver,
-                            budget.cancel,
-                            &|id| self.trait_contract(id).map(TraitDef::ancestry),
-                        )?
-                        .into_iter()
-                        .find(|parent| satisfies(parent, interface))
-                        .and_then(|parent| parent.associated_types.get(member).cloned()));
+                    if let TyKind::Trait(view) = receiver.kind()
+                        && let Some(output) =
+                            inheritance::trait_closure(view, receiver, budget.cancel, &|id| {
+                                self.trait_contract(id).map(TraitDef::ancestry)
+                            })?
+                            .into_iter()
+                            .find(|parent| satisfies(parent, interface))
+                            .and_then(|parent| parent.associated_types.get(member).cloned())
+                    {
+                        return Ok(Some(output));
                     }
                 }
                 let applications = self.explicit_applications(

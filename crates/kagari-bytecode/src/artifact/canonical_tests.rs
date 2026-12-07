@@ -892,6 +892,14 @@ fn header_metadata_is_covered_and_old_format_cannot_be_opted_into() {
         &Default::default(),
     )
     .unwrap();
+    let mut bytes = artifact.to_bytes().unwrap();
+    bytes[4..6].copy_from_slice(&(KBC_ARTIFACT_FORMAT_VERSION - 1).to_le_bytes());
+    assert!(
+        KbcArtifact::from_bytes(&bytes)
+            .unwrap_err()
+            .message()
+            .contains("format version")
+    );
     artifact.header.module_identity = ModuleIdentity::root("changed");
     assert!(matches!(
         artifact.validate_for_loader(&ArtifactCompatibility::default(), &Default::default()),
@@ -964,135 +972,24 @@ fn recomputed_checksum_cannot_hide_dependency_or_verification_metadata_changes()
 }
 
 #[test]
-fn portable_mir_is_opaque_but_integrity_and_manifest_bound() {
-    let program = BytecodeProgram {
-        update_evidence: crate::program::updates::empty(),
-        exports: Default::default(),
-        root: ModuleRef::new(0),
-        modules: vec![BytecodeModule::default()],
-    };
-    let plain = KbcArtifact::from_program(program.clone(), Default::default(), &Default::default())
-        .unwrap();
-    let artifact = KbcArtifact::from_program(
-        program,
-        ArtifactBuildOptions {
-            portable_mir: Some(PortableMir {
-                // Bytecode loading deliberately does not decode compiler input.
-                bytes: vec![1, 2, 3],
-            }),
-            ..Default::default()
-        },
-        &Default::default(),
-    )
-    .unwrap();
-    assert_ne!(plain.header.content_hash, artifact.header.content_hash);
-    assert!(plain.portable_mir.is_none());
+fn section_wire_ids_keep_the_exact_source_gap() {
+    for (section, id) in [
+        (ArtifactSectionId::Header, 0u32),
+        (ArtifactSectionId::Verification, 14),
+        (ArtifactSectionId::Debug, 15),
+        (ArtifactSectionId::Signatures, 16),
+        (ArtifactSectionId::ExactSource, 18),
+    ] {
+        let bytes = id.to_le_bytes();
+        assert_eq!(codec().serialize(&section).unwrap(), bytes);
+        assert_eq!(
+            codec().deserialize::<ArtifactSectionId>(&bytes).unwrap(),
+            section
+        );
+    }
     assert!(
-        !plain
-            .tables
-            .sections
-            .iter()
-            .any(|item| item.id == ArtifactSectionId::PortableMir)
+        codec()
+            .deserialize::<ArtifactSectionId>(&17u32.to_le_bytes())
+            .is_err()
     );
-    let bytes = artifact.to_bytes().unwrap();
-    let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
-    decoded
-        .validate_for_loader(&Default::default(), &Default::default())
-        .unwrap();
-    assert_eq!(decoded.to_bytes().unwrap(), bytes);
-    assert_eq!(decoded.portable_mir.unwrap().bytes, [1, 2, 3]);
-
-    let mut changed = artifact.clone();
-    changed.portable_mir.as_mut().unwrap().bytes[0] = 4;
-    assert!(matches!(
-        changed.validate_for_loader(&Default::default(), &Default::default()),
-        Err(ArtifactValidationError::ContentHashMismatch)
-    ));
-    // Even a refreshed outer checksum cannot hide a stale section fingerprint.
-    changed.header.content_hash = changed.compute_content_hash().unwrap();
-    assert!(matches!(
-        changed.validate_for_loader(&Default::default(), &Default::default()),
-        Err(ArtifactValidationError::TableMismatch)
-    ));
-    changed.portable_mir = None;
-    changed.header.content_hash = changed.compute_content_hash().unwrap();
-    assert!(matches!(
-        changed.validate_for_loader(&Default::default(), &Default::default()),
-        Err(ArtifactValidationError::TableMismatch)
-    ));
-
-    let mut previous = bytes;
-    previous[4..6].copy_from_slice(&102u16.to_le_bytes());
-    assert!(
-        KbcArtifact::from_bytes(&previous)
-            .unwrap_err()
-            .message()
-            .contains("format version")
-    );
-}
-
-#[test]
-fn portable_mir_bounds_apply_before_decoding_and_to_combined_envelope_size() {
-    let error = codec()
-        .deserialize::<PortableMir>(&u64::MAX.to_le_bytes())
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("portable MIR byte limit exceeded")
-    );
-    let program = BytecodeProgram {
-        update_evidence: crate::program::updates::empty(),
-        exports: Default::default(),
-        root: ModuleRef::new(0),
-        modules: vec![BytecodeModule::default()],
-    };
-    let mut artifact =
-        KbcArtifact::from_program(program.clone(), Default::default(), &Default::default())
-            .unwrap();
-    artifact.portable_mir = Some(PortableMir {
-        bytes: vec![0; MAX_ARTIFACT_BYTES as usize + 1],
-    });
-    assert!(matches!(
-        artifact.validate_for_loader(&Default::default(), &Default::default()),
-        Err(ArtifactValidationError::ResourceLimit(
-            "portable MIR byte limit exceeded"
-        ))
-    ));
-    assert!(
-        artifact
-            .to_bytes()
-            .unwrap_err()
-            .message()
-            .contains("portable MIR byte limit exceeded")
-    );
-    let mut payload = artifact.portable_mir.take().unwrap();
-    assert!(matches!(
-        KbcArtifact::from_program(
-            program.clone(),
-            ArtifactBuildOptions {
-                portable_mir: Some(payload.clone()),
-                ..Default::default()
-            },
-            &Default::default()
-        ),
-        Err(ArtifactValidationError::ResourceLimit(
-            "portable MIR byte limit exceeded"
-        ))
-    ));
-    payload.bytes.pop();
-    // The payload alone fits; the complete envelope must also fit the same budget.
-    assert!(matches!(
-        KbcArtifact::from_program(
-            program,
-            ArtifactBuildOptions {
-                portable_mir: Some(payload),
-                ..Default::default()
-            },
-            &Default::default()
-        ),
-        Err(ArtifactValidationError::ResourceLimit(
-            "artifact encoded size limit exceeded"
-        ))
-    ));
 }

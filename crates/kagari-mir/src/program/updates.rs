@@ -1,6 +1,7 @@
 //! Publication evidence is produced explicitly, then checked against immutable MIR.
 mod canonical;
 mod context;
+pub mod edges;
 use crate::program::updates::context::Context;
 #[cfg(test)]
 pub(crate) mod fixtures;
@@ -20,13 +21,12 @@ pub(crate) fn empty() -> UpdateEvidence {
     }
 }
 
-use crate::codec::wire::wire_error;
 use crate::function::MirModule;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, DefinitionReferences},
-        wire::PortableDefinitionTable,
+        wire::{PortableDefinitionError, PortableDefinitionTable},
     },
 };
 use kagari_exec::{
@@ -241,12 +241,23 @@ fn extract(
     Ok(actual)
 }
 
-pub(crate) fn reference_error(error: UpdateError) -> DefinitionReferenceError {
+fn reference_error(error: UpdateError) -> DefinitionReferenceError {
     match error {
         UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
         UpdateError::LimitExceeded => DefinitionReferenceError::LimitExceeded,
         UpdateError::Identity(error) => error,
         _ => DefinitionReferenceError::InvalidContract,
+    }
+}
+
+fn definition_table_error(error: PortableDefinitionError) -> DefinitionReferenceError {
+    match error {
+        PortableDefinitionError::RecordLimit | PortableDefinitionError::InvalidIdentity(_) => {
+            DefinitionReferenceError::LimitExceeded
+        }
+        PortableDefinitionError::InvalidRecord | PortableDefinitionError::InvalidReference => {
+            DefinitionReferenceError::InvalidContract
+        }
     }
 }
 
@@ -264,7 +275,7 @@ pub(crate) fn preflight(
         },
         cancel,
     )?;
-    let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
+    let encoding = PortableDefinitionTable::encode(&references).map_err(definition_table_error)?;
     let _ = UpdateEvidenceRecord::encode(evidence, &encoding, budget)?;
     Ok(())
 }

@@ -96,7 +96,6 @@ impl<'call> ConversionContext<'call> {
                 table: implementation.index(),
                 arguments: &arguments,
                 environment: environment.as_ref(),
-                view: false,
             },
             &sources,
         )?;
@@ -171,7 +170,6 @@ impl<'call> ConversionContext<'call> {
                 table: binding.table,
                 arguments: &arguments,
                 environment: binding.environment.as_ref(),
-                view: parent.view,
             },
             &protected,
         )?;

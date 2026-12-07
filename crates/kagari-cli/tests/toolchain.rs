@@ -65,6 +65,19 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
     assert!(artifact.status.success(), "{artifact:?}");
     assert_eq!(artifact.stdout, output.stdout);
 
+    let rejected = project.run(&["run", "--jit", "single/output.kbc"]);
+    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    assert!(rejected.stdout.is_empty(), "artifact must not execute");
+    let diagnostic = String::from_utf8(rejected.stderr).unwrap();
+    assert!(
+        diagnostic.contains("`.kbc` artifacts are bytecode-only"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("kg run --jit <FILE.kgr>"),
+        "{diagnostic}"
+    );
+
     let inspection = project.run(&["inspect", "single/output.kbc", "--list-functions"]);
     assert!(inspection.status.success(), "{inspection:?}");
     let listing = String::from_utf8(inspection.stdout).unwrap();
@@ -75,6 +88,15 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
             .any(|line| line.starts_with("fn @") && line.contains("main"))
     );
     assert!(!listing.contains("hello 😀 from std::io"));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn source_accepts_explicit_jit() {
+    let project = Project::new();
+    project.write("scalar.kgr", include_str!("fixtures/scalar-main.kgr"));
+    let output = project.run(&["run", "--jit", "scalar.kgr"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 
 #[test]

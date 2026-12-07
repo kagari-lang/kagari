@@ -1,21 +1,19 @@
-use crate::tests::{common::compilation_with, provider, standard::capture};
-use crate::{
-    bytecode::lower_program_to_bytecode,
-    source::{
-        admission::{AdmissionError, CheckedCompilation},
-        elaborate::{
-            elaborate,
-            model::{CheckedExprKind, CheckedPlaceKind},
-        },
-        lower::{MirLoweringError, module_contract},
-        program::{SourceProgramError, lower_program_to_mir},
+use crate::source::{
+    admission::{AdmissionError, CheckedCompilation},
+    elaborate::{
+        elaborate,
+        model::{CheckedExprKind, CheckedPlaceKind},
     },
+    lower::{MirLoweringError, module_contract},
+    program::{SourceProgramError, lower_program_to_mir},
+};
+use crate::tests::{
+    common::{compilation_with, source_free_bytecode},
+    provider,
+    standard::capture,
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-use kagari_bytecode::{
-    artifact::{ArtifactBuildOptions, ArtifactCompatibility, KbcArtifact},
-    program::verified::VerifiedBytecodeProgram,
-};
+use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
 use kagari_exec::{
     declarations::{
         FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
@@ -27,7 +25,6 @@ use kagari_exec::{
     exec_types::{PublicItem, verify},
 };
 use kagari_mir::{
-    codec::{decode_program, encode_program},
     function::MirFunction,
     instruction::{CallTarget, Instruction, Terminator},
     program::verify_program as verify_mir_program,
@@ -371,32 +368,8 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
         ]
     );
 
-    let wire = encode_program(&mir, &Default::default()).unwrap();
-    let restored = decode_program(&wire, &Default::default()).unwrap();
-    assert_eq!(
-        wire,
-        encode_program(&restored, &Default::default()).unwrap()
-    );
-    let bytecode = lower_program_to_bytecode(&restored, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
-    let bytecode = bytecode;
-    VerifiedBytecodeProgram::new(bytecode.clone(), &Default::default()).unwrap();
-    let artifact = KbcArtifact::from_program(
-        bytecode.clone(),
-        ArtifactBuildOptions::default(),
-        &Default::default(),
-    )
-    .unwrap();
-    let bytes = artifact.to_bytes().unwrap();
-    let decoded = KbcArtifact::from_bytes(&bytes).unwrap();
-    assert_eq!(bytes, decoded.to_bytes().unwrap());
-    let decoded = decoded;
-    decoded
-        .validate_for_loader(&ArtifactCompatibility::default(), &Default::default())
-        .unwrap();
-
-    let mut forged_mir = restored.into_unverified();
+    let bytecode = source_free_bytecode(&mir, &Default::default());
+    let mut forged_mir = mir.into_unverified();
     let caller = forged_mir
         .modules
         .iter_mut()
@@ -411,7 +384,7 @@ fn external_native_abi_preserves_shared_field_policy_and_nominal_scope() {
         .path_access = PathAccess::ReadOnly;
     assert!(verify_mir_program(forged_mir, &Default::default()).is_err());
 
-    let mut forged_bytecode = bytecode;
+    let mut forged_bytecode = bytecode.into_unverified();
     let caller_index = forged_bytecode.root.index();
     forged_bytecode.modules[caller_index].external_types[0]
         .definition

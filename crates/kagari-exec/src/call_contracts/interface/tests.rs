@@ -478,7 +478,7 @@ fn executable_value_admission_checks_uncalled_generic_members_in_its_ancestry() 
 }
 
 #[test]
-fn erased_iterable_retains_its_fixed_iterator_result() {
+fn iterable_dispatch_requires_item_and_returns_the_applied_iterator() {
     let (mut call, mut contract) = fixture();
     let cancel = CancellationToken::default();
     let iterable = Protocol::Iterable.definition();
@@ -486,9 +486,7 @@ fn erased_iterable_retains_its_fixed_iterator_result() {
     let item = iterable
         .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
-    let iter = iterable
-        .child(DefinitionKind::AssociatedType, "Iter", 0)
-        .unwrap();
+
     let iterator_item = iterator
         .child(DefinitionKind::AssociatedType, "Item", 0)
         .unwrap();
@@ -510,30 +508,23 @@ fn erased_iterable_retains_its_fixed_iterator_result() {
             arguments: vec![],
         })
     };
-    let associated = |declaration, bounds| AssociatedTypeDef {
-        declaration,
-        bounds,
-        generic_params: vec![],
-        parameter_bounds: vec![],
-    };
     contract.name = "Iterable".into();
     contract.generic_params.clear();
-    contract.associated_types = vec![
-        associated(item.clone(), vec![]),
-        associated(
-            iter.clone(),
-            vec![NominalTy {
-                declaration: iterator.clone(),
-                arguments: vec![],
-                associated_types: [(iterator_item.clone(), project(&item))].into(),
-            }],
-        ),
-    ];
+    contract.associated_types = vec![AssociatedTypeDef {
+        declaration: item.clone(),
+        bounds: vec![],
+        generic_params: vec![],
+        parameter_bounds: vec![],
+    }];
     let signature = &mut contract.methods[0].signature;
     signature.name = "iter".into();
     signature.params.truncate(1);
     signature.params[0].ty = Ty::self_type(iterable.clone());
-    signature.return_type = project(&iter);
+    signature.return_type = Ty::interface(NominalTy {
+        declaration: iterator.clone(),
+        arguments: vec![],
+        associated_types: [(iterator_item.clone(), project(&item))].into(),
+    });
 
     let lookup = |id: &DefinitionId| (id == &iterable).then_some(&contract);
     assert_eq!(
@@ -541,20 +532,27 @@ fn erased_iterable_retains_its_fixed_iterator_result() {
         Ok(true)
     );
 
-    let erased_iterator = Ty::interface(NominalTy {
+    let applied_iterator = Ty::interface(NominalTy {
         declaration: iterator,
         arguments: vec![],
         associated_types: [(iterator_item, scalar)].into(),
     });
-    call.interface
-        .associated_types
-        .insert(iter, erased_iterator.clone());
     let catalog = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     assert!(call.check(&contract, &catalog, &[], &[], &cancel).unwrap());
     assert_eq!(
         call.signature(&contract, &cancel).unwrap().result,
-        erased_iterator
+        applied_iterator
     );
+
+    call.interface.associated_types.remove(&item);
+    assert_eq!(
+        dynamic_interface_valid(&[], &call.interface, &lookup, &cancel),
+        Ok(false)
+    );
+    assert!(matches!(
+        call.signature(&contract, &cancel),
+        Err(TypeTransformError::InvalidContract)
+    ));
 }
 
 #[test]

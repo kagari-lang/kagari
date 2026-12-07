@@ -1,4 +1,4 @@
-//! All call kinds share retirement and publication after any result adaptation.
+//! All call kinds share retirement and publication after result validation.
 #[cfg(feature = "execution-diagnostics")]
 use crate::diagnostics::{self, Event};
 use crate::{
@@ -11,13 +11,7 @@ use crate::{
         driver::{ExecutionAction, ReturnAction},
         transfer::ReturnValue,
     },
-    module::managed::source::RevisionSource,
-    native::conversion::context::ConversionContext,
-    value::{
-        carriers::{RootedValue, ScopedValue},
-        place::ResultPlace,
-        view::ValueView,
-    },
+    value::{carriers::RootedValue, view::ValueView},
     value_check,
 };
 
@@ -60,14 +54,13 @@ impl FrameStack {
             .map_err(|error| runtime.managed_memory_error(error))
     }
 
-    /// Adapt while the callee's arguments and executable dependencies remain rooted.
-    /// No exclusive stack or operand-bank borrow crosses an allocating adapter.
-    fn adapt_return(
+    /// Validate while the callee's arguments and executable dependencies remain rooted.
+    fn validate_return(
         &self,
         runtime: &mut Runtime,
-        packet: ReturnValue,
-    ) -> Result<ReturnValue, RuntimeError> {
-        let (owner, method, environment, ty, frame_slots) = {
+        packet: &ReturnValue,
+    ) -> Result<(), RuntimeError> {
+        let (owner, method, environment, ty) = {
             let frame = self.current(runtime)?;
             let ty = if frame.environment().is_some() {
                 Some(
@@ -93,7 +86,6 @@ impl FrameStack {
                 frame.invocation(&runtime.resources),
                 frame.admitted_environment().cloned(),
                 ty,
-                frame.slots(),
             )
         };
         let value = runtime
@@ -114,62 +106,27 @@ impl FrameStack {
                     ));
                 }
             }
-            return Ok(packet);
+            return Ok(());
         };
         let computation = method
             .computation()
             .ok_or_else(|| RuntimeError::module_validation("return method is not admitted"))?;
         let metadata = MetadataSource::AdmittedApplication(computation);
         let view = method.view(runtime, &[metadata])?;
-        view.validate_result(runtime, &value)?;
-        let Some(adapter) = view.result_adapter() else {
-            return Ok(packet);
-        };
-        // Reserve in the frame's own prefix before conversion scratch begins.
-        // The adapter publishes here before its dependencies/locals are retired.
-        let destination = runtime
-            .memory
-            .scope(&runtime.resources, |cx, roots| {
-                ExecutionRoots::with(roots, cx, |slots| {
-                    slots.push_local(self.session, ScopedValue::unit())
-                })
-            })
-            .map_err(|error| runtime.managed_memory_error(error))?;
-        {
-            let mut conversion = ConversionContext::for_selected(
-                runtime,
-                &owner,
-                self.session,
-                RevisionSource::Execution(frame_slots.body),
-                Some(metadata),
-            )?;
-            let adapted = conversion.adapt_method_result(adapter, &value, &[metadata])?;
-            ResultPlace::new(destination)
-                .publish(conversion.runtime_mut(), &adapted)?
-                .admit(destination)?;
-        }
-        runtime
-            .memory
-            .scope(&runtime.resources, |cx, roots| {
-                ExecutionRoots::with(roots, cx, |slots| {
-                    let result = slots.get(destination)?;
-                    ReturnValue::protect(slots, self.session, result)
-                })
-            })
-            .map_err(|error| runtime.managed_memory_error(error))
+        view.validate_result(runtime, &value)
     }
 
     pub fn finish_return(
         &self,
         runtime: &mut Runtime,
-        mut packet: ReturnValue,
+        packet: ReturnValue,
     ) -> Result<ReturnAction, RuntimeError> {
         #[cfg(feature = "execution-diagnostics")]
         diagnostics::record(Event::CallReturn);
         self.validate_top(runtime)?;
         // Poll before borrowing frames so a terminated initializer keeps a complete trace.
         runtime.resources().poll_execution()?;
-        let adapt = {
+        let validate = {
             // The control scope was admitted above and polling cannot reenter.
             // Inspect the actual frame without repeating current's complete
             // session/scope admission before this same return transaction.
@@ -192,11 +149,11 @@ impl FrameStack {
                 })?;
             frame.environment.is_some() || frame.has_invocation(&runtime.resources)
         };
-        if adapt {
-            packet = self.adapt_return(runtime, packet)?;
+        if validate {
+            self.validate_return(runtime, &packet)?;
             self.validate_top(runtime)?;
         }
-        // Candidate output is rechecked after adaptation and before publication.
+        // Candidate output is rechecked before publication.
         // A mutable/private alias may have changed since argument admission.
         if runtime.resources.candidate_owner().is_some() {
             let value = runtime

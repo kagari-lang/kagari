@@ -11,7 +11,7 @@ use kagari_base::{
 };
 use kagari_exec::{
     exec_types::{
-        ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem,
+        ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract, PublicItem,
         named::{
             NamedDeclaration,
             correspondence::{
@@ -21,25 +21,27 @@ use kagari_exec::{
         },
         proofs::{ProofCatalog, implementation::Implementation},
     },
+    layout::EnumLayout,
     updates::{DemandEnvelope, DemandRequests},
 };
-use kagari_mir::verify::VerifiedMirModule;
 
 use kagari_types::ty::{Ty, TyKind, substitution::TypeTransformError};
 use std::collections::HashMap;
 
 /// Borrow candidate proof facts only; historical declarations are not proof authority.
 pub(super) fn proof_catalog<'a>(
-    modules: &'a [VerifiedMirModule],
+    modules: impl IntoIterator<Item = (&'a ModuleIdentity, &'a ModuleContract, &'a [EnumLayout])>,
     cancel: &CancellationToken,
 ) -> Result<ProofCatalog<'a>, TypeTransformError> {
     let mut implementations = Vec::new();
     let mut contracts = Vec::new();
-    for module in modules {
+    let mut enums = Vec::new();
+    let mut natives = Vec::new();
+    for (identity, abi, enumerations) in modules {
         cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        let root = DefinitionId::root(module.identity.clone())
+        let root = DefinitionId::root(identity.clone())
             .map_err(|_| TypeTransformError::InvalidContract)?;
-        for item in &module.abi.public_items {
+        for item in &abi.public_items {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             match item {
                 PublicItem::InterfaceTable(table) => {
@@ -55,22 +57,14 @@ pub(super) fn proof_catalog<'a>(
             }
         }
         contracts.extend(
-            module
-                .abi
-                .trait_contracts
+            abi.trait_contracts
                 .iter()
                 .map(|contract| (contract.declaration.clone(), &contract.abi)),
         );
+        enums.extend(enumerations);
+        natives.extend(&abi.native_declarations);
     }
-    ProofCatalog::new(
-        implementations,
-        modules.iter().flat_map(|module| &module.enumerations),
-        contracts,
-        modules
-            .iter()
-            .flat_map(|module| &module.abi.native_declarations),
-        cancel,
-    )
+    ProofCatalog::new(implementations, enums, contracts, natives, cancel)
 }
 
 /// Project historical implementation-owned demands onto the current authored headers.

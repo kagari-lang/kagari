@@ -1,20 +1,29 @@
-use crate::tests::common;
-use crate::tests::common::lower_root;
+use crate::{
+    source::program::lower_program_to_mir,
+    tests::common::{self, lower_root},
+};
 use kagari_mir::{debug::SourcePosition, verify::MirVerificationErrorKind};
 use std::sync::Arc;
 use {kagari_base::span::Span, kagari_source::line_index::PositionEncoding};
 
 #[test]
-fn portable_origins_preserve_utf8_positions_after_source_and_codec_handoff() {
+fn kbc_origins_preserve_utf8_positions_after_dropping_source() {
     for text in [
         "fn main() -> i32 {\n    val text = \"雪😀\"; 7\n}\n",
         "fn main() -> i32 {\r\n    val text = \"雪😀\"; 7\r\n}\r\n",
     ] {
-        let checked = common::program_ok(text);
+        let checked = common::bare_program(text);
         let weak_source = Arc::downgrade(&checked.root().lowered.source);
         let expected_uri = checked.root().lowered.source.name().to_owned();
-        let verified = lower_root(&checked, &Default::default()).unwrap();
-        let expected = verified.functions[0]
+        let cancel = Default::default();
+        let verified =
+            lower_program_to_mir(&common::bare_compilation(&checked), &Default::default()).unwrap();
+        let root = verified
+            .modules()
+            .iter()
+            .find(|module| &module.identity == verified.root())
+            .unwrap();
+        let expected = root.functions[0]
             .blocks
             .iter()
             .flat_map(|block| {
@@ -38,18 +47,13 @@ fn portable_origins_preserve_utf8_positions_after_source_and_codec_handoff() {
                 )
             })
             .collect::<Vec<_>>();
-        let mut raw = verified.into_unverified();
-        for function in &mut raw.functions {
-            let encoded = bincode::serialize(function.debug.source.as_ref().unwrap()).unwrap();
-            function.debug.source = Some(bincode::deserialize(&encoded).unwrap());
-        }
-        let verified = common::verify_edited(raw).unwrap();
-        let bytecode = common::bytecode_with_edited_root(&checked, &verified);
         drop(checked);
         assert!(
             weak_source.upgrade().is_none(),
-            "MIR and bytecode must not retain source text"
+            "MIR must not retain source text"
         );
+        let decoded = common::source_free_bytecode(&verified, &cancel);
+        let bytecode = decoded.program();
         let debug = &bytecode.modules[bytecode.root.index()].functions[0]
             .metadata
             .debug;

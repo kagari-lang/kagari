@@ -168,18 +168,18 @@ pub enum ProtocolHelper {
 impl ProtocolHelper {
     /// Whether the applied arguments or associated bindings select the helper.
     pub fn requires_application(protocol: Protocol) -> bool {
-        protocol.iteration()
-            || matches!(
-                protocol,
-                Protocol::Fn
-                    | Protocol::From
-                    | Protocol::Neg
-                    | Protocol::Add
-                    | Protocol::Sub
-                    | Protocol::Mul
-                    | Protocol::Div
-                    | Protocol::Rem
-            )
+        matches!(
+            protocol,
+            Protocol::Iterator
+                | Protocol::Fn
+                | Protocol::From
+                | Protocol::Neg
+                | Protocol::Add
+                | Protocol::Sub
+                | Protocol::Mul
+                | Protocol::Div
+                | Protocol::Rem
+        )
     }
 
     pub(super) fn valid(&self) -> bool {

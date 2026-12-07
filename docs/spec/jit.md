@@ -14,16 +14,20 @@ analysis facts and explicit ABI/link descriptions. It does not consume bytecode 
 source and cannot infer types or resolve names again. Cranelift objects remain
 private to that crate.
 
-Compiler core lowers the same MIR to bytecode. For serialized native input, the SDK
-verifies portable MIR and canonical correspondence to the bytecode before linking.
-Invalid bytecode, malformed MIR, mismatched versions or inconsistent metadata are
-errors; none authorize fallback to unvalidated execution.
+Source lowering produces verified MIR and verified bytecode from that same MIR.
+A source-backed SDK `Compilation` can retain the MIR in memory for native
+preparation. `.kbc` artifacts are bytecode-only during MC01–MC02; MC03 plans to
+restore source-free JIT directly from bytecode. Invalid bytecode, mismatched
+versions or inconsistent metadata do not authorize fallback to unvalidated execution.
 
 The backend owns emission, legalization, target configuration and executable pages.
 Runtime owns installation, invocation, frames, GC, cancellation, generations
 and reload. VM owns interpreter execution and selection from a prepared entry.
-SDK owns preparation/cache orchestration. The CLI selects this path only when built
-with its `jit` feature and invoked with `--jit`.
+SDK owns preparation/cache orchestration. The CLI selects this path for source
+when built with its `jit` feature and invoked with `--jit`. `kg run --jit <FILE.kbc>`
+is a usage error (exit 2), not interpreter fallback. Use `kg run <FILE.kbc>` to
+interpret it, `kg run --jit <FILE.kgr>` to request source JIT, or
+`kg run --aot <BUNDLE_DIR>` to load a trusted native bundle.
 
 ## Supported Native Subset
 
@@ -65,8 +69,9 @@ validation and mutation commit guarantees through shared runtime services.
 Hosts explicitly call detached `NativeCompiler::prepare`, then local
 `NativeCode::install`, then `execute_prepared`. Compilation has no Runtime,
 script effects or local JIT policy. It validates exact product/entry, backend
-configuration, cancellation and the compiler product. Source and artifact routes
-share this flow; immutable finalized products may be distributed to recipients.
+configuration, cancellation and the compiler product. Native compilation requires
+retained MIR from source preparation. Immutable finalized products may be
+distributed to recipients without distributing source or MIR.
 
 Installation independently checks the recipient's exact revision and Runtime
 ownership before policy can select fallback. It uses the Runtime default
@@ -83,8 +88,9 @@ valid native handle can later execute under an enabled context. Ordinary `execut
 remains interpreter-only. Compilation cache ownership and page lifetimes are in
 [the backend contract](codegen-backend.md#preparation-installation-and-execution).
 
-Missing portable MIR, unsupported valid operations, disabled JIT policy and an
-attached execution observer select pre-entry interpreter fallback. Compiler/link
+At the SDK boundary, missing retained source MIR, unsupported valid operations,
+disabled JIT policy and an attached execution observer select pre-entry interpreter
+fallback. This does not change the CLI's usage error for an explicit artifact JIT request. Compiler/link
 errors, invalid inputs, stale/foreign handles and failures after native entry remain
 errors. Native execution never restarts in the interpreter after partial work.
 Execution reports expose Native or InterpreterFallback with diagnostics.
@@ -115,13 +121,14 @@ unchanged. Interpreter cache invalidation is separate from native page ownership
 
 ## Acceptance
 
-- Native-supported cases match interpreter values, traps, origins and completed effects, for source and encoded artifacts.
+- Native-supported source cases match interpreter values, traps, origins and completed effects.
 - Unsupported and observer/policy cases select fallback before any native effects.
 - Native failures preserve traces and do not restart execution.
 - GC, cancellation, call-depth failures and faults release roots and frames.
 - Old/new native entries retain their exact code and dependency versions across reload.
   Retention does not authorize a new ordinary call through stale prepared code;
   preparation must match the current selected call route.
-- Native-only artifact consumers compile and run without frontend dependencies.
+- Encoded artifacts still validate and run in the interpreter without frontend
+  dependencies; the CLI rejects explicit artifact JIT requests with exit 2.
 - Workspace checks and optional feature tests pass; follow-up coverage expansion must
   preserve the same runtime safety and semantic boundaries.

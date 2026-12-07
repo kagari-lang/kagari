@@ -216,8 +216,9 @@ fn applies(
         return false;
     };
     if kind.iteration() {
-        return iteration_output_types(kind, receiver, catalog, bounds, search)
-            .is_some_and(|outputs| iteration_outputs_match(interface, &outputs));
+        return search
+            && iteration_outputs(kind, receiver, catalog, bounds)
+                .is_some_and(|outputs| iteration_outputs_match(interface, &outputs));
     }
     applied_shape(kind, interface, receiver, catalog, || {
         intrinsic_holds(kind, receiver, search.then_some(catalog), bounds)
@@ -446,50 +447,29 @@ pub fn iteration_outputs(
     catalog: &CatalogView<'_>,
     bounds: &GenericBounds,
 ) -> Option<BTreeMap<DefinitionId, Ty>> {
-    iteration_output_types(kind, receiver, catalog, bounds, true)
-}
-
-pub(crate) fn assumed_iteration_outputs(
-    kind: Protocol,
-    receiver: &Ty,
-    catalog: &CatalogView<'_>,
-    bounds: &GenericBounds,
-) -> Option<BTreeMap<DefinitionId, Ty>> {
-    iteration_output_types(kind, receiver, catalog, bounds, false)
-}
-
-fn iteration_output_types(
-    kind: Protocol,
-    receiver: &Ty,
-    catalog: &CatalogView<'_>,
-    bounds: &GenericBounds,
-    search: bool,
-) -> Option<BTreeMap<DefinitionId, Ty>> {
-    if let TyKind::Trait(interface) = receiver.kind() {
-        if !search {
-            return None;
-        }
-        let inherited = catalog
-            .interface_closure(interface, receiver, &Default::default())
-            .ok()?;
-        return iteration_view_outputs(kind, receiver, catalog, &inherited);
+    let required = kind.nominal(catalog)?;
+    let cancel = CancellationToken::default();
+    if let TyKind::Trait(interface) = receiver.kind()
+        && let Some(parent) = catalog
+            .trait_closure(interface, receiver, &cancel)
+            .ok()?
+            .into_iter()
+            .find(|parent| parent.satisfies(&required))
+    {
+        return Some(parent.associated_types);
     }
-    if search
-        && let Some((implementation, arguments)) = (|| {
-            catalog
-                .concrete_interface_implementation(
-                    &kind.nominal(catalog)?,
-                    receiver,
-                    bounds,
-                    ImplementationSearchLimits {
-                        max_checks: 4096,
-                        max_depth: 64,
-                    },
-                    &Default::default(),
-                )
-                .ok()
-                .flatten()
-        })()
+    if let Some((implementation, arguments)) = catalog
+        .concrete_interface_implementation(
+            &required,
+            receiver,
+            bounds,
+            ImplementationSearchLimits {
+                max_checks: 4096,
+                max_depth: 64,
+            },
+            &cancel,
+        )
+        .ok()?
     {
         let implementation = catalog.implementation_signature(&implementation)?;
         let substitution = implementation
@@ -507,134 +487,13 @@ fn iteration_output_types(
                 .collect(),
         );
     }
-    if kind != Protocol::Iterable {
-        return None;
-    }
-    let iterator = Protocol::Iterator.nominal(catalog)?;
-    let available = bounds
-        .get(receiver)
-        .into_iter()
-        .flatten()
-        .any(|n| n.declaration == iterator.declaration)
-        || (search
-            && catalog
-                .concrete_interface_implementation(
-                    &iterator,
-                    receiver,
-                    bounds,
-                    ImplementationSearchLimits {
-                        max_checks: 4096,
-                        max_depth: 64,
-                    },
-                    &Default::default(),
-                )
-                .is_ok_and(|i| i.is_some()));
-    if !available {
-        return None;
-    }
-    let member = catalog.associated_member(&iterator.declaration, "Item")?;
-    let item = bounds
-        .get(receiver)
-        .into_iter()
-        .flatten()
-        .find_map(|b| match b {
-            n if n.declaration == iterator.declaration => n.associated_types.get(member).cloned(),
-            _ => None,
-        })
-        .unwrap_or_else(|| {
-            let projection = Ty::new(TyKind::Projection {
-                receiver: Box::new(receiver.clone()),
-                interface: Box::new(iterator),
-                member: member.clone(),
-                arguments: vec![],
-            });
-            if search {
-                catalog.normalize_type(&projection)
-            } else {
-                projection
-            }
-        });
-    iterable_outputs(catalog, receiver, item)
+    None
 }
 
-/// Iteration outputs from an already resolved dynamic interface view.
-pub(crate) fn iteration_view_outputs(
-    kind: Protocol,
-    receiver: &Ty,
-    catalog: &CatalogView<'_>,
-    inherited: &[NominalTy],
-) -> Option<BTreeMap<DefinitionId, Ty>> {
-    if let Some(parent) = inherited
-        .iter()
-        .find(|parent| Protocol::from_definition(&parent.declaration) == Some(kind))
-    {
-        return Some(parent.associated_types.clone());
-    }
-    if kind != Protocol::Iterable {
-        return None;
-    }
-    let iterator = inherited.iter().find(|parent| {
-        Protocol::from_definition(&parent.declaration) == Some(Protocol::Iterator)
-    })?;
-    let member = catalog.associated_member(&iterator.declaration, "Item")?;
-    iterable_outputs(
-        catalog,
-        receiver,
-        iterator.associated_types.get(member)?.clone(),
-    )
-}
-
-fn iterable_outputs(
-    catalog: &CatalogView<'_>,
-    receiver: &Ty,
-    item: Ty,
-) -> Option<BTreeMap<DefinitionId, Ty>> {
-    let id = catalog.protocol(Protocol::Iterable)?;
-    Some(BTreeMap::from([
-        (catalog.associated_member(id, "Item")?.clone(), item),
-        (
-            catalog.associated_member(id, "Iter")?.clone(),
-            receiver.clone(),
-        ),
-    ]))
-}
-
-pub(crate) fn iteration_outputs_match(
-    interface: &NominalTy,
-    outputs: &BTreeMap<DefinitionId, Ty>,
-) -> bool {
+fn iteration_outputs_match(interface: &NominalTy, outputs: &BTreeMap<DefinitionId, Ty>) -> bool {
     interface.arguments.is_empty()
         && interface
             .associated_types
             .iter()
             .all(|(member, ty)| outputs.get(member) == Some(ty))
-}
-
-/// Identity Iterable's proof obligation, for recursive searches using one budget.
-pub fn iterator_requirement(
-    catalog: &CatalogView<'_>,
-    interface: &NominalTy,
-    receiver: &Ty,
-) -> Option<NominalTy> {
-    if Protocol::from_definition(&interface.declaration) != Some(Protocol::Iterable)
-        || !interface.arguments.is_empty()
-    {
-        return None;
-    }
-    let item = catalog.associated_member(&interface.declaration, "Item")?;
-    let iterator = catalog.associated_member(&interface.declaration, "Iter")?;
-    let mut required = Protocol::Iterator.nominal(catalog)?;
-    for (member, ty) in &interface.associated_types {
-        if *member == *item {
-            required.associated_types.insert(
-                catalog
-                    .associated_member(&required.declaration, "Item")?
-                    .clone(),
-                ty.clone(),
-            );
-        } else if *member != *iterator || ty != receiver {
-            return None;
-        }
-    }
-    Some(required)
 }

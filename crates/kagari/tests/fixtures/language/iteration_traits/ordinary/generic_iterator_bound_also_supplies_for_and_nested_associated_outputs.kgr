@@ -4,6 +4,7 @@ struct Counter {
 
 impl Iterator for Counter {
     type Item = i32;
+
     fn next(self) -> Option<i32> {
         if self.value > 0 {
             val n = self.value;
@@ -17,7 +18,8 @@ impl Iterator for Counter {
 
 fn consume<T: Iterator<Item = i32>>(it: T) -> i32 {
     var total = 0;
-    for value in it {
+    val cursor: Iterator<Item = i32> = it;
+    for value in cursor {
         total += value;
     }
     total
@@ -29,8 +31,8 @@ struct Wrap<T> {
 
 impl<T: Iterator<Item = i32>> Iterable for Wrap<T> {
     type Item = i32;
-    type Iter = T;
-    fn iter(self) -> T {
+
+    fn iter(self) -> Iterator<Item = i32> {
         self.inner
     }
 }

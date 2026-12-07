@@ -17,20 +17,19 @@ struct Cursor {
 }
 
 trait CursorSource {
-    fn cursor(self) -> Cursor;
+    fn cursor(self) -> Iterator<Item = i32>;
 }
 
 impl CursorSource for Sequence {
-    fn cursor(self) -> Cursor {
+    fn cursor(self) -> Iterator<Item = i32> {
         Cursor { source: self, index: 0 }
     }
 }
 
 impl Iterable for Sequence {
     type Item = i32;
-    type Iter = Cursor;
 
-    native fn iter(self) -> Cursor;
+    native fn iter(self) -> Iterator<Item = i32>;
 }
 
 impl SequenceView for Sequence {

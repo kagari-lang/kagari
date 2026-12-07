@@ -8,7 +8,8 @@ use kagari_exec::{
         TraitDef, TypeDefKind, applications::ApplicationValidator, native::NativeStorageLayout,
     },
     exec_types::applications::{
-        validate_declarations, validate_function, validate_layouts, validate_slots, validate_types,
+        validate_declarations, validate_layouts, validate_native_declaration, validate_slots,
+        validate_types,
     },
 };
 use kagari_types::ty::{TyKind, substitution::TypeTransformError};
@@ -22,6 +23,7 @@ pub(super) fn validate<'a>(
     let validator = ApplicationValidator::new(cancel, lookup, &nominal);
     validate_declarations(
         &validator,
+        &module.identity,
         &module.abi.public_items,
         &module.abi.trait_contracts,
         &module.abi.private_types,
@@ -29,12 +31,7 @@ pub(super) fn validate<'a>(
         cancel,
     )?;
     for declaration in &module.abi.native_declarations {
-        validate_function(&validator, &declaration.function, cancel)?;
-        for required in &declaration.callable_requirements {
-            validator.validate_type(&required.receiver)?;
-            validator.trait_application(&required.interface)?;
-            validator.types(&required.arguments)?;
-        }
+        validate_native_declaration(&validator, declaration, cancel)?;
     }
     for import in module.native_applications() {
         validator.types(&import.instance.arguments)?;

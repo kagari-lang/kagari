@@ -646,9 +646,12 @@ for narrowing integer cases. Optional helper methods are not required. Numeric
 FromIterator<T>, Sum<T> and Product<T> are core contracts. Their static methods
 `from_iter`, `sum` and `product` each take `I: Iterable<Item = T>` and return Self.
 A Script destination can implement any of these contracts without stdlib. The
-optional numeric implementations return zero for an empty sum and one for an
-empty product; integer overflow traps at the declared scalar width. Bundled
-Vec, HashSet and HashMap construction is deferred.
+bundled native numeric reductions invoke the selected `Iterable::iter` once and
+then call `Iterator::next` on the returned `Iterator<Item = T>` until the first
+`None`. Their checked callback selections are independently verified when loading
+bytecode without source. An empty sum returns zero and an empty product returns
+one; integer overflow traps at the declared scalar width. Bundled Vec, HashSet
+and HashMap construction is deferred.
 
 The standard prelude re-exports `core::iter::{Iterator, Iterable, IteratorExt}`:
 
@@ -659,8 +662,7 @@ trait Iterator {
 }
 trait Iterable {
     type Item;
-    type Iter: Iterator<Item = Self::Item>;
-    fn iter(self) -> Self::Iter;
+    fn iter(self) -> Iterator<Item = Self::Item>;
 }
 ```
 
@@ -709,33 +711,40 @@ a right None leaves the already-pulled left item consumed. Zip does not rewind o
 latch exhaustion. Chain switches permanently to its second cursor after the
 first left None; it does not fuse the second cursor.
 
-Terminal methods stop at the first None. Find, any and all short-circuit without
-an extra pull. Empty find returns None, any returns false, all returns true,
-count returns zero, for_each returns unit and fold returns its initial value.
-Count uses checked u64 addition. Collect, sum and product call the requested
-destination's existing constructor/reducer with the current iterator; they do not
-restart the collection. Destination context or explicit method type
-arguments must determine the result type. For example, the
+The defaults `count`, `find`, `any`, `all`, `for_each` and `fold` call `next`
+directly and stop at the first `None`. Find, any and all short-circuit without an
+extra pull. Empty find returns None, any returns false, all returns true, count
+returns zero, for_each returns unit and fold returns its initial value. Count
+uses checked u64 addition. `collect`, `sum` and `product` pass the current cursor
+as an `Iterator<Item = T>` interface to the destination's existing constructor or
+reducer, using the interface's explicit `Iterable` implementation. These helpers
+neither require the concrete receiver to implement `Iterable` nor restart the
+traversal. Destination context or explicit method type arguments must determine
+the result type. For example, the
 [script-only collection consumer](../../crates/kagari/tests/fixtures/embedding/installation/bag-consumer.kgr)
 selects `Bag` with `val collected: Bag = bag.iter().map(|x| x * 2).collect();`.
 
-`for pattern in expression` evaluates the expression once, calls `iter`
-once, and repeatedly calls `next`. Some supplies the next item; None ends the
-loop. Continue proceeds to the next call; break and return perform normal resource
-cleanup. The next call is an ordinary script call for custom iterators, with the
-same cancellation, GC roots, trap behavior and current implementation selection as
+`for pattern in expression` requires the source to satisfy `Iterable`. It
+evaluates the expression once, calls `iter` once, and repeatedly calls `next` on
+the returned ordinary interface value. `Some` supplies the next item; `None` ends
+the loop. Continue proceeds to the next call; break and return perform normal
+resource cleanup. A custom cursor's `next` is an ordinary call, with the same
+cancellation, GC roots, trap behavior and current implementation selection as
 other ordinary methods.
-An Iterator automatically implements identity Iterable, including under generic
-bounds. It cannot also declare a conflicting Iterable implementation.
-Custom iterables return an iterator whose Item agrees with their own Item.
 
-Generic code does not require `CollectionCursor`. The following native cursor
-rules describe the deferred collection provider, not a required core iterator.
-In that design, `CollectionCursor<Item>` implements Iterator and identity Iterable.
-The concrete `CollectionCursor<T>` type is distinct from the `Iterable::Iter` associated type:
-an Iterable implementation may use `type Iter = CollectionCursor<T>` or select a custom iterator.
-Array/Set items are elements, Map items are `(key, value)` tuples in the
-concrete implementation's traversal order. String's
+A concrete `Iterator` does not implicitly satisfy `Iterable`, and neither does a
+generic `I: Iterator` bound. A custom cursor can implement both traits explicitly;
+normal same-trait overlap rules still apply. Core supplies explicit `Iterable`
+implementations for the eight concrete adapters and for the applied interface
+`Iterator<Item = T>`. The adapters return themselves through ordinary interface
+conversion, and the already-boxed interface returns itself without another
+wrapper. Both preserve the current cursor position. A custom source can return any
+ordinary iterator interface with exactly the declared `Item`.
+
+Generic code does not require a particular cursor class. The native cursor rules
+below describe the deferred collection provider. Set items are elements and Map
+items are `(key, value)` tuples in the concrete implementation's traversal order.
+Builtin arrays and `Range` do not currently implement `Iterable`. String's
 [explicit traversal methods](#explicit-string-traversal) return cursors, rather
 than making String itself Iterable.
 Iter construction retains the source and reads each slot on demand, without

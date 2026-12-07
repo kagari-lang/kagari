@@ -1,16 +1,12 @@
 //! Applied trait ancestry over checked, scoped declaration contracts.
 use crate::{
     declaration::AssociatedTypeDef,
-    language::Protocol,
     ty::{
         GenericParam, NominalTy, Ty, TyKind,
         substitution::{TypeSubstitution, TypeTransformError, resolve_associated_outputs},
     },
 };
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, definition::DefinitionId},
-};
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use std::collections::HashSet;
 
 const MAX_TRAITS: usize = 4_096;
@@ -25,8 +21,8 @@ pub struct TraitAncestry<'a> {
     pub associated_types: &'a [AssociatedTypeDef],
 }
 
-/// Exact checked upcast targets, including the bounded iterator-result view.
-/// Other explicit associated outputs remain invariant.
+/// Exact checked upcast targets, including the source interface itself.
+/// Every target must bind exactly its declaration's associated outputs.
 ///
 /// # Errors
 /// Returns an error for invalid declaration contracts, exceeded ancestry/type
@@ -37,90 +33,20 @@ pub fn interface_upcast_targets<'a>(
     cancel: &CancellationToken,
     lookup: &impl Fn(&DefinitionId) -> Option<TraitAncestry<'a>>,
 ) -> Result<Vec<NominalTy>, TypeTransformError> {
-    let mut targets = interface_views(interface, receiver, cancel, lookup)?;
-    if let Some(view) = erased_iterator_view(interface, receiver, cancel, lookup)?
-        && !targets.contains(&view)
-    {
-        targets.push(view);
+    let targets = trait_closure(interface, receiver, cancel, lookup)?;
+    for target in &targets {
+        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
+        let contract = lookup(&target.declaration).ok_or(TypeTransformError::InvalidContract)?;
+        if target.associated_types.len() != contract.associated_types.len()
+            || contract.associated_types.iter().any(|output| {
+                !output.generic_params.is_empty()
+                    || !target.associated_types.contains_key(&output.declaration)
+            })
+        {
+            return Err(TypeTransformError::InvalidContract);
+        }
     }
     Ok(targets)
-}
-
-/// The additional dynamic surface supported by the language's Iterable contract.
-/// Explicit implementation outputs remain the canonical static signature.
-pub fn erased_iterator_view<'a>(
-    interface: &NominalTy,
-    receiver: &Ty,
-    cancel: &CancellationToken,
-    lookup: &impl Fn(&DefinitionId) -> Option<TraitAncestry<'a>>,
-) -> Result<Option<NominalTy>, TypeTransformError> {
-    if Protocol::from_definition(&interface.declaration) != Some(Protocol::Iterable) {
-        return Ok(None);
-    }
-    let mut erased = interface.clone();
-    erased.associated_types.remove(
-        &interface
-            .declaration
-            .child(DefinitionKind::AssociatedType, "Iter", 0)
-            .map_err(|_| TypeTransformError::InvalidContract)?,
-    );
-    let view = interface_views(&erased, receiver, cancel, lookup)?.remove(0);
-    Ok((view != *interface).then_some(view))
-}
-
-/// Concrete dynamic values hide Iterable's iterator behind its declared bound.
-/// Implementation ancestry remains unchanged: a view is not a second impl.
-pub fn interface_views<'a>(
-    interface: &NominalTy,
-    receiver: &Ty,
-    cancel: &CancellationToken,
-    lookup: &impl Fn(&DefinitionId) -> Option<TraitAncestry<'a>>,
-) -> Result<Vec<NominalTy>, TypeTransformError> {
-    let mut closure = trait_closure(interface, receiver, cancel, lookup)?;
-    for parent in &mut closure {
-        cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-        if Protocol::from_definition(&parent.declaration) != Some(Protocol::Iterable) {
-            continue;
-        }
-        let iter = parent
-            .declaration
-            .child(DefinitionKind::AssociatedType, "Iter", 0)
-            .map_err(|_| TypeTransformError::InvalidContract)?;
-        if parent.associated_types.contains_key(&iter) {
-            continue;
-        }
-        let contract = lookup(&parent.declaration).ok_or(TypeTransformError::InvalidContract)?;
-        let Some(output) = contract
-            .associated_types
-            .iter()
-            .find(|output| output.declaration == iter)
-        else {
-            continue;
-        };
-        let [bound] = output.bounds.as_slice() else {
-            continue;
-        };
-        if !output.generic_params.is_empty()
-            || Protocol::from_definition(&bound.declaration) != Some(Protocol::Iterator)
-        {
-            continue;
-        }
-        let mut parameters = TypeSubstitution::default();
-        for (parameter, argument) in contract.generic_params.iter().zip(&parent.arguments) {
-            parameters.bind(&parameter.owner, parameter.position, argument);
-        }
-        let bound = Ty::interface(parameters.apply_nominal(bound, cancel)?);
-        let bound = resolve_associated_outputs(
-            &bound,
-            parent,
-            &Ty::self_type(parent.declaration.clone()),
-            cancel,
-        )?;
-        // The caller validates the scope of any declaration parameters carried
-        // by the surrounding interface application.
-        parent.associated_types.insert(iter, bound);
-    }
-    Ok(closure)
 }
 
 /// Preserve applied arguments and associated bindings while walking supertraits.

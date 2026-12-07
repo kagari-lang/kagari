@@ -237,7 +237,7 @@ struct RunArgs {
     #[arg(long, requires = "target", conflicts_with_all = ["jit", "no_jit"])]
     aot: bool,
 
-    /// Request JIT execution (Cargo feature: jit).
+    /// Request JIT execution from source, not .kbc artifacts (Cargo feature: jit).
     #[arg(long, overrides_with = "no_jit")]
     jit: bool,
 

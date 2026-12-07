@@ -16,7 +16,6 @@ fn application(environment: Option<TypeEnvironment>) -> ApplicationRecord {
         },
         scoped_signature: None,
         environment,
-        result_adapter: None,
     })
 }
 

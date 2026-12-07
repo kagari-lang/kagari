@@ -132,11 +132,8 @@ impl InstancePlanner<'_> {
         }
         if let TyKind::Trait(source) = receiver.kind()
             && self
-                .catalog
-                .interface_closure(source, &receiver, &self.options.cancel)
-                .map_err(|_| invalid())?
-                .iter()
-                .any(|view| view.satisfies(&interface))
+                .dynamic_ancestry(source, &receiver)?
+                .contains(&interface)
         {
             return Ok(ConstructionWitness {
                 requirement: required,

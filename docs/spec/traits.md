@@ -100,9 +100,11 @@ this does not make a trait eligible for dynamic dispatch. Installed native
 implementations may also define protocols on nominal interface values. Their
 signatures, type-owned protocol ownership and executable targets are checked by
 the same declaration/proof owners. The standard library uses this registration
-path for collection-interface Debug. Identity `Iterable` for `Iterator` is an
-ordinary Script implementation in [core::iter](../../library/core/core/iter.kgr).
-No collection name grants the implementation or its methods.
+path for collection-interface Debug. Identity `Iterable` for the applied
+`Iterator<Item = T>` interface is an explicit Script implementation in
+[core::iter](../../library/core/core/iter.kgr), not an implicit conversion or a
+blanket implementation for `I: Iterator`. A concrete type may explicitly
+implement both traits; each remains subject to ordinary coherence checks.
 
 ## Accepted interface conversion context
 
@@ -762,11 +764,13 @@ body alone does not make the public interface incompatible.
 
 Kagari's PartialEq is incompatible because `eq` takes `other: Self`; Eq is
 incompatible through that parent. Debug, Display and Hash are checked by their
-actual signatures, not rejected by reserved identity. Iterator, Iterable and
-Index must satisfy the same applied-output and parent checks, without a name
-exemption. GAT/constant exclusions are explicit support limits, not consequences
-of the rule about Self. Method-local type parameters are likewise an independent
-restriction on the dynamic surface, not on static trait use.
+actual signatures, not rejected by reserved identity. `Iterator`, `Iterable` and
+`Index` must satisfy the same exact applied-output and parent checks, without a
+name exemption. For example, calling `iter()` on `Iterable<Item = i32>` returns
+an ordinary `Iterator<Item = i32>` interface value; it does not erase an associated
+output or adapt the result using a special dispatch rule. GAT/constant exclusions
+are explicit support limits, not consequences of the rule about Self. Method-local
+type parameters likewise restrict the dynamic surface, not static trait use.
 
 Diagnostics should identify the offending member/parent and the reason, such as
 `CloneLike cannot be used as an interface: method copy returns erased Self`.

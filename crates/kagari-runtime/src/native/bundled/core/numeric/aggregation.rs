@@ -56,12 +56,7 @@ pub(super) fn requirements(
         .ok_or_else(|| {
             RuntimeError::metadata_conflict("numeric reduction requires Iterable<Item = result>")
         })?;
-    let cursor = Ty::new(TyKind::Projection {
-        receiver: Box::new(source.ty.clone()),
-        interface: Box::new(iterable_bound.clone()),
-        member: iterable.associated_type("Iter")?,
-        arguments: vec![],
-    });
+
     let iterator_item = iterator.associated_type("Item")?;
     let iterator_bound = NominalTy {
         declaration: iterator_id,
@@ -78,7 +73,7 @@ pub(super) fn requirements(
             arguments: vec![],
         },
         NativeCallableRequirement {
-            receiver: cursor,
+            receiver: Ty::interface(iterator_bound.clone()),
             interface: iterator_bound,
             member: iterator.method("next")?,
             arguments: vec![],

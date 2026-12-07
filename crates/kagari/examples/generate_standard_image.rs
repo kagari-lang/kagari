@@ -1,11 +1,8 @@
 //! Regenerate bundled provider images; pass `--check` to compare without writing.
 //! With only the `source` feature, check or regenerate the core image alone.
-use kagari::engine::bundled_image::{CoreImageSource, compile_core};
 #[cfg(feature = "stdlib")]
-use kagari::engine::{
-    KagariEngine,
-    source::{ArtifactOptions, NativeInputExport},
-};
+use kagari::engine::KagariEngine;
+use kagari::engine::bundled_image::{CoreImageSource, compile_core};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity},
@@ -110,13 +107,7 @@ fn generate_standard(cancel: &CancellationToken) -> (Vec<u8>, String) {
     let engine = authored_engine(cancel);
     let root = SourceFile::new("memory://standard-image.kgr", "fn main() {}\n");
     let artifact = engine
-        .compile_to_artifact(
-            root.clone(),
-            ArtifactOptions {
-                native_input: NativeInputExport::BytecodeOnly,
-                ..Default::default()
-            },
-        )
+        .compile_to_artifact(root.clone(), Default::default())
         .unwrap();
     let records = &artifact;
     let modules = source::modules()
@@ -174,7 +165,7 @@ fn encode_image(
     evidence: &[ExecutableModule],
     cancel: &CancellationToken,
 ) -> (Vec<u8>, String) {
-    assert!(artifact.source.is_none() && artifact.portable_mir.is_none());
+    assert!(artifact.source.is_none());
     let bytes = artifact.to_bytes().unwrap();
     let fingerprint = artifact.header.content_hash.0;
     let verified = artifact.into_verified(&Default::default(), cancel).unwrap();
@@ -259,9 +250,7 @@ fn write_owner(map: &mut String, entry: &str, owner: &ModuleIdentity) {
 
 #[cfg(all(test, feature = "stdlib"))]
 mod tests {
-    use super::{
-        ArtifactOptions, CancellationToken, NativeInputExport, SourceFile, authored_engine,
-    };
+    use super::{CancellationToken, SourceFile, authored_engine};
     use kagari_bytecode::artifact::KbcArtifact;
     use kagari_runtime::{
         Runtime, error::RuntimeErrorKind, host::HostError, module::entry::ProgramEntry,
@@ -278,13 +267,7 @@ mod tests {
             include_str!("../../kagari-stdlib/tests/fixtures/portable-installation.kgr"),
         );
         let artifact = authored_engine(&cancel)
-            .compile_to_artifact(
-                source,
-                ArtifactOptions {
-                    native_input: NativeInputExport::BytecodeOnly,
-                    ..Default::default()
-                },
-            )
+            .compile_to_artifact(source, Default::default())
             .unwrap();
         let bytes = artifact.to_bytes().unwrap();
         let program = Program::from_artifact(

@@ -1,5 +1,5 @@
 use super::{checked, insert};
-use crate::tests::common::compilation;
+use crate::tests::common::{compilation, source_free_bytecode};
 use crate::{
     bytecode::lower_program_to_bytecode,
     source::{lower::module_contract, program::lower_program_to_mir},
@@ -10,7 +10,6 @@ use kagari_exec::{
     abi::representation::ValueType, builtin_bridges::RuntimePrimitive, exec_types::PublicItem,
 };
 use kagari_mir::{
-    codec::{decode_program, encode_program},
     function::MirModule,
     instruction::{CallTarget, Instruction, Terminator},
     program::VerifiedMirProgram,
@@ -242,38 +241,24 @@ fn static_descriptors_preserve_suppliers_hidden_initializers_and_source_free_pro
         Err(error) if error.kind == MirVerificationErrorKind::InvalidModuleSlot
     ));
 
-    let bytes = encode_program(&mir, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    assert_eq!(
-        bytes,
-        encode_program(&decoded, &Default::default()).unwrap()
-    );
-    let bytecode = lower_program_to_bytecode(&mir, &Default::default()).unwrap();
-    let decoded_bytecode = lower_program_to_bytecode(&decoded, &Default::default()).unwrap();
-    for bytecode in [&bytecode, &decoded_bytecode] {
-        let supplier = bytecode
-            .program()
-            .modules
-            .iter()
-            .find(|module| module.identity.path_eq(&["dep"]))
-            .unwrap();
-        let consumer = bytecode
-            .program()
-            .modules
-            .iter()
-            .find(|module| module.identity.path_eq(&["root"]))
-            .unwrap();
-        assert_eq!(consumer.module_slots[0], supplier.module_slots[1]);
-        for slot in &supplier.module_slots {
-            let initializer = &supplier.functions[slot.initializer.index()];
-            assert!(initializer.metadata.params.is_empty());
-            let identity = initializer.identity.as_ref().unwrap();
-            assert_eq!(identity.declaration, slot.contract.declaration);
-            assert!(identity.arguments.is_empty());
-            assert!(identity.generated.is_none());
-        }
+    let decoded = source_free_bytecode(&mir, &Default::default());
+    let program = decoded.program();
+    let supplier = program
+        .modules
+        .iter()
+        .find(|module| module.identity.path_eq(&["dep"]))
+        .unwrap();
+    let consumer = &program.modules[program.root.index()];
+    assert_eq!(consumer.module_slots[0], supplier.module_slots[1]);
+    for slot in &supplier.module_slots {
+        let initializer = &supplier.functions[slot.initializer.index()];
+        assert!(initializer.metadata.params.is_empty());
+        let identity = initializer.identity.as_ref().unwrap();
+        assert_eq!(identity.declaration, slot.contract.declaration);
+        assert!(identity.arguments.is_empty());
+        assert!(identity.generated.is_none());
     }
-    let mut swapped = bytecode.program().clone();
+    let mut swapped = decoded.into_unverified();
     let supplier = swapped
         .modules
         .iter_mut()

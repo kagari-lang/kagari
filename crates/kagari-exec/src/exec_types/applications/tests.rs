@@ -144,6 +144,7 @@ fn unused_declarations_and_semantic_slots_cannot_hide_unknown_traits() {
     let (id, _) = declaration();
     let cancel = CancellationToken::default();
     let check = ApplicationValidator::new(&cancel, |_| None, |_| None);
+    let module = id.module().clone();
     let unknown = Ty::new(TyKind::Function {
         params: vec![],
         result: Box::new(Ty::tuple(vec![Ty::interface(NominalTy {
@@ -187,7 +188,7 @@ fn unused_declarations_and_semantic_slots_cannot_hide_unknown_traits() {
     ];
     for item in items {
         assert_eq!(
-            validate_declarations(&check, &[item], &[], &[], &[], &cancel),
+            validate_declarations(&check, &module, &[item], &[], &[], &[], &cancel),
             Err(TypeTransformError::InvalidContract)
         );
     }
@@ -351,6 +352,7 @@ fn incompatible_traits_remain_static_contracts_but_cannot_hide_in_value_position
         assert!(
             validate_declarations(
                 &check,
+                id.module(),
                 &[PublicItem::Trait(record.clone())],
                 &[],
                 &[],
@@ -383,7 +385,7 @@ fn incompatible_traits_remain_static_contracts_but_cannot_hide_in_value_position
             }],
         });
         assert_eq!(
-            validate_declarations(&check, &[field], &[], &[], &[], &cancel).is_ok(),
+            validate_declarations(&check, id.module(), &[field], &[], &[], &[], &cancel).is_ok(),
             compatible
         );
     }

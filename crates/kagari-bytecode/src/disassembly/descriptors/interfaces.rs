@@ -1,4 +1,4 @@
-//! Interface tables retain dispatch, parent mappings and result adapters.
+//! Interface tables retain dispatch and parent mappings.
 
 use crate::{
     disassembly::{
@@ -8,10 +8,7 @@ use crate::{
         presentation::{DisplayContext, quoted},
         resolution::{Resolution, TraitReference},
     },
-    module::{
-        CallableTarget, InterfaceMethodSlot, InterfaceParentRecord, InterfaceResultAdapter,
-        InterfaceTableRecord, InterfaceViewRecord,
-    },
+    module::{CallableTarget, InterfaceMethodSlot, InterfaceParentRecord, InterfaceTableRecord},
 };
 use kagari_exec::declarations::FnDecl;
 use std::io::{self, Write};
@@ -24,7 +21,6 @@ pub(super) fn write(
     slot: usize,
 ) -> io::Result<()> {
     let InterfaceTableRecord {
-        view,
         arguments: types,
         key,
         methods,
@@ -62,36 +58,16 @@ pub(super) fn write(
         let InterfaceParentRecord {
             interface,
             implementation,
-            view,
         } = parent;
         writeln!(
             writer,
-            "    parent#{index} {} interface=({}) implementation=({}) view={view}",
+            "    parent#{index} {} interface=({}) implementation=({})",
             table_reference(resolution, implementation),
             nominal(context, interface),
             table_application(context, implementation)
         )?;
     }
-    match view {
-        None => writeln!(writer, "    view=none")?,
-        Some(view) => {
-            let InterfaceViewRecord { interface, results } = view;
-            writeln!(writer, "    view=({})", nominal(context, interface))?;
-            for (index, adapter) in results.iter().enumerate() {
-                let InterfaceResultAdapter {
-                    method,
-                    implementation,
-                } = adapter;
-                writeln!(
-                    writer,
-                    "      result_adapter#{index} method={} target={} implementation=({})",
-                    context.definition(method),
-                    table_reference(resolution, implementation),
-                    table_application(context, implementation)
-                )?;
-            }
-        }
-    }
+
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 //! Checked resume-body IR before source async syntax is enabled.
-use crate::{bytecode::lower_program_to_bytecode, tests::common};
+use crate::{source::program::lower_program_to_mir, tests::common};
 use kagari_base::identity::DefinitionKind;
-use kagari_bytecode::{artifact::KbcArtifact, instruction::BytecodeInstruction};
+use kagari_bytecode::instruction::BytecodeInstruction;
 use kagari_exec::{
     abi::representation::ValueType,
     declarations::{TypeDefKind, native::NativeStorageLayout},
@@ -9,7 +9,6 @@ use kagari_exec::{
     updates::UpdateEvidence,
 };
 use kagari_mir::{
-    codec::{decode_program, encode_program},
     function::{MirModule, MirTemp},
     ids::{LocalId, TempId},
     instruction::{Instruction, MirValue},
@@ -18,8 +17,10 @@ use kagari_mir::{
 use kagari_types::ty::{Ty, TyKind};
 
 fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
+    let checked =
+        common::bare_program("pub struct Future<T> {} fn wait(value: Future<i32>) -> i32 { 0 }");
     let program =
-        common::mir_ok("pub struct Future<T> {} fn wait(value: Future<i32>) -> i32 { 0 }");
+        lower_program_to_mir(&common::bare_compilation(&checked), &Default::default()).unwrap();
     let root = program.root().clone();
     let program = program.into_unverified();
     let mut modules = program.modules;
@@ -130,23 +131,17 @@ fn verified(modules: Vec<MirModule>, root: usize, original: UpdateEvidence) -> V
 fn async_mir_suspension_contract() {
     let (modules, root, evidence) = program();
     let verified = verified(modules.clone(), root, evidence);
-    let bytes = encode_program(&verified, &Default::default()).unwrap();
-    let decoded = decode_program(&bytes, &Default::default()).unwrap();
-    let bytecode = lower_program_to_bytecode(&decoded, &Default::default())
-        .map(|program| program.into_unverified())
-        .unwrap();
+    let bytecode = common::source_free_bytecode(&verified, &Default::default());
     assert!(
         bytecode
+            .program()
             .modules
             .iter()
             .flat_map(|module| &module.functions)
             .flat_map(|function| &function.instructions)
             .any(|instruction| matches!(instruction, BytecodeInstruction::Await { .. }))
     );
-    KbcArtifact::from_program(bytecode, Default::default(), &Default::default())
-        .unwrap()
-        .into_verified(&Default::default(), &Default::default())
-        .unwrap();
+
     for mutation in 0..3 {
         let mut module = modules[root].clone();
         let function = module

@@ -12,11 +12,7 @@ use crate::{
     frame::arguments::FrameArguments,
     frame::types::operations::OperationBindings,
     native::{binding::NativeResult, conversion::context::ConversionContext},
-    objects::{
-        interfaces::{InterfaceRequest, description::InterfaceResultBinding},
-        invocation::MethodInvocation,
-        method_view::MethodView,
-    },
+    objects::{invocation::MethodInvocation, method_view::MethodView},
     value::{carriers::RootedValue, view::ValueView},
 };
 use kagari_gc::root::Root;
@@ -124,35 +120,6 @@ impl<'call> ConversionContext<'call> {
             values.push(self.import(argument)?.reborrow());
         }
         view.validate_arguments(self.runtime, FrameArguments::plain(&values))
-    }
-
-    /// Adapt a validated return while its original source remains protected.
-    /// The caller publishes this local result before conversion cleanup.
-    pub(crate) fn adapt_method_result(
-        &mut self,
-        adapter: &InterfaceResultBinding,
-        result: &ValueView<'_>,
-        protected: &[MetadataSource<'_>],
-    ) -> NativeResult<ValueView<'call>> {
-        let arguments = self.runtime.type_arguments(
-            &adapter.owner,
-            adapter
-                .environment
-                .as_ref()
-                .map(|environment| environment.types.clone()),
-            &adapter.arguments,
-        )?;
-        self.make_interface_with_sources(
-            InterfaceRequest {
-                implementation: &adapter.owner,
-                table: adapter.table,
-                arguments: &arguments,
-                environment: adapter.environment.as_ref(),
-                view: false,
-            },
-            result,
-            protected,
-        )
     }
 
     pub(crate) fn prepare_fixed_interface_method(

@@ -48,10 +48,10 @@ use std::{collections::HashMap, slice};
 
 mod debug;
 mod interfaces;
+mod parents;
 mod paths;
 mod placement;
 mod tail;
-mod views;
 
 #[derive(Debug)]
 pub enum BytecodeLoweringError {
@@ -93,7 +93,7 @@ pub fn lower_to_bytecode(ir: &VerifiedMirModule) -> Result<BytecodeModule, Bytec
     let cancel = CancellationToken::default();
     let mut module = lower_linked_module(ir, None, Vec::new(), &cancel)?;
     paths::attach(slice::from_mut(&mut module), slice::from_ref(ir), &cancel)?;
-    views::populate(slice::from_mut(&mut module), &cancel)?;
+    parents::populate(slice::from_mut(&mut module), &cancel)?;
     verify_module(&module, &cancel).map_err(BytecodeLoweringError::Verification)?;
     Ok(module)
 }
@@ -999,16 +999,6 @@ pub fn lower_program_to_bytecode(
     program: &VerifiedMirProgram,
     cancel: &CancellationToken,
 ) -> Result<VerifiedBytecodeProgram, BytecodeLoweringError> {
-    let bytecode = lower_program_for_comparison(program, cancel)?;
-    VerifiedBytecodeProgram::new(bytecode, cancel).map_err(BytecodeLoweringError::ProgramValidation)
-}
-
-/// This unsealed result is only suitable for comparison with independently
-/// verified bytecode. Public emission must verify it before returning code.
-pub(crate) fn lower_program_for_comparison(
-    program: &VerifiedMirProgram,
-    cancel: &CancellationToken,
-) -> Result<BytecodeProgram, BytecodeLoweringError> {
     let indices = program
         .modules()
         .iter()
@@ -1038,9 +1028,9 @@ pub(crate) fn lower_program_for_comparison(
         update_evidence: program.update_evidence().clone(),
     };
     paths::attach(&mut bytecode.modules, program.modules(), cancel)?;
-    views::populate(&mut bytecode.modules, cancel)?;
+    parents::populate(&mut bytecode.modules, cancel)?;
     bytecode.update_evidence =
         updates::project(&bytecode.modules, program.update_evidence(), cancel)
             .map_err(BytecodeLoweringError::Update)?;
-    Ok(bytecode)
+    VerifiedBytecodeProgram::new(bytecode, cancel).map_err(BytecodeLoweringError::ProgramValidation)
 }

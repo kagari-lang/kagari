@@ -205,7 +205,6 @@ fn application_publication_checks_actual_sources_without_retaining_receivers() {
             interface: description.interface_expression.clone(),
             arguments: description.receiver_table.arguments.clone(),
             environment: None,
-            result_adapter: None,
         })),
         &ApplicationArguments::new(&loaded, vec![], ConstructionScope::new(&loaded)).unwrap(),
         &Default::default(),
@@ -219,7 +218,6 @@ fn application_publication_checks_actual_sources_without_retaining_receivers() {
             },
             scoped_signature: None,
             environment: None,
-            result_adapter: None,
         })
     };
     let retired = runtime.memory.enter_execution(&runtime.resources).unwrap();
@@ -644,7 +642,6 @@ fn cached_generic_description_requires_actual_environment_backing() {
                 table,
                 arguments: &arguments,
                 environment: None,
-                view: false,
             },
             &[revision],
         )
@@ -680,7 +677,6 @@ fn cached_generic_description_requires_actual_environment_backing() {
                 table,
                 arguments: &arguments,
                 environment: None,
-                view: false,
             },
             &[revision],
         )
@@ -705,7 +701,6 @@ fn cached_generic_description_requires_actual_environment_backing() {
                 table,
                 arguments: &arguments,
                 environment: None,
-                view: false,
             },
             &[revision, MetadataSource::AdmittedEnvironment(environment)],
         )

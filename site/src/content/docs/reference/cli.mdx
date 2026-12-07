@@ -41,7 +41,7 @@ the subcommand, as in `kg build --frozen`.
 | Preview formatting changes | `kg fmt file.kgr --check` | Reports differences without writing. Exit 1 can mean formatting differences, not a language error. |
 | Apply formatting | `kg fmt file.kgr` | Rewrites changed files while preserving non-whitespace tokens, including comments. |
 | Build a single-file artifact | `kg build file.kgr -o output.kbc` | Writes bytecode without running it. The default output is `file.kbc` next to the source. |
-| Execute an artifact | `kg run output.kbc` | Validates and runs the artifact without reading source or package manifests. Required native bindings must still match. |
+| Execute an artifact | `kg run output.kbc` | Validates and interprets the artifact without reading source or package manifests. Required native bindings must still match. |
 | Inspect an artifact | `kg inspect output.kbc --list-functions` | Validates the artifact and lists its functions without executing them. |
 
 For a concrete artifact round trip, keep disposable output under `target/` in
@@ -132,12 +132,15 @@ mode uses defaults and flags, without ancestor configuration discovery. Only
 
 ## Native modes and precise references
 
-The default CLI features are empty. `--jit` requests execution support from a
-binary built with Cargo feature `jit`; it is not a checking option and does not
-mean every function compiles natively. Use `kg build --aot file.kgr -o bundle`
-and `kg run --aot bundle` with Cargo feature `aot`. Only the explicit `--aot` run
-mode loads trusted native code; `kg run bundle` rejects the directory. This is
-not a standalone executable packaging workflow. See
+The default CLI features are empty. `kg run --jit file.kgr` requests source JIT
+from a binary built with Cargo feature `jit`; not every function compiles
+natively. `.kbc` artifacts are bytecode-only until MC03. `kg run --jit output.kbc`
+exits 2 instead of falling back; `kg run output.kbc` still interprets the artifact.
+
+With Cargo feature `aot`, `kg build --aot file.kgr -o bundle` builds from source,
+not from a `.kbc` file. `kg run --aot bundle` loads the trusted native bundle;
+`kg run bundle` rejects the directory. This is not a standalone executable
+packaging workflow. See
 <a href={page('reference/status')}>current limits</a> before choosing a native mode.
 
 The external <a href={source('docs/spec/toolchain-tools.md')}>source-tool contract</a>

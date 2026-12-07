@@ -40,7 +40,7 @@ fn lower_budgeted_root(
     let mut state =
         ModuleLowering::initialize(input.module(input.root()).unwrap(), &inputs, options)?;
     state.process(&Default::default(), &inputs, options)?;
-    let module = state.snapshot(&inputs, options)?.module;
+    let module = state.finish(&inputs, options)?.module;
     optimize_module(verify_mir(module, &options.cancel)?, options)
 }
 

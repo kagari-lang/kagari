@@ -1,6 +1,7 @@
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
 use crate::runtime::tests::language::library_namespaces::standard_engine;
+use crate::test_support::execution::prepare_source_jit;
 use crate::{
     BytecodeArtifact,
     context::{ExecutionContext, JitPolicy},
@@ -44,18 +45,17 @@ fn execute(source: &str) {
     let mut config = EngineConfig::default();
     config.default_runtime.gc.collection_threshold = Some(1);
     let engine = standard_engine(config);
-    let artifact = engine
-        .compile_to_artifact(
-            SourceFile::new("array-operations.kgr", source),
-            Default::default(),
-        )
+    let checked = engine
+        .compile_source(SourceFile::new("array-operations.kgr", source))
         .unwrap();
+    let artifact = engine.emit_artifact(&checked, Default::default()).unwrap();
     let decoded = BytecodeArtifact::from_bytes(&artifact.to_bytes().unwrap()).unwrap();
     let direct =
         Compilation::from_artifact(artifact, &Default::default(), &Default::default()).unwrap();
     let decoded =
         Compilation::from_artifact(decoded, &Default::default(), &Default::default()).unwrap();
-    for (loaded_program, jit) in [(&direct, false), (&decoded, false), (&decoded, true)] {
+    let source_jit = prepare_source_jit(&engine, &checked);
+    for (loaded_program, jit) in [(&direct, false), (&decoded, false), (&source_jit, true)] {
         let context = ExecutionContext {
             jit_policy: if jit {
                 JitPolicy::Enabled
