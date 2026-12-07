@@ -1,6 +1,6 @@
 //! Visit identity references in the owning MIR records.
 use crate::instruction::{
-    AggregateFieldRef, CallTarget, ConstructionTarget, Instruction, PathRef, SourceFunctionContract,
+    AggregateFieldRef, CallTarget, ConstructionTarget, Instruction, SourceFunctionContract,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -18,20 +18,6 @@ impl DefinitionReferences for AggregateFieldRef {
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         self.owner.visit_definition_ids(visit, cancel)
-    }
-}
-
-impl DefinitionReferences for PathRef {
-    fn visit_definition_ids(
-        &self,
-        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
-        cancel: &CancellationToken,
-    ) -> Result<(), DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        if let Some(declaration) = &self.declaration {
-            declaration.visit_definition_ids(visit, cancel)?;
-        }
-        Ok(())
     }
 }
 
@@ -65,10 +51,9 @@ impl DefinitionReferences for Instruction {
             Self::ReadAggregateField { field, .. } | Self::WriteAggregateField { field, .. } => {
                 field.visit_definition_ids(visit, cancel)
             }
-            Self::ReadPath { path, .. }
-            | Self::SetPath { path, .. }
-            | Self::ModifyPath { path, .. }
-            | Self::MakePathView { path, .. } => path.visit_definition_ids(visit, cancel),
+            Self::HostGetField { field, .. } | Self::HostSetField { field, .. } => {
+                visit(field.field())
+            }
             Self::Convert { .. }
             | Self::Numeric { .. }
             | Self::LoadConst { .. }

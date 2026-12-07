@@ -6,7 +6,10 @@ use crate::test_support::bytecode::load_bytecode;
 use crate::{
     Runtime,
     error::RuntimeErrorKind,
-    host::{HostCallContext, HostError, HostObjectId, HostSchemaEpoch},
+    host::{
+        HostCallContext, HostError, HostObjectId, HostSchemaEpoch,
+        fields::{HostFieldBinding, PreparedHostFieldWrite},
+    },
     metadata::{AbiFingerprint, TypeKind},
     module::VerifiedProgram,
     native::{
@@ -26,11 +29,14 @@ use kagari_exec::declarations::{
     FieldDef, fingerprint,
     host::{
         HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
     },
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicI32, Ordering},
+};
 use support::native::{invoke::invoke, program::free_function_program};
 
 fn player(module: &mut ModuleBuilder, reflection: HostReflectionPolicy, field: bool) -> TypeRef {
@@ -39,7 +45,6 @@ fn player(module: &mut ModuleBuilder, reflection: HostReflectionPolicy, field: b
         .external(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection,
-            path_access: PathAccess::ReadWrite,
         })
         .unwrap();
     if field {
@@ -49,10 +54,7 @@ fn player(module: &mut ModuleBuilder, reflection: HostReflectionPolicy, field: b
                 ty: Ty::builtin(BuiltinType::I32),
                 visibility: Visibility::Public,
                 mutable: true,
-                host_policy: Some(HostFieldPolicy {
-                    readable: true,
-                    path_access: PathAccess::ReadWrite,
-                }),
+                host_policy: Some(HostFieldPolicy { readable: true }),
             })
             .unwrap();
     }
@@ -429,7 +431,7 @@ fn registers_host_type_metadata_with_stable_runtime_type_identity() {
     assert_eq!(type_info.kind, TypeKind::HostObject);
     assert_eq!(type_info.abi_fingerprint, fingerprint);
     assert_eq!(type_info.fields[0].name, "hp");
-    assert_eq!(type_info.fields[0].path_access, PathAccess::ReadWrite);
+
     assert!(type_info.fields[0].readable && type_info.fields[0].writable);
     let i32_id = first.types().get_by_name("i32").unwrap().id;
     assert_eq!(type_info.fields[0].ty, i32_id);
@@ -461,6 +463,78 @@ fn registers_host_type_metadata_with_stable_runtime_type_identity() {
 }
 
 #[test]
+fn builder_fields_execute_reads_and_writes_through_source_free_loading() {
+    let mut module = ModuleBuilder::new("game", &Default::default()).unwrap();
+    let player = player(&mut module, HostReflectionPolicy::Hidden, true);
+    let field = module.define_host_field(player, "hp").unwrap();
+    let hp = Arc::new(AtomicI32::new(17));
+    let read_hp = hp.clone();
+    let write_hp = hp.clone();
+    module
+        .bind_host_field(
+            &field,
+            HostFieldBinding::new(move |_, _| Ok(ValueView::from(read_hp.load(Ordering::Relaxed))))
+                .with_setter(move |_, _, value| {
+                    let value = value.as_i32().unwrap();
+                    let hp = write_hp.clone();
+                    Ok(PreparedHostFieldWrite::new(move || {
+                        hp.store(value, Ordering::Relaxed)
+                    }))
+                }),
+        )
+        .unwrap();
+    let provider = module.finish().unwrap();
+    let bytecode = support::authored::compile(
+        "builder-host-field.kgr",
+        include_str!("../../../tests/fixtures/native/builder-host-field.kgr"),
+        &[(
+            &provider,
+            include_str!("../../../tests/fixtures/providers/builder-host-field.kgr"),
+        )],
+    );
+    let mut runtime = Runtime::default();
+    provider.install(&mut runtime).unwrap();
+    let program = load_bytecode(
+        &mut runtime,
+        "builder-host-field",
+        bytecode.into_unverified(),
+    )
+    .unwrap();
+    let receiver = root(&mut runtime);
+    let readonly = runtime
+        .memory
+        .scope(&runtime.resources, |cx, _| {
+            let receiver = receiver.get(cx)?;
+            let narrowed = runtime
+                .host
+                .narrow_argument_scoped(cx, receiver, &runtime.resources)?
+                .unwrap()
+                .unwrap();
+            narrowed.retain(cx)
+        })
+        .unwrap();
+    let exchange = |runtime: &mut Runtime, receiver: &RootedValue| {
+        runtime.with_host_scope(|scope| {
+            let receiver = scope.import(receiver)?;
+            Runtime::execute_scoped(
+                scope,
+                &program,
+                "exchange",
+                &[receiver, ValueView::from(42_i32)],
+                &Default::default(),
+            )
+            .map(|result| result.as_i32())
+        })
+    };
+    let error = exchange(&mut runtime, &readonly).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(error.to_string().contains("readonly"));
+    assert_eq!(hp.load(Ordering::Relaxed), 17);
+    assert_eq!(exchange(&mut runtime, &receiver).unwrap(), Some(17));
+    assert_eq!(hp.load(Ordering::Relaxed), 42);
+}
+
+#[test]
 fn rejects_duplicate_host_type_names() {
     let mut module = ModuleBuilder::new("game", &Default::default()).unwrap();
     player(&mut module, HostReflectionPolicy::Hidden, false);
@@ -469,7 +543,6 @@ fn rejects_duplicate_host_type_names() {
         .external(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::ReadWrite,
         })
         .unwrap();
     assert!(duplicate.finish().is_err());

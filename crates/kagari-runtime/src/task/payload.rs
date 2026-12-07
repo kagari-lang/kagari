@@ -14,10 +14,7 @@ use crate::{
         types::TypeRef,
     },
     task::{TaskFailure, TaskId, control::ScopeStatus},
-    value::{
-        carriers::{RootedValue, ScopedValue, StoredValue},
-        properties::ValueProperties,
-    },
+    value::carriers::{RootedValue, ScopedValue, StoredValue},
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::declarations::{TypeDefKind, native::NativeStorageLayout};
@@ -117,9 +114,6 @@ impl TaskPayload {
         value: ScopedValue<'gc>,
     ) -> Result<(), GcError> {
         cx.read(owner, |owner| owner.check_pending(id))?;
-        if !ValueProperties::of(cx, value)?.retainable {
-            return Err(GcError::Representation);
-        }
         // SAFETY: one admitted fixed coordinate; publish before the terminal
         // commit. The target is protected even if this cache was already scanned.
         unsafe {

@@ -1,15 +1,15 @@
 //! Explicit Kagari declarations plus checked local Rust bindings.
 pub mod default_lowering;
 pub mod enum_builder;
+mod host_fields;
 pub mod implementation;
 pub mod inherent;
-mod paths;
 mod references;
 pub mod trait_builder;
 pub mod type_builder;
 use crate::{
     error::RuntimeError,
-    host::HostPathAdapter,
+    host::fields::HostFieldBinding,
     native::{
         adapter::NativeAdapter,
         binding::{NativeBinding, NativeResult},
@@ -29,7 +29,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::declarations::{
-    callable::CallableImplementation, module::ModuleDecl, path::HostPathDeclaration,
+    callable::CallableImplementation, host::HostFieldRef, module::ModuleDecl,
 };
 use kagari_types::callable::Signature;
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,7 +40,7 @@ pub struct ModuleBuilder {
     pub(crate) providers: DeclarationCatalog,
     pub(crate) bindings: BTreeMap<DefinitionId, NativeBinding>,
     pub(crate) storage: BTreeMap<DefinitionId, NativeStorage>,
-    pub(crate) path_bindings: Vec<(HostPathDeclaration, HostPathAdapter)>,
+    host_field_bindings: BTreeMap<HostFieldRef, HostFieldBinding>,
     required_source_traits: BTreeSet<DefinitionId>,
     function_parameters: BTreeMap<DefinitionId, Vec<String>>,
 }
@@ -62,7 +62,7 @@ impl ModuleBuilder {
             required_source_traits: BTreeSet::new(),
             bindings,
             storage: BTreeMap::new(),
-            path_bindings: Vec::new(),
+            host_field_bindings: BTreeMap::new(),
             function_parameters: BTreeMap::new(),
         })
     }
@@ -82,7 +82,7 @@ impl ModuleBuilder {
             required_source_traits: BTreeSet::new(),
             bindings: BTreeMap::new(),
             storage: BTreeMap::new(),
-            path_bindings: Vec::new(),
+            host_field_bindings: BTreeMap::new(),
             function_parameters: BTreeMap::new(),
         })
     }
@@ -267,7 +267,7 @@ impl ModuleBuilder {
             self.declaration,
             self.bindings.into_iter().collect(),
             self.storage,
-            self.path_bindings,
+            self.host_field_bindings.into_iter().collect(),
             self.required_source_traits,
             &self.providers,
         )

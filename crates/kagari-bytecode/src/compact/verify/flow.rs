@@ -1,0 +1,279 @@
+use super::{
+    Budget, VerifyError, charge,
+    origins::{WatchWord, Watches},
+    require,
+};
+use std::{collections::VecDeque, mem::size_of, ops::Range};
+
+// Cap snapshots per function; the shared work budget also bounds repeated joins.
+const MAX_STATE_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct Effect {
+    pub reads: [Option<u32>; 2],
+    pub write: Option<u32>,
+    pub window: Window,
+}
+
+#[derive(Default)]
+pub(super) enum Window {
+    #[default]
+    Unchanged,
+    Move {
+        slot: u32,
+        ty: u32,
+    },
+    Call(Box<[(u32, u32)]>),
+    Await,
+}
+
+pub(super) enum Control {
+    Next,
+    Stop,
+    Jump(usize),
+    Branch(usize),
+    Switch(Box<[usize]>),
+}
+
+impl Control {
+    pub(super) fn successors(&self, next: usize) -> impl Iterator<Item = usize> + '_ {
+        let (first, second, rest): (_, _, &[_]) = match self {
+            Self::Next => (Some(next), None, &[]),
+            Self::Stop => (None, None, &[]),
+            Self::Jump(target) => (Some(*target), None, &[]),
+            Self::Branch(target) => (Some(next), Some(*target), &[]),
+            Self::Switch(targets) => (None, None, targets),
+        };
+        first.into_iter().chain(second).chain(rest.iter().copied())
+    }
+}
+
+pub(super) struct Step {
+    pub effect: Effect,
+    pub control: Control,
+    pub watch: u32,
+}
+
+#[derive(Clone)]
+struct State {
+    initialized: Box<[u64]>,
+    // Zero means not definitely written with one exact type.
+    window: Box<[u32]>,
+    // A failed must-write proof does not imply that the physical window is clean.
+    window_may_be_dirty: bool,
+}
+
+impl State {
+    fn initialize(&mut self, local: u32) {
+        self.initialized[local as usize / 64] |= 1 << (local % 64);
+    }
+
+    fn apply(
+        &mut self,
+        effect: &Effect,
+        watched: &[WatchWord],
+        budget: &mut Budget<'_>,
+    ) -> Result<(), VerifyError> {
+        budget.work(1 + watched.len())?;
+        for &(word, bits) in watched {
+            require(
+                bits & !self.initialized[word] == 0,
+                "watch of uninitialized local",
+            )?;
+        }
+        for local in effect.reads.into_iter().flatten() {
+            require(
+                self.initialized[local as usize / 64] & (1 << (local % 64)) != 0,
+                "read of uninitialized local",
+            )?;
+        }
+        match &effect.window {
+            Window::Unchanged => {}
+            Window::Move { slot, ty } => {
+                self.window[*slot as usize] = *ty;
+                self.window_may_be_dirty = true;
+            }
+            Window::Call(args) => {
+                budget.work(args.len() + self.window.len())?;
+                for &(slot, ty) in args {
+                    require(
+                        self.window[slot as usize] == ty,
+                        "uninitialized or mistyped call argument",
+                    )?;
+                }
+                self.window.fill(0);
+                self.window_may_be_dirty = false;
+            }
+            Window::Await => require(!self.window_may_be_dirty, "dirty outgoing window at Await")?,
+        }
+        if let Some(local) = effect.write {
+            self.initialize(local);
+        }
+        Ok(())
+    }
+
+    fn join(&mut self, incoming: &Self) -> bool {
+        let mut changed = !self.window_may_be_dirty && incoming.window_may_be_dirty;
+        self.window_may_be_dirty |= incoming.window_may_be_dirty;
+        for (stored, incoming) in self.initialized.iter_mut().zip(&incoming.initialized) {
+            let joined = *stored & incoming;
+            changed |= joined != *stored;
+            *stored = joined;
+        }
+        for (stored, incoming) in self.window.iter_mut().zip(&incoming.window) {
+            if *stored != 0 && stored != incoming {
+                *stored = 0;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn width(&self) -> usize {
+        self.initialized.len() + self.window.len()
+    }
+
+    fn bytes(&self) -> usize {
+        self.initialized.len() * size_of::<u64>() + self.window.len() * size_of::<u32>()
+    }
+}
+
+pub(super) fn verify(
+    steps: &[Step],
+    watches: &Watches,
+    local_count: usize,
+    window_count: usize,
+    parameters: impl Iterator<Item = u32>,
+    budget: &mut Budget<'_>,
+) -> Result<Flow, VerifyError> {
+    // Keep snapshots only at block entrances, not for every sequential instruction.
+    let mut leader = vec![false; steps.len()];
+    leader[0] = true;
+    for (index, step) in steps.iter().enumerate() {
+        budget.check()?;
+        if !matches!(step.control, Control::Next) {
+            let next = index + 1;
+            if next < steps.len() {
+                leader[next] = true;
+            }
+            for successor in step.control.successors(next) {
+                leader[successor] = true;
+            }
+        }
+    }
+    let mut entry = State {
+        initialized: vec![0; local_count.div_ceil(64)].into_boxed_slice(),
+        window: vec![0; window_count].into_boxed_slice(),
+        window_may_be_dirty: false,
+    };
+    for parameter in parameters {
+        entry.initialize(parameter);
+    }
+    let mut cfg = Flow::new(&leader, entry);
+    while let Some(block) = cfg.pending.pop_front() {
+        budget.check()?;
+        let entry = &mut cfg.entries[block];
+        entry.queued = false;
+        let incoming = entry.state.as_ref().unwrap();
+        budget.work(incoming.width())?;
+        let mut state = incoming.clone();
+        let range = entry.range.clone();
+        for step in &steps[range.clone()] {
+            state.apply(&step.effect, watches.words(step.watch), budget)?;
+        }
+        for successor in steps[range.end - 1].control.successors(range.end) {
+            cfg.propagate(cfg.indices[successor], &state, budget)?;
+        }
+    }
+    Ok(cfg)
+}
+
+#[derive(Default)]
+struct Entry {
+    range: Range<usize>,
+    state: Option<State>,
+    queued: bool,
+}
+
+pub(super) struct Flow {
+    indices: Vec<usize>,
+    entries: Vec<Entry>,
+    pending: VecDeque<usize>,
+    bytes_left: usize,
+}
+
+impl Flow {
+    fn new(leaders: &[bool], initial: State) -> Self {
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut indices = vec![usize::MAX; leaders.len()];
+        for (start, _) in leaders.iter().enumerate().filter(|&(_, leader)| *leader) {
+            indices[start] = entries.len();
+            if let Some(previous) = entries.last_mut() {
+                previous.range.end = start;
+            }
+            entries.push(Entry {
+                range: start..leaders.len(),
+                ..Entry::default()
+            });
+        }
+        let bytes_left = MAX_STATE_BYTES - initial.bytes();
+        entries[0].state = Some(initial);
+        entries[0].queued = true;
+        Self {
+            indices,
+            entries,
+            pending: VecDeque::from([0]),
+            bytes_left,
+        }
+    }
+
+    pub(super) fn block_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(super) fn block_index(&self, start: usize) -> usize {
+        self.indices[start]
+    }
+
+    pub(super) fn range(&self, block: usize) -> Range<usize> {
+        self.entries[block].range.clone()
+    }
+
+    pub(super) fn blocks(&self) -> impl Iterator<Item = (usize, Range<usize>, bool)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .map(|(block, entry)| (block, entry.range.clone(), entry.state.is_some()))
+    }
+
+    pub(super) fn reachable(&self) -> impl Iterator<Item = (usize, Range<usize>)> {
+        self.blocks()
+            .filter_map(|(block, range, reachable)| reachable.then_some((block, range)))
+    }
+
+    fn propagate(
+        &mut self,
+        target: usize,
+        incoming: &State,
+        budget: &mut Budget<'_>,
+    ) -> Result<(), VerifyError> {
+        budget.work(1 + incoming.width())?;
+        let entry = &mut self.entries[target];
+        let changed = if let Some(stored) = &mut entry.state {
+            stored.join(incoming)
+        } else {
+            charge(
+                &mut self.bytes_left,
+                incoming.bytes(),
+                "flow state memory per function",
+            )?;
+            entry.state = Some(incoming.clone());
+            true
+        };
+        if changed && !entry.queued {
+            entry.queued = true;
+            self.pending.push_back(target);
+        }
+        Ok(())
+    }
+}

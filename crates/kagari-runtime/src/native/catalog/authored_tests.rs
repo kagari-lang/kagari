@@ -28,7 +28,7 @@ use kagari_exec::{
     declarations::{
         TypeDeclaration, TypeDef, TypeDefKind,
         callable::CallableImplementation,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
         module::ModuleDecl,
         names::ExportName,
     },
@@ -695,7 +695,6 @@ fn verified_host_schema_is_not_an_authored_nominal_contract() {
         kind: TypeDefKind::Host(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Metadata,
-            path_access: PathAccess::ReadWrite,
         }),
         generic_params: vec![],
         bounds: vec![],

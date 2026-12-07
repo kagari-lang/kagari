@@ -43,8 +43,8 @@ pub enum EngineFault {
     #[error("execution attempted during garbage collection")]
     ExecutionAttemptedDuringGarbageCollection,
 
-    #[error("execution attempted during host path commit")]
-    ExecutionAttemptedDuringHostPathCommit,
+    #[error("execution attempted during Host write commit")]
+    ExecutionAttemptedDuringHostWriteCommit,
 
     #[error("execution observer borrowed across execution")]
     ExecutionObserverBorrowedAcrossExecution,
@@ -142,8 +142,8 @@ pub enum EngineFault {
     #[error("host unique borrow disappeared during cleanup")]
     HostUniqueBorrowDisappearedDuringCleanup,
 
-    #[error("host path commit panicked")]
-    HostPathCommitPanicked,
+    #[error("Host write commit panicked")]
+    HostWriteCommitPanicked,
 
     #[error("host shared borrow count exhausted")]
     HostSharedBorrowCountExhausted,

@@ -90,37 +90,10 @@ impl Instruction {
             Instruction::WriteAggregateIndex {
                 base, index, value, ..
             } => smallvec::smallvec![*base, *index, *value],
-            Instruction::ReadPath {
-                root_or_view,
-                dynamic_args,
-                ..
-            }
-            | Instruction::MakePathView {
-                root_or_view,
-                dynamic_args,
-                ..
-            } => {
-                let mut values = dynamic_args.clone();
-                values.push(*root_or_view);
-                values
-            }
-            Instruction::SetPath {
-                root_or_view,
-                dynamic_args,
-                value,
-                ..
-            }
-            | Instruction::ModifyPath {
-                root_or_view,
-                dynamic_args,
-                value,
-                ..
-            } => {
-                let mut values = dynamic_args.clone();
-                values.push(*root_or_view);
-                values.push(*value);
-                values
-            }
+            Instruction::HostGetField { receiver, .. } => smallvec::smallvec![*receiver],
+            Instruction::HostSetField {
+                receiver, value, ..
+            } => smallvec::smallvec![*receiver, *value],
         }
     }
 
@@ -152,14 +125,13 @@ impl Instruction {
             | Instruction::ReadEnumPayload { dst, .. }
             | Instruction::ReadAggregateField { dst, .. }
             | Instruction::ReadAggregateIndex { dst, .. }
-            | Instruction::ReadPath { dst, .. }
-            | Instruction::MakePathView { dst, .. } => Some(*dst),
-            Instruction::Call { dst, .. } | Instruction::ModifyPath { dst, .. } => *dst,
+            | Instruction::HostGetField { dst, .. } => Some(*dst),
+            Instruction::Call { dst, .. } => *dst,
             Instruction::StoreLocal { .. }
             | Instruction::StoreModule { .. }
             | Instruction::WriteAggregateField { .. }
             | Instruction::WriteAggregateIndex { .. }
-            | Instruction::SetPath { .. } => None,
+            | Instruction::HostSetField { .. } => None,
             Instruction::WriteCell { .. } => None,
         }
     }

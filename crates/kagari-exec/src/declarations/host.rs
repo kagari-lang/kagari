@@ -1,7 +1,17 @@
-//! External object access policy attached to shared declarations, never signatures.
+//! External object field identity and access policy attached to shared declarations.
 use crate::{
-    declarations::{FieldDef, FnDecl, callable::CallableImplementation},
+    declarations::{
+        FieldDef, FnDecl, TypeDeclaration, TypeDef, TypeDefKind, callable::CallableImplementation,
+    },
     decode_limits,
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{
+        DefinitionKind, ModuleIdentity,
+        definition::DefinitionId,
+        references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
+    },
 };
 use kagari_types::{
     language::binding,
@@ -9,7 +19,7 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 use serde::{Deserialize, Serialize};
-use std::iter;
+use std::{collections::HashSet, iter};
 
 #[cfg(test)]
 mod tests;
@@ -47,35 +57,131 @@ pub enum HostReflectionPolicy {
     Metadata,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum PathAccess {
-    None,
-    ReadOnly,
-    ReadWrite,
-}
-
-/// External identity eligibility, reflection and manual path capabilities. Rust
-/// data stays outside the heap; this policy grants no generated Rust reference.
+/// External identity eligibility and reflection. Rust data stays outside the
+/// heap; this policy grants no generated Rust reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostTypePolicy {
     pub ownership: HostTypeOwnership,
     pub reflection: HostReflectionPolicy,
-    pub path_access: PathAccess,
 }
 
-/// A shared field declaration already owns name/type/visibility/write access.
-/// This policy only supplies external readable/path capabilities.
+/// Read policy for a declared Host field. The field declaration owns its name,
+/// value type, visibility, and mutability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostFieldPolicy {
+    /// A field must be readable to register a binding, which always has a getter.
     pub readable: bool,
-    pub path_access: PathAccess,
 }
 
-impl HostFieldPolicy {
-    pub(crate) fn valid_for(self, field: &FieldDef) -> bool {
-        (self.path_access == PathAccess::None || self.readable)
-            && (self.path_access != PathAccess::ReadWrite || field.mutable)
+/// Address-free identity of one declared Host field, such as `Player.hp`.
+/// Its immediate parent is the owning Host type. Identity alone proves neither
+/// declaration membership nor access.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HostFieldRef(DefinitionId);
+
+impl HostFieldRef {
+    /// Accept a nonduplicate field ID under a nonduplicate, top-level Host type ID.
+    /// Returns `InvalidContract` for any other identity shape.
+    pub fn new(field: DefinitionId) -> Result<Self, DefinitionReferenceError> {
+        let owner_valid = field.parent().is_some_and(|owner| {
+            owner.depth() == 1
+                && owner.kind() == Some(DefinitionKind::HostType)
+                && owner.occurrence() == Some(0)
+                && owner.name().is_some_and(|name| !name.is_empty())
+        });
+        if !owner_valid
+            || field.kind() != Some(DefinitionKind::Field)
+            || field.occurrence() != Some(0)
+            || field.name().is_none_or(str::is_empty)
+        {
+            return Err(DefinitionReferenceError::InvalidContract);
+        }
+        Ok(Self(field))
     }
+
+    /// Borrow the exact field ID, including its owning type and module.
+    pub fn field(&self) -> &DefinitionId {
+        &self.0
+    }
+
+    /// Borrow the exact Host type ID that owns this field.
+    pub fn owner(&self) -> &DefinitionId {
+        self.0.parent().expect("Host field ID has an owner")
+    }
+
+    /// Borrow this field from its checked executable Host schema, even if the
+    /// field is not readable or registered. Returns `InvalidContract` for a
+    /// different owner, a type ineligible for a Host handle, or a missing Host field.
+    ///
+    /// Binding a field requires [`HostFieldPolicy::readable`] and a getter
+    /// returning [`FieldDef::ty`], with a setter exactly when [`FieldDef::mutable`].
+    /// Resolution does not check visibility, bindings, or live handle access.
+    pub fn resolve<'a>(
+        &self,
+        owner: &'a TypeDeclaration,
+    ) -> Result<&'a FieldDef, DefinitionReferenceError> {
+        if &owner.declaration != self.owner() {
+            return Err(DefinitionReferenceError::InvalidContract);
+        }
+        self.resolve_definition(&owner.definition)
+    }
+
+    fn resolve_definition<'a>(
+        &self,
+        owner: &'a TypeDef,
+    ) -> Result<&'a FieldDef, DefinitionReferenceError> {
+        if !matches!(
+            owner.kind,
+            TypeDefKind::Host(policy) if policy.ownership == HostTypeOwnership::HostRoot
+        ) {
+            return Err(DefinitionReferenceError::InvalidContract);
+        }
+        let name = self.0.name();
+        owner
+            .fields
+            .iter()
+            .find(|field| name == Some(field.name.as_str()))
+            .filter(|field| field.host_policy.is_some())
+            .ok_or(DefinitionReferenceError::InvalidContract)
+    }
+}
+
+impl DefinitionReferences for HostFieldRef {
+    fn visit_definition_ids(
+        &self,
+        visit: &mut impl FnMut(&DefinitionId) -> Result<(), DefinitionReferenceError>,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        check_cancel(cancel)?;
+        // The identity table includes the field's ancestors automatically.
+        visit(self.field())
+    }
+}
+
+/// Check local, unique binding slots for readable fields in checked schemas indexed by exact owner.
+pub(crate) fn validate_fields<'a>(
+    module: &ModuleIdentity,
+    fields: &[HostFieldRef],
+    owner: impl Fn(&DefinitionId) -> Option<&'a TypeDef>,
+    cancel: &CancellationToken,
+) -> Result<(), DefinitionReferenceError> {
+    check_cancel(cancel)?;
+    let invalid = DefinitionReferenceError::InvalidContract;
+    if fields.len() > decode_limits::MAX_NESTED_RECORDS {
+        return Err(invalid);
+    }
+    let mut seen = HashSet::new();
+    for field in fields {
+        check_cancel(cancel)?;
+        if field.owner().module() != module || !seen.insert(field) {
+            return Err(invalid);
+        }
+        let definition = field.resolve_definition(owner(field.owner()).ok_or(invalid)?)?;
+        if !definition.host_policy.is_some_and(|policy| policy.readable) {
+            return Err(invalid);
+        }
+    }
+    Ok(())
 }
 
 /// Manual external-ID adapters use these passing styles at the common native

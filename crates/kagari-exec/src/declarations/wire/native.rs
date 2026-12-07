@@ -2,7 +2,7 @@
 use crate::{
     declarations::{
         NativeDeclaration,
-        wire::{leaf::NominalTyRecord, path::NativePathOperationRecord, signature::FnDeclRecord},
+        wire::{leaf::NominalTyRecord, signature::FnDeclRecord},
     },
     type_wire::{WireType, identity::wire_error},
 };
@@ -14,12 +14,27 @@ use kagari_base::{
     },
 };
 use kagari_types::{callable::Signature, language::operation::NativeCallableRequirement};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
+
+// The legacy record started with an Option tag (0 or 1). Fail closed before
+// bincode can reinterpret that record's remaining fields in the new layout.
+const NATIVE_DECLARATION_TAG: u8 = b'N';
+
+fn deserialize_native_declaration_tag<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u8, D::Error> {
+    let tag = u8::deserialize(deserializer)?;
+    if tag != NATIVE_DECLARATION_TAG {
+        return Err(Error::custom("unsupported native declaration wire layout"));
+    }
+    Ok(tag)
+}
 
 /// File-local NativeDeclaration facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 pub struct NativeDeclarationRecord {
-    path_operation: Option<NativePathOperationRecord>,
+    #[serde(deserialize_with = "deserialize_native_declaration_tag")]
+    tag: u8,
     concrete_result: Option<WireType>,
     declaration: PortableDefinitionRef,
     function: FnDeclRecord,
@@ -37,11 +52,7 @@ impl NativeDeclarationRecord {
     ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            path_operation: value
-                .path_operation
-                .as_ref()
-                .map(|op| NativePathOperationRecord::encode(op, encoding, cancel))
-                .transpose()?,
+            tag: NATIVE_DECLARATION_TAG,
             concrete_result: value
                 .concrete_result
                 .as_ref()
@@ -68,10 +79,6 @@ impl NativeDeclarationRecord {
     ) -> Result<NativeDeclaration, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(NativeDeclaration {
-            path_operation: self
-                .path_operation
-                .map(|op| op.decode(decoding, cancel))
-                .transpose()?,
             concrete_result: self
                 .concrete_result
                 .map(|value| Ok::<_, DefinitionReferenceError>(value.decode(decoding, cancel)?))

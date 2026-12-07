@@ -1,24 +1,13 @@
 use crate::{
     error::RuntimeError,
     host::{
-        DynamicPathArgSlot, HostBorrowTable, HostObjectId, HostPathAdapter, HostPathDescriptor,
-        HostPathDescriptorId, HostPathDescriptorRegistration, HostPathMutationRecord,
-        HostPathSegment, HostRegistry, HostRegistryId, HostRootHandle, HostSchemaEpoch,
-        path_access_allows, validate_path_access,
+        HostBorrowTable, HostObjectId, HostRegistry, HostRegistryId, HostRootHandle,
+        HostSchemaEpoch,
     },
-    metadata::{TypeId, TypeRegistry},
-    value::carriers::RootedValue,
+    metadata::TypeId,
 };
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_types::{
-    ty::{Ty, TyKind},
-    visibility::Visibility,
-};
-
-use kagari_exec::declarations::{
-    host::HostTypeOwnership,
-    path::{HostPathDeclaration, HostPathSegmentDeclaration},
-};
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::declarations::host::HostTypeOwnership;
 
 impl Default for HostRegistry {
     fn default() -> Self {
@@ -31,12 +20,14 @@ impl HostRegistry {
         self.owner
     }
 
-    pub(super) fn matches_type(&self, type_id: TypeId, declaration: &DefinitionId) -> bool {
+    pub(crate) fn matches_type(&self, type_id: TypeId, declaration: &DefinitionId) -> bool {
         self.type_declarations.get(declaration) == Some(&type_id)
     }
 
+    /// Authenticate the live root identity without granting write access.
     pub(crate) fn matches_root(&self, root: HostRootHandle) -> bool {
-        self.root(root.object_id) == Some(root)
+        self.root(root.object_id)
+            .is_some_and(|registered| registered.same_identity(root))
     }
 
     pub fn register_root(
@@ -52,16 +43,15 @@ impl HostRegistry {
             )));
         }
         let Some(info) = self.registered_types.get(&type_id) else {
-            return Err(RuntimeError::typed_path_validation(
+            return Err(RuntimeError::host_call_failure(
                 "host root type is not registered",
             ));
         };
         if info.policy.ownership != HostTypeOwnership::HostRoot {
-            return Err(RuntimeError::typed_path_validation(
+            return Err(RuntimeError::host_call_failure(
                 "host root type must use HostRoot ownership",
             ));
         }
-        validate_path_access(info.policy.path_access, "host root type")?;
         let root = HostRootHandle::new(
             self.owner,
             object_id,
@@ -81,8 +71,13 @@ impl HostRegistry {
         let slot = self
             .roots
             .get_mut(&root.object_id)
-            .filter(|slot| **slot == Some(root))
-            .ok_or_else(|| RuntimeError::typed_path_validation("host root is not registered"))?;
+            .filter(|slot| slot.is_some_and(|registered| registered.same_identity(root)))
+            .ok_or_else(|| RuntimeError::host_call_failure("host root is not registered"))?;
+        if root.is_readonly() {
+            return Err(RuntimeError::host_call_failure(
+                "host root handle is readonly",
+            ));
+        }
         if borrows.is_borrowed(root.object_id) {
             return Err(RuntimeError::host_borrow_conflict(
                 "host root has an active borrow",
@@ -98,230 +93,5 @@ impl HostRegistry {
 
     pub fn roots(&self) -> impl Iterator<Item = HostRootHandle> + '_ {
         self.roots.values().copied().flatten()
-    }
-
-    pub(super) fn portable_path_type(
-        &self,
-        declaration: &Ty,
-        types: &TypeRegistry,
-    ) -> Result<TypeId, RuntimeError> {
-        let resolved = match declaration.kind() {
-            TyKind::Host(id) => self.type_declarations.get(id).copied(),
-            _ => types.path_type(declaration),
-        };
-        resolved.ok_or_else(|| {
-            RuntimeError::typed_path_validation("path segment type has no registered declaration")
-        })
-    }
-
-    pub(crate) fn register_path_descriptor(
-        &mut self,
-        registration: HostPathDescriptorRegistration,
-        types: &TypeRegistry,
-    ) -> Result<HostPathDescriptorId, RuntimeError> {
-        let Some(root_type) = self.registered_types.get(&registration.root_type) else {
-            return Err(RuntimeError::typed_path_validation(
-                "path descriptor root type is not registered",
-            ));
-        };
-        if root_type.policy.ownership != HostTypeOwnership::HostRoot {
-            return Err(RuntimeError::typed_path_validation(
-                "path descriptor root type must use HostRoot ownership",
-            ));
-        }
-        if !path_access_allows(root_type.policy.path_access, registration.access) {
-            return Err(RuntimeError::typed_path_validation(
-                "path descriptor access exceeds root type policy",
-            ));
-        }
-
-        let mut current = registration.root_type;
-        let mut segments = Vec::with_capacity(registration.segments.len());
-        for segment in &registration.segments {
-            let resolved = match segment {
-                HostPathSegmentDeclaration::Field(declaration) => {
-                    let owner = self
-                        .type_declarations
-                        .iter()
-                        .find_map(|(declaration, id)| (*id == current).then_some(declaration))
-                        .ok_or_else(|| {
-                            RuntimeError::typed_path_validation(
-                                "field owner is not a declared host type",
-                            )
-                        })?;
-                    let metadata = types.get(current).ok_or_else(|| {
-                        RuntimeError::typed_path_validation("missing host type metadata")
-                    })?;
-                    let field = metadata
-                        .fields
-                        .iter()
-                        .find(|field| {
-                            declaration.parent() == Some(owner)
-                                && declaration.kind() == Some(DefinitionKind::Field)
-                                && declaration.occurrence() == Some(0)
-                                && declaration.name() == Some(field.name.as_str())
-                        })
-                        .ok_or_else(|| {
-                            RuntimeError::typed_path_validation(
-                                "field declaration does not belong to path owner",
-                            )
-                        })?;
-                    if field.visibility != Visibility::Public {
-                        return Err(RuntimeError::typed_path_validation(
-                            "private host fields cannot be exposed as paths",
-                        ));
-                    }
-                    HostPathSegment::Field {
-                        name: field.name.clone(),
-                        field_id: field.id,
-                        owner_type: current,
-                        result_type: field.ty,
-                        access: field.path_access,
-                        abi_fingerprint: field.abi_fingerprint,
-                    }
-                }
-                HostPathSegmentDeclaration::Index(declaration) => {
-                    declaration
-                        .validate()
-                        .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
-                    HostPathSegment::Index {
-                        slot: DynamicPathArgSlot::new(declaration.slot as usize),
-                        collection_type: self.portable_path_type(&declaration.collection, types)?,
-                        index_type: self.portable_path_type(&declaration.index, types)?,
-                        result_type: self.portable_path_type(&declaration.result, types)?,
-                        access: declaration.access,
-                    }
-                }
-                HostPathSegmentDeclaration::Virtual(declaration) => {
-                    declaration
-                        .validate()
-                        .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
-                    HostPathSegment::Virtual {
-                        name: declaration.name.clone(),
-                        result_type: self.portable_path_type(&declaration.result, types)?,
-                        access: declaration.access,
-                    }
-                }
-            };
-            current = resolved.result_type();
-            segments.push(resolved);
-        }
-        let id = HostPathDescriptorId::new(self.next_path_descriptor_id);
-        let declaration = HostPathDeclaration {
-            root: self
-                .type_declarations
-                .iter()
-                .find_map(|(declaration, id)| {
-                    (*id == registration.root_type).then(|| declaration.clone())
-                })
-                .ok_or_else(|| {
-                    RuntimeError::typed_path_validation("path root declaration is missing")
-                })?,
-            segments: registration.segments.clone(),
-            access: registration.access,
-            schema_epoch: registration.schema_epoch.0,
-        };
-        let contract = self.checked_descriptor_contract(
-            &declaration,
-            registration.result_type,
-            &segments,
-            types,
-        )?;
-        let descriptor = HostPathDescriptor::from_registration(
-            id,
-            registration,
-            segments,
-            &contract,
-            declaration,
-        )?;
-        self.next_path_descriptor_id += 1;
-        self.path_descriptors.insert(id, descriptor);
-        Ok(id)
-    }
-
-    pub(crate) fn register_path(
-        &mut self,
-        declaration: &HostPathDeclaration,
-        types: &TypeRegistry,
-    ) -> Result<HostPathDescriptorId, RuntimeError> {
-        let contract = self
-            .path_contract(declaration, types)
-            .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
-        let root_type = self
-            .type_declarations
-            .get(&declaration.root)
-            .copied()
-            .ok_or_else(|| RuntimeError::typed_path_validation("missing host path root"))?;
-        let result_type = self.portable_path_type(&contract.result, types)?;
-        self.register_path_descriptor(
-            HostPathDescriptorRegistration {
-                root_type,
-                result_type,
-                segments: declaration.segments.clone(),
-                access: declaration.access,
-                schema_epoch: HostSchemaEpoch(declaration.schema_epoch),
-            },
-            types,
-        )
-    }
-
-    pub(crate) fn resolve_path(
-        &self,
-        declaration: &HostPathDeclaration,
-    ) -> Result<HostPathDescriptorId, RuntimeError> {
-        let mut matches = self.path_descriptors.values().filter(|descriptor| {
-            descriptor.declaration == *declaration
-                && self.path_adapters.contains_key(&descriptor.id)
-        });
-        let descriptor = matches
-            .next()
-            .ok_or_else(|| RuntimeError::typed_path_validation("manual path is not installed"))?;
-        if matches.next().is_some() {
-            return Err(RuntimeError::typed_path_validation(
-                "manual path has ambiguous bindings",
-            ));
-        }
-        Ok(descriptor.id)
-    }
-
-    pub fn register_path_adapter(
-        &mut self,
-        descriptor_id: HostPathDescriptorId,
-        adapter: HostPathAdapter,
-    ) -> Result<(), RuntimeError> {
-        if !self.path_descriptors.contains_key(&descriptor_id) {
-            return Err(RuntimeError::typed_path_validation(
-                "path adapter descriptor is not registered",
-            ));
-        }
-        self.path_adapters.insert(descriptor_id, adapter);
-        Ok(())
-    }
-
-    pub fn path_descriptor(&self, id: HostPathDescriptorId) -> Option<&HostPathDescriptor> {
-        self.path_descriptors.get(&id)
-    }
-
-    pub fn path_descriptors(&self) -> impl Iterator<Item = &HostPathDescriptor> {
-        self.path_descriptors.values()
-    }
-
-    /// Detached records share their genuine root registrations with this ledger.
-    pub fn dirty_paths(&self) -> Vec<HostPathMutationRecord<RootedValue>> {
-        self.dirty_paths.clone()
-    }
-
-    pub fn clear_dirty_paths(&mut self) {
-        self.dirty_paths.clear();
-    }
-
-    pub(super) fn path_adapter(
-        &self,
-        descriptor_id: HostPathDescriptorId,
-    ) -> Result<HostPathAdapter, RuntimeError> {
-        self.path_adapters
-            .get(&descriptor_id)
-            .cloned()
-            .ok_or_else(|| RuntimeError::typed_path_validation("path descriptor has no adapter"))
     }
 }

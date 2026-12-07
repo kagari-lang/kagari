@@ -6,7 +6,7 @@ The goal is to unify the runtime-facing concepts that appear across the syntax, 
 
 Execution-model rules are defined in [execution.md](execution.md).
 Backend abstraction rules are defined in [codegen-backend.md](codegen-backend.md).
-Typed path mutation rules are defined in [typed-path-mutation.md](typed-path-mutation.md).
+Direct Host access rules are defined in [host interop](host-interop.md#host-field-reads-and-writes).
 
 ## Design Goals
 
@@ -61,8 +61,8 @@ The runtime is organized around these subsystems:
 
 ## Value Model
 
-Script values carry scalars or checked managed identities. Host roots and typed
-path views are managed descriptors, not Rust references. Checked loans of external
+Script values carry scalars or checked managed identities. Direct Host handles
+are managed capability records, not Rust references. Checked loans of external
 state and Native payloads are execution resources, not script values.
 
 ### Storable Script Values
@@ -80,14 +80,16 @@ These include:
 - primitive scalars
 - GC handles
 - script-owned aggregate values
-- host roots or host path views, if the embedding permits them as handle values
 - interface values, if represented as storable heap values
 
 Executable closures are GC objects containing a verified function slot and
 ordered captures. Immutable bindings capture their ordinary values; mutable
 bindings captured by a closure use GC cells so outer and inner assignments share
 the same storage. The object retains the execution version that created it.
-Borrowed host handles and path views are not valid closure captures.
+Borrow tokens cannot be captured. Direct Host roots cannot be stored in ordinary
+script heap fields, array elements or module statics, including through tuples.
+Closures, capture cells, cold Futures and parked frames may retain direct roots
+subject to [retention checks](execution.md#owned-interpreter-driving).
 
 This category describes runtime values in general, not `const` item eligibility.
 In the current module model, `const` items are compile-time by-value scalars only and do not materialize frozen GC-backed objects.
@@ -181,7 +183,7 @@ Runtime/NativeCall. Stored edges are not Copy, public constructors cannot forge 
 managed tag, and copying a view/coordinate does not create a root.
 
 The physical categories include scalars, String/tuple/range/fixed array/enum/struct,
-Native identity, closure/cell/interface, and Host root/path descriptors.
+Native identity, closure/cell/interface, and direct Host handles.
 There are no privileged Vec/Map/Set value families. Scalar banks use eight-byte
 payloads plus initialization flags; traced cells use StoredValue. Layout sizes
 are implementation observations, not portable ABI guarantees. Physical GC kind
@@ -191,10 +193,9 @@ Strings and tuple membership are immutable. Updating a tuple creates replacement
 membership, sharing referenced children; mutation of an aliased mutable child
 remains visible through all aliases. String equality/hashing uses contents,
 independently of storage identity. Internal carrier equality describes transport
-identity and must not replace language equality. Host root/path/borrow descriptors
-are heap-owned records, while Rust host objects and borrow authority stay with the
-host registry and active scope. The descriptor's continued existence never extends
-a host borrow past its validated scope.
+identity and must not replace language equality. Host handles are heap-owned
+records, while Rust state and borrow authority stay with the host and active
+scope. Keeping a handle alive does not keep its registration or loan alive.
 
 Module constants use portable checked indices. Materialized strings belong to a
 runtime-local module-version cache, participate in GC tracing, and are shared by
@@ -208,7 +209,7 @@ The representation must preserve:
 
 - clear separation between GC-managed and non-GC-managed values
 - a representation for interface values
-- a representation for host roots and host path views that are handles, not Rust references
+- a representation for direct Host handles, not Rust references
 - a representation for frame-scoped host borrows
 
 Kagari does not require a runtime notion of "read-only heap object" just to support `const`.
@@ -321,8 +322,9 @@ traced managed fields have separate providers. Collection destroys unreachable
 payloads exactly once; shutdown releases Runtime-owned storage even if public
 leases survive. There is no payload extraction/take capability.
 
-Registered Host roots and paths carry checked identities, not Rust references.
-Adapters keep host ownership and validate access before taking a short loan.
+Registered Host handles carry checked identities and readonly capability.
+Direct field getters take shared loans; prepared setters require unique loans.
+Rust state remains host-owned. Adapters validate access before taking a loan.
 Scope-bound Host values cannot escape to durable managed fields, closure captures
 or suspension; success, trap, cancellation and supported unwind release active
 loans and temporary protection. Native/Host registrations and factories are Send +
@@ -538,7 +540,7 @@ Manual public call-depth entry/exit APIs are removed; only frame scopes update i
 HostBorrowTable owns its borrow records by value. HostCallGuard borrows that table
 and, for runtime calls, the resource gate; it cannot outlive either. HostResourceScope
 owns checked source-local, Host-frame and activation marks and registers its frame
-identity in the session. Host calls and path callbacks use this scope; cleanup
+identity in the session. Host calls and field callbacks use this scope; cleanup
 revokes borrows, retires source locals and ends its admitted activation/session
 marks. Only escaping values require genuine Host roots.
 Host scopes can outlive an outer session handle
@@ -571,8 +573,8 @@ slot; it keeps no separate debugger owner across host reentry.
 Cancellation is checked cooperatively at interpreter/JIT safepoints and native
 polling boundaries. It cannot preempt a blocking host callback. Primitive bulk
 operations may finish before the next poll. A prepared commit is uninterrupted:
-cancellation requested inside it is observed after its target and dirty record
-are committed. ExecutionCounters reports current and peak call depth and heap units;
+cancellation requested inside it is observed at a later poll, after the update
+is published. ExecutionCounters reports current and peak call depth and heap units;
 a fresh root's heap peak starts at its current Runtime occupancy and does not
 inherit a previous root's peak. Nested synchronous entries share the active root's
 peak. Reading counters does not sample the platform clock. Optional tracing provides
@@ -735,7 +737,7 @@ The first runtime version includes:
 - GC handle values
 - host function registry
 - explicit host passing styles
-- checked Host root/path access and runtime-owned Opaque payloads
+- checked direct Host field and method access and runtime-owned Opaque payloads
 - type registry with stable `TypeId`
 - root cancellation and execution phase
 - module epochs

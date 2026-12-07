@@ -18,7 +18,7 @@ are not a general license to retain host references.
 | --- | --- |
 | Owned DTO conversion | Script GC data and Rust DTO data are independent converted values; editing one is not an implicit write through to the other. |
 | `Opaque<T>` | Runtime storage owns a registered Rust payload. Owning handles retain its identity; cloning a handle does not clone the payload. |
-| Registered Host root or typed path | Rust keeps external storage. Explicit adapters validate the selected object, path and access for each operation. |
+| Direct Host handle | Rust keeps external storage. A declared field or method checks the live root and access capability on each operation. |
 
 `Opaque<T>` is not a pointer into external Host storage. Neither representation
 makes arbitrary Rust fields or methods callable: use the explicit
@@ -46,17 +46,23 @@ cleans up access but does not undo completed writes. See the
 
 ## Scope a call with a Host adapter
 
-A registered Host root or typed path can be imported with `scope.import` inside
+A rooted value holding a direct Host handle can be imported with `scope.import` inside
 `Runtime::with_host_scope`, then passed to `Runtime::execute_scoped` with an explicit
 `ExecutionContext`. These APIs protect call-local values; they do not convert
 arbitrary Rust references into script arguments. This entry uses the interpreter
 with `JitPolicy::Disabled` and rejects other policies before callback effects.
 
 The returned view is protected until scope exit. Decode owned data or explicitly
-retain a storable heap result inside the scope if it must survive. Scope exit
+retain an eligible result inside the scope if it must survive. Scope exit
 releases temporary protection even after a trap or cancellation; independently
 retained roots are a separate lifetime. See the
 <a href={source('docs/spec/embedding-api.md#scoped-external-host-entry')}>scoped embedding contract</a>.
+
+A readonly handle permits reads, not writes or unique borrows through that handle.
+Changing Rust-owned child state requires a registered method or the child's own
+registered handle. Changing an ordinary GC object returned by a getter does not
+write back into the Host field. See
+<a href={source('docs/spec/host-interop.md#kagari-side-semantics')}>direct Host access</a>.
 
 ## Retain script values across collection and reentry
 

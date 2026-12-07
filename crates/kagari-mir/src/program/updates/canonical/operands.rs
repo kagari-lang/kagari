@@ -1,7 +1,7 @@
 //! Operand records for the canonical MIR evidence format.
 use crate::{
     ids::InstanceId,
-    instruction::{AggregateFieldRef, CallTarget, MirValue, PathRef, RuntimeHelper},
+    instruction::{AggregateFieldRef, CallTarget, MirValue, RuntimeHelper},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -11,10 +11,8 @@ use kagari_base::{
     },
 };
 use kagari_exec::{
-    abi::representation::ValueType,
-    builtin_bridges::RuntimePrimitive,
-    declarations::wire::{leaf::NominalTyRecord, path::PathDeclarationRecord},
-    decode_limits::ReservedZero,
+    abi::representation::ValueType, builtin_bridges::RuntimePrimitive,
+    declarations::wire::leaf::NominalTyRecord, decode_limits::ReservedZero,
 };
 use serde::Serialize;
 
@@ -37,38 +35,6 @@ impl AggregateFieldRefRecord {
             owner: NominalTyRecord::encode(&value.owner, encoding, cancel)?,
             slot: value.slot,
             reserved: ReservedZero::default(),
-        })
-    }
-}
-
-#[derive(Serialize)]
-pub(super) struct PathRefRecord {
-    declaration: Option<PathDeclarationRecord>,
-    contract_fingerprint: u64,
-    root_ty: ValueType,
-    result_ty: ValueType,
-    read_only: bool,
-    debug_name: String,
-}
-
-impl PathRefRecord {
-    pub(super) fn encode(
-        value: &PathRef,
-        encoding: &DefinitionEncoding,
-        cancel: &CancellationToken,
-    ) -> Result<Self, DefinitionReferenceError> {
-        check_cancel(cancel)?;
-        Ok(Self {
-            declaration: value
-                .declaration
-                .as_ref()
-                .map(|value| PathDeclarationRecord::encode(value, encoding, cancel))
-                .transpose()?,
-            contract_fingerprint: value.contract_fingerprint,
-            root_ty: value.root_ty,
-            result_ty: value.result_ty,
-            read_only: value.read_only,
-            debug_name: value.debug_name.clone(),
         })
     }
 }

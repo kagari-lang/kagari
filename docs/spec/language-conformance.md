@@ -23,8 +23,7 @@ Selected scalar overflow fixtures require a recorded native invocation on both
 source/JIT and artifact/JIT routes. They
 cover add/subtract/multiply/negate and intermediate overflow. Division uses the existing interpreter fallback. Runtime
 failures retain their structured category across the native ABI; they never
-trigger a second execution through fallback. Path arithmetic has focused tests
-for unchanged target state, zero write callbacks and zero dirty records on failure.
+trigger a second execution through fallback.
 
 The recording host installs `std::io` explicitly and records the message and
 newline suffix supplied to its output sink.

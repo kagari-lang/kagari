@@ -87,13 +87,11 @@ fn same_type(semantic: &SemanticSlots, a: MirValue, b: MirValue) -> bool {
 
 fn memory_barrier(instruction: &Instruction) -> bool {
     // Even a different SSA receiver (including one with read-only access) may
-    // alias a writable receiver. Path reads may execute virtual accesses, and
+    // alias a writable receiver. Host field access can invoke callbacks, and
     // module reads/writes may enter initializers.
     let effects = instruction.effects();
     matches!(instruction, Instruction::Call { .. })
         || effects.calls
         || effects.may_suspend
         || effects.writes_aggregate
-        || effects.reads_path
-        || effects.writes_path
 }

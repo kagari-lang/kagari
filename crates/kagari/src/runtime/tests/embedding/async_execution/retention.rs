@@ -11,16 +11,15 @@ use kagari_exec::{
     declarations::{
         FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         host::{
-            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+            HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
         },
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
     },
 };
 use kagari_gc::heap::HeapStats;
 use kagari_runtime::{
     error::{RuntimeErrorKind, reason::ErrorReason},
     execution::owned::DriveResult,
-    host::{HostObjectId, HostPathAdapter, HostRootHandle, HostSchemaEpoch},
+    host::{HostObjectId, HostRootHandle, HostSchemaEpoch, fields::HostFieldBinding},
     native::{
         binding::NativeResult,
         completion::{Completion, CompletionStatus},
@@ -196,13 +195,12 @@ fn player_registrations(
     let player = owner.child(DefinitionKind::HostType, "Player", 0).unwrap();
     let hp = player.child(DefinitionKind::Field, "hp", 0).unwrap();
     let schema = TypeDeclaration {
-        declaration: player.clone(),
+        declaration: player,
         definition: TypeDef {
             name: "Player".into(),
             kind: TypeDefKind::Host(HostTypePolicy {
                 ownership: HostTypeOwnership::HostRoot,
                 reflection: HostReflectionPolicy::Hidden,
-                path_access: PathAccess::ReadOnly,
             }),
             generic_params: vec![],
             bounds: vec![],
@@ -211,29 +209,20 @@ fn player_registrations(
                 ty: Ty::builtin(BuiltinType::I32),
                 mutable: false,
                 visibility: Visibility::Public,
-                host_policy: Some(HostFieldPolicy {
-                    readable: true,
-                    path_access: PathAccess::ReadOnly,
-                }),
+                host_policy: Some(HostFieldPolicy { readable: true }),
             }],
             variants: vec![],
         },
     };
-    let path = HostPathDeclaration {
-        root: player,
-        segments: vec![HostPathSegmentDeclaration::Field(hp)],
-        access: PathAccess::ReadOnly,
-        schema_epoch: 0,
-    };
-    let adapter = HostPathAdapter::new().with_read(move |_, path| {
-        let id = path.root.object_id();
+    let binding = HostFieldBinding::new(move |_, root| {
+        let id = root.object_id();
         let mut players = players.lock().unwrap();
         players.reads.push(id);
         Ok(ValueView::from(players.scores[&id]))
     });
     HostRegistrations {
         types: vec![schema],
-        paths: vec![(path, adapter)],
+        fields: vec![(HostFieldRef::new(hp).unwrap(), binding)],
     }
 }
 
@@ -243,7 +232,7 @@ fn park_player(f: &mut Fixture, root: HostRootHandle) -> (OwnedExecution, Comple
 }
 
 #[test]
-fn resumed_host_capture_resolves_original_player_or_traps_before_adapter() {
+fn resumed_host_capture_resolves_original_player_or_traps_before_getter() {
     let players = Arc::new(Mutex::new(Players::default()));
     let declaration = providers::declaration(
         "game",
@@ -288,7 +277,7 @@ fn resumed_host_capture_resolves_original_player_or_traps_before_adapter() {
     assert_eq!(response.complete(Ok(5)), CompletionStatus::Accepted);
     let error = finish(&mut f, execution).unwrap_err();
     assert!(
-        matches!(error.reason(), ErrorReason::TypedPathValidation(detail) if detail.contains("host root") && detail.contains("not registered")),
+        matches!(error.reason(), ErrorReason::HostCallFailure(detail) if detail.to_string() == "host root belongs to another registry or is not registered"),
         "{error}"
     );
     assert_eq!(

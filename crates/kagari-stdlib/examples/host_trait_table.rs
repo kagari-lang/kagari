@@ -77,7 +77,6 @@ fn prepare_provider(
             implementation: CallableImplementation::Native(declaration.clone()),
             signature: get.signature.clone(),
         },
-        path_operation: None,
         concrete_result: None,
         callable_requirements: vec![],
     };

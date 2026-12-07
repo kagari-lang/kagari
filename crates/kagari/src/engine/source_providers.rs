@@ -26,10 +26,7 @@ use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
 use kagari_core_source::include_foundation;
 use kagari_exec::declarations::{
     executable::ExecutableModule,
-    wire::{
-        declarations::TypeDeclarationRecord, native::NativeDeclarationRecord,
-        path::PathDeclarationRecord,
-    },
+    wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
 };
 use kagari_package::snapshot::ProgramInputs;
 use kagari_runtime::native::{
@@ -598,12 +595,11 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
             .map(|item| TypeDeclarationRecord::encode(item, &encoding, cancel))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| error(&e))?;
-        let paths = module
-            .host_paths
-            .iter()
-            .map(|item| PathDeclarationRecord::encode(item, &encoding, cancel))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| error(&e))?;
+        let mut fields = Vec::with_capacity(module.host_fields.len());
+        for field in &module.host_fields {
+            check()?;
+            fields.push(encoding.reference(field.field()).map_err(|e| error(&e))?);
+        }
         serialize_into(
             &mut hasher,
             &(
@@ -612,7 +608,7 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
                 natives,
                 storage,
                 schemas,
-                paths,
+                fields,
             ),
         )
         .map_err(|e| error(&e))?;

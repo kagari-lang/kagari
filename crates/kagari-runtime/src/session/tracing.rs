@@ -67,7 +67,6 @@ impl TraceValue {
             }
             ObjectKind::Tuple => Self::Opaque("tuple depth limit".into()),
             ObjectKind::HostRoot => Self::Opaque("host root".into()),
-            ObjectKind::HostPath => Self::Opaque("host path".into()),
             ObjectKind::Range => {
                 let object = cx.downcast::<RangeValue>(object)?;
                 cx.read(object, |range| Self::Opaque(format!("{range:?}")))

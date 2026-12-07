@@ -143,10 +143,6 @@ pub fn validate_native_declarations(
                 .chain(iter::once(&function.signature.return_type))
                 .all(&valid)
             || !function_policy_valid(function)
-            || declaration
-                .path_operation
-                .as_ref()
-                .is_some_and(|op| !op.template_valid(declaration))
             || declaration.callable_requirements.len() > 4096
         {
             return Err(DeclarationValidationError::Invalid);
@@ -263,9 +259,7 @@ pub fn aggregate_shape_valid(ty: &TypeDef, cancel: &CancellationToken) -> bool {
             }
         }
         || ty.fields.iter().any(|field| match ty.kind {
-            TypeDefKind::Host(_) => field
-                .host_policy
-                .is_none_or(|policy| !policy.valid_for(field)),
+            TypeDefKind::Host(_) => field.host_policy.is_none(),
             _ => field.host_policy.is_some(),
         })
     {

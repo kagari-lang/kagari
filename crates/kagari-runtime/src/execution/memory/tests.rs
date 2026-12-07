@@ -9,7 +9,7 @@ use crate::{
     },
     host::HostObjectId,
     resource::ResourceState,
-    test_support::layouts::host_values,
+    test_support::layouts::host_root,
     value::{
         aggregates::tuples::TupleObject,
         carriers::{RootedValue, ScopedValue, StoredValue},
@@ -530,11 +530,11 @@ fn conversion_result_survives_child_scratch_and_host_retention() -> Result<(), G
 #[test]
 fn capture_cells_preserve_contracts_and_retire_cycles() -> Result<(), GcError> {
     let mut runtime = Runtime::default();
-    let (host, path) = host_values(&mut runtime, 1);
+    let host = host_root(&mut runtime, 1);
     let handle = runtime.host().root(HostObjectId(1)).unwrap();
     let (memory, resources) = (&mut runtime.memory, &runtime.resources);
     let execution = memory.enter_execution(resources)?;
-    let (cell, path_slot) = memory.scope(resources, |cx, roots| {
+    let cell = memory.scope(resources, |cx, roots| {
         ExecutionRoots::with(roots, cx, |slots| {
             let cell = CellObject::alloc(
                 slots.scope(),
@@ -545,20 +545,18 @@ fn capture_cells_preserve_contracts_and_retire_cycles() -> Result<(), GcError> {
             let key = slots.push_dependency(execution, cell)?;
             let durable = host.get(slots.scope())?;
             CellObject::set(slots.scope(), cell, ValueType::Generic, durable)?;
-            let view = path.get(slots.scope())?;
-            Ok((key, slots.push_local(execution, view)?))
+            Ok(key)
         })
     })?;
-    drop((host, path));
+    drop(host);
     memory.collect(resources)?;
-    // The cell owns the durable handle; only the separate local holds the path view.
-    assert_eq!(memory.stats().objects, 3);
+    // The cell owns the durable handle after its explicit root is dropped.
+    assert_eq!(memory.stats().objects, 2);
     assert_eq!(memory.stats().root_registrations, 0);
     memory.scope(resources, |cx, roots| {
         ExecutionRoots::with(roots, cx, |slots| {
             let cell = slots.dependency(cell)?;
-            // Neither a wrong physical contract nor a tuple containing a path
-            // view may overwrite the committed handle.
+            // A wrong physical contract must not overwrite the committed handle.
             assert!(matches!(
                 CellObject::set(
                     slots.scope(),
@@ -572,18 +570,6 @@ fn capture_cells_preserve_contracts_and_retire_cycles() -> Result<(), GcError> {
                 CellObject::get(slots.scope(), cell, ValueType::HeapObject),
                 Err(GcError::Representation)
             ));
-            let view = slots.get(path_slot)?;
-            let invalid = TupleObject::alloc(slots.scope(), &[view])?;
-            slots.set(path_slot, ScopedValue::unit())?;
-            assert!(matches!(
-                CellObject::set(
-                    slots.scope(),
-                    cell,
-                    ValueType::Generic,
-                    ScopedValue::managed(invalid)
-                ),
-                Err(GcError::Representation)
-            ));
             let value = CellObject::get(slots.scope(), cell, ValueType::Generic)?;
             let root = slots
                 .scope()
@@ -592,7 +578,7 @@ fn capture_cells_preserve_contracts_and_retire_cycles() -> Result<(), GcError> {
             Ok(())
         })
     })?;
-    assert_eq!(memory.collect(resources)?.retired_owners, 2);
+    assert_eq!(memory.collect(resources)?.retired_owners, 0);
     assert_eq!(memory.stats().objects, 2);
     memory.scope(resources, |cx, roots| {
         ExecutionRoots::with(roots, cx, |slots| {

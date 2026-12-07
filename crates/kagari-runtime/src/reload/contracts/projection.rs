@@ -7,7 +7,7 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_bytecode::module::{BytecodeModule, PathRecord, indexed_comparison::IndexedEvidence};
+use kagari_bytecode::module::{BytecodeModule, indexed_comparison::IndexedEvidence};
 use kagari_exec::{
     declarations::{NativeDeclaration, TypeDeclaration},
     exec_types::{
@@ -22,7 +22,6 @@ use kagari_exec::{
 
 pub(super) struct ModuleContracts {
     pub(super) identity: ModuleIdentity,
-    pub(super) paths: Vec<PathRecord>,
     pub(super) named_declarations: Vec<NamedDeclaration>,
     pub(super) private_types: Vec<TypeDeclaration>,
     pub(super) trait_contracts: Vec<TraitContract>,
@@ -36,7 +35,6 @@ impl ModuleContracts {
     pub(super) fn prepare(module: &BytecodeModule) -> Self {
         Self {
             identity: module.identity.clone(),
-            paths: module.paths.clone(),
             statics: module
                 .module_slots
                 .iter()
@@ -90,7 +88,6 @@ impl NormalizeDefinitions for ModuleContracts {
         normalization.check()?;
         Ok(Self {
             identity: self.identity.clone(),
-            paths: self.paths.clone(),
             named_declarations: self
                 .named_declarations
                 .normalize_definitions(normalization)?,

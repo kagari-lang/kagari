@@ -15,7 +15,9 @@ use crate::{
     test_support::{
         self as support, layouts, native::program::ProgramFixture, update_programs::load_empty,
     },
-    value::{arrays::ArrayObject, carriers::RootedValue, view::ValueView},
+    value::{
+        arrays::ArrayObject, carriers::RootedValue, host_values::HostRootObject, view::ValueView,
+    },
     value_check,
 };
 
@@ -23,7 +25,7 @@ use kagari_base::identity::ModuleIdentity;
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
 use kagari_exec::declarations::host::{
     HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
-    HostTypePolicy, PathAccess,
+    HostTypePolicy,
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::{
@@ -359,7 +361,6 @@ fn declared_borrows_conflict_during_callbacks_and_release_after_failure() {
         .external(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::ReadWrite,
         })
         .unwrap();
     let object = object.finish().unwrap();
@@ -412,11 +413,15 @@ fn declared_borrows_conflict_during_callbacks_and_release_after_failure() {
         .unwrap();
     let reads = Arc::new(AtomicUsize::new(0));
     let entered = reads.clone();
+    let retained = Arc::new(Mutex::new(None));
+    let captured = retained.clone();
     module
         .bind(
             read,
-            host::callback(read_policy, move |_, _| {
-                entered.fetch_add(1, Ordering::SeqCst);
+            host::callback(read_policy, move |context, args| {
+                if entered.fetch_add(1, Ordering::SeqCst) == 0 {
+                    *captured.lock().unwrap() = Some(context.retain(&args[0]).unwrap());
+                }
                 Ok(ValueView::unit())
             }),
         )
@@ -441,10 +446,10 @@ fn declared_borrows_conflict_during_callbacks_and_release_after_failure() {
     let mut runtime = runtime();
     module.install(&mut runtime).unwrap();
     let ty = runtime.types().get_by_name("game::Object").unwrap().id;
-    let object = runtime
-        .register_host_root(HostObjectId(1), ty, HostSchemaEpoch::new(0))
+    let registered = runtime
+        .register_host_root(HostObjectId(1), ty, HostSchemaEpoch::new(7))
         .unwrap();
-    let object = runtime.host_root_value(object).unwrap();
+    let object = runtime.host_root_value(registered).unwrap();
     let loaded_program = load_bytecode(&mut runtime, "borrows", program.build()).unwrap();
     let caller = runtime.select_program(&loaded_program).unwrap();
     let sibling = caller.member(sibling).unwrap();
@@ -466,6 +471,33 @@ fn declared_borrows_conflict_during_callbacks_and_release_after_failure() {
     assert_eq!(reads.load(Ordering::SeqCst), 0);
     let _ = invoke(&mut runtime, &loaded, 1, std::slice::from_ref(&object)).unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    // With the shared reservation gone, only the value's readonly bit can
+    // prevent a new unique call. Retaining and collecting do not restore it.
+    let alias = retained.lock().unwrap().take().unwrap();
+    runtime.collect_garbage().unwrap();
+    let handle = runtime
+        .memory
+        .scope(&runtime.resources, |cx, _| {
+            let object = cx.downcast::<HostRootObject>(alias.get(cx)?.object().unwrap())?;
+            Ok(cx.read(object, HostRootObject::handle))
+        })
+        .unwrap();
+    assert!(handle.is_readonly());
+    assert_eq!(handle.object_id(), registered.object_id());
+    assert_eq!(handle.type_id(), registered.type_id());
+    assert_eq!(handle.schema_epoch(), registered.schema_epoch());
+    assert_eq!(handle.abi_fingerprint(), registered.abi_fingerprint());
+    assert_eq!(runtime.host().root(handle.object_id()), Some(registered));
+    let error = invoke(&mut runtime, &loaded, 0, std::slice::from_ref(&alias)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(error.to_string().contains("host root handle is readonly"));
+    assert_eq!(invoked.load(Ordering::SeqCst), 1);
+    let error = runtime.retire_host_root(handle).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(error.to_string().contains("host root handle is readonly"));
+    drop(alias);
+
     let baseline = runtime.collected_gc_stats().root_registrations;
     let mut scope = runtime.host_scope(&[]).unwrap();
     let token = scope.borrows().borrow_shared(HostObjectId(1), ty).unwrap();
@@ -585,21 +617,21 @@ fn quarantine_does_not_block_host_scope_cleanup() {
 }
 
 #[test]
-fn branded_scope_protects_host_paths_and_keeps_published_results_without_roots() {
+fn branded_scope_protects_host_roots_and_keeps_published_results_without_roots() {
     let mut runtime = runtime();
-    let (_, path) = layouts::host_values(&mut runtime, 7);
+    let root = layouts::host_root(&mut runtime, 7);
     let program = load_empty(&mut runtime, "scope-publication");
     let owner = runtime.select_program(&program).unwrap();
     let baseline = runtime.collected_gc_stats().root_registrations;
     let result = runtime
         .with_host_scope(|scope| {
-            let path = scope.import(&path)?;
-            let path = scope.protect(&path)?;
-            let text = scope.execute(&[path], |runtime, arguments, result| {
+            let root = scope.import(&root)?;
+            let root = scope.protect(&root)?;
+            let text = scope.execute(&[root], |runtime, arguments, result| {
                 runtime.collect_garbage()?;
                 assert_eq!(runtime.gc_stats().root_registrations, baseline);
                 let mut cx = ConversionContext::new(runtime, &owner)?;
-                assert_eq!(arguments.get(&mut cx, 0)?.kind(), path.kind());
+                assert_eq!(arguments.get(&mut cx, 0)?.kind(), root.kind());
                 let text = cx.allocate_string("surviving child".into())?;
                 result.publish(cx.runtime_mut(), &text)
             })?;

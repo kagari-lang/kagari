@@ -4,7 +4,7 @@ use crate::{
     module::{
         BytecodeFunction, BytecodeInstructionBuffer, BytecodeModule, BytecodeModuleSlotBuffer,
         BytecodeSemanticSlots, ConstantPool, FunctionRecord, FunctionTable, InterfaceMethodSlot,
-        InterfaceParentRecord, InterfaceTableRecord, PathTable, TypeLayoutBuffer,
+        InterfaceParentRecord, InterfaceTableRecord, TypeLayoutBuffer,
     },
 };
 use kagari_base::{
@@ -16,6 +16,7 @@ use kagari_base::{
 };
 use kagari_exec::{
     abi::representation::ValueType,
+    declarations::host::HostFieldRef,
     decode_limits::MAX_TABLE_RECORDS,
     exec_types::{
         ConcreteFunctionIdentity,
@@ -42,7 +43,7 @@ struct Operands {
     enumerations: Vec<EnumLayout>,
     interfaces: Vec<InterfaceTableRecord>,
     statics: BytecodeModuleSlotBuffer,
-    paths: PathTable,
+    host_fields: Vec<HostFieldRef>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -70,7 +71,7 @@ impl IndexedEvidence {
                 enumerations: module.enumerations.clone(),
                 interfaces: module.interface_tables.clone(),
                 statics: module.module_slots.clone(),
-                paths: module.paths.clone(),
+                host_fields: module.host_fields.clone(),
             },
             bodies: module.functions.iter().map(Body::from_function).collect(),
         }
@@ -149,6 +150,10 @@ impl DefinitionReferences for IndexedEvidence {
         operands.enumerations.visit_definition_ids(visit, cancel)?;
         operands.interfaces.visit_definition_ids(visit, cancel)?;
         operands.statics.visit_definition_ids(visit, cancel)?;
+        for field in &operands.host_fields {
+            check_cancel(cancel)?;
+            visit(field.field())?;
+        }
         for body in &self.bodies {
             check_cancel(cancel)?;
             if let Some(identity) = &body.identity {
@@ -170,7 +175,9 @@ impl NormalizeDefinitions for IndexedEvidence {
         Ok(Self {
             operands: Operands {
                 constants: operands.constants.clone(),
-                paths: operands.paths.clone(),
+                host_fields: map_records(&operands.host_fields, |field| {
+                    HostFieldRef::new(map.reference(field.field())?)
+                })?,
                 functions: map_records(&operands.functions, |record| {
                     Ok(FunctionRecord {
                         identity: optional(record.identity.as_ref(), map)?,

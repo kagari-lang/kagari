@@ -30,7 +30,7 @@ part of the current foundational collection interface.
 Read-only views do not freeze referenced objects or other writable aliases.
 
 An interface may retain a checked durable host root as its concrete payload;
-this does not make host borrow tokens or path views valid heap payloads. See the
+this does not make host borrow tokens valid heap payloads. See the
 [host interface contract](traits.md#host-associated-outputs-and-interfaces).
 
 [Equality and hashing](#equality-and-hashing) defines explicit protocol selection
@@ -235,7 +235,7 @@ PartialEq and remains stable through mutation and GC relocation.
 The six collection interfaces provide bounded Debug, without PartialEq/Eq/Hash.
 Concrete collection bounds and cross-implementation helpers are specified in
 [collection content protocols](collection-access.md#content-protocols-and-helpers).
-Other interfaces, host handles/paths and function values gain no automatic equality
+Other interfaces, Host handles and function values gain no automatic equality
 or hashing; this does not open host equality implementations.
 
 ### Explicit Struct and enum implementations
@@ -424,10 +424,15 @@ For `root()[index()].field += rhs()`, projected-location evaluation is:
 4. Compute and validate the replacement, including overflow and resource checks.
 5. Commit one modification.
 
-Plain assignment follows the same order without reading the old value. A path
-denotes the current location, not a detached Rust reference or a pinned element.
-If RHS execution removes the location, the final write fails. RHS effects already
-performed remain visible. No mutable host borrow spans RHS execution.
+Plain assignment follows the same order without reading the old destination
+value. Intermediate identity-bearing projections are read from the current
+location at commit, not pinned before the RHS. If RHS execution removes that
+location, the final write fails and completed RHS effects remain visible.
+A direct Host field set does not call its getter; intermediate Host field reads
+can return ordinary managed objects or independent Host handles. A mutation of a
+returned object does not copy it back into the Host field. No mutable Host loan
+for the write spans RHS execution. Host fields do not support compound assignment;
+see [Host interop](host-interop.md#kagari-side-semantics).
 
 Arithmetic compound forms are `+=`, `-=`, `*=`, `/=` and `%=` with matching
 numeric operands. Bitwise forms are `&=`, `|=` and `^=` with matching integer

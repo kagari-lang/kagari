@@ -6,8 +6,8 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
     execution::memory::GcHeapConfig,
     host::{
-        HostCallContext, HostError, HostObjectId, HostPathAdapter, HostPathDescriptorId,
-        HostSchemaEpoch, PreparedHostPathWrite,
+        HostError, HostObjectId, HostSchemaEpoch,
+        fields::{HostFieldBinding, PreparedHostFieldWrite},
     },
     native::{
         binding::{Codec, NativeBinding},
@@ -26,15 +26,15 @@ use kagari_runtime::{
 use crate::tests::support::bytecode::load_bytecode;
 
 use kagari_exec::declarations::{
+    FieldDef,
     host::{
-        HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-        HostTypeOwnership, HostTypePolicy, PathAccess,
+        HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
+        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
     },
-    path::{HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration},
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicI32, AtomicUsize, Ordering},
 };
 
@@ -254,66 +254,40 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
         .external(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Metadata,
-            path_access: PathAccess::ReadWrite,
+        })
+        .unwrap();
+    player
+        .field(FieldDef {
+            name: "health".into(),
+            ty: Ty::builtin(BuiltinType::I32),
+            visibility: Visibility::Public,
+            mutable: true,
+            host_policy: Some(HostFieldPolicy { readable: true }),
         })
         .unwrap();
     let player = player.finish().unwrap();
-    let identity = builder
-        .define_path(HostPathDeclaration {
-            root: player.id(),
-            segments: vec![HostPathSegmentDeclaration::Virtual(
-                HostVirtualSegmentDeclaration {
-                    name: "identity".into(),
-                    result: Ty::host(player.id()),
-                    access: PathAccess::ReadWrite,
-                },
-            )],
-            access: PathAccess::ReadWrite,
-            schema_epoch: 3,
-        })
-        .unwrap();
-    let preview = builder
-        .define_path(HostPathDeclaration {
-            root: player.id(),
-            segments: vec![HostPathSegmentDeclaration::Virtual(
-                HostVirtualSegmentDeclaration {
-                    name: "preview".into(),
-                    result: Ty::host(player.id()),
-                    access: PathAccess::ReadOnly,
-                },
-            )],
-            access: PathAccess::ReadOnly,
-            schema_epoch: 3,
-        })
-        .unwrap();
+    let health = builder.define_host_field(player.clone(), "health").unwrap();
+    let state = Arc::new(AtomicI32::new(10));
+    let get = state.clone();
+    let set = state.clone();
     builder
-        .bind_path(
-            &preview,
-            HostPathAdapter::new().with_read(|context, path| {
-                let root = context
-                    .runtime_mut()
-                    .host_root_value(path.root)
-                    .map_err(|error| HostError::new(error.to_string()))?;
-                context
-                    .import(&root)
-                    .map_err(|error| HostError::new(error.to_string()))
+        .bind_host_field(
+            &health,
+            HostFieldBinding::new(move |_, root| {
+                assert_eq!(root.object_id(), HostObjectId(17));
+                assert_eq!(root.schema_epoch(), HostSchemaEpoch::new(3));
+                assert!(root.is_readonly());
+                Ok(ValueView::from(get.load(Ordering::SeqCst)))
+            })
+            .with_setter(move |_, root, value| {
+                assert_eq!(root.object_id(), HostObjectId(17));
+                assert!(!root.is_readonly());
+                let value = value.as_i32().expect("checked field input");
+                let set = set.clone();
+                Ok(PreparedHostFieldWrite::new(move || {
+                    set.store(value, Ordering::SeqCst)
+                }))
             }),
-        )
-        .unwrap();
-    builder
-        .bind_path(
-            &identity,
-            HostPathAdapter::new()
-                .with_read(|context, path| {
-                    let root = context
-                        .runtime_mut()
-                        .host_root_value(path.root)
-                        .map_err(|error| HostError::new(error.to_string()))?;
-                    context
-                        .import(&root)
-                        .map_err(|error| HostError::new(error.to_string()))
-                })
-                .with_prepare_write(|_, _, _| Ok(PreparedHostPathWrite::new(|| {}))),
         )
         .unwrap();
     let mut interface = builder.define_trait("HasHp").unwrap();
@@ -321,11 +295,11 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
         .define_method(MethodDecl::instance("hp").returns(Type::i32()))
         .unwrap();
     let interface = interface.finish().unwrap();
-    let state = Arc::new(AtomicUsize::new(10));
+    let shared = Arc::new(Mutex::new(None));
+    let retained = shared.clone();
     builder
         .implement(player, |group| {
             let edited = state.clone();
-            let heal_identity = identity.clone();
             group.inherent_impl(|methods| {
                 let method_policy = HostCallPolicy {
                     passing: vec![HostPassingStyle::UniqueBorrow, HostPassingStyle::Owned],
@@ -347,18 +321,15 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
                         let [value, amount] = values else {
                             panic!("root and amount")
                         };
+                        assert_eq!(value.kind(), Some(ObjectKind::HostRoot));
                         let amount = amount.as_i32().expect("checked i32 amount");
-                        let path = context.runtime().resolve_host_path(&heal_identity).unwrap();
-                        assert_external_argument(context, value, PathAccess::ReadWrite, path);
                         Ok(ValueView::from(
-                            (edited.fetch_add(amount as usize, Ordering::SeqCst) + amount as usize)
-                                as i32,
+                            edited.fetch_add(amount, Ordering::SeqCst) + amount,
                         ))
                     }),
                 )
             })?;
             let read = state.clone();
-            let identity = identity.clone();
             group.trait_impl(interface.apply([])?, |methods| {
                 let method_policy = HostCallPolicy {
                     passing: vec![HostPassingStyle::SharedBorrow],
@@ -370,27 +341,20 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
                     host::callback(method_policy, move |context, values| {
                         context.runtime_mut().collect_garbage().unwrap();
                         let [value] = values else { panic!("root") };
-                        let path = context.runtime().resolve_host_path(&identity).unwrap();
-                        assert_external_argument(context, value, PathAccess::ReadOnly, path);
-                        if value.kind() == Some(ObjectKind::HostPath) {
-                            let root = context.retain(value).unwrap();
-                            let nested = context
-                                .runtime_mut()
-                                .make_host_path_view(&root, path, &[])
-                                .unwrap();
-                            let nested = context.import(&nested).unwrap();
-                            assert_eq!(
-                                context.inspect_path(&nested).unwrap().access,
-                                PathAccess::ReadOnly
-                            );
-                            assert!(
-                                context
-                                    .runtime_mut()
-                                    .set_host_path(&root, path, &[], &root)
-                                    .is_err()
-                            );
-                        }
-                        Ok(ValueView::from(read.load(Ordering::SeqCst) as i32))
+                        assert_eq!(value.kind(), Some(ObjectKind::HostRoot));
+                        let object = HostObjectId(17);
+                        let ty = context.runtime().host().root(object).unwrap().type_id();
+                        assert_eq!(
+                            context
+                                .borrows()
+                                .borrow_unique(object, ty)
+                                .unwrap_err()
+                                .kind(),
+                            RuntimeErrorKind::HostBorrowConflict
+                        );
+                        let value = context.retain(value).unwrap();
+                        *retained.lock().unwrap() = Some(value);
+                        Ok(ValueView::from(read.load(Ordering::SeqCst)))
                     }),
                 )
             })
@@ -402,7 +366,7 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
         source,
         Some((
             &module,
-            include_str!("../../../../../tests/fixtures/native/host-path-methods-provider.kgr"),
+            include_str!("../../../../../tests/fixtures/native/host-root-methods-provider.kgr"),
         )),
     ));
     let installation = &crate::authored_standard::STANDARD;
@@ -423,123 +387,78 @@ fn shared_root_registration_runs_native_methods_and_explicit_traits_source_free(
         .register_host_root(HostObjectId(17), type_id, HostSchemaEpoch::new(3))
         .unwrap();
     let value = runtime.host_root_value(root).unwrap();
-    let owner = load_bytecode(&mut runtime, "shared-root", program).unwrap();
-    let _owner_program = owner;
-    let mut vm = runtime;
-    vm.with_host_scope(|scope| {
-        let argument = scope.import(&value)?;
-        assert_eq!(
-            Runtime::execute_scoped(
-                scope,
-                &_owner_program,
-                "main",
-                &[argument],
-                &Default::default()
-            )?
-            .as_i32(),
-            Some(15)
-        );
-        Ok(())
-    })
-    .unwrap();
+    let program = load_bytecode(&mut runtime, "shared-root", program).unwrap();
+    runtime
+        .with_host_scope(|scope| {
+            let argument = scope.import(&value)?;
+            assert_eq!(
+                Runtime::execute_scoped(scope, &program, "main", &[argument], &Default::default())?
+                    .as_i32(),
+                Some(15)
+            );
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(state.load(Ordering::SeqCst), 15);
-    let path = vm.resolve_host_path(&identity).unwrap();
-    let view = vm.make_host_path_view(&value, path, &[]).unwrap();
-    vm.with_host_scope(|scope| {
-        let view_value = scope.import(&view)?;
-        assert_eq!(
+
+    // The shared loan has ended, but the retained alias cannot regain write access.
+    let readonly = shared.lock().unwrap().take().unwrap();
+    runtime.collect_garbage().unwrap();
+    runtime
+        .with_host_scope(|scope| {
+            let readonly = scope.import(&readonly)?;
+            let original = scope.import(&value)?;
+            let options = Default::default();
+            assert_eq!(
+                Runtime::execute_scoped(scope, &program, "read", &[readonly], &options)?.as_i32(),
+                Some(15)
+            );
+            for (entry, arguments) in [
+                ("main", &[readonly][..]),
+                ("write", &[readonly, ValueView::from(99i32)][..]),
+            ] {
+                let error = Runtime::execute_scoped(scope, &program, entry, arguments, &options)
+                    .unwrap_err();
+                assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+                assert!(error.to_string().contains("host root handle is readonly"));
+                assert_eq!(state.load(Ordering::SeqCst), 15);
+            }
             Runtime::execute_scoped(
                 scope,
-                &_owner_program,
-                "main",
-                &[view_value],
-                &Default::default()
-            )?
-            .as_i32(),
-            Some(20)
-        );
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(state.load(Ordering::SeqCst), 20);
-    let preview_path = vm.resolve_host_path(&preview).unwrap();
-    let readonly = vm.make_host_path_view(&value, preview_path, &[]).unwrap();
-    vm.with_host_scope(|scope| {
-        let readonly_value = scope.import(&readonly)?;
-        assert_eq!(
-            Runtime::execute_scoped(
-                scope,
-                &_owner_program,
-                "read",
-                &[readonly_value],
-                &Default::default()
-            )?
-            .as_i32(),
-            Some(20)
-        );
-        assert!(
-            Runtime::execute_scoped(
-                scope,
-                &_owner_program,
-                "main",
-                &[readonly_value],
-                &Default::default()
-            )
-            .is_err()
-        );
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(state.load(Ordering::SeqCst), 20);
-    // The hp callback already checks a narrowed argument. A later unique call
-    // through the original path proves that the caller's capability was preserved.
-    vm.with_host_scope(|scope| {
-        let original = scope.import(&view)?;
-        assert_eq!(
-            Runtime::execute_scoped(
-                scope,
-                &_owner_program,
-                "main",
-                &[original],
-                &Default::default()
-            )?
-            .as_i32(),
-            Some(25)
-        );
-        Ok(())
-    })
-    .unwrap();
+                &program,
+                "write",
+                &[original, ValueView::from(20i32)],
+                &options,
+            )?;
+            assert_eq!(state.load(Ordering::SeqCst), 20);
+            assert_eq!(
+                Runtime::execute_scoped(scope, &program, "main", &[original], &options)?.as_i32(),
+                Some(25)
+            );
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(state.load(Ordering::SeqCst), 25);
-    let scope = vm.host_scope(&[]).unwrap();
+    let scope = runtime.host_scope(&[]).unwrap();
     scope
         .borrows()
         .borrow_unique(HostObjectId(17), type_id)
         .unwrap();
     drop(scope);
+
     let mut other = installation.runtime(Default::default());
     module.install(&mut other).unwrap();
     let foreign = other
         .register_host_root(HostObjectId(17), type_id, HostSchemaEpoch::new(3))
         .unwrap();
-    assert_eq!(
-        vm.host_root_value(foreign).unwrap_err().kind(),
-        RuntimeErrorKind::TypedPathValidation
-    );
+    let error = runtime.host_root_value(foreign).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(error.to_string().contains("host root is not registered"));
     let foreign = other.host_root_value(foreign).unwrap();
-    assert!(
-        vm.with_host_scope(|scope| {
-            let foreign = scope.import(&foreign)?;
-            Runtime::execute_scoped(
-                scope,
-                &_owner_program,
-                "main",
-                &[foreign],
-                &Default::default(),
-            )
-            .map(|_| ())
-        })
-        .is_err()
-    );
+    let error = runtime
+        .with_host_scope(|scope| scope.import(&foreign).map(|_| ()))
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
     assert_eq!(state.load(Ordering::SeqCst), 25);
 }
 
@@ -552,7 +471,6 @@ fn host_argument_pack_rolls_back_partial_loans_without_rolling_back_callback_wri
         .external(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::ReadWrite,
         })
         .unwrap();
     let account = account.finish().unwrap().apply([]).unwrap();
@@ -685,43 +603,4 @@ fn host_argument_pack_rolls_back_partial_loans_without_rolling_back_callback_wri
     })
     .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 3);
-}
-
-fn assert_external_argument(
-    context: &mut HostCallContext<'_>,
-    value: &ValueView<'_>,
-    access: PathAccess,
-    identity: HostPathDescriptorId,
-) {
-    let facts = if value.kind() == Some(ObjectKind::HostPath) {
-        let facts = context.inspect_path(value).unwrap();
-        assert_eq!(facts.access, access);
-        facts
-    } else {
-        assert_eq!(value.kind(), Some(ObjectKind::HostRoot));
-        let root = context.retain(value).unwrap();
-        let path = context
-            .runtime_mut()
-            .make_host_path_view(&root, identity, &[])
-            .unwrap();
-        let path = context.import(&path).unwrap();
-        context.inspect_path(&path).unwrap()
-    };
-    assert_eq!(facts.root.object_id(), HostObjectId(17));
-    if access == PathAccess::ReadOnly {
-        let type_id = context
-            .runtime()
-            .types()
-            .get_by_name("example::roots::Player")
-            .unwrap()
-            .id;
-        assert_eq!(
-            context
-                .borrows()
-                .borrow_unique(HostObjectId(17), type_id)
-                .unwrap_err()
-                .kind(),
-            RuntimeErrorKind::HostBorrowConflict
-        );
-    }
 }

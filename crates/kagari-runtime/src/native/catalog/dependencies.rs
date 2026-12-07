@@ -10,7 +10,7 @@ use kagari_base::{
 use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, TypeDef, TypeDefKind, callable::CallableImplementation,
-        module::ModuleDecl, path::HostPathSegmentDeclaration,
+        module::ModuleDecl,
     },
     decode_limits::MAX_NESTED_RECORDS,
 };
@@ -223,9 +223,9 @@ impl DeclarationCatalog {
         for module in modules {
             references.pending.extend(
                 module
-                    .paths
+                    .host_fields
                     .iter()
-                    .map(|path| Reference::External(path.root.clone())),
+                    .map(|field| Reference::External(field.owner().clone())),
             );
             for ty in &module.types {
                 references.type_definition(ty)?;
@@ -376,30 +376,7 @@ impl DeclarationCatalog {
                             "external type is absent from the declaration catalog",
                         ));
                     }
-                    references.pending.push(Reference::Type(id.clone()));
-                    if let Some(paths) = self.paths.get(&id) {
-                        insert_contract(
-                            &mut closure.catalog.paths,
-                            id,
-                            paths.clone(),
-                            "conflicting external path requirements",
-                        )?;
-                        for path in paths {
-                            for segment in &path.segments {
-                                match segment {
-                                    HostPathSegmentDeclaration::Field(_) => {}
-                                    HostPathSegmentDeclaration::Index(index) => {
-                                        for ty in [&index.collection, &index.index, &index.result] {
-                                            references.ty(ty)?;
-                                        }
-                                    }
-                                    HostPathSegmentDeclaration::Virtual(step) => {
-                                        references.ty(&step.result)?
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    references.pending.push(Reference::Type(id));
                 }
                 Reference::Enum(applied) => {
                     let declaration = self.types.get(&applied.declaration).ok_or_else(|| {
@@ -595,7 +572,7 @@ mod tests {
         callable::{CallableImplementation, MethodPolicy},
         host::{
             HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy,
-            HostTypeOwnership, HostTypePolicy, PathAccess,
+            HostTypeOwnership, HostTypePolicy,
         },
         module::ModuleDecl,
     };
@@ -613,7 +590,6 @@ mod tests {
         let root_kind = TypeDefKind::Host(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Metadata,
-            path_access: PathAccess::ReadOnly,
         });
         for (name, kind) in [
             ("Player", root_kind),
@@ -644,10 +620,7 @@ mod tests {
                 ty,
                 visibility,
                 mutable: false,
-                host_policy: Some(HostFieldPolicy {
-                    readable: true,
-                    path_access: PathAccess::ReadOnly,
-                }),
+                host_policy: Some(HostFieldPolicy { readable: true }),
             });
         }
         module.functions.push(FnDecl {

@@ -73,37 +73,10 @@ impl BytecodeInstruction {
             BytecodeInstruction::WriteAggregateIndex {
                 base, index, value, ..
             } => vec![*base, *index, *value],
-            BytecodeInstruction::ReadPath {
-                root_or_view,
-                dynamic_args,
-                ..
-            }
-            | BytecodeInstruction::MakePathView {
-                root_or_view,
-                dynamic_args,
-                ..
-            } => {
-                let mut values: Vec<Slot> = dynamic_args.to_vec();
-                values.push(*root_or_view);
-                values
-            }
-            BytecodeInstruction::SetPath {
-                root_or_view,
-                dynamic_args,
-                value,
-                ..
-            }
-            | BytecodeInstruction::ModifyPath {
-                root_or_view,
-                dynamic_args,
-                value,
-                ..
-            } => {
-                let mut values: Vec<Slot> = dynamic_args.to_vec();
-                values.push(*root_or_view);
-                values.push(*value);
-                values
-            }
+            BytecodeInstruction::HostGetField { receiver, .. } => vec![*receiver],
+            BytecodeInstruction::HostSetField {
+                receiver, value, ..
+            } => vec![*receiver, *value],
         }
     }
 
@@ -134,15 +107,12 @@ impl BytecodeInstruction {
             | BytecodeInstruction::ReadEnumPayload { dst, .. }
             | BytecodeInstruction::ReadAggregateField { dst, .. }
             | BytecodeInstruction::ReadAggregateIndex { dst, .. }
-            | BytecodeInstruction::ReadPath { dst, .. }
-            | BytecodeInstruction::MakePathView { dst, .. } => Some(*dst),
-            BytecodeInstruction::Call { dst, .. } | BytecodeInstruction::ModifyPath { dst, .. } => {
-                *dst
-            }
+            | BytecodeInstruction::HostGetField { dst, .. } => Some(*dst),
+            BytecodeInstruction::Call { dst, .. } => *dst,
             BytecodeInstruction::StoreModule { .. }
             | BytecodeInstruction::WriteAggregateField { .. }
             | BytecodeInstruction::WriteAggregateIndex { .. }
-            | BytecodeInstruction::SetPath { .. } => None,
+            | BytecodeInstruction::HostSetField { .. } => None,
             BytecodeInstruction::WriteCell { .. } => None,
             BytecodeInstruction::Return(_)
             | BytecodeInstruction::Jump { .. }
@@ -324,57 +294,15 @@ impl BytecodeInstruction {
                 *index = rewrite(*index);
                 *value = rewrite(*value);
             }
-            Self::ReadPath {
-                dst,
-                root_or_view,
-                dynamic_args,
-                ..
-            } => {
+            Self::HostGetField { dst, receiver, .. } => {
                 *dst = rewrite(*dst);
-                *root_or_view = rewrite(*root_or_view);
-                for slot in dynamic_args {
-                    *slot = rewrite(*slot);
-                }
+                *receiver = rewrite(*receiver);
             }
-            Self::SetPath {
-                root_or_view,
-                dynamic_args,
-                value,
-                ..
+            Self::HostSetField {
+                receiver, value, ..
             } => {
-                *root_or_view = rewrite(*root_or_view);
-                for slot in dynamic_args {
-                    *slot = rewrite(*slot);
-                }
+                *receiver = rewrite(*receiver);
                 *value = rewrite(*value);
-            }
-            Self::ModifyPath {
-                dst,
-                root_or_view,
-                dynamic_args,
-                value,
-                ..
-            } => {
-                if let Some(slot) = dst {
-                    *slot = rewrite(*slot);
-                }
-                *root_or_view = rewrite(*root_or_view);
-                for slot in dynamic_args {
-                    *slot = rewrite(*slot);
-                }
-                *value = rewrite(*value);
-            }
-            Self::MakePathView {
-                dst,
-                root_or_view,
-                dynamic_args,
-                ..
-            } => {
-                *dst = rewrite(*dst);
-                *root_or_view = rewrite(*root_or_view);
-                for slot in dynamic_args {
-                    *slot = rewrite(*slot);
-                }
             }
             Self::Branch { cond, .. } => {
                 *cond = rewrite(*cond);

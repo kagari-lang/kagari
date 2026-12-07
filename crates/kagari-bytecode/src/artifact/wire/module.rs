@@ -1,10 +1,11 @@
 //! Program and module records shared by KBC serialization and fingerprints.
 use crate::{
     artifact::wire::{
+        definition_error,
         function::{BytecodeFunctionRecord, FunctionRecordWire},
         interface::InterfaceTableRecordWire,
     },
-    module::{BytecodeModule, BytecodeTypeTable, ConstantPool, PathTable},
+    module::{BytecodeModule, BytecodeTypeTable, ConstantPool},
     program::{BytecodeProgram, ModuleRef, updates::reference_error},
 };
 use kagari_base::{
@@ -12,13 +13,13 @@ use kagari_base::{
     identity::{
         ModuleIdentity,
         references::{DefinitionReferenceError, check_cancel},
-        wire::{DefinitionDecoding, DefinitionEncoding},
+        wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_exec::{
-    declarations::wire::{
-        declarations::TypeDeclarationRecord, native::NativeDeclarationRecord,
-        path::PathDeclarationRecord,
+    declarations::{
+        host::HostFieldRef,
+        wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
     },
     exec_types::{
         named::wire::{FunctionOriginRecord, NamedDeclarationRecord},
@@ -110,7 +111,7 @@ pub(in crate::artifact) struct BytecodeModuleRecord {
     #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     external_types: Vec<TypeDeclarationRecord>,
     #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
-    path_declarations: Vec<PathDeclarationRecord>,
+    host_fields: Vec<PortableDefinitionRef>,
     #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     native_imports: Vec<NativeImportRecord>,
     #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
@@ -129,8 +130,7 @@ pub(in crate::artifact) struct BytecodeModuleRecord {
     enumerations: Vec<EnumLayoutRecord>,
     #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     interface_tables: Vec<InterfaceTableRecordWire>,
-    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
-    paths: PathTable,
+
     #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     function_table: Vec<FunctionRecordWire>,
     #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
@@ -165,10 +165,13 @@ impl BytecodeModuleRecord {
                 .iter()
                 .map(|value| TypeDeclarationRecord::encode(value, encoding, cancel))
                 .collect::<Result<_, _>>()?,
-            path_declarations: value
-                .path_declarations
+            host_fields: value
+                .host_fields
                 .iter()
-                .map(|path| PathDeclarationRecord::encode(path, encoding, cancel))
+                .map(|field| {
+                    check_cancel(cancel)?;
+                    encoding.reference(field.field()).map_err(definition_error)
+                })
                 .collect::<Result<_, _>>()?,
             native_imports: value
                 .native_imports
@@ -204,7 +207,7 @@ impl BytecodeModuleRecord {
                 .iter()
                 .map(|value| InterfaceTableRecordWire::encode(value, encoding, cancel))
                 .collect::<Result<_, _>>()?,
-            paths: value.paths.clone(),
+
             function_table: value
                 .function_table
                 .iter()
@@ -263,10 +266,13 @@ impl BytecodeModuleRecord {
                 .into_iter()
                 .map(|value| value.decode(decoding, cancel))
                 .collect::<Result<_, _>>()?,
-            path_declarations: self
-                .path_declarations
+            host_fields: self
+                .host_fields
                 .into_iter()
-                .map(|path| path.decode(decoding, cancel))
+                .map(|field| {
+                    check_cancel(cancel)?;
+                    HostFieldRef::new(decoding.resolve(field).map_err(definition_error)?)
+                })
                 .collect::<Result<_, _>>()?,
             native_imports: self
                 .native_imports
@@ -302,7 +308,7 @@ impl BytecodeModuleRecord {
                 .into_iter()
                 .map(|value| value.decode(decoding, cancel))
                 .collect::<Result<_, _>>()?,
-            paths: self.paths,
+
             function_table: self
                 .function_table
                 .into_iter()

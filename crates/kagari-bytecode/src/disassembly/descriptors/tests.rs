@@ -8,28 +8,23 @@ use crate::{
     },
     instruction::{
         BytecodeInstruction as I, CallTarget, ConstantId, ConstantOperand,
-        ConstructionTarget as BytecodeConstruction, EnumId, FieldRef, InterfaceTableRef,
-        ModuleSlot, NativeImportId, PathId, Slot, StructId,
+        ConstructionTarget as BytecodeConstruction, EnumId, FieldRef, HostFieldId,
+        InterfaceTableRef, ModuleSlot, NativeImportId, Slot, StructId,
     },
     module::{
         BytecodeFunction, BytecodeModule, CallableTarget, InterfaceMethodSlot,
-        InterfaceParentRecord, InterfaceTableRecord, PathRecord,
+        InterfaceParentRecord, InterfaceTableRecord,
     },
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
-    abi::representation::ValueType,
     declarations::{
         FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
         callable::{CallableImplementation, MethodPolicy},
         host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::{
-            HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
-            HostVirtualSegmentDeclaration,
+            HostCallPolicy, HostFieldPolicy, HostFieldRef, HostFunctionEffects, HostPassingStyle,
+            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
         },
         reference::ReferenceAccess,
     },
@@ -370,7 +365,6 @@ fn interface_declaration(declaration: DefinitionId, interface: DefinitionId) -> 
 
 fn native_declaration(declaration: DefinitionId, binding: DefinitionId) -> NativeDeclaration {
     NativeDeclaration {
-        path_operation: None,
         declaration,
         concrete_result: Some(integer()),
         callable_requirements: vec![],
@@ -502,10 +496,7 @@ fn native_dependencies_use_declaration_owner_and_print_offline_contracts() {
     assert!(output.contains("may_read_immutable_configuration=true"));
 }
 
-#[test]
-fn paths_show_retained_facts_without_rebuilding_declarations() {
-    let mut owner = module("host");
-
+fn add_host_field(owner: &mut BytecodeModule) {
     let root = DefinitionId::root(owner.identity.clone()).unwrap();
     let player = child(&root, DefinitionKind::HostType, "Player");
     let field = child(&player, DefinitionKind::Field, "values");
@@ -517,69 +508,44 @@ fn paths_show_retained_facts_without_rebuilding_declarations() {
             kind: TypeDefKind::Host(HostTypePolicy {
                 ownership: HostTypeOwnership::HostRoot,
                 reflection: HostReflectionPolicy::Metadata,
-                path_access: PathAccess::ReadWrite,
             }),
             generic_params: vec![],
             bounds: vec![],
             fields: vec![FieldDef {
-                host_policy: Some(HostFieldPolicy {
-                    readable: true,
-                    path_access: PathAccess::ReadWrite,
-                }),
+                host_policy: Some(HostFieldPolicy { readable: true }),
                 visibility: Visibility::Public,
                 name: "values".into(),
-                ty: array.clone(),
+                ty: array,
                 mutable: true,
             }],
             variants: vec![],
         },
     });
-    let path = HostPathDeclaration {
-        root: player,
-        schema_epoch: 42,
-        access: PathAccess::ReadOnly,
-        segments: vec![
-            HostPathSegmentDeclaration::Field(field),
-            HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
-                slot: 2,
-                collection: array,
-                index: integer(),
-                result: integer(),
-                access: PathAccess::ReadOnly,
-            }),
-            HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
-                name: "adjust\n".into(),
-                result: integer(),
-                access: PathAccess::ReadOnly,
-            }),
-        ],
-    };
+    owner.host_fields.push(HostFieldRef::new(field).unwrap());
+}
 
-    // Pure presentation fixture: even unrelated unadmitted declarations must not
-    // be rebuilt by the renderer. Production admission remains with the verifier.
-    let fingerprint = 0x1234;
-    let mut unused = path.clone();
-    unused.schema_epoch = 99;
-    owner.path_declarations = vec![unused, path];
-    owner.paths.push(PathRecord {
-        contract_fingerprint: fingerprint,
-        id: PathId::new(0),
-        root_ty: ValueType::HostHandle,
-        result_ty: ValueType::I32,
-        read_only: true,
-        debug_name: "player\nvalues".into(),
-    });
-    owner.functions.push(body(vec![I::ReadPath {
-        dst: Slot::new(0),
-        root_or_view: Slot::new(1),
-        path: PathId::new(0),
-        dynamic_args: vec![],
-    }]));
+#[test]
+fn host_fields_show_the_declared_schema_once() {
+    let mut owner = module("host");
+    add_host_field(&mut owner);
+    owner.functions.push(body(vec![
+        I::HostGetField {
+            dst: Slot::new(0),
+            receiver: Slot::new(1),
+            field: HostFieldId::new(0),
+        },
+        I::HostSetField {
+            receiver: Slot::new(1),
+            field: HostFieldId::new(0),
+            value: Slot::new(0),
+        },
+    ]));
     let output = render(&program(vec![owner]), &[(0, 0)]);
-    assert!(output.contains(&format!("@0:path#0 id=0 fingerprint=0x{fingerprint:016x} root_physical=host_handle result_physical=i32 read_only=true")));
-    assert!(output.contains("name=\"player\\nvalues\""));
-    assert_eq!(output.matches("@0:path#0").count(), 1);
-    assert!(!output.contains("schema_epoch="));
+    assert!(
+        output.contains("::Player::values type=[i32] visibility=Public readable=true mutable=true"),
+        "{output}"
+    );
+    assert_eq!(output.matches("@0:host_field#0").count(), 1);
 }
 
 #[test]
@@ -591,6 +557,7 @@ fn every_direct_table_operand_is_collected_without_rendering_unselected_bodies()
         slot: 0,
     };
     let mut owner = module("operands");
+    add_host_field(&mut owner);
     // Only the referenced categories whose closure is inspected need records.
 
     let root = DefinitionId::root(owner.identity.clone()).unwrap();
@@ -700,41 +667,19 @@ fn every_direct_table_operand_is_collected_without_rendering_unselected_bodies()
             },
         ),
         (
-            Category::Path,
-            I::ReadPath {
+            Category::HostField,
+            I::HostGetField {
                 dst: r,
-                root_or_view: r,
-                path: PathId::new(0),
-                dynamic_args: vec![],
+                receiver: r,
+                field: HostFieldId::new(0),
             },
         ),
         (
-            Category::Path,
-            I::SetPath {
-                root_or_view: r,
-                path: PathId::new(0),
-                dynamic_args: vec![],
+            Category::HostField,
+            I::HostSetField {
+                receiver: r,
+                field: HostFieldId::new(0),
                 value: r,
-            },
-        ),
-        (
-            Category::Path,
-            I::ModifyPath {
-                dst: None,
-                root_or_view: r,
-                path: PathId::new(0),
-                dynamic_args: vec![],
-                op: crate::instruction::BinaryOp::Add,
-                value: r,
-            },
-        ),
-        (
-            Category::Path,
-            I::MakePathView {
-                dst: r,
-                root_or_view: r,
-                path: PathId::new(0),
-                dynamic_args: vec![],
             },
         ),
         (

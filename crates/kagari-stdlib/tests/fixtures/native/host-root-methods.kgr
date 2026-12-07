@@ -10,5 +10,9 @@ pub fn main(player: Player) -> i32 {
 }
 
 pub fn read(player: Player) -> i32 {
-    hp(player)
+    player.health
+}
+
+pub fn write(player: Player, health: i32) {
+    player.health = health;
 }

@@ -3,8 +3,8 @@ use crate::artifact::wire::definition_error;
 use crate::{
     artifact::wire::instruction::canonical_record,
     instruction::{
-        BytecodeInstruction, CallTarget, ConstantId, ConstructionTarget, EnumId, InterfaceTableRef,
-        ModuleSlot, PathId, RuntimeHelper, ScalarOperand, StructId,
+        BytecodeInstruction, CallTarget, ConstantId, ConstructionTarget, EnumId, HostFieldId,
+        InterfaceTableRef, ModuleSlot, RuntimeHelper, ScalarOperand, StructId,
     },
     module::{BytecodeFunction, BytecodeModule},
     program::{
@@ -22,7 +22,6 @@ use kagari_exec::{
     call_contracts::construction::evidence::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
-    declarations::wire::path::PathDeclarationRecord,
     exec_types::{ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication},
     ids::FunctionRef,
     updates::{
@@ -286,43 +285,22 @@ pub(super) fn extract(
                 *owner = ModuleRef::new(0);
                 *implementation = InterfaceTableRef::new(0);
             }
-            BytecodeInstruction::ReadPath { path, .. }
-            | BytecodeInstruction::SetPath { path, .. }
-            | BytecodeInstruction::ModifyPath { path, .. }
-            | BytecodeInstruction::MakePathView { path, .. } => {
-                let record = module
-                    .paths
-                    .get(path.index())
+            BytecodeInstruction::HostGetField { field, .. }
+            | BytecodeInstruction::HostSetField { field, .. } => {
+                let reference = module
+                    .host_fields
+                    .get(field.index())
                     .ok_or(UpdateError::InvalidEvidence)?;
-                let mut found = None;
-                for declaration in &module.path_declarations {
-                    budget.visit()?;
-                    if declaration
-                        .contract(&module.external_types)?
-                        .fingerprint()?
-                        == record.contract_fingerprint
-                    {
-                        found = Some(declaration);
-                        break;
-                    }
-                }
-                let declaration = found.ok_or(UpdateError::InvalidEvidence)?;
-                let encoding = references(declaration, &mut operands, cancel, budget)?;
-                operands.push(bytes(
-                    &PathDeclarationRecord::encode(declaration, &encoding, cancel)?,
-                    budget,
-                )?);
-                operands.push(bytes(
-                    &(record.root_ty, record.result_ty, record.read_only),
-                    budget,
-                )?);
+                // Slot types are already in the body header. The field ID identifies
+                // the declared accessor, independent of the module's operand numbering.
+                operands.push(CanonicalOperand::Declaration(reference.field().clone()));
                 add_call(
                     &mut body,
                     &mut operands,
                     CallRequirement::Unknown(UnknownReason::NativeReentry),
                     budget,
                 )?;
-                *path = PathId::new(0);
+                *field = HostFieldId::new(0);
             }
             _ => {}
         }

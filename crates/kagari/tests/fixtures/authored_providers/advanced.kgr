@@ -1,16 +1,8 @@
 pub host struct Player {
-    pub val hp: i32,
+    pub var hp: i32,
 }
 
 pub native fn player() -> Player;
-
-pub host struct Child {
-    pub val score: i32,
-}
-
-impl Player {
-    pub native fn read_nested_score(self, first: i32, second: i32) -> i32;
-}
 
 pub trait Read {
     fn baseline(self) -> i32;

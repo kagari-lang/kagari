@@ -17,7 +17,6 @@ use kagari_exec::declarations::{
     FnDecl, NativeDeclaration,
     callable::{CallableImplementation, MethodPolicy},
     host::HostCallPolicy,
-    path::NativePathOperation,
     reference::ReferenceAccess,
 };
 use kagari_runtime::{
@@ -191,8 +190,7 @@ pub struct NativeCallableContract {
     pub host_policy: Option<HostCallPolicy>,
     /// Short Rust payload access required by a checked Native method.
     pub receiver_access: Option<ReferenceAccess>,
-    /// A verified operation over an independently registered Host path.
-    pub path_operation: Option<NativePathOperation>,
+
     /// Ordered operation slots. Repeating a requirement retains both slots.
     pub callable_requirements: Vec<NativeCallableRequirement>,
     pub concrete_result: Option<Ty>,
@@ -387,7 +385,7 @@ impl CheckedNativeBinding {
                 signature,
             },
             declaration: self.id,
-            path_operation: contract.path_operation,
+
             concrete_result: contract.concrete_result,
             callable_requirements: contract.callable_requirements,
         };

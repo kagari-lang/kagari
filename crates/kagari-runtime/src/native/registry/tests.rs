@@ -2,7 +2,6 @@
 
 use crate::{
     Runtime,
-    host::path_fingerprint::AdmittedPaths,
     interpreter_tests::common::{compile_test_bytecode, round_trip_bytecode},
     module::VerifiedProgram,
     native::{
@@ -75,14 +74,14 @@ fn a_verified_sibling_does_not_supply_a_native_binding() {
     };
     let import = &provider.native_imports[0];
     let mut validated = DependencyValidation::default();
-    let paths = AdmittedPaths::default();
+
     runtime
         .native_entries
-        .link(import, consumer, &program, &mut validated, &paths)
+        .link(import, consumer, &program, &mut validated)
         .unwrap();
     let error = runtime
         .native_entries
-        .link(import, sibling, &program, &mut validated, &paths)
+        .link(import, sibling, &program, &mut validated)
         .unwrap_err();
     assert_eq!(
         error.kind(),

@@ -141,7 +141,7 @@ Effects, required safepoints, exact failures and success-only commits remain
 preserved. There are no logical charges or charge-only checkpoints, general phase
 engine or cancellation-policy change.
 
-Allocation, host access, borrows, declared interface checks, reflection, paths, calls and
+Allocation, Host field access, borrows, declared interface checks, reflection, calls and
 future GC-bearing native operations must use the shared runtime contracts. Their
 presence in MIR does not imply support by the current scalar backend.
 

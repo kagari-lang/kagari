@@ -11,7 +11,6 @@ pub mod names;
 pub mod native;
 pub mod ownership;
 pub mod package;
-pub mod path;
 pub mod reference;
 mod references;
 pub mod schema;
@@ -25,7 +24,6 @@ use crate::declarations::{
     callable::{CallableImplementation, MethodPolicy},
     host::{HostCallPolicy, HostFieldPolicy, HostTypePolicy},
     native::NativeStorageLayout,
-    path::NativePathOperation,
 };
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
@@ -72,7 +70,6 @@ impl FnDecl {
 /// methods absent from the public ABI. The function uses the same checked model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeDeclaration {
-    pub path_operation: Option<NativePathOperation>,
     /// Concrete value produced by Rust before a checked interface-result adapter.
     pub concrete_result: Option<Ty>,
     pub declaration: DefinitionId,
@@ -148,7 +145,7 @@ pub enum TypeDefKind {
     Enum,
     Native(NativeTypeConstructor),
     NativeStorage(NativeStorageLayout),
-    /// Address-free external object identity with declared manual path access.
+    /// Address-free external object identity with ownership and reflection policy.
     Host(HostTypePolicy),
 }
 
@@ -171,7 +168,7 @@ impl TypeDefKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldDef {
-    /// Specialized external path/read policy, valid only on a Host declaration.
+    /// Read policy, required on Host fields and absent on all other fields.
     pub host_policy: Option<HostFieldPolicy>,
     pub visibility: Visibility,
     pub name: String,

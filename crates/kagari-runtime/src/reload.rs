@@ -1,7 +1,7 @@
 use kagari_bytecode::{
     artifact::{
         ArtifactCompatibility, ArtifactFingerprint, ArtifactValidationError, KbcArtifact,
-        PathDescriptorFingerprint, PublicAbiFingerprint, VerifiedArtifact,
+        PublicAbiFingerprint, VerifiedArtifact,
     },
     module::BytecodeModule,
     program::{BytecodeProgram, verified::VerifiedBytecodeProgram},
@@ -89,8 +89,6 @@ pub enum ReloadValidationError {
     PublicExportComparisonLimit,
     #[error("reload update admission failed: {0}")]
     UpdateEvidence(String),
-    #[error("reload typed path fingerprints changed")]
-    PathFingerprintMismatch,
 }
 
 impl ReloadValidationError {
@@ -106,7 +104,6 @@ impl ReloadValidationError {
             Self::DeclarationContractMismatch { .. } => "KG_RELOAD_DECLARATION_CONTRACT_MISMATCH",
             Self::PublicExportMismatch => "KG_RELOAD_PUBLIC_EXPORT_MISMATCH",
             Self::PublicExportComparisonLimit => "KG_RELOAD_PUBLIC_EXPORT_COMPARISON_LIMIT",
-            Self::PathFingerprintMismatch => "KG_RELOAD_PATH_FINGERPRINT_MISMATCH",
             Self::UpdateEvidence(_) => "KG_RELOAD_UPDATE_EVIDENCE",
         }
     }
@@ -259,17 +256,6 @@ pub fn public_abi_fingerprints_for_module(
                     .map_err(|_| DefinitionReferenceError::InvalidContract)?,
                 fingerprint: ArtifactFingerprint::of_public_item(item)?,
             })
-        })
-        .collect()
-}
-
-pub fn path_fingerprints_for_module(module: &BytecodeModule) -> Vec<PathDescriptorFingerprint> {
-    module
-        .paths
-        .iter()
-        .map(|path| PathDescriptorFingerprint {
-            path: path.id,
-            fingerprint: ArtifactFingerprint::of_serialized(path),
         })
         .collect()
 }

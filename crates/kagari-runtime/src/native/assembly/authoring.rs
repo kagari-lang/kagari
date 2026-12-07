@@ -68,15 +68,6 @@ enum PendingPreparation {
 }
 
 impl PendingBinding {
-    /// Use the existing Host path service for a sealed Native path operation.
-    /// The declaration must include a matching operation and Host policy, and
-    /// its path must be installed with a separate storage adapter.
-    pub fn path_operation() -> Self {
-        Self::implementation_with_send(|preparation| {
-            NativeBinding::path_operation(&preparation.declaration().function)
-        })
-    }
-
     pub fn implementation<M, R>(adapter: impl NativeAdapter<M, R> + 'static) -> Self {
         Self(PendingPreparation::Local(Box::new(
             move |declaration, preparation| adapter.prepare(declaration, preparation.catalog()),

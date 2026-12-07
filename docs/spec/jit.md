@@ -60,7 +60,7 @@ with the interpreter in trap order, source location and completed effects.
 
 Current scalar safepoints have empty root maps. Future GC-bearing support requires
 physical maps implementing MIR's logical liveness/root facts. Missing native support
-for a valid root contract selects fallback before entry. Host calls and typed paths
+for a valid root contract selects fallback before entry. Host calls and direct Host field operations
 must preserve installed interface checks, scoped borrows, no-escape rules, generation
 validation and mutation commit guarantees through shared runtime services.
 

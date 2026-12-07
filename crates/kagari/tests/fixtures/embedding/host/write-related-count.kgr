@@ -1,0 +1,28 @@
+use left as api;
+
+fn main() -> i32 {
+    var target = api::make(7);
+    val original = target;
+    target.related.count = {
+        target = api::make(8);
+        api::rhs()
+    };
+    original.related.count * 100 + target.related.count
+}
+
+pub fn early_return() -> i32 {
+    api::make(7).related.count = {
+        api::rhs();
+        return 9;
+    };
+    0
+}
+
+pub fn declined() {
+    api::make(7).related.count = api::rhs() + 1;
+}
+
+pub fn write_readonly() {
+    val target = api::readonly(api::make(7).related);
+    target.count = target.count;
+}

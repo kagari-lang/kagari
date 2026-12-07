@@ -75,7 +75,7 @@ impl<R> Representation<R> {
                 )
                 | (
                     Self::Managed {
-                        kind: ObjectKind::HostRoot | ObjectKind::HostPath,
+                        kind: ObjectKind::HostRoot,
                         ..
                     },
                     ValueType::HostHandle

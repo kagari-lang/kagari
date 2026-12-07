@@ -25,18 +25,6 @@ pub(super) struct Budget {
 }
 
 impl Budget {
-    pub(super) fn projection(
-        &mut self,
-        state_bytes: &mut usize,
-        work: usize,
-        allocation: usize,
-        context: Context<'_>,
-    ) -> Result<(), MirVerificationError> {
-        self.work(work, context)?;
-        *state_bytes = state_bytes.saturating_add(allocation);
-        self.scratch(*state_bytes, context)
-    }
-
     pub(super) fn scratch(
         &self,
         bytes: usize,

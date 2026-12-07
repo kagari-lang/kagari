@@ -1,6 +1,6 @@
 use crate::{
     artifact::*,
-    instruction::{BytecodeInstruction, ConstantOperand, PathId, Slot},
+    instruction::{BytecodeInstruction, ConstantOperand, Slot},
     module::{BytecodeFunction, FunctionRecord},
     program::{BytecodeProgram, ModuleRef},
 };
@@ -11,10 +11,7 @@ use kagari_base::identity::{
 use kagari_exec::{
     declarations::{
         AssociatedConstDef, ConstDef, FieldDef, FnDecl, NativeDeclaration, TraitDef, TypeDef,
-        TypeDefKind,
-        callable::CallableImplementation,
-        host::PathAccess,
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
+        TypeDefKind, callable::CallableImplementation,
     },
     exec_types::{ConcreteFunctionIdentity, PublicItem, TraitContract},
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
@@ -106,42 +103,6 @@ fn char_pool_identity_is_distinct_from_integer_and_string_payloads() {
     assert_eq!(
         ConstantOperand::I64(65).numeric_payload(BuiltinType::Char),
         None
-    );
-}
-
-#[test]
-fn typed_path_operands_preflight_before_decoding_registers() {
-    let instruction: BytecodeInstruction = BytecodeInstruction::ReadPath {
-        dst: Slot::new(0),
-        root_or_view: Slot::new(1),
-        path: PathId::new(0),
-        dynamic_args: vec![Slot::new(2); MAX_ARTIFACT_NESTED_RECORDS + 1],
-    };
-    let mut artifact = KbcArtifact::from_program(
-        BytecodeProgram {
-            update_evidence: crate::program::updates::empty(),
-            exports: Default::default(),
-            root: ModuleRef::new(0),
-            modules: vec![BytecodeModule::default()],
-        },
-        Default::default(),
-        &Default::default(),
-    )
-    .unwrap();
-    artifact.program.modules[0]
-        .functions
-        .push(BytecodeFunction {
-            instructions: vec![instruction],
-            ..Default::default()
-        });
-    let bytes = codec()
-        .serialize(&wire::encode_artifact(&artifact, &Default::default()).unwrap())
-        .unwrap();
-    let error = KbcArtifact::from_bytes(&bytes).unwrap_err();
-    assert!(
-        error
-            .message()
-            .contains("instruction operand count limit exceeded")
     );
 }
 
@@ -473,7 +434,6 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
     native.modules[0]
         .native_declarations
         .push(NativeDeclaration {
-            path_operation: None,
             declaration: declaration.clone(),
             function,
             callable_requirements: vec![],
@@ -568,7 +528,7 @@ fn deep_abi_types_are_rejected_before_artifact_fingerprinting() {
 }
 
 #[test]
-fn nested_layout_and_host_path_counts_are_bounded_on_all_artifact_routes() {
+fn nested_layout_and_abi_counts_are_bounded_on_all_artifact_routes() {
     let valid = BytecodeProgram {
         update_evidence: crate::program::updates::empty(),
         exports: Default::default(),
@@ -608,20 +568,6 @@ fn nested_layout_and_host_path_counts_are_bounded_on_all_artifact_routes() {
         }],
     });
     cases.push(enumeration);
-
-    let mut host_path = valid.clone();
-    host_path.modules[0]
-        .path_declarations
-        .push(HostPathDeclaration {
-            root: id(DefinitionKind::HostType),
-            segments: vec![
-                HostPathSegmentDeclaration::Field(field_id);
-                MAX_ARTIFACT_NESTED_RECORDS + 1
-            ],
-            access: PathAccess::ReadOnly,
-            schema_epoch: 0,
-        });
-    cases.push(host_path);
 
     let mut public_abi = valid.clone();
     public_abi.modules[0]
@@ -979,6 +925,7 @@ fn section_wire_ids_keep_the_exact_source_gap() {
         (ArtifactSectionId::Debug, 15),
         (ArtifactSectionId::Signatures, 16),
         (ArtifactSectionId::ExactSource, 18),
+        (ArtifactSectionId::HostFields, 19),
     ] {
         let bytes = id.to_le_bytes();
         assert_eq!(codec().serialize(&section).unwrap(), bytes);
@@ -987,9 +934,11 @@ fn section_wire_ids_keep_the_exact_source_gap() {
             section
         );
     }
-    assert!(
-        codec()
-            .deserialize::<ArtifactSectionId>(&17u32.to_le_bytes())
-            .is_err()
-    );
+    for retired in [10u32, 17] {
+        assert!(
+            codec()
+                .deserialize::<ArtifactSectionId>(&retired.to_le_bytes())
+                .is_err()
+        );
+    }
 }

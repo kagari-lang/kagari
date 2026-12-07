@@ -1,11 +1,8 @@
 //! Nominal host dependencies include signatures and layouts, even without a call.
 
-use crate::declarations::{FnDecl, NativeDeclaration, TypeDeclaration};
 use crate::{
-    exec_types::{
-        PublicItem,
-        named::{NamedContract, NamedDeclaration},
-    },
+    declarations::{FnDecl, TypeDeclaration},
+    exec_types::PublicItem,
     layout::{EnumLayout, LayoutValidationError, StructLayout},
 };
 use kagari_base::{
@@ -16,54 +13,6 @@ use kagari_types::ty::{Ty, TyKind};
 use std::{collections::BTreeSet, slice};
 
 pub mod external;
-
-/// An unused explicit operation must still be an ordinary declared function or
-/// a method of a concrete inherent impl for the root (never a trait default).
-/// The Native template is the only record that owns its operation.
-pub fn validate_path_operations(
-    declarations: &[NativeDeclaration],
-    named: &[NamedDeclaration],
-    schemas: &[TypeDeclaration],
-    cancel: &CancellationToken,
-) -> Result<(), LayoutValidationError> {
-    for declaration in declarations {
-        let Some(operation) = &declaration.path_operation else {
-            continue;
-        };
-        cancel
-            .check()
-            .map_err(|_| LayoutValidationError::Cancelled)?;
-        declaration
-            .validate_path_operation(schemas)
-            .map_err(|_| LayoutValidationError::Invalid)?;
-        let lookup = |id: &DefinitionId| {
-            named
-                .iter()
-                .find(|item| &item.declaration == id)
-                .map(|item| &item.contract)
-        };
-        if !matches!(lookup(&declaration.declaration), Some(NamedContract::Function(function)) if function == &declaration.function)
-        {
-            return Err(LayoutValidationError::Invalid);
-        }
-        let parent = (declaration.declaration)
-            .parent()
-            .ok_or(LayoutValidationError::Invalid)?;
-        if !parent.is_root() {
-            let Some(NamedContract::Implementation(header)) = lookup(parent) else {
-                return Err(LayoutValidationError::Invalid);
-            };
-            if header.trait_type.is_some()
-                || !header.generic_params.is_empty()
-                || !header.bounds.is_empty()
-                || header.receiver != Ty::host(operation.path.root.clone())
-            {
-                return Err(LayoutValidationError::Invalid);
-            }
-        }
-    }
-    Ok(())
-}
 
 pub fn references(
     items: &[PublicItem],

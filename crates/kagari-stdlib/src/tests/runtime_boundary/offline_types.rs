@@ -9,7 +9,7 @@ use kagari_exec::declarations::{
     fingerprint,
     host::{
         HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
     },
     module::{ImplDecl, ModuleDecl},
 };
@@ -38,14 +38,7 @@ fn field(name: &str, ty: Ty, writable: bool) -> FieldDef {
         ty,
         visibility: Visibility::Public,
         mutable: writable,
-        host_policy: Some(HostFieldPolicy {
-            readable: true,
-            path_access: if writable {
-                PathAccess::ReadWrite
-            } else {
-                PathAccess::ReadOnly
-            },
-        }),
+        host_policy: Some(HostFieldPolicy { readable: true }),
     }
 }
 
@@ -53,7 +46,6 @@ fn policy() -> HostTypePolicy {
     HostTypePolicy {
         ownership: HostTypeOwnership::HostRoot,
         reflection: HostReflectionPolicy::Metadata,
-        path_access: PathAccess::ReadWrite,
     }
 }
 
@@ -363,14 +355,7 @@ fn type_contract_changes_reject_artifacts_before_publication_but_documentation_d
         let mut changed = original.clone();
         match change {
             0 => changed.types[0].fields[1].ty = Ty::builtin(BuiltinType::I64),
-            1 => {
-                changed.types[0].fields[1].mutable = false;
-                changed.types[0].fields[1]
-                    .host_policy
-                    .as_mut()
-                    .unwrap()
-                    .path_access = PathAccess::ReadOnly;
-            }
+            1 => changed.types[0].fields[1].mutable = false,
             2 => {
                 changed.implementations[0].methods[0]
                     .host_policy

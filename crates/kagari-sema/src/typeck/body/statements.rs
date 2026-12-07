@@ -11,7 +11,10 @@ use crate::{
     },
     types::TyExt,
 };
-use kagari_base::span::Span;
+use kagari_base::{
+    identity::{DefinitionKind, definition::DefinitionId},
+    span::Span,
+};
 use kagari_hir::hir::{
     expr::{Condition, ops::BinaryOp},
     ids::{BlockId, StmtId},
@@ -166,6 +169,21 @@ impl<'a> BodyChecker<'a> {
                 ) else {
                     return;
                 };
+                // Only the final selected field is written; its receiver may come from a getter.
+                if op.is_some()
+                    && self
+                        .type_table
+                        .place_field(*target)
+                        .and_then(DefinitionId::parent)
+                        .and_then(DefinitionId::kind)
+                        == Some(DefinitionKind::HostType)
+                {
+                    self.diagnostics.push(
+                        Diagnostic::error(DiagnosticKind::CompoundAssignmentToHostField)
+                            .with_span(self.lowered.module.place_span(*target)),
+                    );
+                    return;
+                }
                 let completes = completes && target_completes;
                 if completes && let (Some(op), Some(expected)) = (op, &target_ty) {
                     self.infer_binary_type(

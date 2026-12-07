@@ -1,0 +1,304 @@
+use super::compile;
+use crate::{CraneliftBackend, tests::mir_with_options};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::{
+    program::{CompactProgram, Origin},
+    verify::VerifiedCompactProgram,
+    wire,
+    word::{DecodedInstruction, Opcode, decode_at, encode},
+};
+use kagari_compiler::{
+    bytecode::compact_emit::emit_with_level, source::lower::instances::MirLoweringOptions,
+};
+use kagari_exec::{
+    abi::{
+        native::ExecutableEntryPoint,
+        native_call::{
+            JIT_STATUS_CANCELLED, JIT_STATUS_INTEGER_OVERFLOW, JIT_STATUS_OK, JitCompiledFunction,
+            JitValue, NativeHelperTable, NativeInvocationContext,
+        },
+    },
+    ids::FunctionRef,
+    native::NativeCompilationProduct,
+};
+use kagari_mir::passes::{OptLevel, PassOptions};
+use rstest::rstest;
+use std::{cell::RefCell, ffi::c_void, mem, ptr};
+
+const ADD: &str = include_str!("../../tests/fixtures/scalar-add.kgr");
+const BOOL: &str = include_str!("../../tests/fixtures/scalar-bool.kgr");
+const NARROW: &str = include_str!("../../tests/fixtures/scalar-narrow.kgr");
+const OVERFLOW: &str = include_str!("../../tests/fixtures/scalar-overflow.kgr");
+const IMMEDIATES: &str = include_str!("../../tests/fixtures/scalar-immediates.kgr");
+const SUB_OVERFLOW: &str = include_str!("../../tests/fixtures/scalar-sub-overflow.kgr");
+const MUL_OVERFLOW: &str = include_str!("../../tests/fixtures/scalar-mul-overflow.kgr");
+const UNWRITTEN: JitValue = JitValue {
+    tag: u8::MAX,
+    _padding: [0; 7],
+    payload: 91,
+};
+
+fn unoptimized_mir_options() -> MirLoweringOptions {
+    MirLoweringOptions {
+        optimization: PassOptions {
+            level: OptLevel::None,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn emit_source(source: &str) -> CompactProgram {
+    let options = unoptimized_mir_options();
+    let mir = mir_with_options(source, &options);
+    emit_with_level(&mir, OptLevel::None, &options.cancel).unwrap()
+}
+
+fn emit_pair(source: &str) -> [(VerifiedCompactProgram, FunctionRef); 2] {
+    // Vary compact emission only, not the already-verified MIR input.
+    let options = unoptimized_mir_options();
+    let mir = mir_with_options(source, &options);
+    [OptLevel::None, OptLevel::Release]
+        .map(|level| round_trip(emit_with_level(&mir, level, &options.cancel).unwrap()))
+}
+
+fn round_trip(program: CompactProgram) -> (VerifiedCompactProgram, FunctionRef) {
+    let cancel = CancellationToken::default();
+    let bytes = wire::encode(&program, &cancel).unwrap();
+    drop(program);
+    let decoded = wire::decode(&bytes, &cancel).unwrap();
+    let verified = VerifiedCompactProgram::new(decoded, &cancel).unwrap();
+    let id = main_id(verified.program());
+    (verified, id)
+}
+
+fn main_id(program: &CompactProgram) -> FunctionRef {
+    let root = &program.modules[program.root.index()].identity;
+    let index = program
+        .functions
+        .iter()
+        .position(|function| {
+            function.identity.module() == root
+                && function.identity.declaration.name() == Some("main")
+        })
+        .unwrap();
+    FunctionRef::new(index)
+}
+
+struct Polls {
+    pcs: RefCell<Vec<u64>>,
+    cancel_at: Option<u64>,
+}
+
+unsafe extern "C" fn poll(context: *const c_void, pc: u64) -> i32 {
+    // SAFETY: the harness supplies a live shared Polls and code does not retain it.
+    let polls = unsafe { &*context.cast::<Polls>() };
+    polls.pcs.borrow_mut().push(pc);
+    if polls.cancel_at == Some(pc) {
+        JIT_STATUS_CANCELLED
+    } else {
+        JIT_STATUS_OK
+    }
+}
+
+fn run(
+    program: &VerifiedCompactProgram,
+    id: FunctionRef,
+    cancel_at: Option<u64>,
+) -> (NativeCompilationProduct, i32, JitValue, Vec<u64>) {
+    let product = {
+        let backend = CraneliftBackend::for_host().unwrap();
+        compile(&backend, program, id).unwrap()
+    };
+    let (status, result, pcs) = invoke(&product, cancel_at);
+    (product, status, result, pcs)
+}
+
+fn invoke(product: &NativeCompilationProduct, cancel_at: Option<u64>) -> (i32, JitValue, Vec<u64>) {
+    let ExecutableEntryPoint::Native { address, .. } = &product.artifact.code.entry else {
+        panic!("compact lift must execute finalized native code");
+    };
+    assert_ne!(*address, 0);
+    let polls = Polls {
+        pcs: RefCell::new(Vec::new()),
+        cancel_at,
+    };
+    let helpers = NativeHelperTable {
+        poll_execution: poll,
+    };
+    let context = NativeInvocationContext {
+        runtime: ptr::from_ref(&polls).cast(),
+        helpers: &helpers,
+    };
+    let mut result = UNWRITTEN;
+    // SAFETY: compact compile emitted this finalized host entry with exactly the
+    // JitCompiledFunction C ABI. The product owns its code through the call; the
+    // aligned context, callback state/table, and writable result are live and
+    // disjoint. This scalar subset only uses them synchronously and retains none.
+    let status = unsafe {
+        let entry = mem::transmute::<usize, JitCompiledFunction>(*address);
+        entry(&context, &mut result)
+    };
+    (status, result, polls.pcs.into_inner())
+}
+
+#[rstest]
+#[case::i32(ADD, JitValue::i32(42), &[0, 3])]
+#[case::bool(BOOL, JitValue::bool(true), &[0])]
+fn compact_native_polls_before_publishing_scalar_result(
+    #[case] source: &str,
+    #[case] expected: JitValue,
+    #[case] body_polls: &[u64],
+) {
+    let (program, id) = round_trip(emit_source(source));
+    let return_pc = word_pc(program.instructions(id).unwrap(), Opcode::ReturnScalar);
+    let expected_polls = [body_polls, &[return_pc]].concat();
+    let (product, status, result, pcs) = run(&program, id, Some(return_pc));
+    assert_eq!(status, JIT_STATUS_CANCELLED);
+    assert_eq!(result, UNWRITTEN);
+    assert_eq!(pcs, expected_polls);
+    let safepoint = product.artifact.safepoints.last().unwrap();
+    assert_eq!(safepoint.instruction_offset as u64, return_pc);
+    assert_source_origin(&program, id, return_pc, source, source.trim_end());
+
+    let (status, result, pcs) = invoke(&product, None);
+    assert_eq!(status, JIT_STATUS_OK);
+    assert_eq!(result, expected);
+    assert_eq!(pcs, expected_polls);
+}
+
+#[test]
+fn compact_native_overflow_reports_word_pc_and_source_span() {
+    let mut emitted = emit_source(OVERFLOW);
+    let id = main_id(&emitted);
+    let function = &mut emitted.functions[id.index()];
+    let entry = decode_at(&function.words, 0).unwrap();
+    assert_eq!(entry.opcode, Opcode::Poll);
+    let load = decode_at(&function.words, entry.next_pc).unwrap();
+    assert_eq!(load.opcode, Opcode::LoadConst);
+    // Keep the same verified operation with an extension word so a mistakenly
+    // reported instruction ordinal cannot agree with the actual trap word PC.
+    let wide = encode(Opcode::LoadConstWide, load.operands).unwrap();
+    function
+        .words
+        .splice(load.start_pc..load.next_pc, wide.as_words().iter().copied());
+    for entry in &mut function.debug.origins {
+        if entry.pc as usize >= load.next_pc {
+            entry.pc += 1;
+        }
+    }
+    let (program, id) = round_trip(emitted);
+    let code = program.instructions(id).unwrap();
+    let add = &code[3];
+    assert_eq!(add.opcode, Opcode::AddI32);
+    assert_eq!(add.start_pc, 4);
+    assert!(
+        code[4..]
+            .iter()
+            .any(|instruction| instruction.opcode == Opcode::SubI32)
+    );
+
+    let (product, status, result, pcs) = run(&program, id, None);
+    assert_eq!(status, JIT_STATUS_INTEGER_OVERFLOW);
+    assert_eq!(result, UNWRITTEN);
+    assert_eq!(pcs, [0, 4]);
+    let [_, trap_poll, _, _] = product.artifact.safepoints.as_slice() else {
+        panic!("expected entry, both arithmetic safepoints, and return");
+    };
+    assert_eq!(trap_poll.instruction_offset, 4);
+    assert_eq!(product.artifact.code.traps[0].instruction_offset, 4);
+    assert_source_origin(&program, id, pcs[1], OVERFLOW, "2147483647 + 1");
+
+    let (status, result, pcs) = invoke(&product, Some(4));
+    assert_eq!(status, JIT_STATUS_CANCELLED);
+    assert_eq!(result, UNWRITTEN);
+    assert_eq!(pcs, [0, 4]);
+}
+
+#[test]
+fn compact_native_i32_immediates_preserve_values() {
+    let opcodes = [
+        [Opcode::AddI32, Opcode::SubI32, Opcode::MulI32],
+        [Opcode::AddI32Imm, Opcode::SubI32Imm, Opcode::MulI32Imm],
+    ];
+    for ((program, id), [add, sub, mul]) in emit_pair(IMMEDIATES).into_iter().zip(opcodes) {
+        let code = program.instructions(id).unwrap();
+        let expected_polls =
+            [Opcode::Poll, add, sub, mul, Opcode::ReturnScalar].map(|opcode| word_pc(code, opcode));
+        let (_, status, result, pcs) = run(&program, id, None);
+        assert_eq!(status, JIT_STATUS_OK);
+        assert_eq!(result, JitValue::i32(-2032));
+        assert_eq!(pcs, expected_polls);
+    }
+}
+
+#[rstest]
+#[case::add(OVERFLOW, "2147483647 + 1", [Opcode::AddI32, Opcode::AddI32Imm])]
+#[case::sub(SUB_OVERFLOW, "-2147483648 - 1", [Opcode::SubI32, Opcode::SubI32Imm])]
+#[case::mul(MUL_OVERFLOW, "1073741824 * 2", [Opcode::MulI32, Opcode::MulI32Imm])]
+fn compact_native_i32_immediates_preserve_overflow_and_cancellation(
+    #[case] source: &str,
+    #[case] expression: &str,
+    #[case] opcodes: [Opcode; 2],
+) {
+    for ((program, id), opcode) in emit_pair(source).into_iter().zip(opcodes) {
+        let code = program.instructions(id).unwrap();
+        let expected_polls = [Opcode::Poll, opcode].map(|opcode| word_pc(code, opcode));
+        let (product, status, result, pcs) = run(&program, id, None);
+        assert_eq!(status, JIT_STATUS_INTEGER_OVERFLOW);
+        assert_eq!(result, UNWRITTEN);
+        assert_eq!(pcs, expected_polls);
+        let reported_pc = pcs[1];
+        let trap = &product.artifact.code.traps[0];
+        assert_eq!(trap.instruction_offset as u64, reported_pc);
+        assert_eq!(trap.reason, "integer overflow");
+        assert_source_origin(&program, id, reported_pc, source, expression);
+
+        let (status, result, pcs) = invoke(&product, Some(reported_pc));
+        assert_eq!(status, JIT_STATUS_CANCELLED);
+        assert_eq!(result, UNWRITTEN);
+        assert_eq!(pcs, expected_polls);
+    }
+}
+
+fn word_pc(code: &[DecodedInstruction], opcode: Opcode) -> u64 {
+    code.iter()
+        .find(|instruction| instruction.opcode == opcode)
+        .unwrap_or_else(|| panic!("missing {opcode} in verified compact code"))
+        .start_pc as u64
+}
+
+fn assert_source_origin(
+    program: &VerifiedCompactProgram,
+    id: FunctionRef,
+    pc: u64,
+    source: &str,
+    expression: &str,
+) {
+    let origin = program
+        .function(id)
+        .unwrap()
+        .debug
+        .origins
+        .iter()
+        .find(|origin| u64::from(origin.pc) == pc)
+        .unwrap();
+    let start = source.find(expression).unwrap() as u32;
+    let end = start + expression.len() as u32;
+    assert_eq!(
+        origin.origin,
+        Origin::Source {
+            file: 0,
+            span: start..end
+        }
+    );
+}
+
+#[test]
+fn compact_native_rejects_narrow_integer_despite_its_legacy_carrier() {
+    let (program, id) = round_trip(emit_source(NARROW));
+    let backend = CraneliftBackend::for_host().unwrap();
+    let error = compile(&backend, &program, id).unwrap_err();
+    assert!(error.is_unsupported());
+    assert!(error.diagnostics[0].message.contains("i16"), "{error:?}");
+}

@@ -142,7 +142,6 @@ impl OwnedResult {
                 ObjectKind::Closure => "closure",
                 ObjectKind::Cell => "cell",
                 ObjectKind::HostRoot => "host_root",
-                ObjectKind::HostPath => "host_path_view",
 
                 ObjectKind::String => unreachable!("String handled above"),
             },

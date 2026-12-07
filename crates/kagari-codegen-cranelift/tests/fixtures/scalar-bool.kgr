@@ -1,0 +1,4 @@
+fn main() -> bool {
+    val result = true;
+    result
+}

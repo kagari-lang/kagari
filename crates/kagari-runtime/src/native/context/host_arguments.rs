@@ -1,11 +1,10 @@
-//! Shared Host passing narrows a path without changing the caller's view.
+//! Shared Host passing narrows a capability without changing the caller's view.
 use crate::{
     Runtime,
     error::RuntimeError,
     execution::roots::{ExecutionRoots, ValueBank},
     native::{binding::NativeResult, context::NativeCall, conversion::arguments::ArgumentValues},
     value::{kind::ObjectKind, view::ValueView},
-    value_check,
 };
 use kagari_exec::declarations::host::HostPassingStyle;
 use kagari_gc::error::GcError;
@@ -29,14 +28,10 @@ impl<'call> NativeCall<'call> {
                 continue;
             }
             let original = self.argument(index)?;
-            if original.kind() != Some(ObjectKind::HostPath) {
+            if original.kind() != Some(ObjectKind::HostRoot) {
                 continue;
             }
-            let narrowed = self.shared_alias(original)?;
-            if !value_check::matches_protected(self.runtime, self.owner, parameter, &original)? {
-                return Err(invalid());
-            }
-            if let Some(narrowed) = narrowed {
+            if let Some(narrowed) = self.shared_alias(original)? {
                 let arguments = match restricted {
                     Some(arguments) => arguments,
                     None => {

@@ -12,7 +12,7 @@ use kagari_exec::{
         callable::CallableImplementation,
         host::{
             HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
-            HostTypePolicy, PathAccess,
+            HostTypePolicy,
         },
     },
     exec_types::{PublicItem, named::NamedContract},
@@ -107,7 +107,6 @@ pub(super) fn readable_sources_with(
         },
         callable_requirements: vec![],
         concrete_result: None,
-        path_operation: None,
     };
     let host_method = |method, occurrence| {
         let implementation = child(&module, DefinitionKind::Impl, "", occurrence);
@@ -178,7 +177,6 @@ pub(super) fn readable_sources_with(
             kind: TypeDefKind::Host(HostTypePolicy {
                 ownership: HostTypeOwnership::Opaque,
                 reflection: HostReflectionPolicy::Hidden,
-                path_access: PathAccess::None,
             }),
             fields: vec![],
             variants: vec![],
@@ -192,7 +190,7 @@ pub(super) fn readable_sources_with(
         bindings,
         HostRegistrations {
             types: vec![schema],
-            paths: vec![],
+            fields: vec![],
         },
         &cancel,
     )

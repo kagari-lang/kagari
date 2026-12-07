@@ -27,7 +27,6 @@ use kagari_exec::declarations::{
     callable::{CallableImplementation, MethodPolicy},
     host::{
         HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
-        PathAccess,
     },
     module::ModuleDecl,
 };
@@ -415,7 +414,6 @@ fn immutable_configuration_contracts_are_portable_and_reject_shared_objects() {
         kind: TypeDefKind::Host(HostTypePolicy {
             ownership: HostTypeOwnership::Opaque,
             reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::None,
         }),
         generic_params: vec![],
         bounds: vec![],

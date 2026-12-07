@@ -162,7 +162,7 @@ fn transition(stack: ExecutionStack<'_>) {
 #[test]
 fn declined_parking_retains_activation_for_retry_and_errors_retain_trace() {
     let mut runtime = Runtime::default();
-    let (host, path) = layouts::host_values(&mut runtime, 2);
+    let host = layouts::host_root(&mut runtime, 2);
     let module = module(&mut runtime, 1, false);
     let owner = runtime
         .start_owned_execution(&module, FunctionRef::new(0), &[], Default::default())
@@ -172,8 +172,7 @@ fn declined_parking_retains_activation_for_retry_and_errors_retain_trace() {
         .as_mut()
         .unwrap()
         .with(|runtime, stack| {
-            let value = transient_tuple(runtime, &path);
-            set_rooted(runtime, stack, &value);
+            stack.current_mut(runtime)?.native_entry = NativeEntryState::Running;
             Ok(())
         })
         .unwrap();
@@ -201,6 +200,7 @@ fn declined_parking_retains_activation_for_retry_and_errors_retain_trace() {
         .unwrap()
         .with(|runtime, stack| {
             assert_eq!(runtime.capture_error_trace().frames.len(), 1);
+            stack.current_mut(runtime)?.native_entry = NativeEntryState::Script;
             let value = transient_tuple(runtime, &host);
             set_rooted(runtime, stack, &value);
             Ok(())

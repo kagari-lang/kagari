@@ -8,7 +8,6 @@ use crate::{
         context::{LinkedCallable, NativeCall},
         conversion::context::ConversionContext,
         declarations::SelectedCall,
-        host::path::LinkedPathOperation,
         primitive::NativePrimitive,
         result::LinkedResultAdapter,
         types::Type,
@@ -105,7 +104,6 @@ pub struct NativeBinding {
 pub(crate) enum BindingEntry {
     Callback(Arc<ErasedNativeEntry>),
     Primitive(NativePrimitive),
-    PathOperation,
 }
 
 impl fmt::Debug for NativeBinding {
@@ -152,24 +150,6 @@ impl NativeBinding {
             requirement_owner: None,
             receiver_access: None,
         }
-    }
-
-    pub(crate) fn path_operation(declaration: &FnDecl) -> NativeResult<Self> {
-        let policy = declaration.host_policy.clone().ok_or_else(|| {
-            RuntimeError::metadata_conflict(
-                "native path operation requires an explicit Host policy",
-            )
-        })?;
-        Ok(Self {
-            arguments: vec![Codec::Value; declaration.signature.params.len()].into(),
-            result: Codec::Value,
-            host_policy: Some(policy),
-            entry: BindingEntry::PathOperation,
-            converted_result: true,
-            receiver_access: None,
-            requirement_owner: None,
-            prepare_mapping: None,
-        })
     }
 
     pub(crate) fn check_policies(&self, declaration: &FnDecl) -> NativeResult<()> {
@@ -230,7 +210,6 @@ impl NativeBinding {
 pub struct LinkedNativeFunction {
     pub(crate) declaration: DefinitionId,
     pub(crate) binding: NativeBinding,
-    pub(crate) path_operation: Option<LinkedPathOperation>,
     pub(crate) signature: Signature,
     pub(crate) prepared_signature: OnceLock<ScopedSignature>,
     pub(crate) selected: Box<[LinkedCallable]>,

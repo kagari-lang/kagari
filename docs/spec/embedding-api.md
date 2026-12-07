@@ -109,7 +109,11 @@ provides two ways to acquire source before preparing Rust bindings:
 | `install_package_providers(inputs, bindings, host, cancel)` | A complete `&ProgramInputs` closure, with exact package selections, importer-local aliases and captured physical documents. Uses no declaration export. |
 
 Both consume a `Vec<NativeBindings<'_>>` and separate `HostRegistrations`; use
-`HostRegistrations::default()` when no Host schemas or paths are needed. Each
+`HostRegistrations::default()` when no Host schemas or field bindings are needed.
+Otherwise supply `HostRegistrations { types, fields }`: exact checked Host schemas
+in `types` and `(HostFieldRef, HostFieldBinding)` entries in `fields`. Each bound
+field requires a getter and a prepared setter exactly when mutable. See
+[Host field registration](host-interop.md#host-field-registration). Each Native
 binding set borrows a `kagari::declaration_export::ModuleDecl` matching the
 selected physical module owner and exact text. A matching signature alone is
 insufficient. [`NativeTarget`](../../crates/kagari/src/engine/source_bindings.rs)
@@ -395,7 +399,7 @@ shared external fields in reads and assignment paths. Only the field name select
 that identity; the receiver and `.` return `None`, including for a rejected write
 path. Look up the name in the matching snapshot's owning declarations to recover
 the field's source location.
-This query does not select a storage path or invoke a callback.
+This query does not select a runtime binding or invoke a callback.
 
 `FileQueries::definition_at(offset)` applies the same name-only rule to checked
 source field reads, writes and method calls. A receiver position resolves its own
@@ -580,7 +584,7 @@ DebugController
   owns debugger sessions, breakpoint registries, pause state, and debugger events
 
 HostRegistry
-  owns registered host types, functions, interfaces, paths, and metadata
+  owns registered Host types, functions, interfaces, field bindings and metadata
 
 ModuleLoader
   resolves source modules, bytecode artifacts, package roots, and imports
@@ -744,7 +748,7 @@ Live roots and scoped host access belong to Runtime.
 `Runtime::replace_program` stages and validates the candidate before publishing,
 following [module-activation.md](module-activation.md). Validation errors retain their
 reload codes.
-Reload preserves the existing module identities, public ABI and typed-path contracts.
+Reload preserves existing module identities, public ABI and required Host contracts.
 [Public namespace continuity](module-activation.md#public-namespace-continuity)
 defines compatible paths, canonical namespace identities, alias retargeting and the
 separate root-entry contract. Export mismatches report
@@ -850,7 +854,7 @@ session's cancellation and exact admitted entry. The explicit named-entry policy
 
 `kagari_runtime::Runtime::with_host_scope` reserves the mutable runtime and supplies an invariant
 `HostScope`. Use `scope.import` to admit a rooted value, such as a registered Host
-root or typed path view. The scope protects call-local values; it does not lend
+root handle. The scope protects call-local values; it does not lend
 arbitrary Rust storage as a script argument.
 
 Inside that scope, Runtime::execute_scoped(scope, loaded, entry, values,
@@ -869,7 +873,7 @@ Results that fail Host retention checks cannot escape. Scope exit
 releases temporary protection on success, failure and supported Rust unwind;
 it does not revoke independently retained Host roots. See the
 [manual Host adapter tests](../../crates/kagari-stdlib/src/tests/execution/native_boundary/native_boundary_conversion/host_adapter.rs)
-for scoped calls with registered roots and typed paths.
+for scoped calls with registered roots.
 
 ## Typed native registration
 
@@ -1074,11 +1078,11 @@ The host registry supports explicit registration of:
 - host functions
 - host constructors or factories, when allowed
 - host-backed roots
-- typed path descriptors
+- exact Host field bindings checked against their owner schema
 - trait/interface implementations for host values
 - declared reflection metadata exposed to tooling
 
-Registration must produce stable metadata identities used by type checking, bytecode validation, typed path mutation, hot reload, and optional JIT compilation.
+Registration must produce stable metadata identities used by type checking, bytecode validation, direct Host field access, hot reload, and optional JIT compilation.
 
 ## Type and Function Registration
 
@@ -1096,7 +1100,7 @@ Host type registration records:
 - script-visible name
 - ownership model
 - exposed fields and methods
-- typed path access policy
+- field readability, mutability and visibility
 - reflection exposure policy
 - reload and layout fingerprint
 
@@ -1136,9 +1140,9 @@ Runtime failures return classified errors:
 - type or bytecode verification failure
 - execution-phase violation
 - resource limit exceeded
-- host call failure
-- typed path validation failure
-- stale module or host root
+- host call failure (including access through a retired or foreign Host root)
+- typed public lookup path validation failure
+- stale module handle
 - reload validation failure
 - engine invariant violation
 
@@ -1161,7 +1165,7 @@ The runtime validates:
 - type identities and layouts
 - interface tables
 - host registrations
-- typed path descriptors
+- exact Host field bindings checked against their owner schema
 - bytecode verifier metadata
 
 Publication requires a serialized host-top-level boundary with no active synchronous

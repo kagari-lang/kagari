@@ -118,10 +118,11 @@ pub struct FieldRef {
     pub slot: u32,
 }
 
+/// Index into the enclosing bytecode module's Host field table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct PathId(u32);
+pub struct HostFieldId(u32);
 
-impl PathId {
+impl HostFieldId {
     pub fn new(index: usize) -> Self {
         Self(index as u32)
     }
@@ -480,31 +481,15 @@ pub enum BytecodeInstruction {
         index: Slot,
         value: Slot,
     },
-    ReadPath {
+    HostGetField {
         dst: Slot,
-        root_or_view: Slot,
-        path: PathId,
-        dynamic_args: Vec<Slot>,
+        receiver: Slot,
+        field: HostFieldId,
     },
-    SetPath {
-        root_or_view: Slot,
-        path: PathId,
-        dynamic_args: Vec<Slot>,
+    HostSetField {
+        receiver: Slot,
+        field: HostFieldId,
         value: Slot,
-    },
-    ModifyPath {
-        dst: Option<Slot>,
-        root_or_view: Slot,
-        path: PathId,
-        dynamic_args: Vec<Slot>,
-        op: BinaryOp,
-        value: Slot,
-    },
-    MakePathView {
-        dst: Slot,
-        root_or_view: Slot,
-        path: PathId,
-        dynamic_args: Vec<Slot>,
     },
     Jump {
         target: JumpTarget,
@@ -537,10 +522,7 @@ impl BytecodeInstruction {
             Self::Call { args, .. } => args.len(),
             Self::MakeTuple { elements, .. } | Self::MakeArray { elements, .. } => elements.len(),
             Self::MakeStruct { fields, .. } | Self::MakeEnum { fields, .. } => fields.len(),
-            Self::ReadPath { dynamic_args, .. }
-            | Self::SetPath { dynamic_args, .. }
-            | Self::ModifyPath { dynamic_args, .. }
-            | Self::MakePathView { dynamic_args, .. } => dynamic_args.len(),
+
             _ => 0,
         }
     }

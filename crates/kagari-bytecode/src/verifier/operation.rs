@@ -7,9 +7,11 @@ use crate::{
     program::BytecodeProgram,
     verifier::{
         BytecodeVerificationError, constant_type, contract_error, expect_register_ty, field_layout,
-        flow::invalid_retained_slot, function_ref_exists, ir_binary_op, module_slot_ty,
-        path_record, register_ty, scalar, statics, verify_call_dst, verify_dynamic_path_args,
-        verify_jump, verify_standard_intrinsic_call,
+        flow::invalid_retained_slot,
+        function_ref_exists,
+        host_fields::{self, ResolvedHostFields},
+        ir_binary_op, module_slot_ty, register_ty, scalar, statics, verify_call_dst, verify_jump,
+        verify_standard_intrinsic_call,
     },
 };
 use kagari_exec::{
@@ -31,6 +33,7 @@ pub(super) fn verify_instruction(
     function: &BytecodeFunction,
     instruction: &BytecodeInstruction,
     program: Option<&BytecodeProgram>,
+    fields: &ResolvedHostFields<'_>,
 ) -> Result<(), BytecodeVerificationError> {
     if let Some(arguments) = instruction.layout_arguments()
         && !types_in_scope(arguments, &[], &Default::default())
@@ -601,77 +604,35 @@ pub(super) fn verify_instruction(
             let _ = register_ty(function, *index)?;
             let _ = register_ty(function, *value)?;
         }
-        BytecodeInstruction::ReadPath {
+        BytecodeInstruction::HostGetField {
             dst,
-            root_or_view,
-            path,
-            dynamic_args,
+            receiver,
+            field,
         } => {
-            let path = path_record(module, function, *path)?;
-            expect_register_ty(function, *dst, path.result_ty, "path read dst")?;
-            expect_register_ty(function, *root_or_view, path.root_ty, "path root")?;
-            verify_dynamic_path_args(function, dynamic_args)?;
+            host_fields::verify(
+                fields,
+                &module.identity,
+                function,
+                *field,
+                *receiver,
+                *dst,
+                false,
+            )?;
         }
-        BytecodeInstruction::SetPath {
-            root_or_view,
-            path,
-            dynamic_args,
+        BytecodeInstruction::HostSetField {
+            receiver,
+            field,
             value,
         } => {
-            let path = path_record(module, function, *path)?;
-            if path.read_only {
-                return Err(BytecodeVerificationError::ReadOnlyPath {
-                    function: function.id,
-                    path: path.id,
-                });
-            }
-            expect_register_ty(function, *root_or_view, path.root_ty, "path root")?;
-            expect_register_ty(function, *value, path.result_ty, "path set value")?;
-            verify_dynamic_path_args(function, dynamic_args)?;
-        }
-        BytecodeInstruction::ModifyPath {
-            dst,
-            root_or_view,
-            path,
-            dynamic_args,
-            value,
-            op,
-        } => {
-            let path = path_record(module, function, *path)?;
-            if path.read_only {
-                return Err(BytecodeVerificationError::ReadOnlyPath {
-                    function: function.id,
-                    path: path.id,
-                });
-            }
-            expect_register_ty(function, *root_or_view, path.root_ty, "path root")?;
-            expect_register_ty(function, *value, path.result_ty, "path modify value")?;
-            let result =
-                contracts::binary_result(ir_binary_op(*op), path.result_ty, path.result_ty)
-                    .map_err(|error| contract_error(function, error))?;
-            if result != path.result_ty {
-                return Err(BytecodeVerificationError::TypeMismatch {
-                    function: function.id,
-                    context: "path modification result",
-                    expected: path.result_ty,
-                    found: result,
-                });
-            }
-            if let Some(dst) = dst {
-                expect_register_ty(function, *dst, path.result_ty, "path modify dst")?;
-            }
-            verify_dynamic_path_args(function, dynamic_args)?;
-        }
-        BytecodeInstruction::MakePathView {
-            dst,
-            root_or_view,
-            path,
-            dynamic_args,
-        } => {
-            let path = path_record(module, function, *path)?;
-            expect_register_ty(function, *dst, ValueType::HostHandle, "path view dst")?;
-            expect_register_ty(function, *root_or_view, path.root_ty, "path root")?;
-            verify_dynamic_path_args(function, dynamic_args)?;
+            host_fields::verify(
+                fields,
+                &module.identity,
+                function,
+                *field,
+                *receiver,
+                *value,
+                true,
+            )?;
         }
         BytecodeInstruction::Jump { target } => verify_jump(function, *target)?,
         BytecodeInstruction::Branch {

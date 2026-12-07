@@ -3,8 +3,8 @@ use crate::instruction::ConstructionTarget;
 use crate::{
     artifact::wire::calls::{CallTargetRecord, FieldRefRecord},
     instruction::{
-        BinaryOp, BytecodeInstruction, ConstantId, EnumId, InterfaceTableRef, JumpTarget,
-        ModuleSlot, PathId, ScalarOperand, Slot, StructId, UnaryOp,
+        BinaryOp, BytecodeInstruction, ConstantId, EnumId, HostFieldId, InterfaceTableRef,
+        JumpTarget, ModuleSlot, ScalarOperand, Slot, StructId, UnaryOp,
     },
     program::ModuleRef,
 };
@@ -202,36 +202,15 @@ pub(in crate::artifact) enum BytecodeInstructionRecord {
         index: Slot,
         value: Slot,
     },
-    ReadPath {
-        dst: Slot,
-        root_or_view: Slot,
-        path: PathId,
-        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
-        dynamic_args: Vec<Slot>,
-    },
-    SetPath {
-        root_or_view: Slot,
-        path: PathId,
-        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
-        dynamic_args: Vec<Slot>,
-        value: Slot,
-    },
-    ModifyPath {
-        dst: Option<Slot>,
-        root_or_view: Slot,
-        path: PathId,
-        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
-        dynamic_args: Vec<Slot>,
-        op: BinaryOp,
-        value: Slot,
-    },
-    MakePathView {
-        dst: Slot,
-        root_or_view: Slot,
-        path: PathId,
-        #[serde(deserialize_with = "kagari_exec::decode_limits::operands")]
-        dynamic_args: Vec<Slot>,
-    },
+    // Keep the four retired positions without decoding any old operands.
+    #[serde(skip_serializing)]
+    RetiredReadPath,
+    #[serde(skip_serializing)]
+    RetiredSetPath,
+    #[serde(skip_serializing)]
+    RetiredModifyPath,
+    #[serde(skip_serializing)]
+    RetiredMakePathView,
     Jump {
         target: JumpTarget,
     },
@@ -255,6 +234,16 @@ pub(in crate::artifact) enum BytecodeInstructionRecord {
         negated: bool,
         then_target: JumpTarget,
         else_target: JumpTarget,
+    },
+    HostGetField {
+        dst: Slot,
+        receiver: Slot,
+        field: HostFieldId,
+    },
+    HostSetField {
+        receiver: Slot,
+        field: HostFieldId,
+        value: Slot,
     },
 }
 
@@ -537,53 +526,23 @@ impl BytecodeInstructionRecord {
                     value: *value,
                 }
             }
-            BytecodeInstruction::ReadPath {
+            BytecodeInstruction::HostGetField {
                 dst,
-                root_or_view,
-                path,
-                dynamic_args,
-            } => Self::ReadPath {
+                receiver,
+                field,
+            } => Self::HostGetField {
                 dst: *dst,
-                root_or_view: *root_or_view,
-                path: *path,
-                dynamic_args: dynamic_args.clone(),
+                receiver: *receiver,
+                field: *field,
             },
-            BytecodeInstruction::SetPath {
-                root_or_view,
-                path,
-                dynamic_args,
+            BytecodeInstruction::HostSetField {
+                receiver,
+                field,
                 value,
-            } => Self::SetPath {
-                root_or_view: *root_or_view,
-                path: *path,
-                dynamic_args: dynamic_args.clone(),
+            } => Self::HostSetField {
+                receiver: *receiver,
+                field: *field,
                 value: *value,
-            },
-            BytecodeInstruction::ModifyPath {
-                dst,
-                root_or_view,
-                path,
-                dynamic_args,
-                op,
-                value,
-            } => Self::ModifyPath {
-                dst: *dst,
-                root_or_view: *root_or_view,
-                path: *path,
-                dynamic_args: dynamic_args.clone(),
-                op: *op,
-                value: *value,
-            },
-            BytecodeInstruction::MakePathView {
-                dst,
-                root_or_view,
-                path,
-                dynamic_args,
-            } => Self::MakePathView {
-                dst: *dst,
-                root_or_view: *root_or_view,
-                path: *path,
-                dynamic_args: dynamic_args.clone(),
             },
             BytecodeInstruction::Jump { target } => Self::Jump { target: *target },
             BytecodeInstruction::Branch {
@@ -819,53 +778,27 @@ impl BytecodeInstructionRecord {
             Self::WriteAggregateIndex { base, index, value } => {
                 BytecodeInstruction::WriteAggregateIndex { base, index, value }
             }
-            Self::ReadPath {
+            Self::RetiredReadPath
+            | Self::RetiredSetPath
+            | Self::RetiredModifyPath
+            | Self::RetiredMakePathView => return Err(DefinitionReferenceError::InvalidContract),
+            Self::HostGetField {
                 dst,
-                root_or_view,
-                path,
-                dynamic_args,
-            } => BytecodeInstruction::ReadPath {
+                receiver,
+                field,
+            } => BytecodeInstruction::HostGetField {
                 dst,
-                root_or_view,
-                path,
-                dynamic_args,
+                receiver,
+                field,
             },
-            Self::SetPath {
-                root_or_view,
-                path,
-                dynamic_args,
+            Self::HostSetField {
+                receiver,
+                field,
                 value,
-            } => BytecodeInstruction::SetPath {
-                root_or_view,
-                path,
-                dynamic_args,
+            } => BytecodeInstruction::HostSetField {
+                receiver,
+                field,
                 value,
-            },
-            Self::ModifyPath {
-                dst,
-                root_or_view,
-                path,
-                dynamic_args,
-                op,
-                value,
-            } => BytecodeInstruction::ModifyPath {
-                dst,
-                root_or_view,
-                path,
-                dynamic_args,
-                op,
-                value,
-            },
-            Self::MakePathView {
-                dst,
-                root_or_view,
-                path,
-                dynamic_args,
-            } => BytecodeInstruction::MakePathView {
-                dst,
-                root_or_view,
-                path,
-                dynamic_args,
             },
             Self::Jump { target } => BytecodeInstruction::Jump { target },
             Self::Branch {

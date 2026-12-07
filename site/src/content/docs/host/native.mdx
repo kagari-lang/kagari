@@ -106,9 +106,14 @@ object, expose operations through explicit Host adapters. The editor sees that
 handle as `pub host struct Player;`, distinct from this example's opaque
 `pub native struct Player;`. Neither declaration supplies storage or borrows. To
 compile against the Host handle, supply its authored declaration and separate
-`HostRegistrations` schema and path evidence. Structured `NativeModule` authoring
-is still available for execution-only installation; see the
-<a href={source('docs/native-registration.md#collection-sealing-and-preparation')}>Runtime assembly guide</a>. Continue with
+`HostRegistrations { types, fields }` with exact checked schemas and field
+bindings. For structured `NativeModule` authoring, use
+`ModuleBuilder::define_host_field(owner, name)` and `bind_host_field(&field, binding)`.
+Both routes use `HostFieldBinding::new(getter)` with `.with_setter(prepare)` exactly
+for `var` fields. The setter prepares a `PreparedHostFieldWrite`; it does not
+implicitly read the old value or emit a dirty record. See the
+<a href={source('docs/spec/host-interop.md#host-field-registration')}>field binding contract</a>
+and the <a href={source('docs/native-registration.md#collection-sealing-and-preparation')}>Runtime assembly guide</a>. Continue with
 <a href={page('host/ownership')}>ownership and scoped access</a> for the distinction.
 The <a href={source('docs/spec/host-interop.md')}>host interop contract</a> and
 <a href={source('docs/spec/embedding-api.md#typed-native-registration')}>typed conversion rules</a>

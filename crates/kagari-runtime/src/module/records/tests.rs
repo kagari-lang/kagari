@@ -114,7 +114,7 @@ fn detached_copy(loaded: &ExecutableModule) -> ExecutableModule {
                     registry_owner: module.registry_owner,
                     host_types: module.host_types.clone(),
                     static_contracts: module.static_contracts.clone(),
-                    host_paths: module.host_paths.clone(),
+                    host_fields: module.host_fields.clone(),
                 })
                 .collect(),
         }),

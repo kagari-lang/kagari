@@ -1,11 +1,12 @@
 use crate::{
     artifact::KbcArtifact,
     instruction::{
-        BytecodeInstruction as I, CallTarget, ConstantId, ConstantOperand, JumpTarget, PathId, Slot,
+        BytecodeInstruction as I, CallTarget, ConstantId, ConstantOperand, HostFieldId, JumpTarget,
+        Slot,
     },
     module::{
         BytecodeFunction, BytecodeModule, FunctionMetadata, FunctionRecord, LocalLiveRange,
-        PathRecord, RootSlotLayout,
+        RootSlotLayout,
     },
     program::{
         BytecodeProgram, ModuleRef,
@@ -20,11 +21,12 @@ use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_exec::{
     abi::representation::ValueType,
     declarations::{
-        FnDecl, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+        FieldDef, FnDecl, TypeDeclaration, TypeDef, TypeDefKind,
+        host::{
+            HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+        },
         module::ModuleDecl,
         native::NativeStorageLayout,
-        path::{HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration},
     },
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, MAX_EXECUTABLE_NESTING, PublicItem,
@@ -36,6 +38,7 @@ use kagari_exec::{
 use kagari_types::{
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty, TyKind},
+    visibility::Visibility,
 };
 
 fn program() -> BytecodeProgram {
@@ -184,11 +187,16 @@ fn loop_program() -> BytecodeProgram {
         kind: TypeDefKind::Host(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Metadata,
-            path_access: PathAccess::ReadWrite,
         }),
         generic_params: vec![],
         bounds: vec![],
-        fields: vec![],
+        fields: vec![FieldDef {
+            name: "related".into(),
+            host_policy: Some(HostFieldPolicy { readable: true }),
+            visibility: Visibility::Private,
+            ty: Ty::host(host.clone()),
+            mutable: false,
+        }],
         variants: vec![],
     };
     module
@@ -201,32 +209,9 @@ fn loop_program() -> BytecodeProgram {
     module
         .types
         .extend([ValueType::Bool, ValueType::HostHandle]);
-    let path = HostPathDeclaration {
-        root: host.clone(),
-        segments: vec![HostPathSegmentDeclaration::Virtual(
-            HostVirtualSegmentDeclaration {
-                name: "related".into(),
-                result: Ty::host(host.clone()),
-                access: PathAccess::ReadOnly,
-            },
-        )],
-        access: PathAccess::ReadOnly,
-        schema_epoch: 1,
-    };
-
-    module.paths.push(PathRecord {
-        id: PathId::new(0),
-        contract_fingerprint: path
-            .contract(&module.external_types)
-            .unwrap()
-            .fingerprint()
-            .unwrap(),
-        root_ty: ValueType::HostHandle,
-        result_ty: ValueType::HostHandle,
-        read_only: true,
-        debug_name: "related".into(),
-    });
-    module.path_declarations.push(path);
+    module
+        .host_fields
+        .push(HostFieldRef::new(host.child(DefinitionKind::Field, "related", 0).unwrap()).unwrap());
     let function = &mut module.functions[0];
     let array = function.metadata.semantic.result.clone().unwrap();
     function.parameter_count = 4;
@@ -293,11 +278,10 @@ fn loop_program() -> BytecodeProgram {
             then_target: JumpTarget::new(3),
             else_target: JumpTarget::new(8),
         },
-        I::MakePathView {
+        I::HostGetField {
             dst: Slot::new(4),
-            root_or_view: Slot::new(9),
-            path: PathId::new(0),
-            dynamic_args: vec![],
+            receiver: Slot::new(9),
+            field: HostFieldId::new(0),
         },
         I::Move {
             dst: Slot::new(0),
@@ -346,7 +330,7 @@ fn async_flow_validation_contract() {
     assert_eq!(points[0][0].instruction(), 5);
     assert!(!live.contains(&4), "dead host temporary must be discarded");
     assert!(!live.contains(&9), "dead host parameter must be discarded");
-    for mutation in 0..6 {
+    for mutation in 0..4 {
         let mut invalid = valid.clone();
         let function = &mut invalid.modules[0].functions[0];
         let reason = match mutation {
@@ -371,35 +355,6 @@ fn async_flow_validation_contract() {
                 "uninitialized executable slot"
             }
             3 => {
-                function.instructions[6] = I::Move {
-                    dst: Slot::new(5),
-                    src: Slot::new(4),
-                };
-                "host capability live across await"
-            }
-            4 => {
-                // The parameter is debug-visible after its home was overwritten by a view.
-                let I::MakePathView { dst, .. } = &mut function.instructions[3] else {
-                    unreachable!()
-                };
-                *dst = Slot::new(9);
-                function
-                    .metadata
-                    .debug
-                    .local_live_ranges
-                    .push(LocalLiveRange {
-                        slot: Slot::new(9),
-                        name: "host".into(),
-                        span: Default::default(),
-                        start: 0,
-                        end: 7,
-                        ty: ValueType::HostHandle,
-                        is_parameter: true,
-                        binding: 0,
-                    });
-                "host capability live across await"
-            }
-            5 => {
                 function.instructions[3] = I::Move {
                     dst: Slot::new(4),
                     src: Slot::new(9),
@@ -422,6 +377,38 @@ fn async_flow_validation_contract() {
             "flow mutation {mutation}"
         );
     }
+    let mut parked = valid.clone();
+    let function = &mut parked.modules[0].functions[0];
+    function.instructions[6] = I::Move {
+        dst: Slot::new(5),
+        src: Slot::new(4),
+    };
+    function
+        .metadata
+        .debug
+        .local_live_ranges
+        .push(LocalLiveRange {
+            slot: Slot::new(9),
+            name: "host".into(),
+            span: Default::default(),
+            start: 0,
+            end: 7,
+            ty: ValueType::HostHandle,
+            is_parameter: true,
+            binding: 0,
+        });
+    parked.update_evidence = updates::project(
+        &parked.modules,
+        &parked.update_evidence,
+        &Default::default(),
+    )
+    .unwrap();
+    let verified = VerifiedBytecodeProgram::new(parked, &Default::default()).unwrap();
+    let live = &verified.suspensions(ModuleRef::new(0)).unwrap()[0][0];
+    let live = live.live_slots().collect::<Vec<_>>();
+    assert!(live.contains(&4), "field result used after await is parked");
+    assert!(live.contains(&9), "debug-visible receiver is parked");
+
     let mut backedge = valid;
     let function = &mut backedge.modules[0].functions[0];
     function.instructions[7] = I::Jump {
@@ -441,12 +428,12 @@ fn async_flow_validation_contract() {
     );
     assert!(
         !live.live_slots().any(|slot| slot == 4),
-        "dead path view is not parked"
+        "dead field result is not parked"
     );
 }
 
 #[test]
-fn source_free_retention_checks_only_the_projected_tuple_member() {
+fn source_free_retention_accepts_host_fields_projected_from_a_joined_tuple() {
     let mut program = loop_program();
     let module = &mut program.modules[0];
     module
@@ -467,7 +454,7 @@ fn source_free_retention_checks_only_the_projected_tuple_member() {
         constant: ConstantId::new(n),
     };
     f.instructions = vec![
-        f.instructions[3].clone(), // Produce a real path, typed identically to its root.
+        f.instructions[3].clone(),
         I::Branch {
             cond: slot(8),
             then_target: JumpTarget::new(2),
@@ -477,7 +464,7 @@ fn source_free_retention_checks_only_the_projected_tuple_member() {
             dst: slot(3),
             elements: vec![slot(4), slot(9)],
         },
-        load_index(1),
+        load_index(0),
         I::Jump {
             target: JumpTarget::new(7),
         },
@@ -522,18 +509,6 @@ fn source_free_retention_checks_only_the_projected_tuple_member() {
     let verified = VerifiedBytecodeProgram::new(valid.clone(), &Default::default()).unwrap();
     let point = &verified.suspensions(ModuleRef::new(0)).unwrap()[0][0];
     assert_eq!(point.live_slots().collect::<Vec<_>>(), [4, 6]);
-    let mut invalid = valid.clone();
-    // The index now differs across predecessors. On the view-producing edge it
-    // selects the view; the other edge must not erase that possibility.
-    invalid.modules[0].functions[0].instructions[3] = load_index(0);
-    assert_eq!(
-        verify_program(&invalid, &Default::default()),
-        Err(BytecodeVerificationError::InvalidOperation {
-            function: FunctionRef::new(0),
-            reason: "host capability live across await"
-        })
-    );
-
     // Exercise the same joined projection at publication rather than parking.
     let mut module = valid.modules.into_iter().next().unwrap();
     let mut cold_body = module.functions[0].clone();
@@ -564,33 +539,24 @@ fn source_free_retention_checks_only_the_projected_tuple_member() {
     };
     f.instructions[12] = I::Return(Some(slot(7)));
     verify_module(&module, &Default::default()).unwrap();
-    module.functions[0].instructions[3] = load_index(0);
-    assert_eq!(
-        verify_module(&module, &Default::default()),
-        Err(BytecodeVerificationError::InvalidOperation {
-            function: FunctionRef::new(0),
-            reason: "cannot capture a host path view"
-        })
-    );
 }
 
 #[test]
-fn ordinary_closure_rejects_a_view_on_one_incoming_edge() {
+fn ordinary_closure_can_capture_a_joined_host_field_result() {
     let mut program = loop_program();
     let module = &mut program.modules[0];
     let function = &mut module.functions[0];
     function.metadata.effects.may_suspend = false;
     module.function_table[0].effects = function.metadata.effects;
-    let copy_handle = I::Move {
+    function.instructions[0] = I::Move {
         dst: Slot::new(4),
         src: Slot::new(9),
     };
-    function.instructions[0] = copy_handle.clone();
     let I::Branch { else_target, .. } = &mut function.instructions[2] else {
         unreachable!()
     };
     *else_target = JumpTarget::new(5);
-    let view = std::mem::replace(&mut function.instructions[3], copy_handle);
+    // The other edge replaces slot 4 with the getter's same-typed Host handle.
     function.instructions[5] = I::MakeClosure {
         dst: Slot::new(10),
         function: FunctionRef::new(0),
@@ -608,14 +574,6 @@ fn ordinary_closure_rejects_a_view_on_one_incoming_edge() {
         src: Slot::new(7),
     };
     verify_module(module, &Default::default()).unwrap();
-    module.functions[0].instructions[3] = view;
-    assert_eq!(
-        verify_module(module, &Default::default()),
-        Err(BytecodeVerificationError::InvalidOperation {
-            function: FunctionRef::new(0),
-            reason: "cannot capture a host path view"
-        })
-    );
 }
 
 #[test]
@@ -796,26 +754,6 @@ fn async_factory_artifact_contract() {
         Err(BytecodeVerificationError::InvalidOperation {
             function: FunctionRef::new(2),
             reason: "invalid cold script Future contract",
-        })
-    );
-    let mut view_capture = valid.clone();
-    let factory = &mut view_capture.modules[0].functions[1];
-    factory.instructions[0] = I::MakePathView {
-        dst: Slot::new(4),
-        root_or_view: Slot::new(9),
-        path: PathId::new(0),
-        dynamic_args: vec![],
-    };
-    let I::MakeFuture { arguments, .. } = &mut factory.instructions[1] else {
-        unreachable!()
-    };
-    arguments[0] = Slot::new(6);
-    arguments[3] = Slot::new(4);
-    assert_eq!(
-        verify_program(&view_capture, &Default::default()),
-        Err(BytecodeVerificationError::InvalidOperation {
-            function: FunctionRef::new(1),
-            reason: "cannot capture a host path view"
         })
     );
     for mutation in 0..6 {

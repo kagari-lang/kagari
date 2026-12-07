@@ -107,7 +107,6 @@ impl Fixture {
                 methods: vec![method],
             },
             template: NativeDeclaration {
-                path_operation: None,
                 concrete_result: None,
                 declaration,
                 function: body,

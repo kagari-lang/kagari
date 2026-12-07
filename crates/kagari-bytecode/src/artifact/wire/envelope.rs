@@ -4,8 +4,8 @@ use crate::{
     artifact::{
         ArtifactHeader, ArtifactSignatures, ArtifactTables, ControlFlowTargetMetadataBuffer,
         DebugMetadata, DependencyFingerprintBuffer, FunctionEffectBuffer, FunctionLayoutMetadata,
-        KbcArtifact, LoaderValidationMetadata, PathFingerprintBuffer, PublicAbiFingerprintBuffer,
-        VerificationMetadata, wire::module::BytecodeProgramRecord,
+        KbcArtifact, LoaderValidationMetadata, PublicAbiFingerprintBuffer, VerificationMetadata,
+        wire::module::BytecodeProgramRecord,
     },
     module::RootSlotLayout,
 };
@@ -94,8 +94,7 @@ pub(in crate::artifact) struct VerificationMetadataRecord {
     function_effects: FunctionEffectBuffer,
     #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     control_flow_targets: ControlFlowTargetMetadataBuffer,
-    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
-    typed_path_fingerprints: PathFingerprintBuffer,
+
     #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     public_abi_fingerprints: PublicAbiFingerprintBuffer,
     #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
@@ -121,7 +120,7 @@ impl VerificationMetadataRecord {
                 .collect::<Result<_, _>>()?,
             function_effects: value.function_effects.clone(),
             control_flow_targets: value.control_flow_targets.clone(),
-            typed_path_fingerprints: value.typed_path_fingerprints.clone(),
+
             public_abi_fingerprints: value.public_abi_fingerprints.clone(),
             dependency_fingerprints: value.dependency_fingerprints.clone(),
             loader: value.loader.clone(),
@@ -145,7 +144,7 @@ impl VerificationMetadataRecord {
                 .collect::<Result<_, _>>()?,
             function_effects: self.function_effects,
             control_flow_targets: self.control_flow_targets,
-            typed_path_fingerprints: self.typed_path_fingerprints,
+
             public_abi_fingerprints: self.public_abi_fingerprints,
             dependency_fingerprints: self.dependency_fingerprints,
             loader: self.loader,

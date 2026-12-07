@@ -1,7 +1,9 @@
 # Backend & Runtime Execution Implementation Plan (`RE00`–`RE04`)
 
-**Status:** RE00 implemented; see its local evidence and remaining baseline
-failures below. Later phases remain drafts and require explicit activation.
+**Status:** `RE00`, `MC01` and `MC02` are implemented. `MC03` implements the
+Host contraction and internal compact product through Slice 2; see its local
+evidence, unsupported cases and carried baseline failures below. `RE01` and
+later phases are not activated.
 Prerequisite milestones complete on branch `design/hir-native-model`:
 `FA01`–`FA06` (`f66cff432`), `SY01`–`SY04` (`089370cb8`), `SE01`–`SE04`
 (`2faa82413`), and subsequent sema hardening up to **`d8962fdd1`**.
@@ -56,13 +58,13 @@ Track 1: Compiler, MIR & Compact .kbc (existing runtime stays green throughout!)
   1. RE00 (Whole-trait object safety + IteratorExt + full monomorphization + delete shared templates)
        └─▶ 2. MC01 (Object-safe Iterable migration + retire PortableMir/mir::codec + incremental demand closure eliminating candidate rebuilds)
              └─▶ 3. MC02 (Slice 1: Block-Param SSA MIR + legacy_bridge + Cranelift 1:1 parity; Slice 2: Sound SSA Opt Suite)
-                   └─▶ 4. MC03 (Compile-time Two-Pool LSRA + Peephole -> .kbc v2 + O(N) linear verifier + .kbc v2 -> Cranelift JIT)
+                   └─▶ 4. MC03 (Slice 0A: Host single-field migration; Slice 0B: .kbc v2 format & window/verify spec; Slice 1: Unfused .kbc v2 + verify + Cranelift lift; Slice 2: Exact-type LSRA, oracle-backed fusions & async liveness)
 
 Track 2: Zero-RefCell Runtime Kernel & Full Cutover (zero duplicate LSRA!)
   5. RE01 (kernel/{heap,vm,code}: 7-class paged GC + Miri, VmScratch, 24B frame, CompactOp run_loop, ProgramImage)
        └─▶ 6. RE02 (kernel/{task,host}: inline-tail FutureObj, 4-step park, drive_bounded, HostStore)
              └─▶ 7. RE03 (kernel/native + first-class Engine/Runtime + derive + thin kagari + stdlib/cli/web cutover)
-                   └─▶ 8. RE04 (Delete legacy runtime, kagari-gc, .kbc v1, Typed Path, exec bloat + final bench)
+                   └─▶ 8. RE04 (Delete legacy runtime, kagari-gc, .kbc v1, redundant exec machinery + final bench)
 ```
 
 ### Target Global Footprint (Backend & Facade Production Code)
@@ -72,7 +74,7 @@ Track 2: Zero-RefCell Runtime Kernel & Full Cutover (zero duplicate LSRA!)
 | `kagari-exec` | 30.3k | **~3–5k** | Pure concrete POD contracts (zero symbolic witness/proof/shadow-verifier/duplicate-wire bloat). |
 | `kagari-mir` | 11.1k | **~5–7k** | Pure in-memory Concrete Block-Param SSA + interpreter/Cranelift passes (zero wire codec). |
 | `kagari-compiler` | 21.6k | **~10–13k** | Incremental concrete demand closure + direct SSA lowering + compile-time Two-Pool LSRA & `O(N)` peephole. |
-| `kagari-bytecode` | 21.5k | **~4–6k** | Compact ~108 `CompactOp(u32)` `.kbc` v2 + ~700-line `O(N)` verifier (+ async-only `park_liveness`). |
+| `kagari-bytecode` | 21.5k | **~4–6k** | Compact ~108 `CompactOp(u32)` `.kbc` v2 + independent verifier (linear structural scan + budgeted init/access + async-only `park_liveness`). |
 | `kagari-runtime` + `kagari-gc` | 114.6k | **~14–20k** | Single crate, 6 zero-`RefCell` subsystems, 7-class 4 KB paged GC, first-class `Engine`/`Runtime` API. |
 | `kagari` (SDK umbrella) | 8.4k | **~0.5–1k** | Razor-thin feature-composed SDK umbrella (zero second `Engine`/`Runtime` wrapper layer). |
 | **Total Backend + Facade** | **~207.5k** | **~37–52k (~4×–5× leaner)** | Higher throughput, ~5–16 KB/actor idle RSS, sub-ms reload, ready for parallel compile & LLVM AOT. |
@@ -84,11 +86,11 @@ Track 2: Zero-RefCell Runtime Kernel & Full Cutover (zero duplicate LSRA!)
 | 1 | **`RE00`** | Whole-trait object safety, `IteratorExt`, full monomorphization & symbolic-shared deletion | `kagari-sema`, `library/core`, `library/std`, `kagari-types`, `kagari-exec`, `kagari-compiler`, `kagari-mir`, `kagari-bytecode`, `kagari-runtime`, `kagari`, `kagari-stdlib`, `kagari-core-image`, `docs/spec/` | Retires method-generic dynamic interfaces, `SharedCall`/`GenericBody`/`ConstructionTarget::Bound`/`SharedTuple` templates & symbolic witnesses; retains concrete `NativeCallableApplication`, concrete `TypeNormalization`, closed `Iterable` views, `?`, and `Protocol::Fn`; refreshes `core.kbc` & `standard.kbc` once. |
 | 2 | **`MC01`** | Object-safe `Iterable` protocol migration, `PortableMir`/`kagari-mir::codec` retirement & freeze-plan collector | `library/core`, `kagari-types`, `kagari-sema`, `kagari-compiler`, `kagari-mir`, `kagari-bytecode`, `kagari-exec`, `kagari-runtime`, `kagari`, `kagari-core-image`, `kagari-stdlib`, `docs/spec/` | Migrates `Protocol::Iterable` (dropping `type Iter`) & `Sum`/`Product` callbacks, retires `InterfaceViewRecord` / `InterfaceResultAdapter` / `views.rs`, explicitly retires `PortableMir` + `kagari-mir::codec` (Route A rhythm 1), replaces `program.rs` candidate rebuild loop with pre-freeze discovery (retaining per-module IDs), and removes throwaway `candidate.rs` `verify_mir`. |
 | 3 | **`MC02`** | Concrete Block-Param SSA `kagari-mir`, `legacy_bridge`, Cranelift & sound SSA opt suite (2 slices) | `kagari-mir`, `kagari-compiler`, `kagari-codegen-cranelift` | **Slice 1:** Replaces flat non-SSA `MirFunction` with semantic-typed Block-Param SSA + `legacy_bridge` + Cranelift (preserving boxed `Option`, typed-path ops, scalar TCO & 1:1 parity vs. `MC01` `f5743e022`). **Slice 2:** Adds sound SSA opt suite (function-local constructor projection, path-safe CSE/load forwarding, pure non-trapping LICM; call rewrites move to `MC03`/`RE03`) + `None` vs. `Release` differential oracle. |
-| 4 | **`MC03`** | Compile-time Dual-Bank LSRA + peephole `.kbc` v2, linear `O(N)` verifier & `.kbc` v2 → Cranelift JIT | `kagari-bytecode`, `kagari-compiler`, `kagari-codegen-cranelift` | Lands Dual-Bank (`refs`+`scalars`) `CompactOp(u32)` `.kbc` v2 (with inline 2-word `Call*`/`JumpIf*`/`ForLoop*`), `FileId`-indexed `FuncDebugInfo`, linear `O(N)` verifier + async-only `park_liveness` derivation + Gate 4 fuzzing, and switches Cranelift JIT to lift `.kbc` v2 directly (restoring source-free `.kbc` JIT with zero `PortableMir`). Owns the compiler/artifact side of the deferred call rewrites. |
+| 4 | **`MC03`** | Host single-field contraction, `.kbc` v2 format & verification spec, Dual-Bank LSRA & Cranelift v2 lift | `kagari-sema`, `kagari-analyzer`, `kagari-exec`, `kagari-bytecode`, `kagari-compiler`, `kagari-runtime`, `kagari-codegen-cranelift` | **Slice 0A:** Contracts Typed Path Mutation to single-level `HostGetField`/`HostSetField` + immediate `define_host_field`/`bind_host_field` API (rejecting Host-field `+=` in `kagari-sema`). **Slice 0B:** Freezes 5-consumer `.kbc` v2 encoding, overflow rules, outgoing-window verification contract & `VerifiedCompactProgram` tables/diagnostics. **Slice 1:** Unfused sync `.kbc` v2 emit → decode → independent verify → Cranelift `Native` execution. **Slice 2:** Exact-type LSRA reuse, oracle-backed fusions only (non-scalar/multi-block fusions activate in `RE01`), async `park_liveness` & Gate 4 fuzzing. (Public CLI `kg run --jit file.kbc` opens in `RE03`.) |
 | 5 | **`RE01`** | New zero-`RefCell` runtime core (`kernel/{heap,vm,code}`) | `kagari-runtime` | 7-class 4 KB `4×u64` bitmap `tzcnt` GC (with standalone Miri/GC stress), flat `ObjHeader` + unboxed `Option` niches, Dual-Bank `VmScratch` (TLS `Vec` LIFO pool), 24B `CallFrame`, `CompactOp` `run_loop`, `ProgramImage` (`lineage_id`) + per-actor `retained_func_marks`. |
 | 6 | **`RE02`** | Async `kernel/task/` & host `kernel/host/` | `kagari-runtime` | Inline-tail Dual-Bank `FutureObj`, 4-step overlapping-window parking, `drive_bounded`, `HostStore`/`HostHandleObj` (incl. `rt.scope_host` RAII scoped borrows) + 3-gen reload GC gates. |
 | 7 | **`RE03`** | Three-Tier `native/`, first-class facade, `kagari-derive` & full workspace cutover | `kagari-runtime`, `kagari-derive`, `kagari-stdlib`, `kagari`, `kagari-cli`, `kagari-web`, `kagari-core-image` | Tier-0 / Tier-1 (`LeafRead`+`LeafMut`) / Tier-2 natives (`(r_arg_base, s_arg_base)` reentry-safe + `with_traced_mut`), first-class `Engine`/`Runtime` + `Program`-scoped `TypedFunc`, `#[derive(HostType)]` auto-fields, collapses `kagari` to ~0.5k thin umbrella, migrates stdlib/CLI/web, refreshes `core.kbc` & `standard.kbc` in `.kbc` v2, and owns publication/admission and runtime acceptance for deferred call rewrites. |
-| 8 | **`RE04`** | Legacy retirement, `kagari-exec` POD slimming & final benchmark acceptance | `kagari-runtime`, `kagari-gc` (deleted), `kagari-bytecode`, `kagari-compiler`, `kagari-exec`, `Cargo.toml`, `docs/` | Deletes all 3 temporary bridges, legacy runtime (43 modules), `kagari-gc`, legacy `.kbc`/placement, `Typed Path Mutation`, internal-mirror tests; closes final benchmark gates. |
+| 8 | **`RE04`** | Legacy retirement, `kagari-exec` POD slimming & final benchmark acceptance | `kagari-runtime`, `kagari-gc` (deleted), `kagari-bytecode`, `kagari-compiler`, `kagari-exec`, `Cargo.toml`, `docs/` | Deletes all 3 temporary bridges, legacy runtime (43 modules), `kagari-gc`, legacy `.kbc`/placement and internal-mirror tests; closes final benchmark gates. |
 
 ### Finite Temporary-Coexistence Registry (Mandatory Removal in `RE04`)
 
@@ -112,10 +114,12 @@ their named checkpoint — never retained as permanent compatibility layers:
 2. **Zero `RefCell` / `Rc` / `Cell` inside `kagari-runtime::kernel`:** All
    internal runtime state uses plain Rust `&mut` split borrows across
    `Runtime { heap, vm, code, hosts, tasks, debug }`.
-3. **Never trust serialized `park_liveness` from `.kbc`:** `.kbc` v2 does NOT
-   serialize `park_liveness`. Sync functions run pure single-pass `O(N)`
-   verification; only `is_async` functions derive `PreparedFunc::park_liveness`
-   independently inside the load-time verifier.
+3. **Never trust serialized `park_liveness` or unverified slots from `.kbc`:**
+   `.kbc` v2 does NOT serialize `park_liveness`. The independent verifier runs
+   linear structural/type/boundary checks plus budgeted definite-assignment
+   initialization and access checks on all functions, and independently derives
+   `PreparedFunc::park_liveness` (preserving debug-active refs) for `is_async`
+   functions.
 4. **Preserve Kagari semantics at every phase:** Left-to-right once-only
    evaluation, checked arithmetic trap order, alias-mutable readonly views,
    hot-reload call selection (never statically inline reloadable user named
@@ -1095,83 +1099,282 @@ owners; no assertions were relaxed.
 
 ---
 
-## 5. Phase `MC03` — Compile-Time Dual-Bank LSRA + Peephole `.kbc` v2 & Linear `O(N)` Verifier
+## 5. Phase `MC03` — Host Contract Contraction, `.kbc` v2 Unified ISA, Exact-Type LSRA, Independent Verifier & Cranelift v2 Lift
 
 ### Objective
-Build the final compact `.kbc` v2 format (Dual-Bank `CompactOp(u32)` ~108
-opcodes with inline 2-word `Call*`/`JumpIf*`/`ForLoop*`, `ISA_VERSION`, cold
-`[MirTy]` bank headers, `FileId`-indexed `FuncDebugInfo`), compile-time
-Two-Pool Dual-Bank LSRA + `O(N)` peephole emitter, and the ~600–800 line
-single-pass `O(N)` verifier (with async-only independent `park_liveness`
-derivation), validated standalone before runtime cutover.
+Execute `MC03` in **four clean, independently verifiable slices** so Host
+migration, `.kbc` v2 format/verification contracts, unfused native lifting, and
+oracle-backed optimizations stay cleanly isolated without building a throwaway
+`.kbc` v2 interpreter inside the legacy runtime:
+
+1. **Slice 0A — Explicit Host Single-Field Contraction & Immediate Binding
+   API:** Under Early Development Policy, contract multi-segment Typed Path
+   Mutation (`ReadPath`/`SetPath`/`ModifyPath`/`MakePathView`) to single-level
+   `HostGetField`/`HostSetField` + ordinary Host methods, reject compound
+   assignment (`+=`, `-=`, etc.) on Host fields in `kagari-sema` (Option A —
+   requiring explicit `world.tick = world.tick + 1` or Host methods like
+   `world.increment_tick()`), and replace `define_path`/`bind_path` immediately
+   with a clean single-field Host binding API (`define_host_field`/
+   `bind_host_field`) in `kagari-runtime` (without waiting for `RE03`
+   `ModuleLinker`).
+2. **Slice 0B — Authoritative `.kbc` v2 Format, Outgoing-Window Verification &
+   `VerifiedCompactProgram` Contract:** Freeze one shared **5-consumer
+   instruction-word specification** (emitter, verifier, disassembler, Cranelift
+   lifter, `RE01` VM) including explicit overflow/limit handling (`i32`
+   long-jump forms + explicit `u16` format limits with `CompileLimitExceeded`
+   diagnostics), product-level independent verification rules for the outgoing
+   call window (distinguishing arg-evaluation `Await` from post-call chain
+   suspension owned by `RE02`), and the complete list of program-level tables
+   and mandatory `FuncDebugInfo` diagnostic origins carried and verified by
+   `VerifiedCompactProgram`.
+3. **Slice 1 — Unfused Minimal Synchronous End-to-End Loop:** Emit unfused
+   compact `.kbc` v2 for the synchronous subset → encode → decode →
+   independently verify the complete `VerifiedCompactProgram` (linear
+   structural scan + budgeted definite-assignment initialization, outgoing
+   window, and access analysis — no single-pass LOC target) → lift verified
+   `.kbc` v2 (retaining its cold `[MirTy]` type facts) directly into Cranelift
+   and actually execute supported scalar functions as `Native`.
+4. **Slice 2 — Exact-Type LSRA Reuse, Oracle-Backed Fusions & Async Liveness:**
+   Enable exact-executable-type LSRA slot/scratch reuse, enable **only**
+   peephole fusions that have an actual execution differential oracle in `MC03`
+   (e.g., scalar single-block `Add*Imm`/`Sub*Imm`/`MulI32Imm` against Cranelift
+   execution; defer `JumpIf*`, `ForLoop*`, `StrConcatN`, and ref-bearing
+   `TailCallSelf` activation & differential validation to `RE01` when the
+   synchronous `.kbc` v2 interpreter lands), add independent async
+   `park_liveness` derivation (preserving debug-active references across
+   `Await`), run Gate 4 fuzzing, and measure itemized size & timing breakdowns.
+   *(Public CLI/SDK `kg run --jit <FILE.kbc>` with interpreter fallback waits
+   for `RE03`, after `RE01` sync and `RE02` async/Host interpreters land.)*
 
 - **Design reference:**
   [Compiler §6](compiler-mir-architecture-design.md#6-compile-time-kbc-emission--fast-on-verifier-mc03),
   [Runtime §4 ISA Blueprint](runtime-execution-architecture-design.md#prepared-isa-blueprint-108-compactopu32-opcodes-and-specialization--fusion-policy).
 
 ### Owned Files & Key Changes
-1. **Compact `.kbc` v2 Module (`crates/kagari-bytecode/src/compact/`):**
-   - Exact `CompactOp(u32)` opcode numbering (`ABC`/`ABx`/`AsBx` + `Op::Wide`
-     escape for >255 per-bank register indices + inline 2-word `Call*`,
-     `JumpIf*`, and `ForLoop*` with 24/32-bit targets and `i32` signed branch
-     offsets), ~108 opcodes per the ISA blueprint *(explicit pre-`MC03` Host
-     contract decision: confirm before finalizing `.kbc` v2 opcodes whether
-     `RE03`'s new Host API retains multi-segment Typed Path Mutation /
-     `MakePathView` or explicitly contracts to single-level
-     `HostGetField`/`HostSetField`)*, `Switch` jump-table side table, and
-     compact `FileId`-indexed cold `FuncDebugInfo` (relative line/byte offsets,
-     zero duplicated file-path `String`s).
-   - Compact `CompactFunction` header: Dual-Bank counts (`ref_param_count`,
-     `total_refs`, `max_out_refs`, `scalar_param_count`, `total_scalars`,
-     `max_out_scalars`), `is_async`, and cold `[MirTy]` bank validation headers
-     (discarded after load). **Does NOT serialize `park_liveness`.**
-   - Binary encoder/decoder with `ISA_VERSION` header, bounded decode limits,
-     and disassembly pretty-printer.
-2. **Compile-Time Emitter (`crates/kagari-compiler/src/bytecode/compact_emit/`):**
-   - **Two-Pool Dual-Bank Linear Scan Register Allocation (`O(N log N)`):** Fixes
-     signature-only prefixes `refs[0..ref_param_count)` and
-     `scalars[0..scalar_param_count)`, allocates body-private locals into
-     `refs[ref_param_count..total_refs)` and
-     `scalars[scalar_param_count..total_scalars)`, reserves top-of-bank outgoing
-     call windows (`max_out_refs`, `max_out_scalars`) with dual call-window
-     coalescing hints `(r_arg_base, s_arg_base)` (zero hot-path `CallSite`
-     side-table indirection!), and resolves SSA block-parameter parallel copies
-     (1 scratch slot per bank).
-   - **Single-Pass `O(N)` Peephole Fusion:** Fuses
-     `Add*Imm`/`Sub*Imm`/`MulI32Imm`, 2-word `JumpIf*`, 2-word
-     `ForLoopI32`/`ForLoopI64`, `StrConcatN`, and `TailCallSelf` (disabled in
-     `OptLevel::Debug`), remapping jump offsets, `Switch` tables, and
-     `FuncDebugInfo` PCs in one pass.
-3. **Linear `O(N)` Verifier (`crates/kagari-bytecode/src/compact/verify.rs`):**
-   - Single-pass `O(N)` checks for all synchronous functions: Dual-Bank register
-     bounds (`refs` vs. `scalars`), exact cold `[MirTy]` operand/result typing
-     (incl. `OptionScalar32`/`OptionRef`), primary-instruction jump/`Switch`
-     boundaries (forbidding mid-`Op::Wide` or Word-1 jumps into 2-word ops),
-     static table index/arity & `(r_arg_base, s_arg_base)` window checks,
-     concrete `NativeCallableApplication` callback checks, and valid terminators.
-   - For `is_async` functions only: compact (~40-line) backward ref-liveness
-     pass independently deriving `Vec<ParkLiveness>` over `0..total_refs` for
-     every `Await` PC.
-4. **Source-Free `.kbc` v2 → Cranelift JIT Frontend (Route A End-State,
-   `crates/kagari-codegen-cranelift/`):**
-   - Lift verified `.kbc` v2 functions directly into Cranelift IR using
-     `cranelift_frontend::FunctionBuilder` `Variable`s keyed by the cold
-     `[MirTy]` bank headers (scanning branch targets for block splits and
-     unfolding the fused loop/branch ops).
-   - Restores source-free `.kbc` JIT over a single verified artifact format
-     with zero `PortableMir` payload duplication and zero `kagari-mir::codec`
-     re-lowering comparison cost. (AOT / future LLVM continues to consume
-     in-memory `MC02` Block-Parameter SSA MIR directly.)
+
+#### Slice 0A — Explicit Host Single-Field Contraction & Immediate Binding API
+1. **Explicit Host Typed Path Contraction (`kagari-sema`, `kagari-analyzer`,
+   `kagari-exec`, `kagari-compiler`, `kagari-mir`, `kagari-bytecode`,
+   `kagari-runtime`, `docs/spec/`):**
+   - Explicitly narrow the unpublished Host API from multi-segment Typed Path
+     Mutation (`ReadPath`/`SetPath`/`ModifyPath`/`MakePathView`, `PathRecord`,
+     `HostPathDeclaration`, path fingerprints, and path-view borrowing) to
+     **single-level `HostGetField` / `HostSetField` + ordinary Host methods**
+     (nested Rust-owned mutations use Host methods or independently registered
+     child `HostHandle`s; GC-managed `NativeObj` types are completely
+     unaffected).
+   - **Reject compound assignment (`+=`, `-=`, etc.) on Host fields in
+     `kagari-sema` (Option A — no HIR changes needed):** In
+     `crates/kagari-sema/src/typeck/body/statements.rs`, emit a clear semantic
+     diagnostic when a compound assignment targets a Host field, guiding users
+     to explicit read-compute-write (`world.tick = world.tick + 1` — explicitly
+     documented as **two independent accesses**, NOT an atomic replacement for
+     old `+=`) or an explicit Host method (`world.increment_tick()` when atomic
+     read-modify-write is required). Ordinary script `struct` field compound
+     assignments remain unaffected.
+   - **Immediate single-field Host binding across BOTH existing registration
+     routes (`ModuleBuilder` & SDK `HostRegistrations`):** Because single-field
+     `player.hp` currently registers through both `ModuleBuilder::define_path` /
+     `bind_path` (`crates/kagari-runtime/src/native/builder/paths.rs`) and SDK
+     checked-source `HostRegistrations`, replace both routes in Slice 0A on top
+     of one shared single-field contract (`define_host_field` /
+     `bind_host_field` accepting one field name + getter and optional setter)
+     without waiting for `RE03` `ModuleLinker`. Enforce readonly-handle write
+     rejection and admission-time field-binding mismatch rejection.
+   - Define and test explicit rejection rules for withdrawn multi-segment path
+     views/leases and Host-field compound assignments across `kagari-sema`,
+     `kagari-analyzer`, and source-free admission; migrate/retire obsolete
+     `typed_path_views` / `atomic_host_path` contracts cleanly before freezing
+     `.kbc` v2 opcodes.
+
+**Slice 0A implementation and evidence:** Both registration routes now bind the
+same portable `HostFieldRef` against the checked `TypeDeclaration`. The artifact
+carries the field identity, not path steps, duplicate type facts, or Rust
+callbacks. Loading checks the installed schema and placement, and publication
+rechecks the selected callbacks. Direct handles preserve readonly authority;
+write preparation and commit keep the existing termination, cleanup and
+quarantine boundary without implicit reads or a dirty ledger. Public export and
+script-object lookup paths are unrelated and retain their lookup contract.
+
+The builder and checked-source source-free tests write and read the same backing
+state and reject invalid or missing bindings. Compiler and SDK regressions check
+root capture, deferred intermediate getters, RHS termination and separate setter
+commit. Direct runtime tests cover reentry, loan release, cancellation and commit
+quarantine. The Core and Std images were regenerated after retiring the old
+layout, without changing the artifact or runtime ABI identifiers; the image
+consistency check passed. Workspace Clippy, formatting, structure and diff
+checks passed locally. Full-workspace tests remain CI-only.
+
+#### Slice 0B — Authoritative `.kbc` v2 Format, Window Verification & `VerifiedCompactProgram` Contract
+1. **Authoritative 5-Consumer Instruction-Word Spec & Overflow Rules
+   (`crates/kagari-bytecode/src/compact/`):**
+   Freeze a single normative `CompactOp(u32)` encoding shared by emitter,
+   verifier, disassembler, Cranelift lifter, and `RE01` VM (little-endian bits
+   `31..24 | 23..16 | 15..8 | 7..0`, `op: u8` always in low bits `7..0`):
+   - **Single-word (1 word, `+1` PC):**
+     - `ABC`  : `[c:8][b:8][a:8][op:8]`
+     - `ABx`  : `[bx:16][a:8][op:8]`
+     - `AsBx` : `[sbx:i16][a:8][op:8]`
+   - **Inline 2-word (2 words: Word 0 at `pc`, Word 1 at `pc + 1`, `+2` PC):**
+     - `Call*`    : Word 0 `[ret_reg:8][s_arg_base:8][r_arg_base:8][op:8]`,
+       Word 1 `[flags:8][target_id:24]` (**strictly 24-bit `target_id` + 8-bit
+       `flags`** — max 16,777,215 entries).
+     - `JumpIf*`  : Word 0 `[flags:8][rhs_or_imm8:8][lhs:8][op:8]`,
+       Word 1 `[branch_offset:i32]`.
+     - `ForLoop*` : Word 0 `[step_imm8:8][limit:8][idx:8][op:8]`,
+       Word 1 `[back_offset:i32]`.
+     - `JumpLong` / `JumpBackLong` / `JumpIfTrueLong` / `JumpIfFalseLong`:
+       Word 0 `[0:8][0:8][cond_or_0:8][op:8]`, Word 1 `[offset:i32]`.
+   - **Explicit overflow & format-limit rules (never silent truncation):**
+     - **`Op::Wide` expands register operands ONLY (up to `u16` = 65,535 per
+       bank):** 1-word prefix `[c_hi:8][b_hi:8][a_hi:8][OP_WIDE:8]` providing
+       the upper 8 bits of the 3 byte register fields of the immediately
+       following primary instruction word. Chained `Op::Wide`, trailing
+       `Op::Wide` at EOF, and non-zero unused high-byte lanes are rejected.
+       Total length is `1 + primary_len` (2 words for wide single-word ops, 3
+       words for wide 2-word ops); **only `pc_wide` is a legal jump/`Switch`
+       entry** (jumping to the primary word after `Op::Wide` or to Word 1 of
+       any 2-word op is rejected).
+     - **Jumps/branches exceeding `i16`:** Automatically emit the 2-word `i32`
+       long-jump/branch form (supporting full `i32` relative offsets; functions
+       exceeding `i32::MAX` words fail compilation with `CompileLimitExceeded`).
+     - **`ABx` constant/static/field indices exceeding `u16::MAX` (65,535):**
+       Provide a 2-word 24-bit `LoadConstWide` (`Word 1 = [0:8][const_id:24]`)
+       for large constant pools and enforce explicit per-module format limits
+       (e.g., `u16::MAX` statics/fields, `2^24 - 1` call/const targets) that
+       return a deterministic `CompileLimitExceeded` diagnostic in the emitter
+       and bounded decode rejection in the verifier.
+   - **Relative offset base:** All relative branch/jump offsets (`AsBx` `sbx`,
+     2-word `i32`, and `Switch` side-table targets) are relative to the
+     **instruction start PC** (`pc_wide` if prefixed by `Op::Wide`, else Word
+     0's PC), targeting a verified instruction-start PC in `0..ops.len()`.
+2. **Complete `VerifiedCompactProgram` Product Tables & Mandatory Diagnostic
+   Origins:**
+   Independent verification validates the **entire portable `.kbc` v2
+   product**, not just an isolated opcode stream:
+   - `ISA_VERSION` header & bounded wire decoding limits;
+   - Module identity, dependency/export tables, and program entrypoint;
+   - Closed concrete `StructLayout` and `EnumLayout` tables (plus verified cold
+     declaration-owned Host/Native enum schemas), `VTable` tables,
+     `StaticDescriptor` tables, `ConstantPool`, concrete `NativeImport` &
+     `NativeCallableApplication` callback bindings, single-level Host field
+     descriptors, and verified **`UpdateEvidence`** (binding current executable
+     bodies to stable `ConcreteFunctionIdentity`, closure/Future capture
+     evidence, and static initializer evidence so hot-reload validation remains
+     intact without waiting for `RE01`);
+   - Per-function Dual-Bank counts (`ref_param_count`, `total_refs`,
+     `max_out_refs`, `scalar_param_count`, `total_scalars`,
+     `max_out_scalars`), `is_async`, `Switch` jump-table side tables, and cold
+     `[MirTy]` bank type headers (**retained on `VerifiedCompactProgram` for
+     Cranelift lifting**; discardable only in pure-interpreter `RE01`
+     `PreparedFunc` when JIT is unused). **Does NOT serialize
+     `park_liveness`.**
+   - **Mandatory `FuncDebugInfo` diagnostic origins:** Bind sites to logical
+     word PCs and, for authored code, file indices in the shared source manifest.
+     Traps, calls, Host accesses, polls, returns and `Await` require origins
+     independently of optional Watch metadata. Do not confuse a manifest file
+     index with a process-local source ID or a word PC with a machine offset.
+3. **Exact-Type Slot & Independent Outgoing Call-Window Verification Contract:**
+   - **Exact-executable-type slot & scratch reuse:** Every local slot in
+     `refs[0..total_refs)` and `scalars[0..total_scalars)` has one fixed exact
+     executable `MirTy`; LSRA and parallel-copy cycle-breaking scratch slots
+     reuse slots **only within the same exact executable `MirTy`**.
+   - **Product-level outgoing call-window verification rules (NOT merely an
+     emitter convention):**
+     - Outgoing window slots `refs[total_refs .. total_refs + max_out_refs)`
+       and `scalars[total_scalars .. total_scalars + max_out_scalars)` may
+       **ONLY** be written by designated outgoing-window move instructions
+       (`MoveToOutRef` / `MoveToOutScalar`) and **NEVER** read by ordinary
+       instructions;
+     - On **every CFG path reaching a `Call*`**, every outgoing slot required
+       by that callee's signature (`[r_arg_base .. r_arg_base + r_argc)` and
+       `[s_arg_base .. s_arg_base + s_argc)`) MUST be definitely written with
+       the exact callee parameter `MirTy`, with **zero intervening `Await`,
+       nested `Call*`, or cross-path type conflicts**;
+     - Immediately after `Call*` completes, the outgoing window transitions
+       back to uninitialized/invalid until written for the next call.
+   - **Dynamic-call signature & receiver scoping (`CallDirect` first):**
+     - `CallDirect` resolves its exact callee signature directly from the
+       verified function target table and is the **only** call form required in
+       Slice 1's window verifier (with Slice 1's first actual Cranelift
+       `Native` execution witness still using a zero-arg single-block scalar
+       entry).
+     - Before freezing `CallClosure` and `CallInterface` binary layouts,
+       explicitly specify how the closure value / interface receiver register
+       and the verified signature / interface-call contract evidence are
+       encoded and resolved by the verifier (rather than assuming `(r_arg_base,
+       s_arg_base, ret_reg, target_id)` alone carries them).
+   - **Explicit suspension-boundary split:**
+     - **`Await` during argument evaluation** (`f(make_obj(), await g())`) is
+       solved by evaluating all arguments into typed `0..total_refs` /
+       `0..total_scalars` staging locals first (covered by current-frame
+       `park_liveness` and debug-ref liveness), then moving them into the
+       outgoing window immediately before `Call*`;
+     - **Whole call-chain suspension *after* a callee is already pushed onto
+       the call stack** is explicitly owned by **`RE02`'s `FutureObj`
+       call-chain suspension / frame-freeze contract**, not by the current
+       frame's `Await` mask.
+
+#### Slice 1 — Unfused Minimal Synchronous End-to-End Loop
+1. **Unfused Sync Emitter (`crates/kagari-compiler/src/bytecode/compact_emit/`):**
+   - Lower verified `MC02` Block-Parameter SSA (synchronous subset, zero
+     peephole fusion yet) into complete `.kbc` v2 using exact-type slot
+     assignment, parallel edge copies (with per-type scratch), the
+     staging-to-window call protocol, and mandatory `FuncDebugInfo` origins.
+2. **Independent `.kbc` v2 Verifier (`crates/kagari-bytecode/src/compact/verify.rs`):**
+   - **Linear structural scan:** Bounds against `total_refs`/`total_scalars`/
+     `max_out_*`, canonical `Op::Wide` & 2-word instruction boundaries,
+     `valid_pc` jump/`Switch` targets, program-level table indices/arities,
+     concrete `NativeCallableApplication` callbacks, mandatory diagnostic
+     origin coverage, and valid terminators.
+   - **Budgeted initialization, outgoing-window & access analysis (NOT omitted
+     for single-pass line count):** Run independent, budgeted definite-
+     assignment initialization checks (preventing reads of unassigned non-null
+     `Ref` slots across joins even though `refs` is zeroed for GC), per-path
+     outgoing call-window completeness & signature-type checks, and single-
+     level Host-field access checks. Do **not** impose a "single-pass, 600–800
+     LOC" gate; measure structural scan, CFG init/window verification, async
+     liveness, and linking separately.
+3. **Source-Free `.kbc` v2 → Cranelift Native Lift (`crates/kagari-codegen-cranelift/`):**
+   - Lift verified `.kbc` v2 functions from the complete
+     `VerifiedCompactProgram` (consuming its retained cold `[MirTy]` headers
+     and verified program tables) directly into Cranelift IR via
+     `cranelift_frontend::FunctionBuilder` `Variable`s and **actually execute
+     supported scalar functions as `Native`** (proving the unfused emit →
+     encode → decode → full-artifact verify → native-execute loop end-to-end
+     without adding a throwaway `.kbc` v2 interpreter to the legacy runtime).
+
+#### Slice 2 — Exact-Type LSRA Reuse, Oracle-Backed Fusions & Async Liveness
+1. **Exact-Type Dual-Bank LSRA (`O(N log N)`):**
+   - Add live-interval reuse strictly within matching exact executable `MirTy`
+     classes (preserving signature-fixed `0..ref_param_count` /
+     `0..scalar_param_count` prefixes and debug-visible local contracts).
+2. **Oracle-Backed Peephole Fusions Only (`MC03` vs. `RE01`):**
+   - In `MC03`, enable **only** peephole fusions that can be differentially
+     verified against an actual execution consumer in `MC03` (e.g., scalar
+     single-block `Add*Imm`/`Sub*Imm`/`MulI32Imm` verified through Cranelift
+     `Native` execution, proving unchanged overflow traps and diagnostic source
+     spans; disabled in `OptLevel::Debug`).
+   - **Defer activation & differential execution validation of `JumpIf*`,
+     `ForLoopI32`/`ForLoopI64`, `StrConcatN`, and ref-bearing `TailCallSelf`
+     to `RE01`** (their first actual synchronous `.kbc` v2 interpreter
+     consumer), rather than shipping unexecuted fusions in `MC03`.
+3. **Async `park_liveness` & Debug-Ref Retention:**
+   - For `is_async` functions only, independently derive `Vec<ParkLiveness>`
+     over `0..total_refs` at every `Await` PC (incorporating both execution
+     liveness and debug-visible named reference locals across `Await`, never
+     trusting serialized bitmasks).
 
 ### Deferred Call Rewrites (`MC03`/`RE03`)
 
 Plan sealed-foundation leaf inlining, local devirtualization, and Tier-0 call
 substitution on the compact executable path only. `MC03` owns compiler lowering
 and independent `.kbc` v2 validation; `RE03` owns the executable publication,
-linking, and method/native admission contracts and enables the rewrites only
-once both contracts are in place. If those prerequisites are missing, emit the
-ordinary call. Do not add a temporary rewrite path to `legacy_bridge`, legacy
-`.kbc`, or the old runtime.
+linking, and method/native admission contracts (plus enabling public SDK/CLI
+`kg run --jit <FILE.kbc>` with `RE01`/`RE02` interpreter fallback) and enables
+the rewrites only once both contracts are in place. If those prerequisites are
+missing, emit the ordinary call. Do not add a temporary rewrite path to
+`legacy_bridge`, legacy `.kbc`, or the old runtime.
 
 - **Immutable publication:** For sealed inline and Tier-0 substitution, require
   verified authority for the exact non-replaceable body or provider on every
@@ -1191,24 +1394,176 @@ for candidate rewrites and [RE03 acceptance](#local-acceptance-re03) for the
 separate end-to-end evidence.
 
 ### Local Acceptance (`MC03`)
-- **Gate 4 (Untrusted `.kbc` v2 Verifier & Fuzzing):**
-  - Unit + fuzz corpus tests injecting out-of-bank ref/scalar regs,
-    mid-`Op::Wide` or Word-1 2-word-op jumps, truncated `Switch` tables, wrong
-    `MirTy` operands, forged callback targets, and malformed `Await` CFGs —
-    asserting 100% safe `Err(...)` rejection and zero panics.
-  - Verify `is_async` verifier-derived `park_liveness` matches ground-truth
-    live-ref sets across loops, diamonds, and nested `await`s.
-  - Benchmark linear `O(N)` load/verify scaling and measure `.kbc` v2 vs.
-    legacy `.kbc` byte size (expecting 3–5× shrinkage).
+- **Slice 0A Acceptance (Host Single-Field Migration):**
+  - Zero remaining multi-segment Typed Path / `MakePathView` / `ModifyPath`
+    code paths across `sema`/`analyzer`/`exec`/`compiler`/`bytecode`/`runtime`;
+  - Positive end-to-end tests on **both** registration routes (`ModuleBuilder`
+    `define_host_field`/`bind_host_field` AND SDK checked-source
+    `HostRegistrations` sharing the same single-field contract);
+  - Explicit negative tests confirming `kagari-sema` rejects Host-field
+    compound assignments (`world.tick += 1`) and withdrawn multi-segment path
+    views/leases, readonly Host handles reject writes, and mismatched field
+    bindings are rejected at admission time (while `world.tick = world.tick + 1`
+    is documented as two independent accesses and atomic updates use Host
+    methods).
+- **Slice 0B Acceptance (`.kbc` v2 Format, Overflow & `VerifiedCompactProgram`
+  Spec):**
+  - Normative `CompactOp(u32)` encoding/decoding/disassembly unit tests
+    covering `ABC`/`ABx`/`AsBx`, 2-word `CallDirect`/`JumpIf*`/`ForLoop*`/
+    `JumpLong`/`LoadConstWide`, `Op::Wide` + 1-word/2-word combinations,
+    non-zero unused high-byte rejection, relative offset bases, and
+    `CompileLimitExceeded` diagnostics at format boundaries;
+  - Complete `VerifiedCompactProgram` wire-table schema coverage including
+    `UpdateEvidence` and mandatory `FuncDebugInfo` origins across traps, calls,
+    and polls/`Await` (plus explicit specification of receiver/signature
+    encoding before freezing `CallClosure` / `CallInterface`).
+- **Slice 1 Acceptance (Unfused Minimal Sync Loop & `CallDirect` Window
+  Verifier):**
+  - Verifier contract tests enforcing outgoing-window isolation for
+    `CallDirect` (rejecting ordinary reads of window slots, missing window
+    writes on one CFG branch reaching `CallDirect`, signature type mismatch in
+    window, `Await`/nested `CallDirect` between window write and `CallDirect`,
+    and stale window reads post-`CallDirect`);
+  - End-to-end unfused `.kbc` v2 emit → encode → decode → independent verify
+    of the **complete `VerifiedCompactProgram`** (program tables,
+    `UpdateEvidence`, mandatory `FuncDebugInfo` origins across traps/calls/
+    polls, definite-assignment rejection of a one-branch-initialized slot read
+    after a join, and access-check rejection) → Cranelift lift from
+    `VerifiedCompactProgram` → **actual `Native` execution** of supported
+    zero-arg single-block scalar functions (matching `MC02` baseline results
+    and trap origins).
+- **Slice 2 Acceptance (Gate 4 Fuzzing, Oracle-Backed Fusions & Breakdowns):**
+  - **Gate 4 (Untrusted `.kbc` v2 Verifier & Fuzzing):** Unit + fuzz corpus
+    tests injecting out-of-bank ref/scalar regs, unassigned slot reads after
+    joins, wrong `MirTy` operands, invalid outgoing-window writes/reads/types,
+    `Await` between window write and `Call*`, chained/trailing/dirty
+    `Op::Wide`, mid-`Op::Wide` or Word-1 2-word-op jumps, missing diagnostic
+    origin entries, truncated `Switch` tables, forged callback targets, and
+    malformed `Await` CFGs — asserting 100% safe `Err(...)` rejection and zero
+    panics.
+  - **Oracle-backed fusion equivalence:** Verify unfused vs. each fusion
+    enabled in `MC03` (scalar `Add*Imm`/`Sub*Imm`/`MulI32Imm`) through actual
+    Cranelift `Native` execution, preserving exact overflow traps and
+    diagnostic source spans (`JumpIf*`, `ForLoop*`, `StrConcatN`, and
+    ref-bearing `TailCallSelf` are activated and differentially verified in
+    `RE01`).
+  - **Async `park_liveness`:** Verify independently derived masks over
+    `0..total_refs` match ground-truth live-ref sets across loops, diamonds,
+    nested `await`s, argument-`await` staging, and debug-active refs.
+  - **Itemized size & timing breakdown** (do NOT extrapolate whole-artifact
+    ratios from 4B instructions alone): report **instruction stream**,
+    **metadata/tables**, and **complete `.kbc` v2 vs. legacy `.kbc` bytes**
+    separately, plus separate timings for **structural scan**, **CFG
+    init/window/access verification**, **async liveness**, **linking**, and
+    **Cranelift native execution**.
 - `cargo test -p kagari-bytecode --lib -- compact`,
   `cargo test -p kagari-compiler --lib -- compact_emit`,
-  `cargo test -p kagari-codegen-cranelift --lib` (including source-free
-  `.kbc` v2 → Cranelift JIT parity checks).
+  `cargo test -p kagari-codegen-cranelift --lib` (source-free verified
+  `.kbc` v2 → Cranelift `Native` execution parity).
 - For any deferred rewrite representation introduced on the compact path,
   verify that artifact validation rejects invalid proof references and does not
   trust serialized claims of sealing or admission. This does not substitute
   for the `RE03` publication/execution tests.
 - Required quality gates.
+
+### MC03 implementation and local evidence
+
+The [word grammar](../crates/kagari-bytecode/src/compact/word.rs) and
+[bounded file codec](../crates/kagari-bytecode/src/compact/wire.rs) are the
+encoding owners. `KBC2` (ISA 2) is an internal compact product, not a new public
+loader route. It carries exact local types (including the carrier distinction),
+a global function table, module-owned data and mandatory origins. Decoding grants
+no execution authority. The verifier admits the complete supported product,
+including exact declaration scopes, initialization, call-window contents and
+canonical update evidence. Wire indices are not reload identities. Dynamic call
+layouts remain unassigned: a future closure/interface consumer must define the
+receiver and exact callable evidence before activating those forms.
+
+The [compact emitter](../crates/kagari-compiler/src/bytecode/compact_emit.rs) takes
+sealed whole-program MIR. `None` provides unfused, non-reusing placement;
+`Debug` reuses only identical slot types; `Release` also fuses adjacent single-use
+checked `i32` add/sub/mul immediates. Parameters and named local homes stay pinned,
+and edge scratch is exact-typed. The internal
+[Cranelift harness](../crates/kagari-codegen-cranelift/src/compact/tests.rs) executes
+finalized native code from the verified compact product. Differential tests
+compare values and overflow source spans; cancellation before arithmetic or
+return takes precedence and never publishes a failed result. No compact code is
+installed through the old Runtime as a substitute for native execution.
+
+The verifier admits exact cold factory/resume pairs, checks capture types and
+surviving `MakeFuture` evidence, and derives `Await` reference masks from validated
+control flow. It rejects paths with possibly dirty outgoing windows. Watch is
+an initialized read at each visible PC, including refs first observed after
+resume; a new `Await` result does not retain an overwritten ref. Source-free
+verification here means no retained source text, not no origin metadata. Tests
+cover the portable async product and mask derivation, not parking or GC on a
+compact runtime. The compact compiler currently emits only the sync subset and
+omits optional Watch intervals; async source emission, Task operands, and actual
+parking and Watch integration belong to `RE02`. Installed field callbacks,
+production native admission and the public loader/JIT remain on their existing
+routes. Dynamic calls, general closure/cell support, executable vtables and
+native callback applications are not admitted by the current compact subset;
+unsupported contract data fails closed rather than acting as a verified stub.
+
+Selected final checks: 43 compact bytecode, six compact compiler and eight
+compact Cranelift tests; compiler Host contracts (10), MIR Host tests (3), SDK
+Host-field tests (4), async stale-root retention and source-free Host interface
+integration (8), plus Runtime, Sema, Analyzer and Stdlib Host cases. The four
+broader Host setup failures reproduced on MC02 `6aa6ade1f`: the two Runtime
+`value::closures::tests` cases fail `InvalidImports` for the closure fixture,
+and the two SDK `host_reject` evaluation cases cannot resolve `std::io::print`.
+The broader Cranelift run passed 27 and failed only the already recorded
+`PartialOrd` case. The other MC02 baseline failures above were not rerun.
+
+Gate 4: the [compact fuzz target](../fuzz/README.md#compact-bytecode-fuzzing-mc03-slice-2)
+passed stable replay and 10,000 AddressSanitizer iterations (seed 1, scalar
+compiler seed, limits as documented). On Windows, the unsanitized build did not
+link the coverage symbols; the ASan build ran after putting the installed MSVC
+ASan runtime directory on `PATH`. The guided sample does not replace the direct
+async, proof, origin and CFG rejection tests. Workspace Clippy, Rust formatting,
+structure, diff checks, formatting of all 23 changed ordinary fixtures and the
+regenerated Core/Std image consistency check passed. Source-free library checks
+also passed for Runtime and Bytecode (`--no-default-features`). Full-workspace test and
+feature/platform matrices remain CI-only.
+
+### MC03 attributable measurements
+
+Windows 11 build 26300, i9-12900K (16 cores / 24 hardware threads),
+`x86_64-pc-windows-msvc`, Rust/Cargo 1.100.0, LLVM 23.1.5 and Cranelift 0.137.1.
+Used the workspace `--release` profile, default build parallelism, and warm
+in-process samples on one test thread. Compile and JIT finalization are not
+included in execution times. Each source was lowered once and the same verified
+MIR was fed to both encodings; `Release`/`None` below select compact emission.
+Compare actual serialized instruction records in v1 (wire 116) with raw v2 word
+bytes including prefixes/extensions. `Other` includes metadata, tables and
+framing. Every product round-tripped and passed its independent verifier.
+
+| Tracked fixture | v1 instruction / other / total B | v2 Release B | v2 None B |
+| --- | ---: | ---: | ---: |
+| [Compact branches and calls](../crates/kagari-compiler/tests/fixtures/compact-scalar.kgr) | 521 / 23,499 / 24,020 | 248 / 14,096 / 14,344 | 272 / 15,160 / 15,432 |
+| [Scalar add](../crates/kagari-codegen-cranelift/tests/fixtures/scalar-add.kgr) | 45 / 3,252 / 3,297 | 16 / 1,684 / 1,700 | 20 / 1,808 / 1,828 |
+| [Scalar immediates](../crates/kagari-codegen-cranelift/tests/fixtures/scalar-immediates.kgr) | 133 / 5,683 / 5,816 | 40 / 2,812 / 2,852 | 52 / 3,392 / 3,444 |
+
+Phase timings are medians in µs per resident product from nine batches of 4,000
+iterations with warm-up. Instrumentation bracketed only the named phases, and
+compared decoded instructions and masks with the uninstrumented verifier.
+
+| Compact fixture | Word scan | Static checks | CFG init/window | Async liveness | Decode / catalog / evidence |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Branches/calls, Release | 1.50 | 1.74 | 2.69 | — | 100.65 / 31.67 / 88.10 |
+| Branches/calls, None | 2.41 | 1.92 | 2.87 | — | 107.24 / 33.36 / 92.80 |
+| Two-body async verifier fixture, three awaits | 0.43 | 0.82 | 1.00 | 0.85 | not measured |
+
+For actual native runs, nine rotating-order batches of two million direct ABI
+calls followed 100,000 warm-up calls per route. The scalar add median was
+5.62 ns compact Release, 5.67 ns compact None and 6.47 ns for same-MIR direct
+native lowering. The compact immediates medians were 8.07 and 8.18 ns; the MIR
+native subset rejects that fixture's `StoreLocal`. The scalar-add routes differ
+in poll count (three vs. four); these samples do not establish a fusion speedup
+or a v1-native-artifact comparison. No compact runtime linker exists in MC03.
+Catalog validation is not linking, and the fixture size results are not claims
+about the bundled images or whole-program performance. `RE01`–`RE03` own the
+runtime and cutover measurements.
 
 ---
 
@@ -1274,14 +1629,18 @@ integration tests.)*
      window), 24-byte `CallFrame { func, pc, s_base, r_base, ret_reg: u16, flags: u16 }`,
      and mandatory `(s_base_ptr, r_base_ptr)` re-derivation after any
      reallocating transfer.
-   - Single `run_loop` executing all ~108 `CompactOp(u32)` instructions (with
-     inline 2-word `Call*`/`JumpIf*`/`ForLoop*`, register-pinned `(ip,
-     s_base_ptr, r_base_ptr, consts_ptr)`, and all slow/allocating helpers
-     marked `#[cold] #[inline(never)]` to prevent hot-loop LLVM register
-     spills), `safepoint_flag` polled on back-edges/`ForLoop*`/calls/`TailCallSelf`
-     (`GC_DUE | INTERRUPTED | TASK_CANCELLED | DEBUG_STEP`), and
-     `ErrorOriginTable` (`MakeErr`, `?` + `map_err` origin forwarding,
-     read-only `Result::error_trace()`).
+   - Single `run_loop` executing the **synchronous core `CompactOp(u32)`
+     subset** (first actual execution consumer enabling and differentially
+     validating `JumpIf*`, `ForLoopI32`/`ForLoopI64`, `StrConcatN`, and
+     ref-bearing `TailCallSelf` against unfused `.kbc` v2; leaving
+     `Await`/`MakeFuture` and `HostGetField`/`HostSetField` to `RE02`, and
+     Three-Tier `CallNative*` + public CLI `kg run --jit file.kbc` to `RE03`),
+     with register-pinned `(ip, s_base_ptr, r_base_ptr, consts_ptr)`, all
+     slow/allocating helpers marked `#[cold] #[inline(never)]` to prevent
+     hot-loop LLVM register spills, `safepoint_flag` polled on back-edges/
+     `ForLoop*`/calls/`TailCallSelf` (`GC_DUE | INTERRUPTED | TASK_CANCELLED |
+     DEBUG_STEP`), and `ErrorOriginTable` (`MakeErr`, `?` + `map_err` origin
+     forwarding, read-only `Result::error_trace()`).
 
 ### Local Acceptance (`RE01`)
 - Standalone `kernel::heap` stress & provenance suite (run under `cargo test`
@@ -1433,7 +1792,8 @@ into a razor-thin (~300–600 lines) feature-composed SDK umbrella, migrate
      sibling actors sharing `SharedProgram` & `Engine` continue unaffected),
      plus `Program`/`SharedProgram` `TypedFunc` reuse across multiple actors &
      hot reloads and zero-alloc counting-allocator check on Tier-1 `LeafRead` /
-     `LeafMut` (`player.heal`, `world.tick += 1`, `s.find`).
+     `LeafMut` (`player.heal`, `world.tick = world.tick + 1` /
+     `world.increment_tick()`, `s.find`).
   4. **Link-time `ParamExpectation` mismatch rejection** + `kagari-derive`
      `#[derive(HostType)]` auto-field macro tests.
 - **Deferred call-rewrite acceptance (separate from `MC02` Gate 2):** Compare
@@ -1462,8 +1822,8 @@ into a razor-thin (~300–600 lines) feature-composed SDK umbrella, migrate
 
 ### Objective
 Delete all three temporary bridges, all 43 legacy runtime modules, the
-standalone `kagari-gc` crate, legacy bytecode/placement code, legacy Typed Path
-Mutation types, redundant `kagari-exec` shadow verifiers/wire codecs, and
+standalone `kagari-gc` crate, legacy bytecode/placement code, redundant
+`kagari-exec` shadow verifiers/wire codecs, and
 private-structure mirror tests; promote `kernel/` and `compact/` to first-class
 module roots; run final benchmark acceptance; and graduate lasting contracts to
 architecture/spec docs.
@@ -1477,8 +1837,7 @@ architecture/spec docs.
      `crates/kagari-runtime/src/{heap,vm,code,host,native,task}`.
    - Delete `crates/kagari-gc/` and remove it from workspace `Cargo.toml` and
      all crate manifests.
-2. **Delete legacy bytecode, compiler bridges, Typed Path Mutation &
-   `kagari-exec` bloat:**
+2. **Delete legacy bytecode, compiler bridges and redundant `kagari-exec` machinery:**
    - Delete `crates/kagari-compiler/src/bytecode/legacy_bridge.rs` and legacy
      `crates/kagari-compiler/src/bytecode/{placement,transfers,selection,tail}`.
    - Delete legacy `BytecodeInstruction`, legacy 3k-line iterative verifier, and
@@ -1489,9 +1848,8 @@ architecture/spec docs.
      `VTableSpec`, `StaticDescriptor`, `NativeSignature`,
      `NativeCallableApplication`, `HostTypeDescriptor`, `RetainedDemandSet`,
      `NumericOp`, `AbiVersion`), deleting duplicate wire codecs, shadow
-     declaration/update verifiers, and all remaining Typed Path Mutation types
-     (`HostPathDeclaration`, `PathRef`, `PathRecord`, `HostPathContext`,
-     `PreparedHostPathWrite`, `HostResourceScope`, `examples/atomic_host_path`).
+     declaration/update verifiers. Typed Path Mutation retired in `MC03`
+     Slice 0A; retain the direct Host field contract.
 3. **Test suite hygiene (`AGENTS.md` Test Consolidation):**
    - Preserve 100% of `.kgr` behavioral, semantic, GC, borrow, cancellation,
      host-boundary, and hot-reload tests across `kagari-stdlib`, `kagari`, and
@@ -1504,9 +1862,8 @@ architecture/spec docs.
      [spec/execution.md](spec/execution.md),
      [spec/host-interop.md](spec/host-interop.md), and
      [spec/module-activation.md](spec/module-activation.md) to reflect retired
-     execution charging, retired `Typed Path Mutation` (deleting
-     [spec/typed-path-mutation.md](spec/typed-path-mutation.md) in favor of
-     `host struct` `.field`/`.field_mut` + host methods), whole-trait object-
+     execution charging, active embedding APIs for the direct Host field and
+     Host method contracts, whole-trait object-
      safe dynamic interfaces (`IteratorExt`, object-safe `Iterable` returning
      `Iterator<Item = Self::Item>`, exact associated types), retired
      `SharedTuple` templates / `InterfaceViewRecord`, simplified `static` reload,

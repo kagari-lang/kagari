@@ -13,7 +13,7 @@ use kagari_base::{
 };
 use kagari_exec::declarations::{
     TypeDeclaration, TypeDef, TypeDefKind,
-    host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
 };
 use kagari_runtime::native::installation::source::HostRegistrations;
 use kagari_sema::typeck::const_budget::ConstLimits;
@@ -253,7 +253,6 @@ fn host_artifacts_are_canonical_across_schema_identity_allocation_orders() {
     let policy = HostTypePolicy {
         ownership: HostTypeOwnership::HostRoot,
         reflection: HostReflectionPolicy::Metadata,
-        path_access: PathAccess::ReadOnly,
     };
     let artifacts = [["A", "B"], ["B", "A"]].map(|order| {
         let root = DefinitionId::root(provider.identity().clone()).unwrap();
@@ -284,7 +283,7 @@ fn host_artifacts_are_canonical_across_schema_identity_allocation_orders() {
                 vec![],
                 HostRegistrations {
                     types: types.into(),
-                    paths: vec![],
+                    fields: vec![],
                 },
                 &cancel,
             )

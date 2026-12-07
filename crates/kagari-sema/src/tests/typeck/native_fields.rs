@@ -43,6 +43,51 @@ fn unused_generic_host_declaration_is_rejected_at_its_binder() {
 }
 
 #[test]
+fn compound_assignment_rejects_only_the_selected_host_field() {
+    let text = include_str!("../../../tests/fixtures/typeck/host_field_assignment.kgr");
+    let (snapshot, id) = analyze(text);
+    let file = snapshot.module(id).unwrap();
+    let analysis = file.analyze(&Default::default()).unwrap();
+    let diagnostics = analysis.diagnostics();
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+    for (diagnostic, target) in diagnostics
+        .iter()
+        .zip(["counter.tick", "world.counter.tick"])
+    {
+        assert_eq!(
+            diagnostic.kind,
+            DiagnosticKind::CompoundAssignmentToHostField
+        );
+        let span = diagnostic.span.unwrap();
+        let start = text.rfind(&format!("    {target} ")).unwrap() + 4;
+        assert_eq!((span.start, span.end), (start, start + target.len()));
+    }
+    let kind = &diagnostics[0].kind;
+    assert_eq!(kind.code(), "KG_TYPE_COMPOUND_ASSIGNMENT_TO_HOST_FIELD");
+    let message = kind.to_string();
+    assert!(message.contains("`world.tick = world.tick + 1`"));
+    assert!(message.contains("two independent accesses"));
+    assert!(message.contains("Use a Host method for an atomic update"));
+
+    let facts = analysis.facts();
+    for (name, valid) in [("allowed", true), ("rejected", false)] {
+        let function = facts
+            .lowered
+            .module
+            .headers
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .unwrap();
+        assert_eq!(
+            facts.typed.body_is_valid(BodyOwner::Function(function.id)),
+            valid
+        );
+    }
+    assert!(snapshot.check_program(id, &Default::default()).is_err());
+}
+
+#[test]
 fn native_fields_share_ownership_types_and_assignment_rules_without_storage_authority() {
     let text = include_str!("../../../tests/fixtures/typeck/native_fields.kgr");
     let (snapshot, id) = analyze(text);

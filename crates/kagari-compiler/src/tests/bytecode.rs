@@ -6,8 +6,8 @@ use kagari_bytecode::{
         ArtifactValidationError, DebugMetadata, DependencyFingerprint, KBC_MAGIC, KbcArtifact,
     },
     instruction::{
-        BinaryOp, BytecodeInstruction, CallTarget, FieldRef, JumpTarget, PathId, RuntimeHelper,
-        Slot, StructId, UnaryOp,
+        BinaryOp, BytecodeInstruction, CallTarget, FieldRef, JumpTarget, RuntimeHelper, Slot,
+        StructId, UnaryOp,
     },
     module::{BytecodeFunction, BytecodeModule, FunctionMetadata, SafeDebugPointKind},
     verifier::{BytecodeVerificationError, verify_module},
@@ -24,7 +24,6 @@ mod host_contracts;
 mod identities;
 mod interfaces;
 mod lowering;
-mod path_fixtures;
 mod placement;
 mod tail_calls;
 mod validation;

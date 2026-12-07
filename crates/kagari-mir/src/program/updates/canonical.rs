@@ -145,15 +145,6 @@ pub(super) fn extract(
                     operands.push(CanonicalOperand::Declaration(declaration));
                     *slot = ModuleSlotId::new(0);
                 }
-                Instruction::ReadPath { path, .. }
-                | Instruction::SetPath { path, .. }
-                | Instruction::ModifyPath { path, .. }
-                | Instruction::MakePathView { path, .. } => {
-                    if path.declaration.is_none() {
-                        return Err(UpdateError::InvalidEvidence);
-                    }
-                    path.debug_name.clear();
-                }
                 _ => {}
             }
             let mut references = HashSet::new();

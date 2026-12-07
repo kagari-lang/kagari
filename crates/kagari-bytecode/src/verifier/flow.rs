@@ -13,7 +13,7 @@ use std::{collections::BTreeSet, mem};
 mod solver;
 
 const MAX_FLOW_BYTES: usize = 64 * 1024 * 1024;
-const MAX_FLOW_WORK: usize = 100_000_000;
+pub(super) const MAX_FLOW_WORK: usize = 100_000_000;
 
 pub(crate) struct Block {
     pub(crate) start: usize,
@@ -333,7 +333,7 @@ fn charge(function: &BytecodeFunction, budget: &mut FlowBudget, count: usize) ->
 
 // A host-typed heap slot can be a captured cell. Neither its annotation nor
 // HostHandle proves durability: publication and parking must check actual values
-// (including tuple contents) and reject scoped borrows, views and active guards.
+// (including tuple contents) and reject scoped borrows and active guards.
 pub(super) fn invalid_retained_slot(physical: ValueType, semantic: Option<&Ty>) -> bool {
     match (physical, (semantic).map(Ty::kind)) {
         (ValueType::HostHandle | ValueType::HeapObject, Some(TyKind::Host(_))) => false,

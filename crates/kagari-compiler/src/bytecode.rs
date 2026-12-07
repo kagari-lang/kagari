@@ -9,12 +9,12 @@ use kagari_bytecode::{
     artifact::ArtifactValidationError,
     instruction::{
         BinaryOp, BytecodeInstruction, CallTarget, ConstantId, ConstantOperand, EnumId, FieldRef,
-        InterfaceTableRef, JumpTarget, ModuleSlot, NativeImportId, PathId, RuntimeHelper, Slot,
-        StructId, UnaryOp,
+        HostFieldId, InterfaceTableRef, JumpTarget, ModuleSlot, NativeImportId, RuntimeHelper,
+        Slot, StructId, UnaryOp,
     },
     module::{
         BytecodeFunction, BytecodeModule, BytecodeSemanticSlots, FunctionMetadata, FunctionRecord,
-        InstructionOrigin, PathRecord, RootSlotLayout,
+        InstructionOrigin, RootSlotLayout,
     },
     program::{BytecodeProgram, ModuleRef, updates, verified::VerifiedBytecodeProgram},
     verifier::{BytecodeVerificationError, verify_module},
@@ -23,7 +23,7 @@ use kagari_exec::abi::representation::ValueType;
 
 use kagari_exec::{
     abi::representation::semantic_representation,
-    declarations::path::HostPathDeclaration,
+    declarations::host::HostFieldRef,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, bridges::InterfaceTableKey},
     ids::FunctionRef,
     layout::{EnumLayout, StructLayout},
@@ -38,7 +38,7 @@ use kagari_mir::{
     function::{BasicBlock, MirFunction},
     ids::{BlockId, LocalId, ModuleSlotId},
     instruction::{
-        AggregateFieldRef, CallTarget as MirCallTarget, Constant, Instruction, MirValue, PathRef,
+        AggregateFieldRef, CallTarget as MirCallTarget, Constant, Instruction, MirValue,
         RuntimeHelper as MirRuntimeHelper, Terminator,
     },
     program::VerifiedMirProgram,
@@ -47,11 +47,12 @@ use kagari_mir::{
 use kagari_types::ty::{NominalTy, Ty};
 use std::{collections::HashMap, slice};
 
+pub mod compact_emit;
 mod debug;
 mod interfaces;
 mod legacy_bridge;
 mod parents;
-mod paths;
+
 mod placement;
 mod tail;
 
@@ -95,7 +96,7 @@ pub fn lower_to_bytecode(ir: &VerifiedMirModule) -> Result<BytecodeModule, Bytec
     }
     let cancel = CancellationToken::default();
     let mut module = lower_linked_module(ir, None, Vec::new(), &cancel)?;
-    paths::attach(slice::from_mut(&mut module), slice::from_ref(ir), &cancel)?;
+
     parents::populate(slice::from_mut(&mut module), &cancel)?;
     verify_module(&module, &cancel).map_err(BytecodeLoweringError::Verification)?;
     Ok(module)
@@ -142,7 +143,7 @@ fn lower_linked_module(
     let mut module = BytecodeModule {
         dependencies,
         external_types: ir.external_types.clone(),
-        path_declarations: context.path_declarations,
+        host_fields: context.host_fields,
         native_imports: context.native_imports,
         native_declarations: ir.abi.native_declarations.clone(),
         identity: ir.identity.clone(),
@@ -160,7 +161,7 @@ fn lower_linked_module(
         structures: ir.structures.clone(),
         enumerations: ir.enumerations.clone(),
         interface_tables,
-        paths: context.paths,
+
         function_table: Vec::new(),
         public_items: ir.abi.public_items.clone(),
         private_types: ir.abi.private_types.clone(),
@@ -184,9 +185,9 @@ struct BytecodeLoweringContext<'a> {
     identity: Option<&'a ModuleIdentity>,
     ir: Option<&'a VerifiedMirModule>,
     interface_tables: HashMap<ModuleIdentity, Vec<InterfaceTableApplication>>,
-    path_declarations: Vec<HostPathDeclaration>,
+    host_fields: Vec<HostFieldRef>,
+    host_field_ids: HashMap<HostFieldRef, HostFieldId>,
     native_imports: Vec<NativeImport>,
-    paths: Vec<PathRecord>,
     constants: Vec<ConstantOperand>,
     constant_ids: HashMap<ConstantOperand, ConstantId>,
     local_count: usize,
@@ -303,30 +304,13 @@ impl BytecodeLoweringContext<'_> {
         })
     }
 
-    fn path_id(&mut self, path: &PathRef) -> PathId {
-        if let Some(declaration) = &path.declaration
-            && !self.path_declarations.contains(declaration)
-        {
-            self.path_declarations.push(declaration.clone());
+    fn host_field_id(&mut self, field: &HostFieldRef) -> HostFieldId {
+        if let Some(id) = self.host_field_ids.get(field) {
+            return *id;
         }
-        if let Some(record) = self.paths.iter().find(|record| {
-            record.contract_fingerprint == path.contract_fingerprint
-                && record.root_ty == path.root_ty
-                && record.result_ty == path.result_ty
-                && record.read_only == path.read_only
-                && record.debug_name == path.debug_name
-        }) {
-            return record.id;
-        }
-        let id = PathId::new(self.paths.len());
-        self.paths.push(PathRecord {
-            contract_fingerprint: path.contract_fingerprint,
-            id,
-            root_ty: path.root_ty,
-            result_ty: path.result_ty,
-            read_only: path.read_only,
-            debug_name: path.debug_name.clone(),
-        });
+        let id = HostFieldId::new(self.host_fields.len());
+        self.host_fields.push(field.clone());
+        self.host_field_ids.insert(field.clone(), id);
         id
     }
 }
@@ -459,10 +443,7 @@ fn collect_type_table(module: &BytecodeModule) -> Vec<ValueType> {
             }
         }
     }
-    for path in &module.paths {
-        push_type(&mut types, path.root_ty);
-        push_type(&mut types, path.result_ty);
-    }
+
     for function in &module.functions {
         push_type(&mut types, function.metadata.return_type);
         for ty in function
@@ -873,53 +854,23 @@ fn lower_instruction(
                 value: context.value(*value),
             }
         }
-        Instruction::ReadPath {
+        Instruction::HostGetField {
             dst,
-            root_or_view,
-            path,
-            dynamic_args,
-        } => BytecodeInstruction::ReadPath {
+            receiver,
+            field,
+        } => BytecodeInstruction::HostGetField {
             dst: context.value(*dst),
-            root_or_view: context.value(*root_or_view),
-            path: context.path_id(path),
-            dynamic_args: dynamic_args.iter().map(|arg| context.value(*arg)).collect(),
+            receiver: context.value(*receiver),
+            field: context.host_field_id(field),
         },
-        Instruction::SetPath {
-            root_or_view,
-            path,
-            dynamic_args,
+        Instruction::HostSetField {
+            receiver,
+            field,
             value,
-        } => BytecodeInstruction::SetPath {
-            root_or_view: context.value(*root_or_view),
-            path: context.path_id(path),
-            dynamic_args: dynamic_args.iter().map(|arg| context.value(*arg)).collect(),
+        } => BytecodeInstruction::HostSetField {
+            receiver: context.value(*receiver),
+            field: context.host_field_id(field),
             value: context.value(*value),
-        },
-        Instruction::ModifyPath {
-            dst,
-            root_or_view,
-            path,
-            dynamic_args,
-            op,
-            value,
-        } => BytecodeInstruction::ModifyPath {
-            dst: dst.map(|value| context.value(value)),
-            root_or_view: context.value(*root_or_view),
-            path: context.path_id(path),
-            dynamic_args: dynamic_args.iter().map(|arg| context.value(*arg)).collect(),
-            op: lower_binary_op(*op),
-            value: context.value(*value),
-        },
-        Instruction::MakePathView {
-            dst,
-            root_or_view,
-            path,
-            dynamic_args,
-        } => BytecodeInstruction::MakePathView {
-            dst: context.value(*dst),
-            root_or_view: context.value(*root_or_view),
-            path: context.path_id(path),
-            dynamic_args: dynamic_args.iter().map(|arg| context.value(*arg)).collect(),
         },
     })
 }
@@ -1039,7 +990,7 @@ pub fn lower_program_to_bytecode(
         modules,
         update_evidence: program.update_evidence().clone(),
     };
-    paths::attach(&mut bytecode.modules, program.modules(), cancel)?;
+
     parents::populate(&mut bytecode.modules, cancel)?;
     bytecode.update_evidence =
         updates::project(&bytecode.modules, program.update_evidence(), cancel)

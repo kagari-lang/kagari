@@ -3,5 +3,5 @@ fn neighbor() -> i32 {
 }
 
 fn update(target: left::Item) {
-    target.score += 2;
+    target.score = target.score + 2;
 }

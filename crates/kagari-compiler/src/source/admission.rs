@@ -1,6 +1,6 @@
 //! Executable admission over an immutable checked source closure.
 
-mod source_paths;
+mod source_host;
 mod source_registration;
 #[cfg(test)]
 mod tests;
@@ -17,7 +17,7 @@ use kagari_base::{
 };
 use kagari_core_image as core_image;
 use kagari_exec::declarations::{
-    NativeDeclaration, TypeDeclaration, executable::ExecutableModule, path::HostPathDeclaration,
+    NativeDeclaration, TypeDeclaration, executable::ExecutableModule, host::HostFieldRef,
 };
 use kagari_hir::{collections::HashMap, imports::SourceUnit};
 use kagari_sema::{
@@ -136,9 +136,9 @@ impl<'a> CheckedModule<'a> {
         &self.provider.host_schemas
     }
 
-    /// Admitted executable Host paths, not source member selections.
-    pub fn registered_host_paths(&self) -> &[HostPathDeclaration] {
-        &self.provider.host_paths
+    /// Admitted executable Host field bindings, independent of source selections.
+    pub fn registered_host_fields(&self) -> &[HostFieldRef] {
+        &self.provider.host_fields
     }
 
     /// Looks up authored Native evidence, including defaults authored by another module.
@@ -250,7 +250,7 @@ impl<'a> CheckedCompilation<'a> {
                 cancel,
             )?);
         }
-        source_paths::validate(&modules, cancel)?;
+        source_host::validate_schema_closure(&modules, cancel)?;
         let mut admitted_natives = HashMap::default();
         for module in &mut modules {
             for (id, native) in mem::take(&mut module.provider.natives) {

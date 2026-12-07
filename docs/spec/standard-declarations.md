@@ -446,11 +446,10 @@ It does not freeze the referent: if `Child` declares `var hp: i32`, then
 invalid regardless of the prefix. Scalar reads copy the scalar value.
 
 Authored Host fields yield checked field IDs and result types on expressions
-and assignment targets. These facts
-do not depend on a registered path. Executable lowering must match the root and
-ordered field IDs to a unique registered path with the checked types and enough
-access. A type-correct write can therefore fail lowering. At execution, a
-readonly view still cannot authorize a write through it.
+and assignment targets without depending on a Rust callback. Executable lowering
+requires the exact field binding, checked owner schema, type and access. A
+source-checked write can therefore fail executable admission or lowering. At
+execution, a readonly Host handle still cannot authorize a write.
 
 The standard library does not provide script reference wrapper constructors.
 User declarations named `Ref` or `RefMut` follow ordinary type application rules
@@ -473,7 +472,7 @@ client. It is not a schema: executable admission reports `MissingHostSchema` if
 there is no checked schema for that owner, even if `Player` has no fields and the
 program makes no Host calls. Install the matching schema through `HostRegistrations`
 for the authored provider. The schema must agree with the checked field order, types,
-visibility and mutability; field operations still require matching paths.
+visibility and mutability; field operations still require exact field bindings.
 Source-free loading checks the program's requirements against the installation,
 not the exported text.
 
@@ -483,7 +482,7 @@ declaration with a Runtime storage descriptor. `TaskScope` remains a host-create
 Native storage, not a Host object schema. Source checking neither allocates a
 scope nor grants authority to do so.
 
-Rust storage, Host schemas and paths, receiver loans, call policies, the ordered
+Rust storage, Host schemas and field bindings, receiver loans, call policies, the ordered
 operations invoked by a Native body and its concrete interface result are not
 annotations on an editor document. Registered callable requirements name the
 receiver, applied trait, member and method arguments; slot order and duplicates
@@ -615,11 +614,9 @@ Executable lowering carries provider-qualified native imports with concrete
 types, signatures, bounds and selected callable dependencies. Portable validation
 proves those facts against the executable dependency closure. Artifact loading checks the installed entry
 against the complete carried declaration; matching names alone are insufficient.
-For a path-backed Native call this includes the operation kind and exact path,
-not just its parameter and result types. The caller requires that path and its
-schema closure, including types reached through index and virtual segments.
-Those segments do not declare fields or indexing syntax. See the
-[Host field and path operation rules](host-interop.md#kagari-side-semantics).
+Host methods use these ordinary Native call contracts. Direct Host field
+instructions instead require the exact declared field and its owner schema. See
+[Host field and method access](host-interop.md#kagari-side-semantics).
 
 An ordinary generic bound states applicability. A selected callable requirement
 additionally states that the Rust body invokes a particular trait member. Linking

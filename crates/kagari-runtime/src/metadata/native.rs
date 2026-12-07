@@ -10,11 +10,7 @@ use crate::{
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
-    declarations::{
-        TypeDeclaration, TypeDef, TypeDefKind, fingerprint,
-        host::{HostTypePolicy, PathAccess},
-        path::HostPathSegmentDeclaration,
-    },
+    declarations::{TypeDeclaration, TypeDef, TypeDefKind, fingerprint, host::HostTypePolicy},
     host::external,
 };
 use kagari_types::{
@@ -126,53 +122,11 @@ impl MetadataSnapshot {
             builder.inner.by_id[id.index()].fields = fields;
             builder.members(&record.declaration, id)?;
         }
-        for paths in catalog.paths.values() {
-            for path in paths {
-                for segment in &path.segments {
-                    match segment {
-                        HostPathSegmentDeclaration::Field(_) => {}
-                        HostPathSegmentDeclaration::Index(index) => {
-                            for ty in [&index.collection, &index.index, &index.result] {
-                                builder.intern(ty, 0)?;
-                            }
-                        }
-                        HostPathSegmentDeclaration::Virtual(step) => {
-                            builder.intern(&step.result, 0)?;
-                        }
-                    }
-                }
-            }
-        }
         Ok(Self { inner: staged })
     }
 }
 
 impl TypeRegistry {
-    pub(crate) fn external_declarations(&self) -> Vec<TypeDeclaration> {
-        self.inner
-            .borrow()
-            .native_external
-            .iter()
-            .map(|(declaration, (definition, _))| TypeDeclaration {
-                declaration: declaration.clone(),
-                definition: definition.clone(),
-            })
-            .collect()
-    }
-
-    pub(crate) fn path_type(&self, ty: &Ty) -> Option<TypeId> {
-        let inner = self.inner.borrow();
-        inner.native_values.get(ty).copied()
-    }
-
-    pub(crate) fn path_value_type(&self, id: TypeId) -> Option<Ty> {
-        let inner = self.inner.borrow();
-        inner
-            .native_values
-            .iter()
-            .find_map(|(ty, actual)| (*actual == id).then(|| ty.clone()))
-    }
-
     pub(crate) fn external_type(&self, declaration: &TypeDeclaration) -> Option<TypeId> {
         self.inner
             .borrow()
@@ -244,7 +198,6 @@ impl Builder<'_> {
                         readable: true,
                         writable: false,
                         visibility: Visibility::Public,
-                        path_access: PathAccess::None,
                         abi_fingerprint: fingerprint::value(element, &Default::default())
                             .map(AbiFingerprint)
                             .map_err(conflict)?,
@@ -378,7 +331,6 @@ impl Builder<'_> {
                 readable: policy.is_none_or(|policy| policy.readable),
                 writable: field.mutable,
                 visibility: field.visibility,
-                path_access: policy.map_or(PathAccess::None, |policy| policy.path_access),
                 abi_fingerprint: fingerprint::field(owner, record, slot, &ty, &Default::default())
                     .map(AbiFingerprint)
                     .map_err(conflict)?,

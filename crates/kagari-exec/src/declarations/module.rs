@@ -2,8 +2,8 @@
 use crate::declarations::{
     FnDecl, NativeDeclaration, TraitDef, TypeDef, TypeDefKind,
     callable::CallableImplementation,
+    host::{HostFieldRef, validate_fields},
     names::ExportName,
-    path::{HostPathDeclaration, NativePathOperation},
     script::ScriptExpr,
     verify::{function_valid, trait_valid, type_definition_valid, validate_native_declarations},
 };
@@ -69,11 +69,8 @@ pub struct ModuleDecl {
     /// derives these edges from actual traits, templates and implementation facts.
     pub dependencies: BTreeSet<ModuleIdentity>,
     pub types: Vec<TypeDef>,
-    /// Explicit address-free manual path requirements over shared type schemas.
-    /// Callback installation binds these contracts; declarations own no Rust data.
-    pub paths: Vec<HostPathDeclaration>,
-    /// Explicit operations keyed by callable declaration, not Rust binding identity.
-    pub path_operations: BTreeMap<DefinitionId, NativePathOperation>,
+    /// Explicit readable local Host fields to bind. Type and access come from `types`.
+    pub host_fields: Vec<HostFieldRef>,
     /// Enum owners whose variants are also explicitly exported at module scope.
     pub variant_exports: BTreeSet<String>,
     /// Public type/trait/variant aliases retain the identity of their owner.
@@ -102,8 +99,7 @@ impl ModuleDecl {
             identity,
             dependencies: BTreeSet::new(),
             types: vec![],
-            paths: vec![],
-            path_operations: BTreeMap::new(),
+            host_fields: vec![],
             variant_exports: BTreeSet::new(),
             exports: BTreeMap::new(),
             traits: vec![],
@@ -119,15 +115,13 @@ impl ModuleDecl {
     }
 
     fn declaration_count_valid(&self) -> bool {
-        self.path_operations.len() <= 4096
-            && self
-                .types
-                .len()
-                .saturating_add(self.traits.len())
-                .saturating_add(self.functions.len())
-                .saturating_add(self.implementations.len())
-                .saturating_add(self.paths.len())
-                <= 4096
+        self.types
+            .len()
+            .saturating_add(self.traits.len())
+            .saturating_add(self.functions.len())
+            .saturating_add(self.implementations.len())
+            .saturating_add(self.host_fields.len())
+            <= 4096
     }
 
     /// Checks the receiver's permitted inherent implementation module.
@@ -203,7 +197,6 @@ impl ModuleDecl {
     fn native_declaration(&self, id: DefinitionId, function: FnDecl) -> NativeDeclaration {
         NativeDeclaration {
             function,
-            path_operation: self.path_operations.get(&id).cloned(),
             concrete_result: self.concrete_results.get(&id).cloned(),
             callable_requirements: self
                 .callable_requirements
@@ -321,20 +314,7 @@ impl ModuleDecl {
         )
         .map_err(|error| DeclarationError(format!("invalid native identities: {error}")))?;
         self.validate_script_bodies(&cancel)?;
-        let mut paths = HashSet::new();
-        for path in &self.paths {
-            if !paths.insert(path)
-                || path.root.module() != &self.identity
-                || path.root.depth() != 1
-                || path.root.kind() != Some(DefinitionKind::HostType)
-                || path.root.occurrence() != Some(0)
-                || !declared.contains(&path.root)
-            {
-                return Err(DeclarationError(
-                    "manual paths must belong to an owned external root".into(),
-                ));
-            }
-        }
+        let mut host_schemas = BTreeMap::new();
         for ty in &self.types {
             for payload in ty
                 .fields
@@ -360,7 +340,17 @@ impl ModuleDecl {
             if !type_definition_valid(ty, &owner, &cancel) {
                 return Err(fail());
             }
+            if matches!(ty.kind, TypeDefKind::Host(_)) {
+                host_schemas.insert(owner, ty);
+            }
         }
+        validate_fields(
+            &self.identity,
+            &self.host_fields,
+            |owner| host_schemas.get(owner).copied(),
+            &cancel,
+        )
+        .map_err(|error| DeclarationError(format!("invalid local Host fields: {error}")))?;
         for item in &self.traits {
             if !names.insert((NameNamespace::Type, &item.name))
                 || item.associated_types.iter().any(|member| {
@@ -503,28 +493,28 @@ impl ModuleDecl {
                         "invalid implementation receiver parameter".into(),
                     ));
                 }
-                if self.path_operations.get(&method_id).is_some_and(|op| {
-                        implementation.trait_type.is_some()
-                            || !matches!((implementation.for_type).kind(), TyKind::Host(root) if root == &op.path.root)
-                            || !implementation.generic_params.is_empty()
-                    })
-                    || !matches!(
-                        method.implementation,
-                        CallableImplementation::Native(_) | CallableImplementation::Script
-                    )
-                    || (method.implementation == CallableImplementation::Script
-                        && method.host_policy.is_some())
+                if !matches!(
+                    method.implementation,
+                    CallableImplementation::Native(_) | CallableImplementation::Script
+                ) || (method.implementation == CallableImplementation::Script
+                    && method.host_policy.is_some())
                     || !method_names.insert(&method.signature.name)
-                    || !method.signature
+                    || !method
+                        .signature
                         .generic_params
                         .starts_with(&implementation.generic_params)
                     || method.signature.generic_params[implementation.generic_params.len()..]
                         .iter()
                         .enumerate()
                         .any(|(position, parameter)| {
-                            parameter.owner.authored() != Some(&method_id) || parameter.position != position
+                            parameter.owner.authored() != Some(&method_id)
+                                || parameter.position != position
                         })
-                    || !native_bounds_valid(&method.signature.bounds, &method.signature.generic_params, &cancel)
+                    || !native_bounds_valid(
+                        &method.signature.bounds,
+                        &method.signature.generic_params,
+                        &cancel,
+                    )
                 {
                     return Err(fail());
                 }
@@ -551,9 +541,7 @@ impl ModuleDecl {
                 return Err(fail());
             }
         }
-        if self.path_operations.iter().any(|(id, op)| {
-            !paths.contains(&op.path) || !declarations.iter().any(|decl| decl.declaration == *id)
-        }) || self.callable_requirements.len() > 4096
+        if self.callable_requirements.len() > 4096
             || self.concrete_results.len() > 4096
             || self
                 .concrete_results

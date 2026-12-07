@@ -32,8 +32,7 @@ pub fn native(
     let TyKind::Trait(interface) = table.trait_type.kind() else {
         return Err(invalid);
     };
-    if source.path_operation.is_some()
-        || source.declaration != origin.authored
+    if source.declaration != origin.authored
         || (origin.authored).parent() != Some(&interface.declaration)
         || table
             .key
@@ -162,7 +161,6 @@ pub fn native(
         })
         .collect::<Result<_, TypeTransformError>>()?;
     Ok(NativeDeclaration {
-        path_operation: None,
         declaration: origin.placement.clone(),
         function,
         concrete_result: source.concrete_result.as_ref().map(apply).transpose()?,

@@ -1,11 +1,12 @@
 use crate::{
     error::{RuntimeError, fault::EngineFault, trap::TrapReason},
     executor::Interpreter,
-    frame::{paths::PathAction, transfer::ReturnValue},
-    host::HostPathDescriptorId,
+    frame::{fields::HostFieldOperation, transfer::ReturnValue},
 };
 
-use kagari_bytecode::instruction::{BytecodeInstruction, CallTarget, PathId, ScalarOperand, Slot};
+use kagari_bytecode::instruction::{
+    BytecodeInstruction, CallTarget, HostFieldId, ScalarOperand, Slot,
+};
 
 pub(super) enum InstructionProgress {
     Continue,
@@ -223,83 +224,19 @@ impl<'a> Interpreter<'a> {
                     .expect("active interpreter")
                     .make_struct(self.runtime, dst, fields)?;
             }
-            BytecodeInstruction::ReadPath {
+            BytecodeInstruction::HostGetField {
                 dst,
-                root_or_view,
-                path,
-                ref dynamic_args,
+                receiver,
+                field,
             } => {
-                let descriptor = self.descriptor_id(path)?;
-                self.stack
-                    .as_ref()
-                    .expect("active interpreter")
-                    .access_host_path(
-                        self.runtime,
-                        descriptor,
-                        root_or_view,
-                        dynamic_args,
-                        PathAction::Read(dst),
-                    )?;
+                self.dispatch_host_field(receiver, field, HostFieldOperation::Get(dst))?;
             }
-            BytecodeInstruction::SetPath {
-                root_or_view,
-                path,
-                ref dynamic_args,
+            BytecodeInstruction::HostSetField {
+                receiver,
+                field,
                 value,
             } => {
-                let descriptor = self.descriptor_id(path)?;
-                self.stack
-                    .as_ref()
-                    .expect("active interpreter")
-                    .access_host_path(
-                        self.runtime,
-                        descriptor,
-                        root_or_view,
-                        dynamic_args,
-                        PathAction::Set(value),
-                    )?;
-            }
-            BytecodeInstruction::ModifyPath {
-                dst,
-                root_or_view,
-                path,
-                ref dynamic_args,
-                op,
-                value,
-            } => {
-                let descriptor = self.descriptor_id(path)?;
-                self.stack
-                    .as_ref()
-                    .expect("active interpreter")
-                    .access_host_path(
-                        self.runtime,
-                        descriptor,
-                        root_or_view,
-                        dynamic_args,
-                        PathAction::Modify {
-                            destination: dst,
-                            operation: op,
-                            value,
-                        },
-                    )?;
-            }
-            BytecodeInstruction::MakePathView {
-                dst,
-                root_or_view,
-                path,
-                ref dynamic_args,
-            } => {
-                let descriptor = self.descriptor_id(path)?;
-                self.stack
-                    .as_ref()
-                    .expect("active interpreter")
-                    .access_host_path(
-                        self.runtime,
-                        descriptor,
-                        root_or_view,
-                        dynamic_args,
-                        PathAction::MakeView(dst),
-                    )?;
+                self.dispatch_host_field(receiver, field, HostFieldOperation::Set(value))?;
             }
             BytecodeInstruction::Await {
                 dst,
@@ -332,6 +269,19 @@ impl<'a> Interpreter<'a> {
         Ok(InstructionProgress::Continue)
     }
 
+    fn dispatch_host_field(
+        &mut self,
+        receiver: Slot,
+        field: HostFieldId,
+        operation: HostFieldOperation,
+    ) -> Result<(), RuntimeError> {
+        let owner = self.current_loaded()?;
+        self.stack
+            .as_ref()
+            .expect("active interpreter")
+            .access_host_field(self.runtime, &owner, field.index(), receiver, operation)
+    }
+
     fn dispatch_call(
         &mut self,
         dst: Option<Slot>,
@@ -360,15 +310,5 @@ impl<'a> Interpreter<'a> {
             .expect("active interpreter")
             .invoke_runtime_call(self.runtime, callee, args, dst)?;
         Ok(InstructionProgress::Continue)
-    }
-}
-
-impl Interpreter<'_> {
-    fn descriptor_id(&self, path: PathId) -> Result<HostPathDescriptorId, RuntimeError> {
-        self.current_loaded()?
-            .path_binding(path)
-            .ok_or(RuntimeError::from(EngineFault::HostInvariant(
-                "missing linked path",
-            )))
     }
 }

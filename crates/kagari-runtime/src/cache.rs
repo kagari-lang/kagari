@@ -1,9 +1,6 @@
 use kagari_base::identity::references::DefinitionReferenceError;
 use kagari_bytecode::{
-    artifact::{
-        ArtifactFingerprint, DependencyFingerprint, KbcArtifact, PathDescriptorFingerprint,
-        PublicAbiFingerprint,
-    },
+    artifact::{ArtifactFingerprint, DependencyFingerprint, KbcArtifact, PublicAbiFingerprint},
     module::BytecodeModule,
     program::BytecodeProgram,
 };
@@ -17,7 +14,7 @@ use {kagari_exec::abi::version::KAGARI_RUNTIME_HELPER_ABI_VERSION, kagari_exec::
 use crate::{
     error::RuntimeError,
     module::{InstallationId, ModuleKey},
-    reload::{ModuleEpoch, path_fingerprints_for_module, public_abi_fingerprints_for_module},
+    reload::{ModuleEpoch, public_abi_fingerprints_for_module},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -33,7 +30,6 @@ impl InterpreterCacheId {
 pub struct ReloadDependencySnapshot {
     pub module_fingerprint: ArtifactFingerprint,
     pub public_abi_fingerprints: Vec<PublicAbiFingerprint>,
-    pub typed_path_fingerprints: Vec<PathDescriptorFingerprint>,
     pub dependency_fingerprints: Vec<DependencyFingerprint>,
     pub runtime_helper_abi_version: String,
 }
@@ -50,7 +46,6 @@ impl ReloadDependencySnapshot {
         Ok(Self {
             module_fingerprint: ArtifactFingerprint::of_module(module)?,
             public_abi_fingerprints: public_abi_fingerprints_for_module(module)?,
-            typed_path_fingerprints: path_fingerprints_for_module(module),
             dependency_fingerprints: Vec::new(),
             runtime_helper_abi_version: KAGARI_RUNTIME_HELPER_ABI_VERSION.to_owned(),
         })

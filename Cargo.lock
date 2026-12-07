@@ -698,6 +698,7 @@ dependencies = [
  "kagari-runtime",
  "kagari-sema",
  "kagari-source",
+ "kagari-types",
  "rstest",
  "thiserror",
 ]
@@ -957,6 +958,9 @@ name = "kagari-syntax-fuzz"
 version = "0.1.0"
 dependencies = [
  "kagari-base",
+ "kagari-bytecode",
+ "kagari-compiler",
+ "kagari-sema",
  "kagari-source",
  "kagari-syntax",
  "libfuzzer-sys",

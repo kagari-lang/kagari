@@ -44,11 +44,7 @@ impl PreparedTarget {
                 owner,
             });
         };
-        if authored.path_operation.is_some() {
-            return Err(conflict(
-                "authored Native defaults cannot bind a Host path service",
-            ));
-        }
+
         let contract = catalog
             .traits
             .get(trait_owner)
@@ -93,7 +89,6 @@ impl PreparedTarget {
             preparation: NativeDeclaration {
                 declaration: template,
                 function: lowered.template,
-                path_operation: None,
                 concrete_result: lowered.concrete_result,
                 callable_requirements: lowered.requirements,
             },

@@ -3,7 +3,7 @@ use crate::test_support::bytecode::load_bytecode;
 use crate::test_support::native::program::ProgramFixture;
 use crate::{
     Runtime,
-    host::{HostObjectId, HostPathDescriptorRegistration, HostSchemaEpoch},
+    host::{HostObjectId, HostSchemaEpoch},
     module::{ExecutableModule, StructLayoutRef, VerifiedProgram},
     native::{builder::ModuleBuilder, storage::NativeStorage},
     value::carriers::RootedValue,
@@ -17,10 +17,7 @@ use kagari_bytecode::{
 use kagari_exec::{
     declarations::{
         FieldDef, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
-        host::{
-            HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
-        },
-        path::HostPathSegmentDeclaration,
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
     },
     exec_types::{InterfaceTable, PublicItem},
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
@@ -32,56 +29,26 @@ use kagari_types::{
     visibility::Visibility,
 };
 
-/// Register live declared Host values in their consuming Runtime. No Rust Host
-/// state is copied into the managed heap, and all capabilities remain valid.
+/// Register a live declared Host root in its consuming Runtime without copying
+/// Rust state into the managed heap.
 #[allow(dead_code)] // Shared support module is also compiled by integration tests.
-pub fn host_values(runtime: &mut Runtime, object_id: u64) -> (RootedValue, RootedValue) {
+pub fn host_root(runtime: &mut Runtime, object_id: u64) -> RootedValue {
     let mut module = ModuleBuilder::new("fixtures", &Default::default()).unwrap();
     let mut player = module.define_type("Player").unwrap();
     player
         .external(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::ReadWrite,
-        })
-        .unwrap();
-    player
-        .field(FieldDef {
-            name: "hp".into(),
-            ty: Ty::builtin(BuiltinType::I32),
-            visibility: Visibility::Public,
-            mutable: true,
-            host_policy: Some(HostFieldPolicy {
-                readable: true,
-                path_access: PathAccess::ReadWrite,
-            }),
         })
         .unwrap();
     player.finish().unwrap();
     let module = module.finish().unwrap();
-    let declared = module.to_declaration();
-    let owner = declared
-        .definition(DefinitionKind::HostType, "Player")
-        .unwrap();
-    let field = owner.child(DefinitionKind::Field, "hp", 0).unwrap();
     module.install(runtime).unwrap();
     let root_type = runtime.types().get_by_name("fixtures::Player").unwrap().id;
-    let result_type = runtime.types().get_by_name("i32").unwrap().id;
     let root = runtime
         .register_host_root(HostObjectId(object_id), root_type, HostSchemaEpoch::new(0))
         .unwrap();
-    let descriptor = runtime
-        .register_host_path_descriptor(HostPathDescriptorRegistration {
-            root_type,
-            result_type,
-            segments: vec![HostPathSegmentDeclaration::Field(field)],
-            access: PathAccess::ReadWrite,
-            schema_epoch: HostSchemaEpoch::new(0),
-        })
-        .unwrap();
-    let root = runtime.host_root_value(root).unwrap();
-    let path = runtime.make_host_path_view(&root, descriptor, &[]).unwrap();
-    (root, path)
+    runtime.host_root_value(root).unwrap()
 }
 
 #[allow(dead_code)] // Shared support module is also compiled by integration tests.

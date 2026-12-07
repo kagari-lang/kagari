@@ -366,72 +366,28 @@ pub(crate) fn write_instruction(
             index.index(),
             value.index()
         ),
-        BytecodeInstruction::ReadPath {
+        BytecodeInstruction::HostGetField {
             dst,
-            root_or_view,
-            path,
-            dynamic_args,
-        } => {
-            write!(
-                writer,
-                "read_path s{}, root_or_view=s{}, @{module}:path#{}, dynamic_args=",
-                dst.index(),
-                root_or_view.index(),
-                path.index()
-            )?;
-            slots(writer, dynamic_args)
-        }
-        BytecodeInstruction::SetPath {
-            root_or_view,
-            path,
-            dynamic_args,
+            receiver,
+            field,
+        } => write!(
+            writer,
+            "host_get_field s{}, receiver=s{}, @{module}:host_field#{}",
+            dst.index(),
+            receiver.index(),
+            field.index(),
+        ),
+        BytecodeInstruction::HostSetField {
+            receiver,
+            field,
             value,
-        } => {
-            write!(
-                writer,
-                "set_path root_or_view=s{}, @{module}:path#{}, dynamic_args=",
-                root_or_view.index(),
-                path.index()
-            )?;
-            slots(writer, dynamic_args)?;
-            write!(writer, ", value=s{}", value.index())
-        }
-        BytecodeInstruction::ModifyPath {
-            dst,
-            root_or_view,
-            path,
-            dynamic_args,
-            op,
-            value,
-        } => {
-            write!(writer, "modify_path dst=")?;
-            optional_slot(writer, *dst)?;
-            write!(
-                writer,
-                ", root_or_view=s{}, @{module}:path#{}, dynamic_args=",
-                root_or_view.index(),
-                path.index()
-            )?;
-            slots(writer, dynamic_args)?;
-            write!(writer, ", op=")?;
-            binary(writer, context, *op)?;
-            write!(writer, ", value=s{}", value.index())
-        }
-        BytecodeInstruction::MakePathView {
-            dst,
-            root_or_view,
-            path,
-            dynamic_args,
-        } => {
-            write!(
-                writer,
-                "make_path_view s{}, root_or_view=s{}, @{module}:path#{}, dynamic_args=",
-                dst.index(),
-                root_or_view.index(),
-                path.index()
-            )?;
-            slots(writer, dynamic_args)
-        }
+        } => write!(
+            writer,
+            "host_set_field receiver=s{}, @{module}:host_field#{}, value=s{}",
+            receiver.index(),
+            field.index(),
+            value.index(),
+        ),
         BytecodeInstruction::Jump { target } => write!(writer, "jump L{}", target.index()),
         BytecodeInstruction::Branch {
             cond,

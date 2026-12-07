@@ -473,7 +473,6 @@ fn disconnected_sites_keep_lexical_captures_and_required_native_imports() {
                 return_type: Ty::builtin(BuiltinType::Unit),
             },
         },
-        path_operation: None,
         concrete_result: None,
         callable_requirements: vec![],
     });

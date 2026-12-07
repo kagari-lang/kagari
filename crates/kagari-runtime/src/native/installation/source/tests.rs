@@ -2,7 +2,10 @@ use super::{HostRegistrations, NativeInstallation, SourceRegistrations};
 use crate::{
     Runtime,
     error::RuntimeErrorKind,
-    host::{HostObjectId, HostPathAdapter, HostSchemaEpoch},
+    host::{
+        HostObjectId, HostSchemaEpoch,
+        fields::{HostFieldBinding, PreparedHostFieldWrite},
+    },
     interpreter_tests::common::round_trip_bytecode,
     native::{
         adapter::{Explicit, NativeAdapter},
@@ -10,12 +13,10 @@ use crate::{
         binding::{Codec, NativeBinding, NativeResult},
         catalog::{DeclarationCatalog, source::CheckedSourceModule},
         declarations::SelectedCall,
+        host,
         typed::NativeContext,
     },
-    test_support::{
-        bytecode::load_bytecode,
-        native::{invoke::invoke, program::ProgramFixture},
-    },
+    test_support::{bytecode::load_bytecode, native::program::ProgramFixture},
     value::view::ValueView,
 };
 use kagari_base::{
@@ -34,12 +35,8 @@ use kagari_exec::declarations::{
     FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
     callable::CallableImplementation,
     host::{
-        HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
-        HostTypePolicy, PathAccess,
-    },
-    path::{
-        HostPathDeclaration, HostPathSegmentDeclaration, NativePathOperation,
-        NativePathOperationKind,
+        HostCallPolicy, HostFieldPolicy, HostFieldRef, HostPassingStyle, HostReflectionPolicy,
+        HostTypeOwnership, HostTypePolicy,
     },
 };
 use kagari_sema::{
@@ -61,6 +58,7 @@ use kagari_types::{
 use std::{cell::Cell, rc::Rc};
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/native/checked-source-provider.kgr");
+
 fn i32_ty() -> Ty {
     Ty::builtin(BuiltinType::I32)
 }
@@ -120,7 +118,7 @@ struct Provider<'a> {
     overridden: DefinitionId,
     inherent: DefinitionId,
     produce: DefinitionId,
-    read_hp: DefinitionId,
+    host_bonus: DefinitionId,
     player: DefinitionId,
     hp: DefinitionId,
     override_type: DefinitionId,
@@ -148,7 +146,7 @@ impl<'a> Provider<'a> {
             overridden: child(&impls[1], DefinitionKind::Method, "sample", 0),
             inherent: child(&impls[2], DefinitionKind::Method, "raw", 0),
             produce: child(&root, DefinitionKind::Function, "produce", 0),
-            read_hp: child(&root, DefinitionKind::Function, "read_hp", 0),
+            host_bonus: child(&root, DefinitionKind::Function, "host_bonus", 0),
             hp: child(&player, DefinitionKind::Field, "hp", 0),
             override_type: child(&root, DefinitionKind::Struct, "Override", 0),
         }
@@ -168,7 +166,6 @@ impl<'a> Provider<'a> {
             kind: TypeDefKind::Host(HostTypePolicy {
                 ownership: HostTypeOwnership::HostRoot,
                 reflection: HostReflectionPolicy::Metadata,
-                path_access: PathAccess::ReadOnly,
             }),
             generic_params: vec![],
             bounds: vec![],
@@ -178,21 +175,13 @@ impl<'a> Provider<'a> {
                 ty: i32_ty(),
                 visibility: Visibility::Public,
                 mutable: false,
-                host_policy: Some(HostFieldPolicy {
-                    readable: true,
-                    path_access: PathAccess::ReadOnly,
-                }),
+                host_policy: Some(HostFieldPolicy { readable: true }),
             }],
         }
     }
 
-    fn path(&self) -> HostPathDeclaration {
-        HostPathDeclaration {
-            root: self.player.clone(),
-            segments: vec![HostPathSegmentDeclaration::Field(self.hp.clone())],
-            access: PathAccess::ReadOnly,
-            schema_epoch: 27,
-        }
+    fn field(&self) -> HostFieldRef {
+        HostFieldRef::new(self.hp.clone()).unwrap()
     }
 
     fn requirement(&self, receiver: Ty, member: DefinitionId) -> NativeCallableRequirement {
@@ -292,7 +281,7 @@ impl<'a> Provider<'a> {
                     self.overridden.clone(),
                     self.inherent.clone(),
                     self.produce.clone(),
-                    self.read_hp.clone(),
+                    self.host_bonus.clone(),
                 ]
                 .map(|id| (id.clone(), self.signature(id)))
                 .into(),
@@ -308,9 +297,9 @@ impl<'a> Provider<'a> {
                 declaration: self.player.clone(),
                 definition: self.schema(),
             }],
-            paths: vec![(
-                self.path(),
-                HostPathAdapter::new().with_read(|_, _| Ok(ValueView::from(17))),
+            fields: vec![(
+                self.field(),
+                HostFieldBinding::new(|_, _| Ok(ValueView::from(17_i32))),
             )],
         }
     }
@@ -324,7 +313,6 @@ impl<'a> Provider<'a> {
                 host_policy: None,
                 method_policy: Default::default(),
             },
-            path_operation: None,
             concrete_result: None,
             callable_requirements: vec![],
         };
@@ -380,15 +368,15 @@ impl<'a> Provider<'a> {
                 },
             ))
         });
-        let mut read_hp = declaration(self.read_hp.clone());
-        read_hp.function.host_policy = Some(HostCallPolicy {
+        let mut host_bonus = declaration(self.host_bonus.clone());
+        let policy = HostCallPolicy {
             passing: vec![HostPassingStyle::Owned],
             effects: Default::default(),
-        });
-        read_hp.path_operation = Some(NativePathOperation {
-            path: self.path(),
-            kind: NativePathOperationKind::Read,
-        });
+        };
+        host_bonus.function.host_policy = Some(policy.clone());
+        let host_bonus_binding = PendingBinding::implementation(host::callback(policy, |_, _| {
+            Ok(ValueView::from(5_i32))
+        }));
         let constant = |value| {
             PendingBinding::implementation(NativeBinding::new(
                 [Codec::Value],
@@ -401,7 +389,7 @@ impl<'a> Provider<'a> {
             (declaration(self.overridden.clone()), constant(20_i32)),
             (declaration(self.inherent.clone()), constant(30_i32)),
             (produce, produce_binding),
-            (read_hp, PendingBinding::path_operation()),
+            (host_bonus, host_bonus_binding),
         ]
         .into_iter()
         .collect()
@@ -471,7 +459,7 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
             &cancel,
         )
         .unwrap_err();
-        assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);
+        assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict, "{error}");
         assert!(error.to_string().contains(reason), "{error}");
         assert_eq!(prepares.get(), 0);
     };
@@ -491,6 +479,17 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
         provider.bindings(&prepares),
         missing_field_policy,
         "Host schema differs",
+    );
+
+    let mut surplus_setter = provider.host();
+    let binding = &mut surplus_setter.fields[0].1;
+    *binding = binding
+        .clone()
+        .with_setter(|_, _, _| Ok(PreparedHostFieldWrite::new(|| {})));
+    rejected(
+        provider.bindings(&prepares),
+        surplus_setter,
+        "setter does not match declared writability",
     );
 
     let mut bindings = provider.bindings(&prepares);
@@ -540,6 +539,7 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
         panic!("single provider owner")
     };
     assert_eq!(evidence.native_declarations.len(), 5);
+    assert_eq!(evidence.host_fields, [provider.field()]);
     let admitted = CheckedCompilation::from_program_with_provider_evidence(
         &checked,
         &[(provider.identity(), evidence)],
@@ -570,24 +570,15 @@ fn checked_source_provider_seals_once_and_executes_through_source_free_loading()
             .register_host_root(HostObjectId(1), ty, HostSchemaEpoch::new(27))
             .unwrap();
         let root = runtime.host_root_value(root).unwrap();
-        let selected = runtime.select_program(&loaded).unwrap();
-        let (owner, import) = selected
-            .members()
-            .find_map(|module| {
-                module
-                    .bytecode
-                    .native_imports
-                    .iter()
-                    .position(|entry| entry.binding.name() == Some("read_hp"))
-                    .map(|index| (module, index))
+        runtime
+            .with_host_scope(|scope| {
+                let value = scope.import(&root)?;
+                let result =
+                    Runtime::execute_scoped(scope, &loaded, "host", &[value], &Default::default())?;
+                assert_eq!(result.as_i32(), Some(22));
+                Ok(())
             })
             .unwrap();
-        assert_eq!(
-            invoke(&mut runtime, &owner, import, &[root])
-                .unwrap()
-                .as_i32(),
-            Some(17)
-        );
     }
     assert_eq!(prepares.get(), 2);
 }

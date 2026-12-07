@@ -1,0 +1,474 @@
+use super::{call_fixture, check, check_body, emit, fixture, with_origin};
+use crate::compact::{
+    program::{CompactFunction, CompactProgram, DebugLocal, SlotBank, SlotType},
+    verify::VerifyError,
+    word::{Opcode, Operands, ResultSlot, encode},
+};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::exec_types::{ConcreteFunctionIdentity, GeneratedEntry, named::NamedContract};
+use kagari_types::{
+    language::binding::future_declaration,
+    scalar::BuiltinType::{Bool, I32, I64, String, Unit},
+    ty::{NominalTy, Ty},
+};
+
+fn future(payload: Ty) -> Ty {
+    Ty::native_object(NominalTy {
+        declaration: future_declaration(),
+        arguments: vec![payload],
+        associated_types: Default::default(),
+    })
+}
+
+fn resume_identity(factory: ConcreteFunctionIdentity) -> ConcreteFunctionIdentity {
+    ConcreteFunctionIdentity {
+        declaration: factory.declaration.parent().unwrap().clone(),
+        generated: Some(
+            GeneratedEntry::AsyncResume {
+                factory: factory.into(),
+            }
+            .into(),
+        ),
+        arguments: vec![],
+    }
+}
+
+fn mark_resume(body: &mut CompactFunction) {
+    body.identity = resume_identity(body.identity.clone());
+    body.is_async = true;
+}
+
+fn await_(body: &mut CompactFunction, future: u32, result: ResultSlot) -> u32 {
+    with_origin(body, Opcode::Await, Operands::Await { future, result })
+}
+
+fn await_fixture(payload: Ty) -> CompactProgram {
+    let mut program = fixture(&[], &[], Unit);
+    let body = &mut program.functions[0];
+    let awaitable = future(payload);
+    body.signature.params.push(awaitable.clone());
+    body.refs.push(SlotType::Value(awaitable));
+    mark_resume(body);
+    program
+}
+
+#[test]
+fn await_requires_exact_resume_identity_and_future_result_bank() {
+    let mut program = await_fixture(Ty::builtin(I32));
+    let body = &mut program.functions[0];
+    body.scalars = vec![SlotType::Value(Ty::builtin(I32))];
+    let pc = await_(body, 0, ResultSlot::Scalar(0));
+    with_origin(body, Opcode::ReturnUnit, Operands::None);
+    let verified = check_body(&program, 0).unwrap();
+    assert_eq!(verified.park_liveness.unwrap()[0].ref_mask(), &[0]);
+
+    let mut named = program.clone();
+    let body = &mut named.functions[0];
+    body.identity.generated = None;
+    assert_eq!(
+        check(&named),
+        Err(VerifyError::InvalidProduct(
+            "compact suspension role must match async resume identity"
+        ))
+    );
+    named.functions[0].is_async = false;
+    assert_eq!(
+        check(&named),
+        Err(VerifyError::InvalidProduct(
+            "Await outside an async resume body"
+        ))
+    );
+
+    let mut other = program.clone();
+    let body = &mut other.functions[0];
+    let fake = Ty::native_object(NominalTy {
+        declaration: DefinitionId::root(body.identity.module().clone())
+            .unwrap()
+            .child(DefinitionKind::NativeType, "Future", 0)
+            .unwrap(),
+        arguments: vec![Ty::builtin(I32)],
+        associated_types: Default::default(),
+    });
+    body.signature.params[0] = fake.clone();
+    body.refs[0] = SlotType::Value(fake);
+    assert_eq!(
+        check(&other),
+        Err(VerifyError::InvalidProduct(
+            "Await operand must be exact Future"
+        ))
+    );
+
+    let body = &mut program.functions[0];
+    body.scalars[0] = SlotType::Value(Ty::builtin(I64));
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct("local operand exact type"))
+    );
+    program.functions[0].words[pc as usize] = encode(
+        Opcode::Await,
+        Operands::Await {
+            future: 0,
+            result: ResultSlot::Ref(0),
+        },
+    )
+    .unwrap()
+    .as_words()[0];
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "Await result does not match Future payload"
+        ))
+    );
+}
+
+#[test]
+fn await_rejects_a_join_with_partial_or_conflicting_window_writes() {
+    let mut program = await_fixture(Ty::builtin(Unit));
+    let body = &mut program.functions[0];
+    body.signature
+        .params
+        .extend([Ty::builtin(Bool), Ty::builtin(I32), Ty::builtin(I64)]);
+    body.scalars
+        .extend([Bool, I32, I64].map(|ty| SlotType::Value(Ty::builtin(ty))));
+    body.max_out_scalars = 1;
+    emit(
+        body,
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 0,
+            offset: 3,
+        },
+    );
+    emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 1 });
+    emit(body, Opcode::Jump, Operands::Jump { offset: 2 });
+    let other_edge = emit(body, Opcode::MoveScalar, Operands::Ab { a: 2, b: 2 });
+    await_(body, 0, ResultSlot::Unit);
+    with_origin(body, Opcode::ReturnUnit, Operands::None);
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "dirty outgoing window at Await"
+        ))
+    );
+
+    program.functions[0].words[other_edge as usize] =
+        encode(Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 2 })
+            .unwrap()
+            .as_words()[0];
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "dirty outgoing window at Await"
+        ))
+    );
+}
+
+#[test]
+fn dirty_back_edge_revisits_a_previously_clean_await() {
+    let mut program = await_fixture(Ty::builtin(Unit));
+    let body = &mut program.functions[0];
+    body.max_out_refs = 1;
+    await_(body, 0, ResultSlot::Unit);
+    emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 1, b: 0 });
+    with_origin(body, Opcode::JumpBack, Operands::Jump { offset: -2 });
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "dirty outgoing window at Await"
+        ))
+    );
+}
+
+#[test]
+fn await_cfg_requires_an_initialized_operand_and_valid_boundaries() {
+    let mut program = await_fixture(Ty::builtin(Unit));
+    let body = &mut program.functions[0];
+    body.signature.params.push(Ty::builtin(Bool));
+    body.scalars.push(SlotType::Value(Ty::builtin(Bool)));
+    body.refs.resize(257, body.refs[0].clone());
+    emit(
+        body,
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 0,
+            offset: 3,
+        },
+    );
+    emit(body, Opcode::MoveRef, Operands::Ab { a: 256, b: 0 });
+    let pc = await_(body, 256, ResultSlot::Unit);
+    with_origin(body, Opcode::ReturnUnit, Operands::None);
+    assert_eq!(pc, 3);
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct("read of uninitialized local"))
+    );
+
+    for (offset, expected) in [
+        (4, Some("branch target is not an instruction start")),
+        (1, None),
+    ] {
+        program.functions[0].words[0] = encode(
+            Opcode::JumpIfTrue,
+            Operands::Branch {
+                condition: 0,
+                offset,
+            },
+        )
+        .unwrap()
+        .as_words()[0];
+        if let Some(reason) = expected {
+            assert_eq!(check(&program), Err(VerifyError::InvalidProduct(reason)));
+        } else {
+            assert_eq!(
+                check_body(&program, 0).unwrap().park_liveness.unwrap()[0].pc,
+                pc
+            );
+        }
+    }
+    program.functions[0].words.pop();
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "function falls through its end"
+        ))
+    );
+}
+
+#[test]
+fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
+    let mut program = call_fixture();
+    let text = Ty::builtin(String);
+    let callee = &mut program.functions[1];
+    callee.scalars.clear();
+    callee.refs.push(SlotType::Value(text.clone()));
+    callee.signature.params[0] = text.clone();
+    let NamedContract::Function(declaration) =
+        &mut program.modules[0].contract.named_declarations[0].contract
+    else {
+        panic!("call fixture declaration");
+    };
+    declaration.signature.params[0].ty = text.clone();
+
+    let body = &mut program.functions[0];
+    mark_resume(body);
+    let refs = [
+        future(text.clone()),
+        text.clone(),
+        text.clone(),
+        text.clone(),
+        future(Ty::builtin(Unit)),
+    ];
+    body.signature.params = refs.iter().cloned().chain([Ty::builtin(Bool)]).collect();
+    body.signature.result = text.clone();
+    body.refs = refs.into_iter().map(SlotType::Value).collect();
+    body.refs.resize(65, SlotType::Value(text));
+    body.scalars = vec![SlotType::Value(Ty::builtin(Bool))];
+    body.max_out_refs = 1;
+    body.max_out_scalars = 0;
+
+    emit(body, Opcode::MoveRef, Operands::Ab { a: 64, b: 2 });
+    let first = await_(body, 0, ResultSlot::Ref(3));
+    emit(
+        body,
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 0,
+            offset: 2,
+        },
+    );
+    emit(body, Opcode::MoveRef, Operands::Ab { a: 6, b: 3 });
+    let loop_await = await_(body, 4, ResultSlot::Unit);
+    emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 65, b: 1 });
+    with_origin(
+        body,
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 65,
+            scalar_base: 0,
+            result: ResultSlot::Unit,
+            target: 1,
+        },
+    );
+    emit(
+        body,
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 0,
+            offset: 2,
+        },
+    );
+    with_origin(body, Opcode::JumpBack, Operands::Jump { offset: -5 });
+    let ret = with_origin(body, Opcode::ReturnRef, Operands::A { a: 3 });
+    let dead = await_(body, 0, ResultSlot::Ref(3));
+    let dead_return = with_origin(body, Opcode::ReturnRef, Operands::A { a: 3 });
+    body.debug.locals = [
+        ("old_result", 3, first..first + 1),
+        ("watched", 64, loop_await..ret),
+        ("unreachable", 6, dead..dead_return),
+    ]
+    .into_iter()
+    .map(|(name, slot, pcs)| DebugLocal {
+        name: name.into(),
+        bank: SlotBank::Ref,
+        slot,
+        pcs,
+    })
+    .collect();
+
+    body.debug.locals.push(DebugLocal {
+        name: "partial".into(),
+        bank: SlotBank::Ref,
+        slot: 6,
+        pcs: loop_await..ret,
+    });
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct("watch of uninitialized local"))
+    );
+    program.functions[0].debug.locals.pop();
+
+    let verified = check_body(&program, 0).unwrap();
+    let parks = verified.park_liveness.unwrap();
+    assert_eq!(
+        parks.iter().map(|park| park.pc).collect::<Vec<_>>(),
+        [first, loop_await, dead]
+    );
+    // The staged call argument crosses both awaits. The first awaitable is
+    // separately rooted; slot 4 is needed again on the loop back edge.
+    assert_eq!(parks[0].ref_mask(), &[(1 << 1) | (1 << 3) | (1 << 4), 1]);
+    assert_eq!(parks[1].ref_mask(), &[(1 << 1) | (1 << 3) | (1 << 4), 1]);
+    assert_eq!(parks[2].ref_mask(), &[0, 0]);
+}
+
+#[test]
+fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
+    let text = Ty::builtin(String);
+    let flag = Ty::builtin(Bool);
+    let mut program = await_fixture(text.clone());
+    let body = &mut program.functions[0];
+    body.signature
+        .params
+        .extend([text.clone(), text.clone(), flag.clone()]);
+    body.refs.extend([text.clone(), text].map(SlotType::Value));
+    body.scalars.push(SlotType::Value(flag));
+    emit(
+        body,
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 0,
+            offset: 2,
+        },
+    );
+    let park = await_(body, 0, ResultSlot::Ref(1));
+    let resume = with_origin(body, Opcode::ReturnUnit, Operands::None);
+    body.debug.locals = [
+        ("result", SlotBank::Ref, 1),
+        ("unchanged", SlotBank::Ref, 2),
+        ("flag", SlotBank::Scalar, 0),
+    ]
+    .into_iter()
+    .map(|(name, bank, slot)| DebugLocal {
+        name: name.into(),
+        bank,
+        slot,
+        pcs: resume..resume + 1,
+    })
+    .collect();
+
+    // The resume join needs slot 2 solely for Watch. Slot 1 will be written by
+    // Await, and the scalar watch sharing the packed word isn't a GC root.
+    let masks = check_body(&program, 0).unwrap().park_liveness.unwrap();
+    assert_eq!(masks[0].pc, park);
+    assert_eq!(masks[0].ref_mask(), &[1 << 2]);
+
+    program.functions[0].debug.locals.push(DebugLocal {
+        name: "old_result".into(),
+        bank: SlotBank::Ref,
+        slot: 1,
+        pcs: park..resume,
+    });
+    let masks = check_body(&program, 0).unwrap().park_liveness.unwrap();
+    assert_eq!(masks[0].ref_mask(), &[(1 << 1) | (1 << 2)]);
+}
+
+#[test]
+fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
+    let mut program = fixture(&[I32, I64], &[], Unit);
+    let unit_future = future(Ty::builtin(Unit));
+    let factory = &mut program.functions[0];
+    factory.signature.params.push(Ty::builtin(String));
+    factory.signature.result = unit_future.clone();
+    factory.refs = vec![
+        SlotType::Value(Ty::builtin(String)),
+        SlotType::Value(unit_future),
+    ];
+    factory.max_out_refs = 1;
+    factory.max_out_scalars = 1;
+    let mut resume = factory.clone();
+    mark_resume(&mut resume);
+    resume.signature.params = vec![Ty::builtin(I32), Ty::builtin(String)];
+    resume.signature.result = Ty::builtin(Unit);
+    with_origin(&mut resume, Opcode::ReturnUnit, Operands::None);
+
+    emit(factory, Opcode::MoveToOutRef, Operands::Ab { a: 2, b: 0 });
+    let scalar_capture = emit(
+        factory,
+        Opcode::MoveToOutScalar,
+        Operands::Ab { a: 2, b: 0 },
+    );
+    let make = Operands::MakeFuture {
+        ref_base: 2,
+        scalar_base: 2,
+        dst: 1,
+        target: 1,
+    };
+    with_origin(factory, Opcode::MakeFuture, make);
+    with_origin(factory, Opcode::ReturnRef, Operands::A { a: 1 });
+    program.functions.push(resume);
+    assert!(check(&program).is_ok());
+
+    let mut other_creator = program.clone();
+    other_creator.functions[0]
+        .identity
+        .arguments
+        .push(Ty::builtin(I32));
+    assert_eq!(
+        check(&other_creator),
+        Err(VerifyError::InvalidProduct(
+            "MakeFuture target is not this factory's async resume"
+        ))
+    );
+
+    let mut wrong_result = program.clone();
+    wrong_result.functions[0].refs[1] = SlotType::Value(future(Ty::builtin(I32)));
+    assert_eq!(
+        check(&wrong_result),
+        Err(VerifyError::InvalidProduct(
+            "MakeFuture destination must be exact Future of resume result"
+        ))
+    );
+
+    let mut wrong_capture = program.clone();
+    wrong_capture.functions[0].words[scalar_capture as usize] =
+        encode(Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 1 })
+            .unwrap()
+            .as_words()[0];
+    assert_eq!(
+        check(&wrong_capture),
+        Err(VerifyError::InvalidProduct(
+            "uninitialized or mistyped call argument"
+        ))
+    );
+
+    let factory = &mut program.functions[0];
+    factory.words.pop();
+    factory.debug.origins.pop();
+    with_origin(factory, Opcode::MakeFuture, make);
+    with_origin(factory, Opcode::ReturnRef, Operands::A { a: 1 });
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "uninitialized or mistyped call argument"
+        ))
+    );
+}

@@ -183,7 +183,7 @@ fn registered_evidence(module: &NativeModule) -> ExecutableModule {
         native_declarations: declarations.native_declarations().unwrap(),
         native_storage: vec![],
         host_schemas: vec![],
-        host_paths: declarations.paths.clone(),
+        host_fields: declarations.host_fields.clone(),
     };
     for ty in &declarations.types {
         let target = match ty.kind {

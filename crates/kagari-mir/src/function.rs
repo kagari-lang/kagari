@@ -36,6 +36,8 @@ pub struct MirModule {
     /// Concrete interface demands, including inherited views that need no
     /// source allocation instruction of their own.
     pub interface_instances: Vec<InterfaceTableApplication>,
+    /// Carried external schemas, including owners of Host field operands.
+    /// Linked verification authenticates each schema against its provider.
     pub external_types: Vec<TypeDeclaration>,
     pub dependencies: Vec<ModuleIdentity>,
     pub structures: Vec<StructLayout>,
@@ -72,8 +74,6 @@ pub enum MirCarrier {
 }
 
 /// Sparse carrier tags over the function's existing semantic slot types.
-/// A Host path view still has its declared Host type; lifetime provenance is
-/// checked separately, including through ordinary locals and aggregate fields.
 #[derive(Debug, Clone, Default)]
 pub struct MirCarriers {
     pub locals: BTreeMap<usize, MirCarrier>,

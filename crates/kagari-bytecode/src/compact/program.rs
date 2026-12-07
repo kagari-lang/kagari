@@ -1,0 +1,205 @@
+//! Editable compact products. Neither construction nor wire decoding verifies execution.
+
+use crate::{compact::word::CompactOp, instruction::ConstantOperand, program::ModuleRef};
+use kagari_base::identity::ModuleIdentity;
+use kagari_exec::{
+    declarations::{TypeDeclaration, host::HostFieldRef},
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
+    exports::ProgramExports,
+    ids::FunctionRef,
+    layout::{EnumLayout, StructLayout},
+    native_import::NativeImport,
+    statics::StaticDescriptor,
+    updates::UpdateEvidence,
+};
+use kagari_types::{
+    callable::Signature,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+use serde::{Deserialize, Serialize};
+use std::ops::Range;
+
+/// The program-wide module graph, body table, and source-free executable facts.
+#[derive(Debug, Clone)]
+pub struct CompactProgram {
+    pub root: ModuleRef,
+    pub modules: Vec<CompactModule>,
+    /// Each `FunctionRef` indexes this table, independent of the calling module.
+    pub functions: Vec<CompactFunction>,
+    pub exports: ProgramExports,
+    pub update_evidence: UpdateEvidence,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompactModule {
+    pub identity: ModuleIdentity,
+    pub dependencies: Vec<ModuleRef>,
+    pub contract: ModuleContract,
+    pub external_types: Vec<TypeDeclaration>,
+    pub structures: Vec<StructLayout>,
+    pub enumerations: Vec<EnumLayout>,
+    pub constants: Vec<TypedConstant>,
+    pub statics: Vec<StaticDescriptor<FunctionRef>>,
+    pub vtables: Vec<CompactVTable>,
+    pub native_imports: Vec<NativeImport>,
+    pub host_fields: Vec<HostFieldRef>,
+}
+
+/// An exact applied interface table and its targets in method order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactVTable {
+    pub application: InterfaceTableApplication,
+    pub targets: Vec<CompactTarget>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompactTarget {
+    Function(FunctionRef),
+    /// Index into the owning module's `native_imports`.
+    Native(u16),
+}
+
+#[derive(Debug, Clone)]
+pub struct CompactFunction {
+    /// `declaration.module()` identifies the owning module and its local tables.
+    pub identity: ConcreteFunctionIdentity,
+    /// Parameters remain in source ABI order, including interleaved banks.
+    pub signature: Signature,
+    /// Exact local slot types; the outgoing window starts at the vector length.
+    pub refs: Vec<SlotType>,
+    pub scalars: Vec<SlotType>,
+    pub max_out_refs: u16,
+    pub max_out_scalars: u16,
+    pub is_async: bool,
+    /// Raw words, including prefixes and extensions.
+    pub words: Vec<CompactOp>,
+    pub switches: Vec<SwitchTable>,
+    pub debug: FuncDebugInfo,
+}
+
+impl CompactFunction {
+    /// Parameter prefix lengths `(refs, scalars)`, derived without reordering the
+    /// signature or assuming that the local slots have already been verified.
+    pub fn param_counts(&self) -> (usize, usize) {
+        let refs = self
+            .signature
+            .params
+            .iter()
+            .filter(|ty| SlotBank::for_value(ty) == SlotBank::Ref)
+            .count();
+        (refs, self.signature.params.len() - refs)
+    }
+}
+
+/// Local value or heap cell with its exact semantic value/payload type.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SlotType {
+    Value(Ty),
+    Cell(Ty),
+}
+
+impl SlotType {
+    pub fn semantic_type(&self) -> &Ty {
+        match self {
+            Self::Value(ty) | Self::Cell(ty) => ty,
+        }
+    }
+
+    pub fn bank(&self) -> SlotBank {
+        match self {
+            Self::Value(ty) => SlotBank::for_value(ty),
+            Self::Cell(_) => SlotBank::Ref,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SlotBank {
+    Ref,
+    Scalar,
+}
+
+impl SlotBank {
+    /// Classifies semantic values for the dual-bank frame ABI. Unit can occupy
+    /// a scalar slot even though a Unit return has no destination. Non-builtin
+    /// values (including boxed Option) are references: no unboxed niches are
+    /// realized by this schema. Classification does not establish executability.
+    pub fn for_value(ty: &Ty) -> Self {
+        match ty.kind() {
+            TyKind::Builtin(builtin) if *builtin != BuiltinType::String => Self::Scalar,
+            _ => Self::Ref,
+        }
+    }
+}
+
+/// A constant whose exact builtin type is independent of its payload carrier.
+/// Floating-point equality here preserves bits, not script equality.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TypedConstant {
+    pub ty: BuiltinType,
+    pub value: ConstantOperand,
+}
+
+impl TypedConstant {
+    pub fn is_canonical(&self) -> bool {
+        matches!(
+            (&self.value, self.ty),
+            (ConstantOperand::Unit, BuiltinType::Unit)
+                | (ConstantOperand::Bool(_), BuiltinType::Bool)
+                | (ConstantOperand::Char(_), BuiltinType::Char)
+                | (ConstantOperand::Str(_), BuiltinType::String)
+        ) || self.value.numeric_payload(self.ty).is_some()
+    }
+}
+
+/// Offsets are in words, signed, and relative to the instruction start (the
+/// prefix PC when wide), not to the next instruction or to a table position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchTable {
+    pub cases: Vec<SwitchCase>,
+    pub default: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchCase {
+    pub choice: TypedConstant,
+    pub offset: i32,
+}
+
+/// Diagnostic origins are required separately from optional watch information.
+/// No derived parking or liveness information is part of this product.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FuncDebugInfo {
+    /// Increasing word PCs. The verifier establishes coverage and boundaries.
+    pub origins: Vec<PcOrigin>,
+    /// Empty when watch information is not retained.
+    pub locals: Vec<DebugLocal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PcOrigin {
+    pub pc: u32,
+    pub origin: Origin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Origin {
+    Synthetic,
+    Source {
+        /// Index into `CompactProgram::update_evidence.source_manifest.documents`.
+        file: u32,
+        /// Half-open byte span in that document; no source text is required.
+        span: Range<u32>,
+    },
+}
+
+/// A named local's half-open visibility interval in function word PCs.
+/// Multiple intervals may describe a name that changes slots or goes out of scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugLocal {
+    pub name: String,
+    pub bank: SlotBank,
+    pub slot: u16,
+    pub pcs: Range<u32>,
+}

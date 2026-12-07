@@ -17,7 +17,7 @@ use crate::{
 };
 use kagari_exec::{
     abi::representation::ValueType,
-    declarations::host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+    declarations::host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
 };
 use kagari_gc::{
     access::{EdgeField, Scope},
@@ -78,7 +78,8 @@ unsafe impl GcObject for PrivateLink {
 #[test]
 fn async_data_walk_rechecks_mutable_private_cycles_and_hidden_capabilities() {
     let mut runtime = Runtime::default();
-    let (host, path) = layouts::host_values(&mut runtime, 7);
+    let host = layouts::host_root(&mut runtime, 7);
+    let handle = runtime.host().root(HostObjectId(7)).unwrap();
     let Runtime {
         memory,
         resources,
@@ -108,14 +109,19 @@ fn async_data_walk_rechecks_mutable_private_cycles_and_hidden_capabilities() {
             assert!(
                 async_scoped(cx, &[ScopedValue::managed(tuple)], resources, host_borrows).unwrap()
             );
-            let path = path.get(cx)?;
-            let tuple = TupleObject::alloc(cx, &[ScopedValue::managed(tuple), path])?;
-            assert!(
-                !async_scoped(cx, &[ScopedValue::managed(tuple)], resources, host_borrows).unwrap()
-            );
             PrivateLink::NEXT.set(cx, alias, Some(tuple.erase()));
+            let guard = host_borrows.enter_frame_in(Some(resources)).unwrap();
+            guard
+                .borrow_shared(handle.object_id(), handle.type_id())
+                .unwrap();
             assert!(
                 !DataWalk::retention(host_borrows)
+                    .object(cx, payload.erase(), resources)
+                    .unwrap()
+            );
+            drop(guard);
+            assert!(
+                DataWalk::retention(host_borrows)
                     .object(cx, payload.erase(), resources)
                     .unwrap()
             );
@@ -128,7 +134,7 @@ fn async_data_walk_rechecks_mutable_private_cycles_and_hidden_capabilities() {
             Ok(())
         })
         .unwrap();
-    drop((host, path));
+    drop(host);
     runtime.collect_garbage().unwrap();
     assert_eq!(runtime.gc_stats().objects, 0);
 }
@@ -141,7 +147,6 @@ fn async_execution_checks_receiver_data_owned_only_by_an_admitted_computation() 
         .external(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::ReadOnly,
         })
         .unwrap();
     external.finish().unwrap();

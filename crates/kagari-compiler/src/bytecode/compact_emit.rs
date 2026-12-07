@@ -1,0 +1,145 @@
+//! Lowering from sealed whole-program MIR to editable compact bytecode.
+
+mod assembly;
+mod function;
+mod fusion;
+mod liveness;
+mod metadata;
+mod slots;
+
+#[cfg(all(test, feature = "source"))]
+mod tests;
+
+use self::{
+    function::Optimization,
+    metadata::{Constants, Links, Origins},
+};
+use kagari_base::{cancellation::CancellationToken, span::Span};
+use kagari_bytecode::compact::{
+    evidence::project_evidence, program::CompactProgram, verify::VerifyError, word::EncodeError,
+};
+use kagari_exec::exec_types::ConcreteFunctionIdentity;
+use kagari_mir::{function::MirFunction, passes::OptLevel, program::VerifiedMirProgram};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum EmitError {
+    #[error("compact emission cancelled")]
+    Cancelled,
+    #[error("{problem} in {function:?} at {span:?}")]
+    Function {
+        function: Box<ConcreteFunctionIdentity>,
+        span: Span,
+        problem: FunctionError,
+    },
+    #[error("unsupported compact metadata: {0}")]
+    UnsupportedMetadata(&'static str),
+    #[error(transparent)]
+    Limit(#[from] EncodeError),
+    #[error(transparent)]
+    Evidence(VerifyError),
+}
+
+#[derive(Debug, Error)]
+pub enum FunctionError {
+    #[error("unsupported compact operation: {0}")]
+    Unsupported(&'static str),
+    #[error("source origin does not match its document or declaration in the MIR manifest")]
+    SourceOrigin,
+    #[error(transparent)]
+    Encoding(#[from] EncodeError),
+}
+
+/// Emit the synchronous Slice 1 subset, with fresh exact-typed slots and dense
+/// global function IDs. The result carries projected update evidence but must
+/// still pass independent compact verification before execution.
+///
+/// Returns an error for unsupported MIR, encoding limits, invalid origin
+/// mappings or update projection, and cooperative cancellation.
+pub fn emit(
+    mir: &VerifiedMirProgram,
+    cancel: &CancellationToken,
+) -> Result<CompactProgram, EmitError> {
+    emit_with_level(mir, OptLevel::None, cancel)
+}
+
+/// Emit the same synchronous subset as [`emit`], without rerunning MIR passes.
+/// `None` uses fresh slots without fusion; `Debug` reuses exact-typed SSA slots;
+/// `Release` also fuses adjacent single-use i32 constants into checked arithmetic.
+/// Mutable locals keep dedicated slots at every level.
+///
+/// Returns the same errors as [`emit`]. Independently verify the result before
+/// execution.
+pub fn emit_with_level(
+    mir: &VerifiedMirProgram,
+    level: OptLevel,
+    cancel: &CancellationToken,
+) -> Result<CompactProgram, EmitError> {
+    check_cancel(cancel)?;
+    let links = Links::new(mir, cancel)?;
+    let origins = Origins::new(mir.update_evidence().source_manifest.as_ref(), cancel)?;
+    let mut functions = Vec::new();
+    let mut modules = Vec::with_capacity(mir.modules().len());
+    for (index, module) in mir.modules().iter().enumerate() {
+        check_cancel(cancel)?;
+        let mut constants = Constants::default();
+        for function in &module.functions {
+            let optimization = match level {
+                OptLevel::None => Optimization::None,
+                OptLevel::Debug | OptLevel::Release => Optimization::Reuse {
+                    analysis: module.analysis(function.id).expect("sealed liveness"),
+                    fuse_immediates: level == OptLevel::Release,
+                },
+            };
+            functions.push(function::lower(
+                function,
+                index,
+                &links,
+                &origins,
+                &mut constants,
+                optimization,
+                cancel,
+            )?);
+        }
+        modules.push(links.module(module, constants.finish(), cancel)?);
+    }
+    let mut program = CompactProgram {
+        root: links.module_ref(mir.root()),
+        modules,
+        functions,
+        exports: mir.exports().clone(),
+        update_evidence: mir.update_evidence().clone(),
+    };
+    project_evidence(&mut program, cancel).map_err(|error| match error {
+        VerifyError::Cancelled => EmitError::Cancelled,
+        error => EmitError::Evidence(error),
+    })?;
+    Ok(program)
+}
+
+fn check_cancel(cancel: &CancellationToken) -> Result<(), EmitError> {
+    cancel.check().map_err(|_| EmitError::Cancelled)
+}
+
+fn function_error(
+    function: &MirFunction,
+    span: Span,
+    problem: impl Into<FunctionError>,
+) -> EmitError {
+    EmitError::Function {
+        function: Box::new(function.instance.clone()),
+        span,
+        problem: problem.into(),
+    }
+}
+
+fn check_limit(count: usize, limit: usize, resource: &'static str) -> Result<(), EncodeError> {
+    if count > limit {
+        return Err(EncodeError::CompileLimitExceeded {
+            resource,
+            min: 0,
+            limit,
+        });
+    }
+    Ok(())
+}

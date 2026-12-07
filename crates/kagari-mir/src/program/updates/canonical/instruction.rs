@@ -3,15 +3,13 @@ use crate::instruction::ConstructionTarget;
 use crate::{
     ids::{InstanceId, LocalId, ModuleSlotId},
     instruction::{Constant, Instruction, MirValue, StructFieldInitBuffer, ValueBuffer},
-    program::updates::canonical::operands::{
-        AggregateFieldRefRecord, CallTargetRecord, PathRefRecord,
-    },
+    program::updates::canonical::operands::{AggregateFieldRefRecord, CallTargetRecord},
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
         references::{DefinitionReferenceError, check_cancel},
-        wire::DefinitionEncoding,
+        wire::{DefinitionEncoding, PortableDefinitionRef},
     },
 };
 use kagari_exec::{
@@ -188,31 +186,15 @@ pub(super) enum InstructionRecord {
         index: MirValue,
         value: MirValue,
     },
-    ReadPath {
+    HostGetField {
         dst: MirValue,
-        root_or_view: MirValue,
-        path: PathRefRecord,
-        dynamic_args: ValueBuffer,
+        receiver: MirValue,
+        field: PortableDefinitionRef,
     },
-    SetPath {
-        root_or_view: MirValue,
-        path: PathRefRecord,
-        dynamic_args: ValueBuffer,
+    HostSetField {
+        receiver: MirValue,
+        field: PortableDefinitionRef,
         value: MirValue,
-    },
-    ModifyPath {
-        dst: Option<MirValue>,
-        root_or_view: MirValue,
-        path: PathRefRecord,
-        dynamic_args: ValueBuffer,
-        op: BinaryOp,
-        value: MirValue,
-    },
-    MakePathView {
-        dst: MirValue,
-        root_or_view: MirValue,
-        path: PathRefRecord,
-        dynamic_args: ValueBuffer,
     },
 }
 
@@ -438,53 +420,27 @@ impl InstructionRecord {
                 index: *index,
                 value: *value,
             },
-            Instruction::ReadPath {
+            Instruction::HostGetField {
                 dst,
-                root_or_view,
-                path,
-                dynamic_args,
-            } => Self::ReadPath {
+                receiver,
+                field,
+            } => Self::HostGetField {
                 dst: *dst,
-                root_or_view: *root_or_view,
-                path: PathRefRecord::encode(path, encoding, cancel)?,
-                dynamic_args: dynamic_args.clone(),
+                receiver: *receiver,
+                field: encoding
+                    .reference(field.field())
+                    .map_err(|_| DefinitionReferenceError::InvalidContract)?,
             },
-            Instruction::SetPath {
-                root_or_view,
-                path,
-                dynamic_args,
+            Instruction::HostSetField {
+                receiver,
+                field,
                 value,
-            } => Self::SetPath {
-                root_or_view: *root_or_view,
-                path: PathRefRecord::encode(path, encoding, cancel)?,
-                dynamic_args: dynamic_args.clone(),
+            } => Self::HostSetField {
+                receiver: *receiver,
+                field: encoding
+                    .reference(field.field())
+                    .map_err(|_| DefinitionReferenceError::InvalidContract)?,
                 value: *value,
-            },
-            Instruction::ModifyPath {
-                dst,
-                root_or_view,
-                path,
-                dynamic_args,
-                op,
-                value,
-            } => Self::ModifyPath {
-                dst: *dst,
-                root_or_view: *root_or_view,
-                path: PathRefRecord::encode(path, encoding, cancel)?,
-                dynamic_args: dynamic_args.clone(),
-                op: *op,
-                value: *value,
-            },
-            Instruction::MakePathView {
-                dst,
-                root_or_view,
-                path,
-                dynamic_args,
-            } => Self::MakePathView {
-                dst: *dst,
-                root_or_view: *root_or_view,
-                path: PathRefRecord::encode(path, encoding, cancel)?,
-                dynamic_args: dynamic_args.clone(),
             },
         })
     }

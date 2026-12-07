@@ -1770,10 +1770,11 @@ following paragraphs describe the implemented ownership, compact values and inte
 The runtime owns values, the script GC heap, explicit roots, host registry,
 module versions, installed native code owners and execution sessions. The VM
 drives verified bytecode against these services. GC does not scan or own Rust
-host state. Host calls use scoped borrow validation; deep host mutation uses
-checked typed paths rather than retained Rust references or reflective field lookup.
-See [runtime](spec/runtime.md), [host interop](spec/host-interop.md) and
-[typed path mutation](spec/typed-path-mutation.md).
+host state. Host calls use scoped borrow validation. Direct Host field operations
+link against the exact declared field and use installed callbacks, not retained Rust
+references or reflective field lookup. An ordinary Host method can perform a nested
+Rust-owned update. See [runtime](spec/runtime.md) and
+[Host fields](spec/host-interop.md#host-field-registration).
 
 Internal `Value` is a 16-byte `Copy` tagged value. Scalars retain complete payloads;
 strings, immutable tuples/ranges, mutable objects and host descriptors carry checked

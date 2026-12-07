@@ -22,8 +22,9 @@ use kagari_exec::declarations::{
     FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
     callable::CallableImplementation,
     executable::ExecutableModule,
-    host::{HostFieldPolicy, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
-    path::{HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration},
+    host::{
+        HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+    },
     verify::validate_native_declarations,
 };
 use kagari_hir::hir::item::function::FunctionImplementation;
@@ -99,7 +100,7 @@ fn host_provider(identity: &ModuleIdentity) -> (ExecutableModule, DefinitionId) 
         identity: identity.clone(),
         native_declarations: vec![],
         native_storage: vec![],
-        host_paths: vec![],
+        host_fields: vec![],
         host_schemas: vec![TypeDeclaration {
             declaration: player.clone(),
             definition: TypeDef {
@@ -107,7 +108,6 @@ fn host_provider(identity: &ModuleIdentity) -> (ExecutableModule, DefinitionId) 
                 kind: TypeDefKind::Host(HostTypePolicy {
                     ownership: HostTypeOwnership::HostRoot,
                     reflection: HostReflectionPolicy::Metadata,
-                    path_access: PathAccess::ReadOnly,
                 }),
                 generic_params: vec![],
                 bounds: vec![],
@@ -147,7 +147,7 @@ fn source_host_requires_a_schema_from_its_exact_provider_owner() {
     };
     assert_eq!(schema.declaration, player);
     assert_eq!(schema.definition, provider.host_schemas[0].definition);
-    assert!(module.registered_host_paths().is_empty());
+    assert!(module.registered_host_fields().is_empty());
     let types = &admitted.exports().namespaces()[&owner].types;
     assert_eq!(types.len(), 1);
     assert!(types.contains_key("Player"));
@@ -172,23 +172,51 @@ fn source_host_requires_a_schema_from_its_exact_provider_owner() {
 }
 
 #[test]
-fn host_evidence_matches_the_checked_schema_and_path_scope() {
+fn host_evidence_matches_the_checked_schema_and_field_scope() {
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();
     let owner = ModuleIdentity::root("game");
-    let file = document(&mut sources, "marker.kgr", &owner, HOST_MARKER);
+    let field_source = include_str!("../../../tests/fixtures/admission/host-with-field.kgr");
+    let file = document(&mut sources, "marker.kgr", &owner, field_source);
     let foreign_owner = ModuleIdentity::root("detached-provider");
-    let foreign_file = document(
+    document(
         &mut sources,
         "detached-provider.kgr",
         &foreign_owner,
-        HOST_MARKER,
+        field_source,
     );
     let mut database = SemanticDb::default();
     let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
     let checked = snapshot.check_program(file, &cancel).unwrap();
-    let (provider, player) = host_provider(&owner);
-    let (wrong_owner, _) = host_provider(&foreign_owner);
+    let (marker, player) = host_provider(&owner);
+    let (wrong_owner, foreign_player) = host_provider(&foreign_owner);
+    let member = |player: &DefinitionId| {
+        HostFieldRef::new(player.child(DefinitionKind::Field, "hp", 0).unwrap()).unwrap()
+    };
+    let hp = member(&player);
+    let mut provider = marker.clone();
+    provider.host_schemas[0].definition.fields.push(FieldDef {
+        name: "hp".into(),
+        ty: Ty::builtin(BuiltinType::I32),
+        mutable: false,
+        visibility: Visibility::Public,
+        host_policy: Some(HostFieldPolicy { readable: true }),
+    });
+    provider.host_fields.push(hp.clone());
+    let admit = |records: &ExecutableModule| {
+        CheckedCompilation::from_program_with_provider_evidence(
+            &checked,
+            &[(&owner, records)],
+            &cancel,
+        )
+    };
+    let admitted = admit(&provider).unwrap();
+    let module = admitted.module(&owner).unwrap();
+    assert_eq!(module.registered_host_fields(), slice::from_ref(&hp));
+    assert_eq!(
+        hp.resolve(&module.registered_host_schemas()[0]).unwrap().ty,
+        Ty::builtin(BuiltinType::I32)
+    );
 
     let mut generic = provider.clone();
     generic.host_schemas[0]
@@ -198,127 +226,65 @@ fn host_evidence_matches_the_checked_schema_and_path_scope() {
             owner: (&player).into(),
             position: 0,
         });
-    let mut with_field = provider.clone();
-    with_field.host_schemas[0].definition.fields.push(FieldDef {
-        name: "hp".into(),
-        ty: Ty::builtin(BuiltinType::I32),
-        mutable: false,
-        visibility: Visibility::Public,
-        host_policy: Some(HostFieldPolicy {
-            readable: true,
-            path_access: PathAccess::ReadOnly,
-        }),
-    });
-    let mut duplicate = provider.clone();
-    duplicate
+    let mut writable = provider.clone();
+    writable.host_schemas[0].definition.fields[0].mutable = true;
+    let mut unreadable = provider.clone();
+    unreadable.host_schemas[0].definition.fields[0].host_policy =
+        Some(HostFieldPolicy { readable: false });
+    let mut duplicate_schema = provider.clone();
+    duplicate_schema
         .host_schemas
         .push(provider.host_schemas[0].clone());
-    let mut readable = provider.clone();
-    readable.host_paths.push(HostPathDeclaration {
-        root: player.clone(),
-        segments: vec![HostPathSegmentDeclaration::Index(
-            HostIndexSegmentDeclaration {
-                slot: 0,
-                collection: Ty::host(player.clone()),
-                index: Ty::builtin(BuiltinType::I32),
-                result: Ty::builtin(BuiltinType::I32),
-                access: PathAccess::ReadOnly,
-            },
-        )],
-        access: PathAccess::ReadOnly,
-        schema_epoch: 1,
-    });
-    let admitted = CheckedCompilation::from_program_with_provider_evidence(
-        &checked,
-        &[(&owner, &readable)],
-        &cancel,
-    )
-    .unwrap();
-    let module = admitted.module(&owner).unwrap();
-    assert_eq!(
-        module.registered_host_paths(),
-        readable.host_paths.as_slice()
-    );
-    assert_eq!(
-        module.registered_host_paths()[0].root,
-        module.registered_host_schemas()[0].declaration
-    );
-
-    let mut writable = readable.clone();
-    writable.host_paths[0].access = PathAccess::ReadWrite;
-    let foreign_analysis = snapshot
-        .module(foreign_file)
-        .unwrap()
-        .analyze(&Default::default())
-        .unwrap()
-        .facts();
-    let foreign = foreign_analysis
-        .declarations
-        .definition(ResolvedName::NativeType(
-            foreign_analysis.lowered.module.headers.native_types[0].id,
-        ))
-        .unwrap();
-    assert_eq!(foreign.name(), player.name());
-    assert_eq!(foreign.module(), &foreign_owner);
+    let mut duplicate_field = provider.clone();
+    duplicate_field.host_fields.push(hp);
+    let mut foreign_field = provider.clone();
+    foreign_field.host_fields[0] = member(&foreign_player);
     assert!(checked.dependencies(&foreign_owner).is_none());
-    let mut foreign_path = readable;
-    let [HostPathSegmentDeclaration::Index(index)] =
-        foreign_path.host_paths[0].segments.as_mut_slice()
-    else {
-        panic!("the provider path has one index step");
-    };
-    index.result = Ty::host(foreign.clone());
-
     for (record, reason) in [
         (wrong_owner, "provider module identity mismatch"),
+        (marker, "Host declaration and provider schema disagree"),
         (generic, "Host declaration and provider schema disagree"),
-        (with_field, "Host declaration and provider schema disagree"),
-        (duplicate, "duplicate provider Host schema"),
+        (writable, "Host declaration and provider schema disagree"),
         (
-            writable,
-            "provider path disagrees with checked Host schemas or access",
+            unreadable,
+            "invalid executable Host schema or field registration",
+        ),
+        (duplicate_schema, "duplicate provider Host schema"),
+        (
+            duplicate_field,
+            "invalid executable Host schema or field registration",
         ),
         (
-            foreign_path,
+            foreign_field,
             "definition reference or contract missing from checked scope",
         ),
     ] {
         assert_eq!(
-            CheckedCompilation::from_program_with_provider_evidence(
-                &checked,
-                &[(&owner, &record)],
-                &cancel,
-            )
-            .err(),
-            Some(AdmissionError::InvalidModule(reason)),
+            admit(&record).err(),
+            Some(AdmissionError::InvalidModule(reason))
         );
     }
 
-    for (source, reason) in [
-        (
-            include_str!("../../../tests/fixtures/admission/host-with-field.kgr"),
-            "Host declaration and provider schema disagree",
-        ),
-        (
-            include_str!("../../../tests/fixtures/admission/same-named-struct.kgr"),
-            "definition reference or contract missing from checked scope",
-        ),
-    ] {
-        sources
-            .set("marker.kgr", source.into(), SourceLayer::Overlay)
-            .unwrap();
-        let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
-        let checked = snapshot.check_program(file, &cancel).unwrap();
-        assert_eq!(
-            CheckedCompilation::from_program_with_provider_evidence(
-                &checked,
-                &[(&owner, &provider)],
-                &cancel,
-            )
-            .err(),
-            Some(AdmissionError::InvalidModule(reason)),
-        );
-    }
+    sources
+        .set(
+            "marker.kgr",
+            include_str!("../../../tests/fixtures/admission/same-named-struct.kgr").into(),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let snapshot = database.snapshot(sources.snapshot(), &cancel).unwrap();
+    let checked = snapshot.check_program(file, &cancel).unwrap();
+    assert_eq!(
+        CheckedCompilation::from_program_with_provider_evidence(
+            &checked,
+            &[(&owner, &provider)],
+            &cancel
+        )
+        .err(),
+        Some(AdmissionError::InvalidModule(
+            "definition reference or contract missing from checked scope"
+        )),
+    );
 }
 
 #[test]
@@ -382,7 +348,6 @@ fn foreign_native_slots_require_closed_bounds_but_static_calls_use_their_argumen
                         host_policy: None,
                         method_policy: Default::default(),
                     },
-                    path_operation: None,
                     concrete_result: None,
                     callable_requirements: vec![],
                 }
@@ -394,7 +359,7 @@ fn foreign_native_slots_require_closed_bounds_but_static_calls_use_their_argumen
             native_declarations,
             native_storage: vec![],
             host_schemas: vec![],
-            host_paths: vec![],
+            host_fields: vec![],
         };
         let input = CheckedCompilation::admit(&checked, [(&supplier, &evidence)], &cancel).unwrap();
         let mir = lower_program_to_mir(&input, &Default::default());
@@ -499,7 +464,6 @@ fn source_native_revalidates_the_normalized_result_type() {
                 host_policy: None,
                 method_policy: Default::default(),
             },
-            path_operation: None,
             concrete_result: None,
             callable_requirements: vec![],
         });

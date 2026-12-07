@@ -145,7 +145,6 @@ pub enum MirVerificationErrorKind {
         found: usize,
     },
     UnsupportedCall,
-    ReadOnlyPath,
     MissingEffects,
     Contract(ContractError),
 }
@@ -186,7 +185,6 @@ impl MirVerificationError {
             MirVerificationErrorKind::InvalidCall(_) => "KG_IR_INVALID_CALL",
             MirVerificationErrorKind::CallArity { .. } => "KG_IR_CALL_ARITY",
             MirVerificationErrorKind::UnsupportedCall => "KG_IR_UNSUPPORTED_CALL",
-            MirVerificationErrorKind::ReadOnlyPath => "KG_IR_READ_ONLY_PATH",
             MirVerificationErrorKind::MissingEffects => "KG_IR_MISSING_EFFECTS",
             MirVerificationErrorKind::Contract(_) => "KG_IR_OPERATION_CONTRACT",
         }
@@ -456,9 +454,9 @@ fn verify_function(
     }
     verify_frame(function, context)?;
     types::verify_frame(function, context)?;
-    let has_path_view = verify_body(function, Some(module), context, budget)?;
+    verify_body(function, Some(module), context, budget)?;
     let analysis = derive_analysis(function, context, budget)?;
-    suspension::verify(function, &analysis, has_path_view, context, budget)?;
+    suspension::verify(function, &analysis, context, budget)?;
     Ok(analysis)
 }
 
@@ -545,12 +543,11 @@ fn verify_body(
     module: Option<&MirModule>,
     context: Context<'_>,
     budget: &mut Budget,
-) -> Result<bool, MirVerificationError> {
+) -> Result<(), MirVerificationError> {
     let mut definitions = module
         .map(|_| Definitions::new(function, context, budget))
         .transpose()?;
     let mut effects = EffectSet::default();
-    let mut has_path_view = false;
     let mut count = 0usize;
     for (index, block) in function.blocks.iter().enumerate() {
         let context = Context {
@@ -613,7 +610,6 @@ fn verify_body(
             if let Some(module) = module {
                 operation::verify(module, function, instruction, context)?;
                 types::verify_instruction(function, instruction, &operands, output, context)?;
-                has_path_view |= matches!(instruction, Instruction::MakePathView { .. });
                 effects = effects.union(instruction.effects());
             } else if let Instruction::LoadLocal { local, dst: value }
             | Instruction::StoreLocal { local, src: value } = instruction
@@ -641,7 +637,7 @@ fn verify_body(
     if module.is_some() && function.effects.union(effects) != function.effects {
         return Err(context.error(MirVerificationErrorKind::MissingEffects));
     }
-    Ok(has_path_view)
+    Ok(())
 }
 
 fn verify_terminator(

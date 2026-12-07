@@ -2,7 +2,7 @@ mod api {
     pub host struct Player {
         pub val hp: i32,
     }
-    pub native fn read_hp(player: Player) -> i32;
+    pub native fn host_bonus(player: Player) -> i32;
     pub trait Read {
         fn baseline(self) -> i32;
 
@@ -30,7 +30,7 @@ mod api {
     pub native fn produce<T: Read>(value: T) -> Read;
 }
 
-use self::api::{Player, Read, overridden, produce, read_hp};
+use self::api::{Player, Read, host_bonus, overridden, produce};
 
 pub fn main() -> i32 {
     val adapted: Read = produce(4);
@@ -38,5 +38,5 @@ pub fn main() -> i32 {
 }
 
 pub fn host(value: Player) -> i32 {
-    value.hp + read_hp(value)
+    value.hp + host_bonus(value)
 }

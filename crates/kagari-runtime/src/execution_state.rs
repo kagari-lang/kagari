@@ -32,7 +32,7 @@ impl ExecutionState {
             Phase::Closed => Err(RuntimeError::from(CancellationReason::RuntimeIsClosed)),
             Phase::Committing => {
                 self.0.set(Phase::Quarantined(
-                    EngineFault::ExecutionAttemptedDuringHostPathCommit,
+                    EngineFault::ExecutionAttemptedDuringHostWriteCommit,
                 ));
                 self.ensure_allowed()
             }
@@ -61,7 +61,7 @@ impl ExecutionState {
         self.0.set(Phase::Committing);
         if catch_unwind(AssertUnwindSafe(commit)).is_err() {
             self.0
-                .set(Phase::Quarantined(EngineFault::HostPathCommitPanicked));
+                .set(Phase::Quarantined(EngineFault::HostWriteCommitPanicked));
         }
         if matches!(self.0.get(), Phase::Committing) {
             self.0.set(Phase::Ready);
@@ -85,6 +85,23 @@ impl ExecutionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::reason::ErrorReason;
+
+    #[test]
+    fn commit_reentry_quarantines_even_when_the_callback_ignores_the_error() {
+        let state = ExecutionState::default();
+        let reentered = Cell::new(false);
+        let fault = ErrorReason::EngineFault(EngineFault::ExecutionAttemptedDuringHostWriteCommit);
+        let error = state
+            .commit(|| {
+                let error = state.collect(|| reentered.set(true)).unwrap_err();
+                assert_eq!(error.reason(), &fault);
+            })
+            .unwrap_err();
+        assert_eq!(error.reason(), &fault);
+        assert!(!reentered.get());
+        assert_eq!(state.ensure_allowed().unwrap_err().reason(), &fault);
+    }
 
     #[test]
     fn collection_reentry_quarantines_even_when_the_callback_ignores_the_error() {

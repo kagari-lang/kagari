@@ -1,7 +1,7 @@
 use crate::module::BytecodeSemanticSlots;
 use crate::{
     artifact::limits::{artifact_count_limit, metadata_count_limit, program_count_limit},
-    instruction::{JumpTarget, PathId},
+    instruction::JumpTarget,
     module::{BytecodeDebugMetadata, BytecodeModule, RootSlotLayout},
     program::{
         BytecodeProgram, updates as program_updates,
@@ -339,11 +339,6 @@ impl KbcArtifact {
         {
             return Err(ArtifactValidationError::DependencyFingerprintMismatch);
         }
-        if self.verification.typed_path_fingerprints
-            != self.verification.loader.typed_path_fingerprints
-        {
-            return Err(ArtifactValidationError::PathFingerprintMismatch);
-        }
         if self.verification.public_abi_fingerprints
             != self.verification.loader.public_abi_fingerprints
         {
@@ -632,7 +627,10 @@ impl ArtifactTables {
                 ArtifactSectionId::EnumLayouts,
                 count(|m| m.enumerations.len()),
             ),
-            (ArtifactSectionId::Paths, count(|m| m.paths.len())),
+            (
+                ArtifactSectionId::HostFields,
+                count(|m| m.host_fields.len()),
+            ),
             (ArtifactSectionId::SourceFiles, program.modules.len()),
             (
                 ArtifactSectionId::Verification,
@@ -708,7 +706,7 @@ pub enum ArtifactSectionId {
     ModuleSlots = 7,
     StructLayouts = 8,
     EnumLayouts = 9,
-    Paths = 10,
+    // ID 10 belonged to the retired path table.
     StringTable = 11,
     SourceFiles = 12,
     DebugNames = 13,
@@ -717,6 +715,7 @@ pub enum ArtifactSectionId {
     Signatures = 16,
     // ID 17 is unused so the exact-source tag and section fingerprint stay stable.
     ExactSource = 18,
+    HostFields = 19,
 }
 
 impl From<ArtifactSectionId> for u32 {
@@ -740,7 +739,6 @@ impl TryFrom<u32> for ArtifactSectionId {
             7 => Self::ModuleSlots,
             8 => Self::StructLayouts,
             9 => Self::EnumLayouts,
-            10 => Self::Paths,
             11 => Self::StringTable,
             12 => Self::SourceFiles,
             13 => Self::DebugNames,
@@ -748,6 +746,7 @@ impl TryFrom<u32> for ArtifactSectionId {
             15 => Self::Debug,
             16 => Self::Signatures,
             18 => Self::ExactSource,
+            19 => Self::HostFields,
             _ => return Err("unknown artifact section ID"),
         })
     }
@@ -768,7 +767,6 @@ pub struct VerificationMetadata {
     pub function_layouts: FunctionLayoutBuffer,
     pub function_effects: FunctionEffectBuffer,
     pub control_flow_targets: ControlFlowTargetMetadataBuffer,
-    pub typed_path_fingerprints: PathFingerprintBuffer,
     pub public_abi_fingerprints: PublicAbiFingerprintBuffer,
     pub dependency_fingerprints: DependencyFingerprintBuffer,
     pub loader: LoaderValidationMetadata,
@@ -780,19 +778,6 @@ impl VerificationMetadata {
         options: &ArtifactBuildOptions,
     ) -> Result<Self, DefinitionReferenceError> {
         let module = &program.modules[program.root.index()];
-        let typed_path_fingerprints = module
-            .paths
-            .iter()
-            .map(|path| PathDescriptorFingerprint {
-                path: path.id,
-                fingerprint: ArtifactFingerprint::of_serialized(&(
-                    path.contract_fingerprint,
-                    path.root_ty,
-                    path.result_ty,
-                    path.read_only,
-                )),
-            })
-            .collect::<Vec<_>>();
         let public_abi_fingerprints = module
             .public_items
             .iter()
@@ -834,7 +819,6 @@ impl VerificationMetadata {
                     targets: function.metadata.control_flow_targets.clone(),
                 })
                 .collect(),
-            typed_path_fingerprints: typed_path_fingerprints.clone(),
             public_abi_fingerprints: public_abi_fingerprints.clone(),
             dependency_fingerprints: program.dependency_fingerprints()?,
             loader: LoaderValidationMetadata {
@@ -842,7 +826,6 @@ impl VerificationMetadata {
                 runtime_abi_version: options.runtime_abi_version.clone(),
                 runtime_helper_abi_version: options.runtime_helper_abi_version.clone(),
                 dependency_fingerprints: program.dependency_fingerprints()?,
-                typed_path_fingerprints,
                 public_abi_fingerprints,
             },
         })
@@ -873,12 +856,6 @@ pub struct ControlFlowTargetMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PathDescriptorFingerprint {
-    pub path: PathId,
-    pub fingerprint: ArtifactFingerprint,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicAbiFingerprint {
     pub name: String,
     pub fingerprint: ArtifactFingerprint,
@@ -897,8 +874,6 @@ pub struct LoaderValidationMetadata {
     pub runtime_helper_abi_version: String,
     #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub dependency_fingerprints: DependencyFingerprintBuffer,
-    #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
-    pub typed_path_fingerprints: PathFingerprintBuffer,
     #[serde(deserialize_with = "kagari_exec::decode_limits::table")]
     pub public_abi_fingerprints: PublicAbiFingerprintBuffer,
 }
@@ -1022,8 +997,6 @@ pub enum ArtifactValidationError {
     ResourceLimit(&'static str),
     #[error("artifact dependency fingerprints mismatch")]
     DependencyFingerprintMismatch,
-    #[error("artifact typed path fingerprints mismatch")]
-    PathFingerprintMismatch,
     #[error("artifact public ABI fingerprints mismatch")]
     PublicAbiFingerprintMismatch,
     #[error("artifact bytecode verification failed: {0}")]
@@ -1067,7 +1040,6 @@ impl ArtifactValidationError {
             Self::TableMismatch => "KG_ARTIFACT_TABLE_MISMATCH",
             Self::ResourceLimit(_) => "KG_ARTIFACT_RESOURCE_LIMIT",
             Self::DependencyFingerprintMismatch => "KG_ARTIFACT_DEPENDENCY_FINGERPRINT_MISMATCH",
-            Self::PathFingerprintMismatch => "KG_ARTIFACT_PATH_FINGERPRINT_MISMATCH",
             Self::PublicAbiFingerprintMismatch => "KG_ARTIFACT_PUBLIC_ABI_FINGERPRINT_MISMATCH",
             Self::Bytecode(error) => error.code(),
         }
@@ -1085,8 +1057,6 @@ pub type FunctionLayoutBuffer = Vec<FunctionLayoutMetadata>;
 pub type FunctionEffectBuffer = Vec<FunctionEffectMetadata>;
 
 pub type ControlFlowTargetMetadataBuffer = Vec<ControlFlowTargetMetadata>;
-
-pub type PathFingerprintBuffer = Vec<PathDescriptorFingerprint>;
 
 pub type PublicAbiFingerprintBuffer = Vec<PublicAbiFingerprint>;
 

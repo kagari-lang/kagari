@@ -180,7 +180,6 @@ pub(super) fn seal(
     }
     catalog.check_implementations(drafts.iter().map(|draft| &draft.declaration))?;
     catalog.validate_callable_contracts()?;
-    catalog.validate_paths()?;
     inherit_documentation(drafts)?;
     let modules = drafts
         .iter()

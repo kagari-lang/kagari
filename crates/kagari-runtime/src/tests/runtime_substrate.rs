@@ -14,7 +14,7 @@ use crate::{
         aggregates::{structures::StructObject, tuples::TupleObject},
         arrays::ArrayObject,
         carriers::{RootedValue, ScopedValue},
-        host_values::{HostRootObject, paths::HostPathObject},
+        host_values::HostRootObject,
         scalar,
     },
 };
@@ -85,7 +85,7 @@ fn explicit_roots_trace_script_objects_without_crossing_host_boundaries() {
     let changed = runtime
         .reflect_set_index(&leaf, &0i32.into(), &9i32.into())
         .unwrap();
-    let (host, path) = layouts::host_values(&mut runtime, 11);
+    let host = layouts::host_root(&mut runtime, 11);
     assert_eq!(
         runtime
             .reflect_set_field(&record, "leaf", &host)
@@ -95,12 +95,12 @@ fn explicit_roots_trace_script_objects_without_crossing_host_boundaries() {
     );
     assert_eq!(
         runtime
-            .reflect_set_index(&leaf, &0i32.into(), &path)
+            .reflect_set_index(&leaf, &0i32.into(), &host)
             .unwrap_err()
             .kind(),
         RuntimeErrorKind::InvalidReflectiveWrite
     );
-    drop((host, path));
+    drop(host);
     drop((record, leaf, changed));
     runtime.collect_garbage().unwrap();
     runtime
@@ -193,12 +193,12 @@ fn host_objects_are_not_gc_payloads_or_trace_targets() {
         &mut runtime,
         "HostBacked",
         &[(
-            "path",
+            "values",
             Ty::array(Box::new(Ty::builtin(BuiltinType::I32))),
             true,
         )],
     );
-    let (host, path) = layouts::host_values(&mut runtime, 7);
+    let host = layouts::host_root(&mut runtime, 7);
     runtime.collect_garbage().unwrap();
     let before = runtime.gc_stats();
     for error in [
@@ -210,7 +210,7 @@ fn host_objects_are_not_gc_payloads_or_trace_targets() {
             )
             .unwrap_err(),
         runtime
-            .alloc_struct(record_layout, slice::from_ref(&path))
+            .alloc_struct(record_layout, slice::from_ref(&host))
             .unwrap_err(),
     ] {
         assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
@@ -222,13 +222,12 @@ fn host_objects_are_not_gc_payloads_or_trace_targets() {
         .memory
         .scope(&runtime.resources, |cx, _| {
             let host = host.get(cx)?;
-            let path = path.get(cx)?;
-            let tuple = TupleObject::alloc(cx, &[host, path])?;
+            let tuple = TupleObject::alloc(cx, &[host])?;
             assert!(!cx.read(tuple, TupleObject::properties).storable);
             ScopedValue::managed(tuple).retain(cx)
         })
         .unwrap();
-    drop((host, path));
+    drop(host);
     runtime.collect_garbage().unwrap();
     assert_eq!(runtime.gc_stats().objects, before.objects + 1);
     runtime
@@ -237,20 +236,17 @@ fn host_objects_are_not_gc_payloads_or_trace_targets() {
             let tuple = cx.downcast::<TupleObject>(tuple.get(cx)?.object().unwrap())?;
             let host =
                 cx.downcast::<HostRootObject>(TupleObject::get(cx, tuple, 0)?.object().unwrap())?;
-            let path =
-                cx.downcast::<HostPathObject>(TupleObject::get(cx, tuple, 1)?.object().unwrap())?;
             let handle = cx.read(host, HostRootObject::handle);
             assert_eq!(handle.object_id(), HostObjectId(7));
-            assert_eq!(cx.read(path, |path| path.facts().root), handle);
             Ok(())
         })
         .unwrap();
     drop(tuple);
     runtime.collect_garbage().unwrap();
-    assert_eq!(runtime.gc_stats().objects, before.objects - 2);
+    assert_eq!(runtime.gc_stats().objects, before.objects - 1);
     assert_eq!(
         runtime.gc_stats().root_registrations,
-        before.root_registrations - 2
+        before.root_registrations - 1
     );
 }
 

@@ -1,34 +1,26 @@
-//! Nominal host identity and path validation retain one shared declaration owner.
+//! Nominal Host identities and callable boundaries share one declaration owner.
 use crate::tests::{runtime_boundary::support::compile_program, support::bytecode::load_bytecode};
 use crate::{authored_standard, test_library};
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-    visibility::Visibility,
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::tests::support::native::{invoke::invoke, program::free_function_program};
-use kagari_base::identity::DefinitionKind;
+
 use kagari_bytecode::{
     artifact::KbcArtifact,
     program::{BytecodeProgram, ModuleRef},
 };
 use kagari_exec::declarations::{
-    FieldDef, TypeDeclaration,
+    FieldDef,
     host::{
         HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
     },
-    path::{HostPathDeclaration, HostPathSegmentDeclaration, HostVirtualSegmentDeclaration},
 };
 use kagari_runtime::{
     Runtime,
     error::RuntimeErrorKind,
-    host::{
-        HostError, HostObjectId, HostPathAdapter, HostPathDescriptorRegistration, HostPathSegment,
-        HostSchemaEpoch, PreparedHostPathWrite,
-    },
-    metadata::{TypeId, TypeKind, TypeRegistration},
+    host::{HostError, HostObjectId, HostSchemaEpoch},
+    metadata::TypeId,
     module::InstalledProgram,
     native::{
         builder::ModuleBuilder, catalog::DeclarationCatalog,
@@ -48,19 +40,6 @@ use std::{
 const PLAYER_PROVIDER: &str =
     include_str!("../../../tests/fixtures/runtime_boundary/host-player-provider.kgr");
 
-fn field(name: &str, ty: Ty, access: PathAccess, visibility: Visibility) -> FieldDef {
-    FieldDef {
-        name: name.into(),
-        ty,
-        visibility,
-        mutable: access == PathAccess::ReadWrite,
-        host_policy: Some(HostFieldPolicy {
-            readable: true,
-            path_access: access,
-        }),
-    }
-}
-
 fn object_module(identity: &str, fields: Vec<FieldDef>) -> (NativeModule, Type) {
     let mut module = ModuleBuilder::new(identity, &Default::default()).unwrap();
     let mut player = module.define_type("Player").unwrap();
@@ -68,7 +47,6 @@ fn object_module(identity: &str, fields: Vec<FieldDef>) -> (NativeModule, Type) 
         .external(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Metadata,
-            path_access: PathAccess::ReadWrite,
         })
         .unwrap();
     for field in fields {
@@ -76,16 +54,6 @@ fn object_module(identity: &str, fields: Vec<FieldDef>) -> (NativeModule, Type) 
     }
     let player = player.finish().unwrap().apply([]).unwrap();
     (module.finish().unwrap(), player)
-}
-
-fn schema(module: &NativeModule) -> TypeDeclaration {
-    TypeDeclaration {
-        declaration: module
-            .declaration()
-            .definition(DefinitionKind::HostType, "Player")
-            .unwrap(),
-        definition: module.declaration().types[0].clone(),
-    }
 }
 
 fn root(runtime: &mut Runtime, name: &str, object: u64) -> (TypeId, RootedValue) {
@@ -140,51 +108,6 @@ fn program(module: &NativeModule, providers: &[&NativeModule]) -> BytecodeProgra
     records
 }
 
-fn path(
-    module: &NativeModule,
-    segments: Vec<HostPathSegmentDeclaration>,
-    access: PathAccess,
-    epoch: u64,
-) -> HostPathDeclaration {
-    HostPathDeclaration {
-        root: schema(module).declaration,
-        segments,
-        access,
-        schema_epoch: epoch,
-    }
-}
-
-fn with_path(module: &NativeModule, path: HostPathDeclaration) -> NativeModule {
-    let host_result = matches!(
-        (path.contract(&[schema(module)]).unwrap().result).kind(),
-        TyKind::Host(_)
-    );
-    let mut builder = ModuleBuilder::from_declaration(
-        module.to_declaration(),
-        &Default::default(),
-        BTreeMap::new(),
-    )
-    .unwrap();
-    let path = builder.define_path(path).unwrap();
-    let mut adapter = HostPathAdapter::new().with_read(move |cx, path| {
-        if host_result {
-            let value = cx
-                .runtime_mut()
-                .host_root_value(path.root)
-                .map_err(|error| HostError::new(error.to_string()))?;
-            cx.import(&value)
-                .map_err(|error| HostError::new(error.to_string()))
-        } else {
-            Ok(ValueView::from(10i32))
-        }
-    });
-    if path.access == PathAccess::ReadWrite {
-        adapter = adapter.with_prepare_write(|_, _, _| Ok(PreparedHostPathWrite::new(|| {})));
-    }
-    builder.bind_path(&path, adapter).unwrap();
-    builder.finish().unwrap()
-}
-
 #[test]
 fn declaration_conflicts_and_invalid_identities_do_not_partially_register_metadata() {
     let (original, _) = object_module("game", vec![]);
@@ -194,12 +117,13 @@ fn declaration_conflicts_and_invalid_identities_do_not_partially_register_metada
     let player = runtime.types().get_by_name("game::Player").unwrap();
     let (conflict, _) = object_module(
         "game",
-        vec![field(
-            "hp",
-            Ty::builtin(BuiltinType::I32),
-            PathAccess::ReadOnly,
-            Visibility::Public,
-        )],
+        vec![FieldDef {
+            name: "hp".into(),
+            ty: Ty::builtin(BuiltinType::I32),
+            visibility: Visibility::Public,
+            mutable: false,
+            host_policy: Some(HostFieldPolicy { readable: true }),
+        }],
     );
     assert_eq!(
         conflict.install(&mut runtime).unwrap_err().kind(),
@@ -470,10 +394,9 @@ fn identical_root_numbers_in_another_runtime_do_not_grant_access() {
     assert_eq!(a.schema_epoch(), b.schema_epoch());
     assert_eq!(a.abi_fingerprint(), b.abi_fingerprint());
     assert_ne!(a, b);
-    assert_eq!(
-        local.host_root_value(b).unwrap_err().kind(),
-        RuntimeErrorKind::TypedPathValidation
-    );
+    let error = local.host_root_value(b).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(error.to_string().contains("host root is not registered"));
     let installed = load_bytecode(&mut local, "owner", program).unwrap();
     let loaded = local.select_program(&installed).unwrap();
     let tuple_installed = load_bytecode(&mut local, "tuple", tuple_program.clone()).unwrap();
@@ -507,310 +430,4 @@ fn identical_root_numbers_in_another_runtime_do_not_grant_access() {
         baseline.root_registrations
     );
     assert!(!local.is_quarantined());
-}
-
-#[test]
-fn foreign_path_views_cannot_be_chained_through_matching_local_slots() {
-    let (owner, player) = object_module("game", vec![]);
-    let declaration = path(
-        &owner,
-        vec![HostPathSegmentDeclaration::Virtual(
-            HostVirtualSegmentDeclaration {
-                name: "self".into(),
-                result: player.abi().clone(),
-                access: PathAccess::ReadOnly,
-            },
-        )],
-        PathAccess::ReadOnly,
-        0,
-    );
-    let module = with_path(&owner, declaration.clone());
-    let mut local = Runtime::default();
-    let mut foreign = Runtime::default();
-    let mut views = Vec::new();
-    let mut descriptors = Vec::new();
-    for runtime in [&mut local, &mut foreign] {
-        module.install(runtime).unwrap();
-        let (_, root) = root(runtime, "game::Player", 1);
-        let descriptor = runtime.resolve_host_path(&declaration).unwrap();
-        descriptors.push(runtime.host().path_descriptor(descriptor).unwrap().clone());
-        views.push(runtime.make_host_path_view(&root, descriptor, &[]).unwrap());
-    }
-    assert_eq!(descriptors[0].id, descriptors[1].id);
-    assert_eq!(descriptors[0].result_type, descriptors[1].result_type);
-    let id = descriptors[0].id;
-    assert!(local.make_host_path_view(&views[0], id, &[]).is_ok());
-    assert_eq!(
-        local
-            .make_host_path_view(&views[1], id, &[])
-            .unwrap_err()
-            .kind(),
-        RuntimeErrorKind::TypedPathValidation
-    );
-    assert!(local.host_scope(std::slice::from_ref(&views[0])).is_ok());
-    assert_eq!(
-        local
-            .host_scope(std::slice::from_ref(&views[1]))
-            .err()
-            .unwrap()
-            .kind(),
-        RuntimeErrorKind::ModuleValidation
-    );
-}
-
-#[test]
-fn path_fields_are_derived_from_nominal_declarations() {
-    let (owner, _) = object_module(
-        "game",
-        vec![
-            field(
-                "hp",
-                Ty::builtin(BuiltinType::I32),
-                PathAccess::ReadOnly,
-                Visibility::Public,
-            ),
-            field(
-                "hidden",
-                Ty::builtin(BuiltinType::I32),
-                PathAccess::ReadOnly,
-                Visibility::Private,
-            ),
-            field(
-                "disabled",
-                Ty::builtin(BuiltinType::I32),
-                PathAccess::None,
-                Visibility::Public,
-            ),
-        ],
-    );
-    let definition = schema(&owner);
-    let field_id = |name| {
-        definition
-            .declaration
-            .child(DefinitionKind::Field, name, 0)
-            .unwrap()
-    };
-    let declaration = path(
-        &owner,
-        vec![HostPathSegmentDeclaration::Field(field_id("hp"))],
-        PathAccess::ReadOnly,
-        0,
-    );
-    let contract = declaration
-        .contract(std::slice::from_ref(&definition))
-        .unwrap();
-    for (name, access) in [
-        ("hidden", PathAccess::ReadOnly),
-        ("disabled", PathAccess::ReadOnly),
-        ("hp", PathAccess::ReadWrite),
-    ] {
-        let bad = path(
-            &owner,
-            vec![HostPathSegmentDeclaration::Field(field_id(name))],
-            access,
-            0,
-        );
-        assert!(bad.contract(std::slice::from_ref(&definition)).is_err());
-        let mut builder = ModuleBuilder::from_declaration(
-            owner.to_declaration(),
-            &Default::default(),
-            BTreeMap::new(),
-        )
-        .unwrap();
-        let bad = builder.define_path(bad).unwrap();
-        let mut adapter = HostPathAdapter::new().with_read(|_, _| Ok(ValueView::from(10i32)));
-        if access == PathAccess::ReadWrite {
-            adapter = adapter.with_prepare_write(|_, _, _| Ok(PreparedHostPathWrite::new(|| {})));
-        }
-        builder.bind_path(&bad, adapter).unwrap();
-        assert!(builder.finish().is_err());
-    }
-    let module = with_path(&owner, declaration.clone());
-    let mut runtime = Runtime::default();
-    module.install(&mut runtime).unwrap();
-    let id = runtime.resolve_host_path(&declaration).unwrap();
-    let descriptor = runtime.host().path_descriptor(id).unwrap();
-    assert_eq!(
-        descriptor.abi_fingerprint.0,
-        contract.fingerprint().unwrap()
-    );
-    let metadata = runtime.types().get_by_name("game::Player").unwrap();
-    assert_eq!(
-        descriptor.segments,
-        vec![HostPathSegment::Field {
-            name: "hp".into(),
-            field_id: metadata.fields[0].id,
-            owner_type: metadata.id,
-            result_type: metadata.fields[0].ty,
-            access: PathAccess::ReadOnly,
-            abi_fingerprint: metadata.fields[0].abi_fingerprint
-        }]
-    );
-    let (other, _) = object_module(
-        "other",
-        vec![field(
-            "hp",
-            Ty::builtin(BuiltinType::I32),
-            PathAccess::ReadOnly,
-            Visibility::Public,
-        )],
-    );
-    let foreign = schema(&other)
-        .declaration
-        .child(DefinitionKind::Field, "hp", 0)
-        .unwrap();
-    // Low-level path execution admission still rejects foreign field ownership
-    // and a physical result slot that disagrees with its declared field.
-    for (field, result) in [
-        (foreign, metadata.fields[0].ty),
-        (field_id("hp"), metadata.id),
-    ] {
-        assert_eq!(
-            runtime
-                .register_host_path_descriptor(HostPathDescriptorRegistration {
-                    root_type: metadata.id,
-                    result_type: result,
-                    segments: vec![HostPathSegmentDeclaration::Field(field)],
-                    access: PathAccess::ReadOnly,
-                    schema_epoch: HostSchemaEpoch::new(0)
-                })
-                .unwrap_err()
-                .kind(),
-            RuntimeErrorKind::TypedPathValidation
-        );
-        assert_eq!(runtime.host().path_descriptors().count(), 1);
-    }
-}
-
-#[test]
-fn path_fingerprints_ignore_runtime_slots_and_track_contract_changes() {
-    let fingerprint = |padding: usize, docs: &str, writable: bool, epoch: u64, ty: BuiltinType| {
-        let (owner, _) = object_module(
-            "game",
-            vec![field(
-                "hp",
-                Ty::builtin(ty),
-                if writable {
-                    PathAccess::ReadWrite
-                } else {
-                    PathAccess::ReadOnly
-                },
-                Visibility::Public,
-            )],
-        );
-        let declaration_id = schema(&owner).declaration;
-        let field = declaration_id
-            .child(DefinitionKind::Field, "hp", 0)
-            .unwrap();
-        let declaration = path(
-            &owner,
-            vec![
-                HostPathSegmentDeclaration::Field(field.clone()),
-                HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
-                    name: "生命".into(),
-                    result: Ty::builtin(ty),
-                    access: PathAccess::ReadOnly,
-                }),
-            ],
-            PathAccess::ReadOnly,
-            epoch,
-        );
-        let mut module = owner.to_declaration();
-        module.documentation.insert(declaration_id, docs.into());
-        module.documentation.insert(field, docs.into());
-        let mut builder =
-            ModuleBuilder::from_declaration(module, &Default::default(), BTreeMap::new()).unwrap();
-        let declaration = builder.define_path(declaration).unwrap();
-        builder
-            .bind_path(
-                &declaration,
-                HostPathAdapter::new().with_read(|_, _| Ok(ValueView::from(10i32))),
-            )
-            .unwrap();
-        let module = builder.finish().unwrap();
-        let mut runtime = Runtime::default();
-        for index in 0..padding {
-            runtime
-                .types()
-                .register(TypeRegistration::new(
-                    format!("unused{index}"),
-                    TypeKind::Primitive,
-                ))
-                .unwrap();
-        }
-        module.install(&mut runtime).unwrap();
-        let id = runtime.resolve_host_path(&declaration).unwrap();
-        (
-            runtime.host().path_descriptor(id).unwrap().abi_fingerprint,
-            runtime.types().get_by_name("game::Player").unwrap().id,
-        )
-    };
-    let (base, slot) = fingerprint(0, "", false, 0, BuiltinType::I32);
-    let (padded, shifted) = fingerprint(3, "changed docs", false, 0, BuiltinType::I32);
-    assert_eq!(base, padded);
-    assert_ne!(slot, shifted);
-    assert_ne!(base, fingerprint(0, "", true, 0, BuiltinType::I32).0);
-    assert_ne!(base, fingerprint(0, "", false, 1, BuiltinType::I32).0);
-    assert_ne!(base, fingerprint(0, "", false, 0, BuiltinType::I64).0);
-}
-
-#[test]
-fn paths_reject_types_without_portable_contracts_before_publication() {
-    let (owner, _) = object_module("game", vec![]);
-    let mut declaration = owner.to_declaration();
-    let missing = declaration
-        .definition(DefinitionKind::HostType, "Unregistered")
-        .unwrap();
-    let player = declaration
-        .definition(DefinitionKind::HostType, "Player")
-        .unwrap();
-    declaration.paths.push(HostPathDeclaration {
-        root: player,
-        segments: vec![HostPathSegmentDeclaration::Virtual(
-            HostVirtualSegmentDeclaration {
-                name: "value".into(),
-                result: Ty::host(missing.clone()),
-                access: PathAccess::ReadOnly,
-            },
-        )],
-        access: PathAccess::ReadOnly,
-        schema_epoch: 0,
-    });
-    let path = declaration.paths[0].clone();
-    let mut builder =
-        ModuleBuilder::from_declaration(declaration, &Default::default(), BTreeMap::new()).unwrap();
-    builder
-        .bind_path(
-            &path,
-            HostPathAdapter::new().with_read(|_, _| Ok(ValueView::unit())),
-        )
-        .unwrap();
-    assert!(builder.finish().is_err());
-    let mut runtime = Runtime::default();
-    owner.install(&mut runtime).unwrap();
-    let root_type = runtime.types().get_by_name("game::Player").unwrap().id;
-    let unspecified = runtime
-        .types()
-        .register(TypeRegistration::new("Unspecified", TypeKind::Primitive))
-        .unwrap();
-    assert_eq!(
-        runtime
-            .register_host_path_descriptor(HostPathDescriptorRegistration {
-                root_type,
-                result_type: unspecified,
-                segments: vec![HostPathSegmentDeclaration::Virtual(
-                    HostVirtualSegmentDeclaration {
-                        name: "value".into(),
-                        result: Ty::host(missing.clone()),
-                        access: PathAccess::ReadOnly
-                    }
-                )],
-                access: PathAccess::ReadOnly,
-                schema_epoch: HostSchemaEpoch::new(0)
-            })
-            .unwrap_err()
-            .kind(),
-        RuntimeErrorKind::TypedPathValidation
-    );
-    assert_eq!(runtime.host().path_descriptors().count(), 0);
 }

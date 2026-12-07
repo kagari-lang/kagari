@@ -41,9 +41,9 @@ use std::sync::{
 fn offline_host_type_navigation_is_available_from_signature_query() {
     let schema = NominalSchema::new(
         include_str!("../../../../../tests/fixtures/embedding/host/nominal-left-provider.kgr"),
-        None,
+        false,
     );
-    let engine = schema.engine(schema.bindings(), None).unwrap();
+    let engine = schema.engine(schema.bindings(), vec![]).unwrap();
     for (import, ty) in [
         ("use left::Item;", "Item"),
         ("use left as api;", "api::Item"),
@@ -110,7 +110,7 @@ fn offline_host_type_navigation_is_available_from_signature_query() {
 fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once() {
     let schema = NominalSchema::new(
         include_str!("../../../../../tests/fixtures/embedding/host/nominal-methods-provider.kgr"),
-        None,
+        false,
     );
     let trace = Arc::new(Mutex::new(Vec::new()));
     let total = Arc::new(AtomicI32::new(40));
@@ -147,7 +147,7 @@ fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once()
         method: "add",
     };
     assert!(
-        schema.engine(prepare(), None).is_err(),
+        schema.engine(prepare(), vec![]).is_err(),
         "a declared member needs its binding"
     );
     let mut wrong = prepare();
@@ -159,7 +159,7 @@ fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once()
         method_policy.clone(),
         host::callback(wrong_policy, |_, _| panic!("invalid member binding")),
     );
-    assert!(schema.engine(wrong, None).is_err());
+    assert!(schema.engine(wrong, vec![]).is_err());
     let calls = trace.clone();
     let state = total.clone();
 
@@ -191,7 +191,7 @@ fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once()
             Ok(ValueView::from(state.load(Ordering::SeqCst)))
         }),
     );
-    let engine = schema.engine(bindings, None).unwrap();
+    let engine = schema.engine(bindings, vec![]).unwrap();
     let checked = schema.check(
         &engine,
         "method.kgr",
@@ -278,7 +278,7 @@ fn declared_methods_link_by_identity_and_evaluate_receiver_then_arguments_once()
 fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
     let schema = NominalSchema::new(
         include_str!("../../../../../tests/fixtures/embedding/host/nominal-handles-provider.kgr"),
-        None,
+        false,
     );
     let trace = Arc::new(Mutex::new(Vec::new()));
     let mut bindings = schema.bindings();
@@ -303,7 +303,7 @@ fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
         }),
     );
     let expected = schema.required_types();
-    let engine = schema.engine(bindings, None).unwrap();
+    let engine = schema.engine(bindings, vec![]).unwrap();
     let checked = schema.check(
         &engine,
         "nominal.kgr",
@@ -378,10 +378,10 @@ fn source_host_handles_link_offline_contracts_and_execute_across_backends() {
 fn annotation_only_host_dependencies_are_verified_and_linked() {
     let schema = NominalSchema::new(
         include_str!("../../../../../tests/fixtures/embedding/host/nominal-left-provider.kgr"),
-        None,
+        false,
     );
     let expected = schema.required_types();
-    let engine = schema.engine(schema.bindings(), None).unwrap();
+    let engine = schema.engine(schema.bindings(), vec![]).unwrap();
     let artifact = schema.artifact(
         &engine,
         "annotation.kgr",

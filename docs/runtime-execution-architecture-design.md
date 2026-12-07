@@ -354,17 +354,24 @@ runtime executes exclusively concrete `PreparedFunc` units — eliminating
 while sharing the single `Arc<ProgramImage>` at **0 bytes per Actor**.
 
 ```text
-/// Fixed 4-byte instruction word (Lua 5.4 / Luau style for L1 I-cache density).
-/// Single-word forms:
-///   ABC : [op:8][a:8][b:8][c:8]     3-register ops (AddI32, GetField, ArrayGet, ...)
-///   ABx : [op:8][a:8][bx:16]        constants / statics / narrow helpers
-///   AsBx: [op:8][a:8][sbx:i16]      unconditional jumps & simple branches
-/// Inline 2-word forms (Word 1 read directly via `*ip` in the handler — 0 extra dispatch, same L1 line):
-///   Call*    : Word 0 [op:8][r_arg_base:8][s_arg_base:8][ret_reg:8], Word 1 [target_id:24][flags:8]
-///              (eliminates hot-path CallSite heap indirection and lifts the 65,535 FuncId ceiling!)
-///   JumpIf*  : Word 0 [op:8][lhs:8][rhs_or_imm8:8][flags:8], Word 1 [branch_offset:i32]
-///   ForLoop* : Word 0 [op:8][idx:8][limit:8][step_imm8:8],   Word 1 [back_offset:i32]
-/// Wide-index escape: rare >255 register indices use an Op::Wide prefix word.
+/// Fixed 4-byte instruction word (little-endian bits 31..24 | 23..16 | 15..8 | 7..0; `op:8` in low byte).
+/// Authoritative 5-consumer spec shared by emitter, verifier, disassembler, Cranelift lifter, and VM.
+/// Single-word forms (1 word, +1 PC):
+///   ABC : [c:8][b:8][a:8][op:8]     3-register ops (AddI32, GetField, ArrayGet, ...)
+///   ABx : [bx:16][a:8][op:8]        constants / statics / narrow helpers
+///   AsBx: [sbx:i16][a:8][op:8]      unconditional jumps & simple branches (offset relative to start PC)
+/// Inline 2-word forms (2 words, +2 PC; Word 1 read inline via `*ip` — 0 extra dispatch, same L1 line):
+///   Call*    : Word 0 [ret_reg:8][s_arg_base:8][r_arg_base:8][op:8], Word 1 [flags:8][target_id:24]
+///              (strictly 24-bit target_id + 8-bit flags; eliminates hot-path CallSite heap indirection)
+///   JumpIf*  : Word 0 [flags:8][rhs_or_imm8:8][lhs:8][op:8],         Word 1 [branch_offset:i32]
+///   ForLoop* : Word 0 [step_imm8:8][limit:8][idx:8][op:8],           Word 1 [back_offset:i32]
+///   Jump*Long: Word 0 [0:8][0:8][cond_or_0:8][op:8],                 Word 1 [offset:i32] (for >i16 branches)
+///   LoadConstWide: Word 0 [0:8][0:8][dst:8][op:8],                   Word 1 [0:8][const_id:24]
+/// Wide-index escape (canonical prefix for >255 register indices ONLY, up to u16 per bank):
+///   Op::Wide : [c_hi:8][b_hi:8][a_hi:8][OP_WIDE:8] immediately preceding a primary word (length 1+primary_len);
+///              never chained/trailing; unused high-byte lanes MUST be 0; only `pc_wide` is a legal jump target.
+///   All relative offsets (`AsBx`, 2-word `i32`, `Switch`) are relative to the instruction start PC (`pc_wide` or Word 0).
+///   Per-module u16 static/field limits fail compilation deterministically with `CompileLimitExceeded`.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
 pub(crate) struct CompactOp(pub u32);
@@ -800,7 +807,7 @@ sweet spot so `run_loop` stays within ~16–24 KB of machine code:
 | **3. Immediate Arithmetic** | `AddI32Imm`, `SubI32Imm`, `MulI32Imm`, `AddI64Imm`, `SubI64Imm` | ~7 | Eliminates `LoadImm` + dispatch on ubiquitous `i += 1`, `n - 1`, and `state * 3` steps. |
 | **4. Fused Compare-Branch & Loops** | `Jump`, `JumpBack` (**only backward edges poll `safepoint_flag`**), `JumpIfTrue`/`False`, **2-word `JumpIfLtI32`/`LeI32`/`EqI32`/`LtI64`/`LeI64`/`EqI64`/`LtF64`/`EqPtr`** (+ immediate variants), **2-word `ForLoopI32` / `ForLoopI64`** | ~22 | Word 1 carries a full signed `i32` branch offset read inline via `*ip` (Lua 5.4 style — zero second dispatch, no `±127` offset overflow); fuses `i += step; if i < limit { safepoint; jump_back }` into 1 loop-tail dispatch. |
 | **5. Objects, Fields, Arrays & Cells** | `GetField`/`SetField` (`ptr + 8 + idx*8`), `GetEnumTag`, `MakeStruct`, `MakeEnum`, **`MakeErr`** (only `Result::Err` touches `ErrorOriginTable`), `OptionIsSome`/`OptionUnwrap`, `CellGet`/`CellSet`, `ArrayGet`/`ArraySet`/`ArrayLen`, `StrLen`/`StrEq`/`StrConcatN`, `HostGetField`/`HostSetField` | ~25 | Link-time resolved offsets; Tier-0 built-in instructions close 44x–80x array/cell/string gaps; unboxed `Option` ops avoid heap `EnumObj` allocation; `StrConcatN` allocates multi-segment concatenations in one pass. |
-| **6. Calls, Dispatch, Async & Traps** | **2-word** `CallDirect` (O(1) `active_funcs[slot]`), `CallClosure`, `CallInterface` (`vtable`), `CallNativeLeafRead`/`CallNativeLeafMut` (Tier 1), `CallNativeManaged` (Tier 2), `TailCallSelf`, `Return`/`ReturnUnit`, `MakeFuture`, `Await`, `Trap` | ~16 | Inline 2-word call operands encode `(r_arg_base, s_arg_base, ret_reg)` + 24/32-bit target ID with simultaneous dual-bank overlapping windows and zero `CallSite` heap indirection; all generics monomorphized to `CallDirect`. |
+| **6. Calls, Dispatch, Async & Traps** | **2-word** `CallDirect` (O(1) `active_funcs[slot]`), `CallClosure`, `CallInterface` (`vtable`), `CallNativeLeafRead`/`CallNativeLeafMut` (Tier 1), `CallNativeManaged` (Tier 2), `TailCallSelf`, `Return`/`ReturnUnit`, `MakeFuture`, `Await`, `Trap` | ~16 | Inline 2-word call operands encode `(r_arg_base, s_arg_base, ret_reg)` in Word 0 and strictly `[flags:8][target_id:24]` in Word 1 (zero `CallSite` heap indirection); arguments stage in typed `0..total_refs`/`0..total_scalars` locals before moving into the transient call window right before `Call*` (safe across argument `Await`); all generics monomorphized to `CallDirect`. |
 
 **Explicit specialization, superinstruction, and Rust dispatch policy:**
 
@@ -838,38 +845,50 @@ hot-reload publication sub-millisecond — preparation splits cleanly along the
 
 - **Compile-time `.kbc` emission (`kagari-compiler`, `MC03`) — runs once per
   compile/reload build (`O(N)` / `O(N log N)`):**
-  1. **Backward Liveness + Two-Pool Dual-Bank LSRA (`O(N log N)`):**
+  1. **Backward Liveness + Exact-Type Two-Pool Dual-Bank LSRA (`O(N log N)`):**
      Fixes signature-only prefixes `refs[0 .. ref_param_count)` and
      `scalars[0 .. scalar_param_count)` and runs two independent Linear Scan
-     pools over body-private SSA live intervals — **Ref bank**
-     `refs[ref_param_count .. total_refs)` + outgoing window `max_out_refs` and
-     **Scalar bank** `scalars[scalar_param_count .. total_scalars)` + outgoing
-     window `max_out_scalars` — keeping GC root scanning a single contiguous
-     slice `refs[0..ref_top)` while compacting typical functions well below 256
-     registers per bank (avoiding `Op::Wide` and shrinking `FutureObj` tails).
-  2. **Dual call-window coalescing hints & inline 2-word `Call*`:**
-     Applies independent coalescing hints onto `(r_arg_base, s_arg_base)` (falling
-     back to `MoveRef`/`MoveScalar` on interval conflict) during LSRA and emits
-     inline 2-word `Call*` operands (zero hot-path `CallSite` side table).
-  3. **Single-pass `O(N)` peephole fusion (`CompactOp(u32)`):**
-     Fuses `Add*Imm`/`Sub*Imm`/`MulI32Imm`, 2-word `JumpIf*`, 2-word
-     `ForLoopI32`/`ForLoopI64`, `StrConcatN`, and `TailCallSelf` (guarded by
-     single-use intermediates and no interior jump target; optionally disabled
-     in Debug builds for single-step granularity), remapping relative jump
-     offsets, `Switch` tables, and cold `FuncDebugInfo` spans in the same pass.
+     pools over body-private SSA live intervals — reusing local and scratch
+     slots **only within the same exact executable `MirTy`** — across **Ref
+     bank** `refs[ref_param_count .. total_refs)` + transient outgoing window
+     `max_out_refs` and **Scalar bank**
+     `scalars[scalar_param_count .. total_scalars)` + transient outgoing window
+     `max_out_scalars`. GC root scanning stays a single contiguous slice
+     `refs[0..ref_top)` while compacting typical functions well below 256
+     registers per bank.
+  2. **Staging-to-window call protocol & independent window verification:**
+     Evaluates all call arguments in typed local/staging slots inside
+     `0..total_refs` / `0..total_scalars` (fully covered by current-frame
+     `park_liveness` and debug-ref liveness across any argument `Await`;
+     post-call whole-chain suspension belongs to `RE02`'s `FutureObj`
+     frame-freeze contract). Verifier enforces that outgoing window slots are
+     written ONLY by designated move ops, never read by ordinary ops, definitely
+     written on all CFG paths reaching `Call*` with exact callee signature
+     types and zero intervening `Await`/nested `Call*`, and reset after `Call*`
+     (`Word 1 = [flags:8][target_id:24]`, zero hot-path `CallSite` side table).
+  3. **Oracle-backed `O(N)` peephole pass (`CompactOp(u32)`):**
+     After validating the unfused path, enables only fusions backed by an
+     actual execution oracle in `MC03` (`Add*Imm`/`Sub*Imm`/`MulI32Imm` via
+     Cranelift), then activates and differentially verifies 2-word `JumpIf*`,
+     2-word `ForLoopI32`/`ForLoopI64`, `StrConcatN`, and ref-bearing
+     `TailCallSelf` when `RE01`'s synchronous `.kbc` v2 interpreter lands
+     (disabled in `OptLevel::Debug`), remapping relative offsets, `Switch`
+     tables, and mandatory `FuncDebugInfo` spans in the same pass.
 - **Load-time `ProgramImage` construction (`kagari-bytecode` + `kagari-runtime`,
-  `RE03`) — pure single-pass `O(N)` (plus async-only `park_liveness`):**
-  1. **Linear `O(N)` `.kbc` verification & untrusted-input `park_liveness`
-     derivation:** Validates bank register bounds (`refs` vs. `scalars`),
-     per-slot concrete types, primary-instruction jump boundaries (never
-     mid-`Op::Wide` or Word 1 of 2-word ops), and call/layout/native table
-     indices in one linear pass (zero iterative dataflow on synchronous
-     functions). For `is_async` functions containing `Await`, the verifier
-     **independently derives** `PreparedFunc::park_liveness` over `0..total_refs`
-     via a compact (~40-line) backward ref-liveness pass over the verified
-     `CompactOp` stream — never trusting serialized bitmasks from untrusted
-     `.kbc` files (so a corrupt `.kbc` can never omit a live ref and trigger
-     silent nulling on `await` parking).
+  `RE03`) — linear structural scan + budgeted init/access + async-only
+  `park_liveness`:**
+  1. **Independent `.kbc` v2 verification & untrusted-input `park_liveness`
+     derivation:** Runs a linear `O(N)` structural scan (Dual-Bank register
+     bounds, exact per-slot `[MirTy]` types, canonical `Op::Wide` & 2-word
+     boundaries, call/layout/native table indices) plus budgeted
+     definite-assignment initialization and Host-field access checks (since
+     zeroing `refs` guarantees GC safety, not definite assignment of non-null
+     `Ref` slots). `VerifiedCompactProgram` retains cold `[MirTy]` headers for
+     Cranelift lifting; pure-interpreter `PreparedFunc` may discard them after
+     load when JIT is unused. For `is_async` functions containing `Await`, the
+     verifier **independently derives** `PreparedFunc::park_liveness` over
+     `0..total_refs` (preserving debug-active refs) — never trusting serialized
+     bitmasks from untrusted `.kbc` files.
   2. **Direct linking & relocation:** Patches logical call slots (`active_funcs`),
      struct field byte offsets, vtable slots, `NativeEntry` handles, and
      immortal `StringLiteralPool` pointers into immutable `PreparedFunc`s —
@@ -1648,15 +1667,15 @@ not benchmark measurements):
     `(actor_interrupt_flag, tick_start_ms)` into an atomic slot; a background
     Watchdog thread periodically flips `InterruptFlag` on any actor exceeding a
     tick-time threshold, cleanly interrupting it at the next `JumpBack`/`Call`.
-- **Shared read-only reflection & typed-path boundaries:** Compile-time
+- **Shared read-only reflection and direct Host access:** Compile-time
   attributes (`#[handler(LoginReq)]`, `#[persist("player")]` per
   [reflection.md](spec/reflection.md)) live once in shared
   `ProgramImage::reflection` (0 bytes per actor, queried via
   `Program::reflection()` / `Runtime::reflection()` for automatic route/persistence
-  discovery). Single-level `HostGetField`/`HostSetField` stays on the hot path,
-  while nested paths and dirty-tracking hooks
-  ([typed-path-mutation.md](spec/typed-path-mutation.md)) live in cold
-  `HostTypeMeta` extensions without slowing single-level field access.
+  discovery). Single-level `HostGetField`/`HostSetField` links by
+  [declared field identity](spec/host-interop.md#host-field-registration).
+  Nested Rust-owned updates use ordinary Host methods; reflection does not
+  synthesize field callbacks or extend handle access.
 - **Keep compiler/ABI plumbing out of the primary facade:** `PackageEnvironment`,
   `SourceSnapshot`, `DefinitionId`, `DeclarationCatalog`, and custom VFS hooks
   remain available under `kagari::advanced` (or lower-level crates) without
@@ -1882,7 +1901,7 @@ irreducible semantic work set indicates a design leak.
 
 #### 2. Empty and Parameterized Script Calls (`calls` / `fibonacci`: `fn noop()` & `fn add(a: i32, b: i32) -> i32`)
 - **`CallDirect` (inline 2-word):** (1) 1 L1 load `callee = active_image.active_funcs[slot]`
-  (cached local `active_image` pointer, 24/32-bit `slot` read from `*ip`); (2) 1
+  (cached local `active_image` pointer, 24-bit `slot` read from `*ip`); (2) 1
   stack/depth capacity compare; (3) save caller `pc`, push 24-byte `CallFrame`
   (zero heap allocation); (4) zero **only**
   `refs[ref_param_count .. total_refs + max_out_refs)` (`0` for pure-scalar

@@ -12,15 +12,39 @@ use {
     kagari_exec::operations::{BinaryOp, UnaryOp},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScalarType {
+    Unit,
+    Bool,
+    I32,
+}
+
+impl ScalarType {
+    pub(super) fn clif_type(self) -> ir::Type {
+        match self {
+            Self::Unit | Self::Bool => types::I8,
+            Self::I32 => types::I32,
+        }
+    }
+
+    pub(super) fn value(self, payload: ir::Value) -> LoweredValue {
+        LoweredValue { ty: self, payload }
+    }
+
+    pub(super) fn constant(self, builder: &mut FunctionBuilder<'_>, value: i64) -> LoweredValue {
+        self.value(builder.ins().iconst(self.clif_type(), value))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LoweredValue {
-    tag: u8,
-    payload: ir::Value,
+    pub(super) ty: ScalarType,
+    pub(super) payload: ir::Value,
 }
 
 pub(super) fn emit_resource_check(
     builder: &mut FunctionBuilder<'_>,
-    consume_step: (ir::SigRef, ir::Value),
+    poll: (ir::SigRef, ir::Value),
     runtime_ptr: ir::Value,
     helper_error_block: ir::Block,
     offset: usize,
@@ -28,7 +52,7 @@ pub(super) fn emit_resource_check(
     let offset = builder.ins().iconst(types::I64, offset as i64);
     let call = builder
         .ins()
-        .call_indirect(consume_step.0, consume_step.1, &[runtime_ptr, offset]);
+        .call_indirect(poll.0, poll.1, &[runtime_ptr, offset]);
     let status = builder.inst_results(call)[0];
     let ok = builder
         .ins()
@@ -50,20 +74,8 @@ pub(super) fn emit_constant(
 ) -> Result<LoweredValue, BackendCompileError> {
     match constant {
         Constant::Unit => Ok(emit_unit(builder)),
-        Constant::Bool(value) => {
-            let payload = builder.ins().iconst(types::I64, i64::from(*value as u8));
-            Ok(LoweredValue {
-                tag: JIT_VALUE_TAG_BOOL,
-                payload,
-            })
-        }
-        Constant::I32(value) => {
-            let payload = builder.ins().iconst(types::I64, i64::from(*value));
-            Ok(LoweredValue {
-                tag: JIT_VALUE_TAG_I32,
-                payload,
-            })
-        }
+        Constant::Bool(value) => Ok(ScalarType::Bool.constant(builder, i64::from(*value))),
+        Constant::I32(value) => Ok(ScalarType::I32.constant(builder, i64::from(*value))),
         unsupported => Err(BackendCompileError::unsupported(format!(
             "Cranelift baseline does not support constant `{unsupported:?}`"
         ))),
@@ -71,10 +83,7 @@ pub(super) fn emit_constant(
 }
 
 pub(super) fn emit_unit(builder: &mut FunctionBuilder<'_>) -> LoweredValue {
-    LoweredValue {
-        tag: JIT_VALUE_TAG_UNIT,
-        payload: builder.ins().iconst(types::I64, 0),
-    }
+    ScalarType::Unit.constant(builder, 0)
 }
 
 pub(super) fn emit_unary(
@@ -83,26 +92,19 @@ pub(super) fn emit_unary(
     operand: LoweredValue,
     overflow_block: ir::Block,
 ) -> Result<LoweredValue, BackendCompileError> {
-    match (op, operand.tag) {
-        (UnaryOp::Neg, JIT_VALUE_TAG_I32) => {
-            let zero = builder.ins().iconst(types::I64, 0);
-            let payload = builder.ins().isub(zero, operand.payload);
-            emit_i32_range_check(builder, payload, overflow_block);
-            Ok(LoweredValue {
-                tag: JIT_VALUE_TAG_I32,
-                payload,
-            })
+    match (op, operand.ty) {
+        (UnaryOp::Neg, ScalarType::I32) => {
+            let operand = builder.ins().sextend(types::I64, operand.payload);
+            let payload = builder.ins().ineg(operand);
+            Ok(checked_i32(builder, payload, overflow_block))
         }
-        (UnaryOp::Not, JIT_VALUE_TAG_BOOL) => {
+        (UnaryOp::Not, ScalarType::Bool) => {
             let is_false = builder.ins().icmp_imm_s(IntCC::Equal, operand.payload, 0);
-            Ok(LoweredValue {
-                tag: JIT_VALUE_TAG_BOOL,
-                payload: builder.ins().uextend(types::I64, is_false),
-            })
+            Ok(ScalarType::Bool.value(is_false))
         }
         _ => Err(BackendCompileError::unsupported(format!(
-            "Cranelift baseline does not support unary `{op:?}` for tag {}",
-            operand.tag
+            "Cranelift baseline does not support unary `{op:?}` for {:?}",
+            operand.ty
         ))),
     }
 }
@@ -114,64 +116,40 @@ pub(super) fn emit_binary(
     rhs: LoweredValue,
     overflow_block: ir::Block,
 ) -> Result<LoweredValue, BackendCompileError> {
-    match op {
-        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul
-            if lhs.tag == JIT_VALUE_TAG_I32 && rhs.tag == JIT_VALUE_TAG_I32 =>
-        {
+    let both_i32 = lhs.ty == ScalarType::I32 && rhs.ty == ScalarType::I32;
+    let condition = match op {
+        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul if both_i32 => {
+            let lhs = builder.ins().sextend(types::I64, lhs.payload);
+            let rhs = builder.ins().sextend(types::I64, rhs.payload);
             let payload = match op {
-                BinaryOp::Add => builder.ins().iadd(lhs.payload, rhs.payload),
-                BinaryOp::Sub => builder.ins().isub(lhs.payload, rhs.payload),
-                BinaryOp::Mul => builder.ins().imul(lhs.payload, rhs.payload),
+                BinaryOp::Add => builder.ins().iadd(lhs, rhs),
+                BinaryOp::Sub => builder.ins().isub(lhs, rhs),
+                BinaryOp::Mul => builder.ins().imul(lhs, rhs),
                 _ => unreachable!(),
             };
-            emit_i32_range_check(builder, payload, overflow_block);
-            Ok(LoweredValue {
-                tag: JIT_VALUE_TAG_I32,
-                payload,
-            })
+            return Ok(checked_i32(builder, payload, overflow_block));
         }
-        BinaryOp::Eq | BinaryOp::NotEq
-            if lhs.tag == rhs.tag && is_comparable_scalar_tag(lhs.tag) =>
-        {
-            let condition = if op == BinaryOp::Eq {
-                IntCC::Equal
-            } else {
-                IntCC::NotEqual
-            };
-            let comparison = builder.ins().icmp(condition, lhs.payload, rhs.payload);
-            Ok(LoweredValue {
-                tag: JIT_VALUE_TAG_BOOL,
-                payload: builder.ins().uextend(types::I64, comparison),
-            })
+        BinaryOp::Eq if lhs.ty == rhs.ty => IntCC::Equal,
+        BinaryOp::NotEq if lhs.ty == rhs.ty => IntCC::NotEqual,
+        BinaryOp::Lt if both_i32 => IntCC::SignedLessThan,
+        BinaryOp::Gt if both_i32 => IntCC::SignedGreaterThan,
+        BinaryOp::Le if both_i32 => IntCC::SignedLessThanOrEqual,
+        BinaryOp::Ge if both_i32 => IntCC::SignedGreaterThanOrEqual,
+        _ => {
+            return Err(BackendCompileError::unsupported(format!(
+                "Cranelift baseline does not support binary `{op:?}` for {:?} and {:?}",
+                lhs.ty, rhs.ty
+            )));
         }
-        BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge
-            if lhs.tag == JIT_VALUE_TAG_I32 && rhs.tag == JIT_VALUE_TAG_I32 =>
-        {
-            let condition = match op {
-                BinaryOp::Lt => IntCC::SignedLessThan,
-                BinaryOp::Gt => IntCC::SignedGreaterThan,
-                BinaryOp::Le => IntCC::SignedLessThanOrEqual,
-                BinaryOp::Ge => IntCC::SignedGreaterThanOrEqual,
-                _ => unreachable!(),
-            };
-            let comparison = builder.ins().icmp(condition, lhs.payload, rhs.payload);
-            Ok(LoweredValue {
-                tag: JIT_VALUE_TAG_BOOL,
-                payload: builder.ins().uextend(types::I64, comparison),
-            })
-        }
-        _ => Err(BackendCompileError::unsupported(format!(
-            "Cranelift baseline does not support binary `{op:?}` for tags {} and {}",
-            lhs.tag, rhs.tag
-        ))),
-    }
+    };
+    Ok(ScalarType::Bool.value(builder.ins().icmp(condition, lhs.payload, rhs.payload)))
 }
 
-fn emit_i32_range_check(
+fn checked_i32(
     builder: &mut FunctionBuilder<'_>,
     value: ir::Value,
     overflow_block: ir::Block,
-) {
+) -> LoweredValue {
     // Inputs are sign-extended i32. Their sum, difference, product and negation
     // fit i64, so checking the widened result detects each i32 overflow before
     // any later instruction can observe it or hide it through another operation.
@@ -185,13 +163,7 @@ fn emit_i32_range_check(
     let next = builder.create_block();
     builder.ins().brif(overflow, overflow_block, &[], next, &[]);
     builder.switch_to_block(next);
-}
-
-fn is_comparable_scalar_tag(tag: u8) -> bool {
-    matches!(
-        tag,
-        JIT_VALUE_TAG_UNIT | JIT_VALUE_TAG_BOOL | JIT_VALUE_TAG_I32
-    )
+    ScalarType::I32.value(builder.ins().ireduce(types::I32, value))
 }
 
 pub(super) fn emit_store_result(
@@ -200,13 +172,27 @@ pub(super) fn emit_store_result(
     value: LoweredValue,
 ) {
     let flags = MemFlagsData::new();
-    let tag = builder.ins().iconst(types::I8, i64::from(value.tag));
+    let (tag, payload) = match value.ty {
+        ScalarType::Unit => (
+            JIT_VALUE_TAG_UNIT,
+            builder.ins().uextend(types::I64, value.payload),
+        ),
+        ScalarType::Bool => (
+            JIT_VALUE_TAG_BOOL,
+            builder.ins().uextend(types::I64, value.payload),
+        ),
+        ScalarType::I32 => (
+            JIT_VALUE_TAG_I32,
+            builder.ins().sextend(types::I64, value.payload),
+        ),
+    };
+    let tag = builder.ins().iconst(types::I8, i64::from(tag));
     builder
         .ins()
         .store(flags, tag, result_ptr, offset_of!(JitValue, tag) as i32);
     builder.ins().store(
         flags,
-        value.payload,
+        payload,
         result_ptr,
         offset_of!(JitValue, payload) as i32,
     );

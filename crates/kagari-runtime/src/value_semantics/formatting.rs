@@ -218,9 +218,6 @@ fn render<'gc>(
         Some(ObjectKind::HostRoot) if debug => {
             output.write_str("<host>").map_err(|_| unsupported())?
         }
-        Some(ObjectKind::HostPath) if debug => {
-            output.write_str("<host path>").map_err(|_| unsupported())?
-        }
         Some(ObjectKind::Interface) if debug => {
             output.write_str("<interface>").map_err(|_| unsupported())?
         }

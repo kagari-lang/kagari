@@ -6,7 +6,7 @@ use kagari_exec::{
     call_contracts::{
         construction::evidence::ConstructionWitness, interface::InterfaceCallContract,
     },
-    declarations::path::HostPathDeclaration,
+    declarations::host::HostFieldRef,
     effects::{EffectSet, runtime_primitive_effects},
     exec_types::bridges::InterfaceTableKey,
     native_import::NativeImport,
@@ -44,16 +44,6 @@ pub struct MirValue {
 pub struct AggregateFieldRef {
     pub owner: NominalTy,
     pub slot: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathRef {
-    pub declaration: Option<HostPathDeclaration>,
-    pub contract_fingerprint: u64,
-    pub root_ty: ValueType,
-    pub result_ty: ValueType,
-    pub read_only: bool,
-    pub debug_name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -215,31 +205,17 @@ pub enum Instruction {
         index: MirValue,
         value: MirValue,
     },
-    ReadPath {
+    /// Invoke the getter for one declared field on a Host handle.
+    HostGetField {
         dst: MirValue,
-        root_or_view: MirValue,
-        path: PathRef,
-        dynamic_args: ValueBuffer,
+        receiver: MirValue,
+        field: HostFieldRef,
     },
-    SetPath {
-        root_or_view: MirValue,
-        path: PathRef,
-        dynamic_args: ValueBuffer,
+    /// Invoke the setter for one declared field on a writable Host handle.
+    HostSetField {
+        receiver: MirValue,
+        field: HostFieldRef,
         value: MirValue,
-    },
-    ModifyPath {
-        dst: Option<MirValue>,
-        root_or_view: MirValue,
-        path: PathRef,
-        dynamic_args: ValueBuffer,
-        op: BinaryOp,
-        value: MirValue,
-    },
-    MakePathView {
-        dst: MirValue,
-        root_or_view: MirValue,
-        path: PathRef,
-        dynamic_args: ValueBuffer,
     },
 }
 
@@ -272,16 +248,6 @@ pub enum CallTarget {
 }
 
 impl Instruction {
-    pub fn path_reference(&self) -> Option<&PathRef> {
-        match self {
-            Self::ReadPath { path, .. }
-            | Self::SetPath { path, .. }
-            | Self::ModifyPath { path, .. }
-            | Self::MakePathView { path, .. } => Some(path),
-            _ => None,
-        }
-    }
-
     pub fn effects(&self) -> EffectSet {
         match self {
             Self::Await { .. } => EffectSet {
@@ -358,9 +324,8 @@ impl Instruction {
                 EffectSet::aggregate_write()
             }
             Self::WriteCell { .. } => EffectSet::aggregate_write(),
-            Self::ReadPath { .. } | Self::MakePathView { .. } => EffectSet::path_read(),
-            Self::SetPath { .. } => EffectSet::path_write(),
-            Self::ModifyPath { .. } => EffectSet::path_read().union(EffectSet::path_write()),
+            // Even getters may enter native code with observable effects.
+            Self::HostGetField { .. } | Self::HostSetField { .. } => EffectSet::native_call(),
         }
     }
 }

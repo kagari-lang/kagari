@@ -22,7 +22,7 @@ use kagari_exec::{
         TypeDeclaration, TypeDef, TypeDefKind,
         host::{
             HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-            HostTypeOwnership, HostTypePolicy, PathAccess,
+            HostTypeOwnership, HostTypePolicy,
         },
     },
     exec_types::PublicItem,
@@ -48,7 +48,6 @@ fn counter_registration(owner: &ModuleIdentity) -> HostRegistrations {
             kind: TypeDefKind::Host(HostTypePolicy {
                 ownership: HostTypeOwnership::HostRoot,
                 reflection: HostReflectionPolicy::Hidden,
-                path_access: PathAccess::ReadOnly,
             }),
             generic_params: vec![],
             bounds: vec![],
@@ -58,7 +57,7 @@ fn counter_registration(owner: &ModuleIdentity) -> HostRegistrations {
     };
     HostRegistrations {
         types: vec![schema],
-        paths: vec![],
+        fields: vec![],
     }
 }
 

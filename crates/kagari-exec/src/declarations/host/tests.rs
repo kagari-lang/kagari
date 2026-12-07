@@ -2,26 +2,25 @@ use crate::{
     declarations::{
         FieldDef, FnDecl, NativeDeclaration, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
         callable::CallableImplementation,
+        executable::ExecutableModule,
+        fingerprint,
         host::{
-            HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+            HostCallPolicy, HostFieldPolicy, HostFieldRef, HostFunctionEffects, HostPassingStyle,
+            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
         },
         module::ModuleDecl,
-        path::{
-            HostIndexSegmentDeclaration, HostPathDeclaration, HostPathSegmentDeclaration,
-            HostVirtualSegmentDeclaration, NativePathOperation, NativePathOperationKind,
-        },
         verify::{
             DeclarationValidationError, aggregate_shape_valid, function_valid,
-            validate_native_declarations,
+            type_definition_valid, validate_native_declarations,
         },
-        wire::{declarations::TypeDefRecord, signature::FnDeclRecord},
+        wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
     },
     decode_limits::MAX_NESTED_RECORDS,
 };
 use bincode::{DefaultOptions, Options};
 use kagari_base::identity::{
-    DefinitionKind, ModuleIdentity, references::DefinitionReferenceError,
+    DefinitionKind, ModuleIdentity,
+    references::{DefinitionReferenceError, DefinitionReferences},
     wire::PortableDefinitionTable,
 };
 use kagari_types::{
@@ -31,7 +30,7 @@ use kagari_types::{
     ty::{GenericParam, NominalTy, Ty, validation::Parameters},
     visibility::Visibility,
 };
-use std::slice;
+use std::{ptr, slice};
 
 fn fixture() -> ModuleDecl {
     let mut module = ModuleDecl::new(ModuleIdentity::single_file("host_policy"));
@@ -40,16 +39,12 @@ fn fixture() -> ModuleDecl {
         kind: TypeDefKind::Host(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Metadata,
-            path_access: PathAccess::ReadWrite,
         }),
         generic_params: vec![],
         bounds: vec![],
         variants: vec![],
         fields: vec![FieldDef {
-            host_policy: Some(HostFieldPolicy {
-                readable: true,
-                path_access: PathAccess::ReadWrite,
-            }),
+            host_policy: Some(HostFieldPolicy { readable: true }),
             visibility: Visibility::Public,
             name: "hp".into(),
             ty: Ty::builtin(BuiltinType::I32),
@@ -92,6 +87,111 @@ fn fixture() -> ModuleDecl {
     module
 }
 
+#[test]
+fn host_field_ref_rejects_wrong_kinds_and_duplicate_occurrences() {
+    let module = fixture();
+    let player = module
+        .definition(DefinitionKind::HostType, "Player")
+        .unwrap();
+    let script = module.definition(DefinitionKind::Struct, "Player").unwrap();
+    let duplicate_owner = player
+        .parent()
+        .unwrap()
+        .child(DefinitionKind::HostType, "Player", 1)
+        .unwrap();
+    for id in [
+        player.child(DefinitionKind::Method, "hp", 0).unwrap(),
+        player.child(DefinitionKind::Field, "hp", 1).unwrap(),
+        script.child(DefinitionKind::Field, "hp", 0).unwrap(),
+        duplicate_owner
+            .child(DefinitionKind::Field, "hp", 0)
+            .unwrap(),
+    ] {
+        assert_eq!(
+            HostFieldRef::new(id),
+            Err(DefinitionReferenceError::InvalidContract)
+        );
+    }
+}
+
+#[test]
+fn host_field_ref_resolves_only_the_exact_owner_and_member() {
+    let mut module = fixture();
+    let declaration = module
+        .definition(DefinitionKind::HostType, "Player")
+        .unwrap();
+    let id = module
+        .definition(DefinitionKind::HostType, "Player")
+        .unwrap()
+        .child(DefinitionKind::Field, "hp", 0)
+        .unwrap();
+    let hp = HostFieldRef::new(id.clone()).unwrap();
+    let mut owner = TypeDeclaration {
+        declaration,
+        definition: module.types.remove(0),
+    };
+    assert_eq!(hp.field(), &id);
+    assert_eq!(hp.owner(), &owner.declaration);
+    assert!(ptr::eq(
+        hp.resolve(&owner).unwrap(),
+        &owner.definition.fields[0]
+    ));
+
+    let missing = HostFieldRef::new(
+        owner
+            .declaration
+            .child(DefinitionKind::Field, "mana", 0)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        missing.resolve(&owner),
+        Err(DefinitionReferenceError::InvalidContract)
+    );
+
+    owner.declaration = ModuleDecl::new(ModuleIdentity::single_file("other_host_policy"))
+        .definition(DefinitionKind::HostType, "Player")
+        .unwrap();
+    assert_eq!(
+        hp.resolve(&owner),
+        Err(DefinitionReferenceError::InvalidContract)
+    );
+}
+
+#[test]
+fn host_field_ref_requires_handle_eligibility_but_not_readability() {
+    let mut module = fixture();
+    let declaration = module
+        .definition(DefinitionKind::HostType, "Player")
+        .unwrap();
+    let hp = HostFieldRef::new(declaration.child(DefinitionKind::Field, "hp", 0).unwrap()).unwrap();
+    let mut owner = TypeDeclaration {
+        declaration,
+        definition: module.types.remove(0),
+    };
+    let TypeDefKind::Host(mut policy) = owner.definition.kind else {
+        unreachable!("fixture declares a Host type");
+    };
+    owner.definition.fields[0].host_policy = Some(HostFieldPolicy { readable: false });
+    let field = hp.resolve(&owner).unwrap();
+    assert!(ptr::eq(field, &owner.definition.fields[0]));
+    assert!(!field.host_policy.unwrap().readable);
+    assert!(field.mutable);
+    assert_eq!(field.ty, Ty::builtin(BuiltinType::I32));
+
+    policy.ownership = HostTypeOwnership::Opaque;
+    owner.definition.kind = TypeDefKind::Host(policy);
+    assert!(type_definition_valid(
+        &owner.definition,
+        &owner.declaration,
+        &Default::default()
+    ));
+    assert_eq!(
+        hp.resolve(&owner),
+        Err(DefinitionReferenceError::InvalidContract)
+    );
+}
+
 fn checked(function: &FnDecl) -> bool {
     let CallableImplementation::Native(id) = &function.implementation else {
         return false;
@@ -99,7 +199,6 @@ fn checked(function: &FnDecl) -> bool {
     function_valid(function, id, &Parameters::new(), None, &Default::default())
         && validate_native_declarations(
             slice::from_ref(&NativeDeclaration {
-                path_operation: None,
                 declaration: id.clone(),
                 function: function.clone(),
                 concrete_result: None,
@@ -122,29 +221,51 @@ fn host_policy_records_round_trip_without_second_signatures() {
         .definition(DefinitionKind::HostType, "Player")
         .unwrap();
     let encoding = PortableDefinitionTable::encode([&heal, &player]).unwrap();
-    let type_record = TypeDefRecord::encode(&module.types[0], &encoding, &cancel).unwrap();
-    let function_record = FnDeclRecord::encode(&module.functions[0], &encoding, &cancel).unwrap();
-    let bytes = DefaultOptions::new()
-        .serialize(&(encoding.table.clone(), type_record, function_record))
-        .unwrap();
-    let (table, type_record, function_record): (
-        PortableDefinitionTable,
-        TypeDefRecord,
-        FnDeclRecord,
-    ) = DefaultOptions::new().deserialize(&bytes).unwrap();
-    let decoding = table.decode().unwrap();
-    let ty = type_record.decode(&decoding, &cancel).unwrap();
-    let function = function_record.decode(&decoding, &cancel).unwrap();
-    assert_eq!(ty, module.types[0]);
-    assert_eq!(function, module.functions[0]);
-    assert!(checked(&function));
+    let schema = TypeDeclaration {
+        declaration: player.clone(),
+        definition: module.types[0].clone(),
+    };
+    let type_record = TypeDeclarationRecord::encode(&schema, &encoding, &cancel).unwrap();
+    let declaration = module.native_declarations().unwrap().pop().unwrap();
+    let native_record = NativeDeclarationRecord::encode(&declaration, &encoding, &cancel).unwrap();
+    let codec = DefaultOptions::new().with_fixint_encoding();
+    let bytes = codec.serialize(&type_record).unwrap();
+    let type_record: TypeDeclarationRecord = codec.deserialize(&bytes).unwrap();
+    let decoding = encoding.table.decode().unwrap();
+    assert_eq!(type_record.decode(&decoding, &cancel).unwrap(), schema);
+
+    let mut bytes = codec.serialize(&native_record).unwrap();
+    let record: NativeDeclarationRecord = codec.deserialize(&bytes).unwrap();
+    let decoded = record.decode(&decoding, &cancel).unwrap();
+    assert_eq!(decoded, declaration);
+    assert!(checked(&decoded.function));
+    // A legacy record starts with the removed operation's Option discriminant.
+    // With None, all bytes after it are identical to this record's payload.
+    for legacy_tag in [0, 1] {
+        bytes[0] = legacy_tag;
+        let error = codec
+            .deserialize::<NativeDeclarationRecord>(&bytes)
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "unsupported native declaration wire layout"
+        );
+    }
     let mut changed = module.clone();
     changed.types[0].fields[0]
         .host_policy
         .as_mut()
         .unwrap()
         .readable = false;
-    assert!(!aggregate_shape_valid(&changed.types[0], &cancel));
+    changed.validate(&|_| None).unwrap();
+    // The source type is unchanged, but exact executable schemas and cache inputs are not.
+    assert_eq!(changed.types[0].semantic(), schema.definition.semantic());
+    assert_ne!(changed.types[0], schema.definition);
+    assert_ne!(
+        fingerprint::schema(&player, &changed.types[0], &cancel).unwrap(),
+        fingerprint::schema(&player, &schema.definition, &cancel).unwrap(),
+    );
     assert_ne!(
         changed.compiler_input_bytes(&cancel).unwrap(),
         module.compiler_input_bytes(&cancel).unwrap()
@@ -152,202 +273,79 @@ fn host_policy_records_round_trip_without_second_signatures() {
 }
 
 #[test]
-fn explicit_call_contract_uses_segment_order_and_checks_the_writable_leaf() {
+fn registered_host_fields_require_local_checked_schema_access() {
     let mut module = fixture();
     let player = module
         .definition(DefinitionKind::HostType, "Player")
         .unwrap();
-    let heal = module.definition(DefinitionKind::Function, "heal").unwrap();
-    let hp = player.child(DefinitionKind::Field, "hp", 0).unwrap();
-    let index = |slot, ty| {
-        HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
-            slot,
-            collection: Ty::host(player.clone()),
-            result: Ty::host(player.clone()),
-            index: Ty::builtin(ty),
-            access: PathAccess::ReadWrite,
-        })
-    };
-    let path = HostPathDeclaration {
-        root: player.clone(),
-        access: PathAccess::ReadWrite,
-        schema_epoch: 7,
-        segments: vec![
-            index(1, BuiltinType::String),
-            index(0, BuiltinType::U64),
-            HostPathSegmentDeclaration::Field(hp),
-        ],
-    };
-    let function = &mut module.functions[0];
-    function.signature.params.splice(
-        1..1,
-        [("key", BuiltinType::String), ("position", BuiltinType::U64)].map(|(name, ty)| Param {
-            name: name.into(),
-            ty: Ty::builtin(ty),
-            mutable: false,
-        }),
-    );
-    function.host_policy.as_mut().unwrap().passing = vec![HostPassingStyle::Owned; 4];
-    module.path_operations.insert(
-        heal,
-        NativePathOperation {
-            kind: NativePathOperationKind::Add,
-            path: path.clone(),
-        },
-    );
-    assert!(module.validate(&|_| None).is_err());
-    module.paths.push(path);
+    let hp = HostFieldRef::new(player.child(DefinitionKind::Field, "hp", 0).unwrap()).unwrap();
     let cancel = Default::default();
-    let bytes = module.compiler_input_bytes(&cancel).unwrap();
-    let mut omitted = module.clone();
-    omitted.path_operations.clear();
-    assert_ne!(bytes, omitted.compiler_input_bytes(&cancel).unwrap());
-    module.validate(&|_| None).unwrap();
-    let declaration = module.native_declarations().unwrap().pop().unwrap();
-    let schemas = [TypeDeclaration {
-        declaration: player.clone(),
-        definition: module.types[0].clone(),
-    }];
-    let check = |decl: &NativeDeclaration| decl.validate_path_operation(&schemas);
-    check(&declaration).unwrap();
-    let invalid = Err(DefinitionReferenceError::InvalidContract);
-    let mut absent_field = declaration.clone();
-    *absent_field
-        .path_operation
-        .as_mut()
-        .unwrap()
-        .path
-        .segments
-        .last_mut()
-        .unwrap() = HostPathSegmentDeclaration::Field(
-        player.child(DefinitionKind::Field, "unbacked", 0).unwrap(),
-    );
-    assert_eq!(check(&absent_field), invalid);
-    let mut wrong = declaration.clone();
-    wrong.function.signature.params.swap(1, 2);
-    assert_eq!(check(&wrong), invalid);
-    let mut wrong = declaration.clone();
-    wrong
-        .function
-        .host_policy
-        .as_mut()
-        .unwrap()
-        .effects
-        .may_mutate_host_state = false;
-    assert_eq!(check(&wrong), invalid);
-    let mut wrong = declaration.clone();
-    wrong.function.host_policy.as_mut().unwrap().passing[0] = HostPassingStyle::UniqueBorrow;
-    assert_eq!(check(&wrong), invalid);
-    let mut wrong = declaration.clone();
-    wrong.function.signature.return_type = Ty::builtin(BuiltinType::I64);
-    wrong.function.signature.params[3].ty = wrong.function.signature.return_type.clone();
-    assert_eq!(check(&wrong), invalid);
-    let mut wrong = declaration.clone();
-    wrong.path_operation.as_mut().unwrap().path.access = PathAccess::ReadOnly;
-    assert_eq!(check(&wrong), invalid);
-    let mut set = declaration.clone();
-    set.path_operation.as_mut().unwrap().kind = NativePathOperationKind::Set;
-    assert_eq!(check(&set), invalid);
-    set.function.signature.return_type = Ty::builtin(BuiltinType::Unit);
-    check(&set).unwrap();
-    let mut string_leaf = schemas;
-    string_leaf[0].definition.fields[0].ty = Ty::builtin(BuiltinType::String);
-    let mut concat = declaration;
-    concat.function.signature.params[3].ty = Ty::builtin(BuiltinType::String);
-    concat.function.signature.return_type = Ty::builtin(BuiltinType::String);
-    assert_eq!(concat.validate_path_operation(&string_leaf), invalid);
-}
+    let unregistered = module.compiler_input_bytes(&cancel).unwrap();
+    module.host_fields.push(hp.clone());
+    assert_ne!(unregistered, module.compiler_input_bytes(&cancel).unwrap());
 
-#[test]
-fn whole_path_write_traverses_only_a_readable_object_val() {
-    let module = fixture();
-    let player = module
+    let provider = |module: &ModuleDecl| ExecutableModule {
+        identity: module.identity.clone(),
+        native_declarations: module.native_declarations().unwrap(),
+        native_storage: vec![],
+        host_schemas: vec![TypeDeclaration {
+            declaration: player.clone(),
+            definition: module.types[0].clone(),
+        }],
+        host_fields: module.host_fields.clone(),
+    };
+    let mut field_ids = Vec::new();
+    provider(&module)
+        .visit_definition_ids(
+            &mut |id| {
+                if id.kind() == Some(DefinitionKind::Field) {
+                    field_ids.push(id.clone());
+                }
+                Ok(())
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(field_ids, [hp.field().clone()]);
+
+    let invalid = Err(DefinitionReferenceError::InvalidContract);
+    for (readable, mutable) in [(true, false), (false, true), (true, true)] {
+        let field = &mut module.types[0].fields[0];
+        field.host_policy = Some(HostFieldPolicy { readable });
+        field.mutable = mutable;
+        let mut executable = provider(&module);
+        if readable {
+            module.validate(&|_| None).unwrap();
+            executable.validate_host_fields(&cancel).unwrap();
+        } else {
+            assert!(module.validate(&|_| None).is_err());
+            assert_eq!(executable.validate_host_fields(&cancel), invalid);
+            executable.host_fields.clear();
+            executable.validate_host_fields(&cancel).unwrap();
+        }
+    }
+    module.host_fields.push(hp.clone());
+    assert!(module.validate(&|_| None).is_err());
+    assert_eq!(provider(&module).validate_host_fields(&cancel), invalid);
+    module.host_fields.pop();
+    module.validate(&|_| None).unwrap();
+
+    let mut executable = provider(&module);
+    executable.host_schemas[0].definition.name = "OtherPlayer".into();
+    assert_eq!(executable.validate_host_fields(&cancel), invalid);
+    executable = provider(&module);
+    executable.host_schemas.clear();
+    assert_eq!(executable.validate_host_fields(&cancel), invalid);
+
+    let foreign = ModuleDecl::new(ModuleIdentity::single_file("other_host_policy"))
         .definition(DefinitionKind::HostType, "Player")
         .unwrap();
-    let mut schema = TypeDeclaration {
-        declaration: player.clone(),
-        definition: module.types[0].clone(),
-    };
-    let hp =
-        HostPathSegmentDeclaration::Field(player.child(DefinitionKind::Field, "hp", 0).unwrap());
-    let baseline = HostPathSegmentDeclaration::Field(
-        player.child(DefinitionKind::Field, "baseline", 0).unwrap(),
-    );
-    let object = Ty::host(player.clone());
-    let scalar = Ty::builtin(BuiltinType::I32);
-    schema.definition.fields.push(FieldDef {
-        name: "baseline".into(),
-        ty: object.clone(),
-        visibility: Visibility::Public,
-        mutable: false,
-        host_policy: Some(HostFieldPolicy {
-            readable: true,
-            path_access: PathAccess::ReadOnly,
-        }),
-    });
-    let check = |schema: &TypeDeclaration, segments, writable| {
-        let mut path = HostPathDeclaration {
-            root: player.clone(),
-            segments,
-            access: PathAccess::ReadOnly,
-            schema_epoch: 0,
-        };
-        let mut contract = path.contract(slice::from_ref(schema)).unwrap();
-        let read = contract.fingerprint().unwrap();
-        contract.access = PathAccess::ReadWrite;
-        path.access = PathAccess::ReadWrite;
-        let resolved = path.contract(slice::from_ref(schema));
-        if writable {
-            assert_eq!(resolved.unwrap(), contract);
-            assert_ne!(contract.fingerprint().unwrap(), read);
-        } else {
-            assert_eq!(resolved, Err(DefinitionReferenceError::InvalidContract));
-            assert_eq!(
-                contract.fingerprint(),
-                Err(DefinitionReferenceError::InvalidContract)
-            );
-        }
-    };
-    let nested = vec![baseline.clone(), hp.clone()];
-    check(&schema, nested.clone(), true);
-    check(&schema, vec![baseline.clone()], false);
-    for prefix in [
-        HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
-            name: "baseline".into(),
-            result: object.clone(),
-            access: PathAccess::ReadOnly,
-        }),
-        HostPathSegmentDeclaration::Index(HostIndexSegmentDeclaration {
-            slot: 0,
-            collection: object.clone(),
-            index: scalar.clone(),
-            result: object,
-            access: PathAccess::ReadOnly,
-        }),
-    ] {
-        check(&schema, vec![prefix, hp.clone()], false);
-    }
-    // A host-imposed read cap on a `var` is not the `val` traversal exception.
-    schema.definition.fields[1].mutable = true;
-    check(&schema, nested.clone(), false);
-    schema.definition.fields[1].mutable = false;
-    let hp = &mut schema.definition.fields[0];
-    hp.mutable = false;
-    hp.host_policy.as_mut().unwrap().path_access = PathAccess::ReadOnly;
-    check(&schema, nested, false);
-    schema.definition.fields[1].ty = scalar.clone();
-    check(
-        &schema,
-        vec![
-            baseline,
-            HostPathSegmentDeclaration::Virtual(HostVirtualSegmentDeclaration {
-                name: "value".into(),
-                result: scalar,
-                access: PathAccess::ReadWrite,
-            }),
-        ],
-        false,
-    );
+    module.host_fields[0] =
+        HostFieldRef::new(foreign.child(DefinitionKind::Field, "hp", 0).unwrap()).unwrap();
+    assert!(module.validate(&|_| None).is_err());
+    let mut executable = provider(&module);
+    executable.host_schemas[0].declaration = foreign;
+    assert_eq!(executable.validate_host_fields(&cancel), invalid);
 }
 
 #[test]

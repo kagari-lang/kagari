@@ -1,9 +1,9 @@
-use crate::source::elaborate::model::{HostFields, IndexRead};
+use crate::source::elaborate::model::{HostField, IndexRead};
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
 use kagari_base::identity::definition::DefinitionId;
 
 use kagari_hir::hir::ids::ExprId;
-use kagari_mir::instruction::{Instruction, MirValue, PathRef, StructFieldInit};
+use kagari_mir::instruction::{Instruction, MirValue, StructFieldInit};
 use kagari_sema::types::TyExt;
 use kagari_types::ty::TyKind;
 use smallvec::SmallVec;
@@ -153,32 +153,22 @@ impl FunctionLowerer<'_, '_> {
         Ok(dst)
     }
 
-    pub(super) fn lower_host_path_read(
+    pub(super) fn lower_host_field_read(
         &mut self,
         expr_id: ExprId,
-        checked: HostFields<ExprId>,
+        checked: HostField<ExprId>,
     ) -> Result<MirValue, MirLoweringError> {
-        let root_or_view = self.lower_expr(checked.root)?;
+        let receiver = self.lower_expr(checked.receiver)?;
         if self.current_block_terminated() {
-            return Ok(root_or_view);
+            return Ok(receiver);
         }
-
-        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
-        let (declaration, fingerprint) =
-            self.planner
-                .bind_host_fields(checked.owner, &checked.fields, false)?;
-        self.emit(Instruction::ReadPath {
+        let ty = self.expr_semantic_type(expr_id)?;
+        self.planner.verify_host_field(&checked.field, &ty, false)?;
+        let dst = self.alloc_temp(ty);
+        self.emit(Instruction::HostGetField {
             dst,
-            root_or_view,
-            dynamic_args: Default::default(),
-            path: PathRef {
-                declaration: Some(declaration),
-                contract_fingerprint: fingerprint,
-                root_ty: root_or_view.ty,
-                result_ty: dst.ty,
-                read_only: true,
-                debug_name: "host path read".into(),
-            },
+            receiver,
+            field: checked.field,
         });
         Ok(dst)
     }

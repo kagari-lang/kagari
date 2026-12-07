@@ -1,0 +1,31 @@
+mod helpers {
+    pub fn one() -> i32 {
+        1
+    }
+    pub fn select(a: i32, take: bool, b: i32) -> i32 {
+        if take {
+            a * b
+        } else {
+            b - a
+        }
+    }
+    pub fn relay(i: i32, text: (i32, bool), take: bool) ->(i32, bool) {
+        if take {
+            text
+        } else {
+            match i {
+                1 => text,
+                _ => text,
+            }
+        }
+    }
+}
+
+pub fn preserve(text: (i32, bool), i: i32, take: bool) ->(i32, bool) {
+    helpers::relay(i, text, take)
+}
+
+fn main() -> i32 {
+    val subtotal = helpers::select(9, true, helpers::one());
+    subtotal + 3
+}

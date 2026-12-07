@@ -11,7 +11,7 @@ use crate::{
         types::{arguments::TypeArgument, compatibility::TypeView},
     },
     module::ExecutableModule,
-    value::{carriers::RootedValue, properties::ValueProperties, scalar, view::ValueView},
+    value::{carriers::RootedValue, scalar, view::ValueView},
     value_check::data::DataWalk,
 };
 use kagari_bytecode::module::BytecodeFunction;
@@ -86,9 +86,6 @@ pub(crate) fn entry_arguments(
                     resources.poll_closed()?;
                 }
                 let value = argument.get(cx)?;
-                if !ValueProperties::of(cx, value)?.retainable {
-                    return Ok(false);
-                }
                 let expected =
                     TypeView::new(&function.metadata.semantic.params[&index], owner, None);
                 if !scoped::matches(cx, value, expected, host, resources)? {

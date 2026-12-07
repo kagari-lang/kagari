@@ -1,4 +1,4 @@
-//! Independent Host schema and adapters for authored nominal fixtures.
+//! Independent Host schemas and bindings for authored nominal fixtures.
 use crate::{
     BytecodeArtifact, CompileResult,
     declaration_export::ModuleDecl,
@@ -13,13 +13,12 @@ use kagari_base::identity::{DefinitionKind, PackageId, definition::DefinitionId}
 use kagari_exec::declarations::{
     FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
     host::{
-        HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostReflectionPolicy,
-        HostTypeOwnership, HostTypePolicy, PathAccess,
+        HostCallPolicy, HostFieldPolicy, HostFieldRef, HostFunctionEffects, HostReflectionPolicy,
+        HostTypeOwnership, HostTypePolicy,
     },
-    path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
 use kagari_runtime::{
-    host::{HostError, HostObjectId, HostPathAdapter},
+    host::{HostError, HostObjectId, fields::HostFieldBinding},
     native::{host, installation::source::HostRegistrations},
 };
 use kagari_source::{
@@ -33,27 +32,23 @@ use std::sync::{Arc, Mutex};
 pub(super) struct NominalSchema {
     declarations: [ModuleDecl; 3],
     types: Vec<TypeDeclaration>,
-    count: Option<HostPathDeclaration>,
 }
 
 impl NominalSchema {
-    pub fn new(left: &str, count_access: Option<PathAccess>) -> Self {
+    pub fn new(left: &str, with_count: bool) -> Self {
         let declarations = [
             declaration("left", &[], left),
             declaration(
                 "right",
                 &[],
-                match count_access {
-                    Some(PathAccess::ReadWrite) => include_str!(
+                if with_count {
+                    include_str!(
                         "../../../../../tests/fixtures/embedding/host/nominal-count-mutable-provider.kgr"
-                    ),
-                    Some(PathAccess::ReadOnly) => include_str!(
-                        "../../../../../tests/fixtures/embedding/host/nominal-count-provider.kgr"
-                    ),
-                    None => include_str!(
+                    )
+                } else {
+                    include_str!(
                         "../../../../../tests/fixtures/embedding/host/nominal-related-provider.kgr"
-                    ),
-                    Some(other) => panic!("invalid count access: {other:?}"),
+                    )
                 },
             ),
             declaration(
@@ -74,85 +69,52 @@ impl NominalSchema {
                 )
                 .unwrap()
         });
-        let count = count_access.map(|access| {
-            let field = item.child(DefinitionKind::Field, "related", 0).unwrap();
-            let count = related.child(DefinitionKind::Field, "count", 0).unwrap();
-            HostPathDeclaration {
-                root: item.clone(),
-                segments: vec![
-                    HostPathSegmentDeclaration::Field(field),
-                    HostPathSegmentDeclaration::Field(count),
-                ],
-                access,
-                schema_epoch: if access == PathAccess::ReadOnly { 7 } else { 0 },
-            }
-        });
-        let field = |name: &str, ty, path_access| FieldDef {
+        let field = |name: &str, ty, mutable| FieldDef {
             name: name.into(),
             ty,
             visibility: Visibility::Public,
-            mutable: path_access == PathAccess::ReadWrite,
-            host_policy: Some(HostFieldPolicy {
-                readable: true,
-                path_access,
-            }),
+            mutable,
+            host_policy: Some(HostFieldPolicy { readable: true }),
         };
-        let related_field = field(
-            "related",
-            Ty::host(related.clone()),
-            count_access.unwrap_or(PathAccess::None),
-        );
-        let count_field = field(
-            "count",
-            Ty::builtin(BuiltinType::I32),
-            count_access.unwrap_or(PathAccess::None),
-        );
+        let related_field = field("related", Ty::host(related.clone()), false);
+        let count_fields = with_count
+            .then(|| field("count", Ty::builtin(BuiltinType::I32), true))
+            .into_iter()
+            .collect();
+        let ownership = if with_count {
+            HostTypeOwnership::HostRoot
+        } else {
+            HostTypeOwnership::Opaque
+        };
         let types = [
             (
                 item,
                 "Item",
                 HostTypeOwnership::HostRoot,
-                count_access.unwrap_or(PathAccess::ReadOnly),
                 vec![related_field],
             ),
-            (
-                related,
-                "Item",
-                HostTypeOwnership::Opaque,
-                PathAccess::None,
-                count_access.map(|_| count_field).into_iter().collect(),
-            ),
-            (
-                other,
-                "Other",
-                HostTypeOwnership::Opaque,
-                PathAccess::None,
-                vec![],
-            ),
+            (related, "Item", ownership, count_fields),
+            (other, "Other", HostTypeOwnership::Opaque, vec![]),
         ]
         .into_iter()
-        .map(
-            |(declaration, name, ownership, path_access, fields)| TypeDeclaration {
-                declaration,
-                definition: TypeDef {
-                    name: name.into(),
-                    fields,
-                    kind: TypeDefKind::Host(HostTypePolicy {
-                        ownership,
-                        reflection: HostReflectionPolicy::Hidden,
-                        path_access,
-                    }),
-                    generic_params: vec![],
-                    bounds: vec![],
-                    variants: vec![],
-                },
+        .map(|(declaration, name, ownership, fields)| TypeDeclaration {
+            declaration,
+            definition: TypeDef {
+                name: name.into(),
+                fields,
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership,
+                    reflection: HostReflectionPolicy::Hidden,
+                }),
+                generic_params: vec![],
+                bounds: vec![],
+                variants: vec![],
             },
-        )
+        })
         .collect();
         Self {
             declarations,
             types,
-            count,
         }
     }
 
@@ -181,7 +143,7 @@ impl NominalSchema {
     pub fn engine(
         &self,
         bindings: NativeBindings<'_>,
-        adapter: Option<HostPathAdapter>,
+        fields: Vec<(HostFieldRef, HostFieldBinding)>,
     ) -> CompileResult<KagariEngine> {
         let mut builder = KagariEngine::builder().unwrap();
         builder.install_source_providers(
@@ -190,10 +152,7 @@ impl NominalSchema {
             vec![bindings],
             HostRegistrations {
                 types: self.types.clone(),
-                paths: adapter
-                    .map(|adapter| (self.count_path().clone(), adapter))
-                    .into_iter()
-                    .collect(),
+                fields,
             },
             &Default::default(),
         )?;
@@ -234,14 +193,28 @@ impl NominalSchema {
             .unwrap()
     }
 
-    pub fn count_path(&self) -> &HostPathDeclaration {
-        self.count.as_ref().unwrap()
+    pub fn related_field(&self) -> HostFieldRef {
+        host_field(&self.types[0], "related")
+    }
+
+    pub fn count_field(&self) -> HostFieldRef {
+        host_field(&self.types[1], "count")
     }
 
     /// Expected transitive schemas omit the installed, unrelated Other type.
     pub fn required_types(&self) -> Vec<TypeDeclaration> {
         self.types[..2].to_vec()
     }
+}
+
+fn host_field(schema: &TypeDeclaration, name: &str) -> HostFieldRef {
+    HostFieldRef::new(
+        schema
+            .declaration
+            .child(DefinitionKind::Field, name, 0)
+            .unwrap(),
+    )
+    .unwrap()
 }
 
 pub(super) fn bind_make(

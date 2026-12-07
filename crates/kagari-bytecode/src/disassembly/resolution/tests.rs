@@ -281,7 +281,6 @@ fn indexes_preserve_owner_native_signature_exact_table_and_local_layout_selectio
     wrong_signature.signature.result = Ty::builtin(BuiltinType::Bool);
     owner.native_imports.extend([wrong_signature, import]);
     owner.native_declarations.push(NativeDeclaration {
-        path_operation: None,
         declaration: entry.clone(),
         concrete_result: None,
         callable_requirements: vec![],

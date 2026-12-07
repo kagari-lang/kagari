@@ -12,7 +12,7 @@ use crate::{
 use kagari_exec::declarations::{
     host::{
         HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-        HostTypeOwnership, HostTypePolicy, PathAccess,
+        HostTypeOwnership, HostTypePolicy,
     },
     module::ModuleDecl as NativeModuleDecl,
     reference::ReferenceAccess,
@@ -228,7 +228,6 @@ fn scoped_host_entries_use_explicit_context_and_release_argument_loans() {
         HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::ReadWrite,
         },
     );
     let state = Arc::new(Mutex::new((40, 25)));

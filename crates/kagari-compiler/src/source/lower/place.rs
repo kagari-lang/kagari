@@ -2,14 +2,13 @@ use crate::source::elaborate::model::{CheckedPlaceKind, IndexWrite, ValueBinding
 use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
-    abi::representation::semantic_representation, numeric_exec::NumericOperation,
-    operations::BinaryOp,
+    declarations::host::HostFieldRef, numeric_exec::NumericOperation, operations::BinaryOp,
 };
 use kagari_hir::hir::{expr::ops::BinaryOp as HirBinaryOp, ids::PlaceId};
 use kagari_mir::{
     function::MirCarrier,
     ids::{LocalId, ModuleSlotId},
-    instruction::{AggregateFieldRef, Instruction, MirValue, PathRef},
+    instruction::{AggregateFieldRef, Instruction, MirValue},
 };
 
 use kagari_types::{
@@ -20,8 +19,6 @@ use kagari_types::{
 use std::slice;
 
 pub(super) struct PreparedPlace {
-    host_path: Option<(PathRef, Ty)>,
-
     root: Root,
     projections: Vec<Projection>,
 }
@@ -41,6 +38,7 @@ struct Projection {
 
 enum ProjectionKind {
     Field(AggregateFieldRef),
+    HostField(HostFieldRef),
     Index(MirValue),
     AppliedIndex {
         index: MirValue,
@@ -74,7 +72,6 @@ impl FunctionLowerer<'_, '_> {
                         // Initialization occurs before RHS evaluation, even for plain assignment.
                         let value = self.load_static(slot);
                         return Ok(Some(PreparedPlace {
-                            host_path: None,
                             root: Root::Static { slot, value },
                             projections: Vec::new(),
                         }));
@@ -102,7 +99,6 @@ impl FunctionLowerer<'_, '_> {
                     Root::Local(local)
                 };
                 Ok(Some(PreparedPlace {
-                    host_path: None,
                     root,
                     projections: Vec::new(),
                 }))
@@ -113,13 +109,12 @@ impl FunctionLowerer<'_, '_> {
                     return Ok(None);
                 }
                 Ok(Some(PreparedPlace {
-                    host_path: None,
                     root: Root::Value(value),
                     projections: Vec::new(),
                 }))
             }
             CheckedPlaceKind::Field { base, field } => {
-                let Some(mut place) = self.prepare_projection_base(base)? else {
+                let Some(mut place) = self.prepare_place_inner(base, true)? else {
                     return Ok(None);
                 };
                 let receiver_ty = self.source_body().places[&base].ty.clone();
@@ -135,7 +130,7 @@ impl FunctionLowerer<'_, '_> {
                 index,
                 operation,
             } => {
-                let Some(mut place) = self.prepare_projection_base(base)? else {
+                let Some(mut place) = self.prepare_place_inner(base, true)? else {
                     return Ok(None);
                 };
                 let receiver_type = self.source_body().places[&base].ty.clone();
@@ -184,7 +179,6 @@ impl FunctionLowerer<'_, '_> {
                         &[value, index],
                     )?;
                     return Ok(Some(PreparedPlace {
-                        host_path: None,
                         root: Root::Value(value),
                         projections: vec![],
                     }));
@@ -200,24 +194,16 @@ impl FunctionLowerer<'_, '_> {
                 });
                 Ok(Some(place))
             }
-            CheckedPlaceKind::Host(checked) => {
-                let Some(mut prepared) = self.prepare_projection_base(checked.root)? else {
+            CheckedPlaceKind::HostField(checked) => {
+                let Some(mut place) = self.prepare_place_inner(checked.receiver, true)? else {
                     return Ok(None);
                 };
-                let (declaration, contract_fingerprint) =
-                    self.planner
-                        .bind_host_fields(checked.owner, &checked.fields, true)?;
-                let ty = self.place_semantic_type(id)?;
-                let path = PathRef {
-                    declaration: Some(declaration),
-                    contract_fingerprint,
-                    root_ty: semantic_representation(&self.place_semantic_type(checked.root)?),
-                    result_ty: semantic_representation(&ty),
-                    read_only: false,
-                    debug_name: "host path write".into(),
-                };
-                prepared.host_path = Some((path, ty));
-                Ok(Some(prepared))
+                place.projections.push(Projection {
+                    kind: ProjectionKind::HostField(checked.field),
+                    ty: self.place_semantic_type(id)?,
+                    tuple_base: false,
+                });
+                Ok(Some(place))
             }
             CheckedPlaceKind::Diverging {
                 base,
@@ -245,23 +231,6 @@ impl FunctionLowerer<'_, '_> {
         }
     }
 
-    fn prepare_projection_base(
-        &mut self,
-        base: PlaceId,
-    ) -> Result<Option<PreparedPlace>, MirLoweringError> {
-        // A Host place commits through its whole adapter. Appending an aggregate
-        // projection would silently commit to the prefix instead of the target.
-        if matches!(
-            self.source_body().places[&base].kind,
-            CheckedPlaceKind::Host(_)
-        ) {
-            return Err(MirLoweringError::MissingBinding(
-                "additional projection requires a complete checked Host mutation path",
-            ));
-        }
-        self.prepare_place_inner(base, true)
-    }
-
     /// Resolve the current value of a captured location without recomputing root or indexes.
     fn read_prepared_place(&mut self, place: &PreparedPlace) -> Result<MirValue, MirLoweringError> {
         let mut value = match place.root {
@@ -271,52 +240,26 @@ impl FunctionLowerer<'_, '_> {
         for projection in &place.projections {
             value = self.read_projection(value, projection)?;
         }
-        if let Some((path, ty)) = &place.host_path {
-            let mut path = path.clone();
-            path.read_only = true;
-            let dst = self.alloc_temp(ty.clone());
-            self.emit(Instruction::ReadPath {
-                dst,
-                root_or_view: value,
-                dynamic_args: Default::default(),
-                path,
-            });
-            value = dst;
-        }
+
         Ok(value)
     }
 
     pub(super) fn commit_place(
         &mut self,
-        mut place: PreparedPlace,
+        place: PreparedPlace,
         op: Option<HirBinaryOp>,
         numeric: Option<NumericOperation>,
         rhs: MirValue,
     ) -> Result<(), MirLoweringError> {
-        if let Some((path, _)) = place.host_path.take() {
-            // Resolve just the prefix here: RHS effects may have replaced an
-            // intermediate element. The adapter itself reads/modifies the leaf.
-            let root_or_view = self.read_prepared_place(&place)?;
-            if let Some(op) = op {
-                self.emit(Instruction::ModifyPath {
-                    dst: None,
-                    root_or_view,
-                    path,
-                    dynamic_args: Default::default(),
-                    op: numeric
-                        .map(BinaryOp::Numeric)
-                        .unwrap_or_else(|| Self::lower_binary_op(op)),
-                    value: rhs,
-                });
-            } else {
-                self.emit(Instruction::SetPath {
-                    root_or_view,
-                    path,
-                    dynamic_args: Default::default(),
-                    value: rhs,
-                });
-            }
-            return Ok(());
+        if op.is_some()
+            && matches!(
+                place.projections.last().map(|projection| &projection.kind),
+                Some(ProjectionKind::HostField(_))
+            )
+        {
+            return Err(MirLoweringError::UnsupportedStatement(
+                "compound assignment to Host field",
+            ));
         }
         // Rebinding an object variable still targets the slot, not its old object.
         let root = match place.root {
@@ -337,6 +280,8 @@ impl FunctionLowerer<'_, '_> {
             }
             Root::Static { value, .. } | Root::Value(value) => value,
         };
+        // RHS effects may have replaced intermediate elements or Host children.
+        // Traverse the current location using the previously captured operands.
         let mut base = root;
         let mut path = Vec::new();
         let count = place.projections.len();
@@ -371,8 +316,22 @@ impl FunctionLowerer<'_, '_> {
         };
         // Tuple changes are prepared in temporary values. Only the first enclosing
         // mutable object or local slot commits; identity-bearing ancestors need no rewrite.
-        for (base, projection) in path.into_iter().rev() {
+        for (depth, (base, projection)) in path.into_iter().rev().enumerate() {
             match projection.kind {
+                ProjectionKind::HostField(field) => {
+                    if depth != 0 {
+                        return Err(MirLoweringError::UnsupportedStatement(
+                            "tuple copyback through a Host field",
+                        ));
+                    }
+                    self.planner
+                        .verify_host_field(&field, &projection.ty, true)?;
+                    self.emit(Instruction::HostSetField {
+                        receiver: base,
+                        field,
+                        value: result,
+                    });
+                }
                 ProjectionKind::Field(field) => self.emit(Instruction::WriteAggregateField {
                     base,
                     field,
@@ -454,6 +413,15 @@ impl FunctionLowerer<'_, '_> {
                 base,
                 field: field.clone(),
             }),
+            ProjectionKind::HostField(field) => {
+                self.planner
+                    .verify_host_field(field, &projection.ty, false)?;
+                self.emit(Instruction::HostGetField {
+                    dst,
+                    receiver: base,
+                    field: field.clone(),
+                });
+            }
             ProjectionKind::Index(index) => self.emit(Instruction::ReadAggregateIndex {
                 dst,
                 base,

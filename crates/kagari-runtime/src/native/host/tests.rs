@@ -15,7 +15,6 @@ use crate::{
 };
 use kagari_exec::declarations::host::{
     HostCallPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
-    PathAccess,
 };
 use std::{
     slice,
@@ -34,7 +33,6 @@ fn host_roots_match_nominal_arguments_but_nested_roots_are_not_heap_data() {
         ty.external(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::ReadOnly,
         })
         .unwrap();
         ty.finish().unwrap().apply([]).unwrap()

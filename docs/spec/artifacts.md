@@ -124,7 +124,7 @@ compilation must emit the same contracts as the registered definitions.
 
 Synchronous host calls use this same import table and invocation driver. Manual
 external-ID passing and effect policies belong to the common FnDecl and must
-match installation exactly. Shared external schemas and explicit manual path
+match installation exactly. Shared external schemas and exact Host field
 requirements remain independently validated. Source declarations, layouts,
 interfaces and private dependencies accompany the program; executable contracts
 have no source-analysis dependency.
@@ -433,7 +433,7 @@ dependency closure. ABI, visibility and proof checks still apply independently.
 ABI types use bounded flat preorder nodes. Decoding checks at most 4,096 nodes
 and depth 64 before rebuilding recursive types. Module, function and instruction
 sequences preflight at 1,024, 65,536 and 1,000,000 records respectively. Module-owned
-tables preflight at 1,000,000 records; nested members, parameters, path segments and
+tables preflight at 1,000,000 records; nested members, parameters and
 instruction operand vectors preflight at 4,096. Aggregate quotas also apply across
 the program. Native declaration/import signatures and external type fields use
 the same semantic shape guards. Attached and detached debug frame layouts are
@@ -467,13 +467,14 @@ pins checked callable owners to the loaded generation.
 
 External TypeDeclarations retain the complete shared schema closure, including
 annotation-only uses and executable semantic types. Ordinary DTO layouts cannot
-satisfy external Rust storage requirements. Explicit HostPathDeclarations retain
-field, index and virtual segments, access and schema epoch. Each physical path
-record must match a resolved declared contract. Loading requires exactly one
-installed matching descriptor and adapter, including unused requirements; it
-checks dynamic arguments and write access before publication. Program-local path
-slots do not select runtime descriptor IDs directly. Diagnostic labels are
-excluded from path identity and cannot retarget pinned bindings.
+satisfy external Rust storage requirements. The Host field table carries portable
+field declaration references, not callbacks, object handles or path descriptors.
+Each reference resolves to its exact member in the checked owner schema, which
+supplies its type, visibility and access. Verification checks every field operand;
+loading independently requires the matching installed schema and binding for every
+carried requirement, even if no instruction uses it. Linking invokes neither
+getters nor setters. Module-local field slots do not select runtime registry slots
+directly. See [Host field instructions](bytecode.md#host-field-instructions).
 
 
 ## Header
@@ -502,9 +503,9 @@ Artifact tables include:
 - function table
 - public item table
 - module slot table
-- path descriptor table
+- Host field reference table
 - interface table
-- ordinary native imports/declarations, shared external schemas and explicit path requirements
+- ordinary native imports/declarations, shared external schemas and exact Host field requirements
 - string table
 - source file table
 - debug name table
@@ -533,12 +534,11 @@ Verification metadata includes:
 - control-flow target metadata
 - safepoint metadata
 - GC root metadata
-- typed path descriptor fingerprints
 - public ABI fingerprints
 - dependency fingerprints
 
 The loader verifies every member even when metadata is present. Root-level function,
-effect, control-flow, public-ABI and path summaries refer to the root ModuleRef;
+effect, control-flow and public-ABI summaries refer to the root ModuleRef;
 dependency metadata remains owned by each BytecodeModule. The loader derives and
 compares these summaries against the actual program. They cannot replace verification.
 Root-map completeness and per-table/depth decoding quotas remain pending.
@@ -566,7 +566,6 @@ It may include:
 - binding identities, logical slot mappings and half-open final-PC live ranges
 - captured value metadata and copied debug frame layouts
 - type names
-- path names
 - line tables
 
 Debug metadata may be stripped from production artifacts.
@@ -596,10 +595,13 @@ An artifact is compatible only when all required versions and fingerprints match
 - runtime helper ABI version
 - dependency module fingerprints
 - public ABI fingerprints
-- typed path descriptor fingerprints
+
+Host schemas and field identities must also match the receiving installation.
 
 Incompatible artifacts are rejected or ignored as stale cache entries.
-They must not be partially loaded.
+They must not be partially loaded. The unpublished Host field layout replaces the
+former path-based artifact layout without a compatibility reader or a format/ABI
+identifier bump. Rebuild stale cached products and generated images.
 
 ## Loading Flow
 
@@ -613,7 +615,7 @@ read bytes
   -> decode tables
   -> validate module identity
   -> verify bytecode
-  -> validate common declarations, dependencies and path requirements
+  -> validate common declarations, dependencies and Host field requirements
   -> register loaded module candidate
   -> publish only after module/reload validation succeeds
 ```
@@ -681,12 +683,12 @@ The artifact format is complete when:
 - incompatible artifacts are rejected before execution
 - bytecode verification runs before publication
 - debug metadata can be preserved or stripped without semantic changes
-- artifacts carry enough metadata for hot reload, GC safepoints and typed path validation
+- artifacts carry enough metadata for hot reload, GC safepoints and Host field validation
 - source loading and artifact loading produce the same module identity model
 
-Loading compares required common native declarations and external schema/path
-contracts against installed modules before initialization or publication. Signature,
-borrow, effect and storage differences reject. Unrelated installed modules do not
+Loading compares Native declarations, external schemas and Host field requirements
+against installed modules before initialization or publication. Signature, borrow,
+effect, storage or field contract differences reject. Unrelated installed modules do not
 change the required contracts. Canonical code fingerprints cover the complete
 BytecodeProgram, including these requirements; there is no second host aggregate
 or host-only fingerprint summary.
@@ -724,8 +726,8 @@ types and precision; unsuffixed floating-point literals now default to f64.
 Earlier artifact versions are rejected before execution.
 
 Version 78/runtime ABI v78 retain concrete integer width and signedness in numeric
-operations, including compound typed-path operations. Verification checks operand
-representations and operation arity before execution. Earlier artifacts are rejected.
+operations. Verification checks operand representations and operation arity before
+execution. Earlier artifacts are rejected.
 
 Version 79/runtime ABI v79 add declaration-backed integer method bindings and
 source-width checked compound operations. Numeric bindings include both their

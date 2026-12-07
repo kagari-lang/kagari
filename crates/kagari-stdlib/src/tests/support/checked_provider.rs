@@ -98,7 +98,6 @@ pub(crate) fn prepare(
                 },
                 callable_requirements,
                 concrete_result: None,
-                path_operation: None,
             };
             (declaration, callback)
         })

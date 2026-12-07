@@ -2,6 +2,7 @@ use provider::{Read, player, produce};
 
 fn main() -> i32 {
     val value = player();
+    value.hp = value.hp + 2;
     val adapted: Read = produce(value.hp);
-    adapted.baseline() + value.read_nested_score(2, 5)
+    adapted.baseline()
 }

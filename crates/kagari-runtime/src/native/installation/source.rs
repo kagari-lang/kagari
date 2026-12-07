@@ -8,7 +8,7 @@ mod storage_tests;
 mod tests;
 
 use crate::{
-    host::{HostPathAdapter, HostRegistry},
+    host::{HostRegistry, fields::HostFieldBinding},
     native::{
         assembly::authoring::{PendingBinding, SealedPreparation},
         binding::NativeResult,
@@ -27,14 +27,11 @@ use crate::{
 use defaults::{PreparedTarget, TargetOwner};
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    identity::{DefinitionKind, ModuleIdentity},
 };
 use kagari_exec::declarations::{
-    NativeDeclaration, TypeDeclaration,
-    applications::ApplicationValidator,
-    executable::ExecutableModule,
-    native::NativeStorageLayout,
-    path::{HostPathDeclaration, HostPathSegmentDeclaration},
+    NativeDeclaration, TypeDeclaration, applications::ApplicationValidator,
+    executable::ExecutableModule, host::HostFieldRef, native::NativeStorageLayout,
     verify::type_definition_valid,
 };
 use kagari_types::{
@@ -46,16 +43,16 @@ use std::{
     sync::Arc,
 };
 
-/// Independent Host schema and path registrations for the selected source providers.
+/// Host schemas and exact field bindings for the selected source providers.
 ///
-/// A type entry must match one checked Host declaration, including field order,
-/// types, visibility and mutability. The entry adds storage/access policy only.
-/// Each manual path has one storage adapter with matching access. Rust payloads
-/// and roots are supplied separately to each runtime, not to the installation.
+/// Each type entry must match a checked Host declaration, including field order,
+/// types, visibility and mutability. Each field binding names a unique member of
+/// a local Host root schema and must match its declared read/write access.
+/// Rust payloads and roots are supplied separately to each runtime.
 #[derive(Default)]
 pub struct HostRegistrations {
     pub types: Vec<TypeDeclaration>,
-    pub paths: Vec<(HostPathDeclaration, HostPathAdapter)>,
+    pub fields: Vec<(HostFieldRef, HostFieldBinding)>,
 }
 
 /// Physical storage for checked source Native types, separate from Host schemas.
@@ -326,7 +323,6 @@ fn validate_contracts(
         })();
         result.map_err(|error| conflict(format!("invalid Native type application: {error:?}")))?;
     }
-    catalog.validate_paths()?;
     catalog.validate_callable_contracts_with(
         targets
             .iter()
@@ -445,50 +441,35 @@ fn seal_host(
             "missing Host schema for a checked source declaration",
         ));
     }
-    for (path, adapter) in host.paths {
-        check_record_limits(&path, cancel)?;
-        let owner = path.root.module();
+    for (reference, binding) in host.fields {
+        check_record_limits(&reference, cancel)?;
+        let owner = reference.owner();
         let module = evidence
-            .get_mut(owner)
-            .filter(|module| {
-                module
-                    .host_schemas
-                    .iter()
-                    .any(|schema| schema.declaration == path.root)
-            })
-            .ok_or_else(|| conflict("manual path lacks a local Host schema"))?;
-        if module.host_paths.iter().any(|registered| {
-            registered == &path
-                || registered.root == path.root
-                    && registered.segments == path.segments
-                    && path
-                        .segments
-                        .iter()
-                        .all(|segment| matches!(segment, HostPathSegmentDeclaration::Field(_)))
-        }) {
-            return Err(conflict("duplicate or ambiguous Host path registration"));
+            .get_mut(owner.module())
+            .ok_or_else(|| conflict("Host field lacks a local schema"))?;
+        let schema = module
+            .host_schemas
+            .iter()
+            .find(|schema| &schema.declaration == owner)
+            .ok_or_else(|| conflict("Host field lacks a local schema"))?;
+        binding
+            .check_schema(reference.resolve(schema).map_err(conflict)?)
+            .map_err(conflict)?;
+        registry.install_host_field(reference.clone(), binding)?;
+        Arc::make_mut(&mut catalog.host_fields).insert(reference.clone());
+        Arc::make_mut(&mut registry.catalog.host_fields).insert(reference.clone());
+        module.host_fields.push(reference);
+    }
+    for module in evidence
+        .values()
+        .filter(|module| !module.host_schemas.is_empty())
+    {
+        if let Err(error) = module.validate_host_fields(cancel) {
+            check_cancel(cancel)?;
+            return Err(conflict(error));
         }
-        adapter.check_access(path.access)?;
-        append_path(&mut catalog.paths, &path);
-        append_path(&mut registry.catalog.paths, &path);
-        registry
-            .path_bindings
-            .entry(path.root.clone())
-            .or_default()
-            .push(adapter);
-        module.host_paths.push(path);
     }
     Ok(())
-}
-
-fn append_path(
-    catalog: &mut Arc<BTreeMap<DefinitionId, Vec<HostPathDeclaration>>>,
-    path: &HostPathDeclaration,
-) {
-    Arc::make_mut(catalog)
-        .entry(path.root.clone())
-        .or_default()
-        .push(path.clone());
 }
 
 fn executable_module<'a>(
@@ -502,6 +483,6 @@ fn executable_module<'a>(
             native_declarations: vec![],
             native_storage: vec![],
             host_schemas: vec![],
-            host_paths: vec![],
+            host_fields: vec![],
         })
 }

@@ -1,26 +1,23 @@
 use crate::{
     access,
     instruction::{
-        BinaryOp, BytecodeInstruction, CallTarget, ConstantOperand, FieldRef, JumpTarget,
-        ModuleSlot, NativeImportId, PathId, Slot, StructId,
+        BinaryOp, BytecodeInstruction, CallTarget, ConstantOperand, FieldRef, HostFieldId,
+        JumpTarget, ModuleSlot, NativeImportId, Slot, StructId,
     },
     module::{
-        BytecodeFunction, BytecodeModule, CallableTarget, InterfaceMethodSlot, PathRecord,
-        RootSlotLayout,
+        BytecodeFunction, BytecodeModule, CallableTarget, InterfaceMethodSlot, RootSlotLayout,
     },
     program::{BytecodeProgram, identity},
     suspension::{AwaitLiveness, FlowBudget},
     trait_bounds::{self, preparation::VerificationResources},
-    verifier::operation::verify_instruction,
+    verifier::{host_fields::ResolvedHostFields, operation::verify_instruction},
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
     builtin_bridges::RuntimePrimitive,
     contracts::{self, ContractError},
-    declarations::{
-        callable::CallableImplementation, host::PathAccess, verify::validate_native_declarations,
-    },
+    declarations::{callable::CallableImplementation, verify::validate_native_declarations},
     decode_limits::{MAX_INSTRUCTIONS, MAX_TABLE_RECORDS},
     exec_types::{
         GeneratedEntry, InterfaceTable, PublicItem,
@@ -44,6 +41,7 @@ mod bridge_tests;
 #[cfg(test)]
 mod executable_types_tests;
 pub(crate) mod flow;
+pub(crate) mod host_fields;
 mod operation;
 mod scalar;
 mod statics;
@@ -67,8 +65,8 @@ pub enum BytecodeVerificationError {
     InvalidPublicAbi,
     #[error("invalid executable interface table")]
     InvalidInterfaceTable,
-    #[error("invalid host path layout")]
-    InvalidPathLayout,
+    #[error("invalid Host field table")]
+    InvalidHostFieldLayout,
     #[error("invalid struct {structure:?} in {function:?}")]
     InvalidStructId {
         function: FunctionRef,
@@ -116,10 +114,11 @@ pub enum BytecodeVerificationError {
         function: FunctionRef,
         field: FieldRef,
     },
-    #[error("invalid path id {path:?} in {function:?}")]
-    InvalidPathId { function: FunctionRef, path: PathId },
-    #[error("write to read-only path {path:?} in {function:?}")]
-    ReadOnlyPath { function: FunctionRef, path: PathId },
+    #[error("invalid Host field id {field:?} in {function:?}")]
+    InvalidHostFieldId {
+        function: FunctionRef,
+        field: HostFieldId,
+    },
     #[error("invalid call target {target:?} referenced from {function:?}")]
     InvalidFunctionRef {
         function: FunctionRef,
@@ -176,7 +175,7 @@ impl BytecodeVerificationError {
             Self::InvalidEnumLayout => "KG_BYTECODE_INVALID_ENUM_LAYOUT",
             Self::InvalidPublicAbi => "KG_BYTECODE_INVALID_PUBLIC_ABI",
             Self::InvalidInterfaceTable => "KG_BYTECODE_INVALID_INTERFACE_TABLE",
-            Self::InvalidPathLayout => "KG_BYTECODE_INVALID_PATH_LAYOUT",
+            Self::InvalidHostFieldLayout => "KG_BYTECODE_INVALID_HOST_FIELD_LAYOUT",
             Self::InvalidStructId { .. } => "KG_BYTECODE_INVALID_STRUCT_ID",
             Self::InvalidHostInterface(_) => "KG_BYTECODE_INVALID_HOST_INTERFACE",
             Self::InvalidHostImport { .. } => "KG_BYTECODE_INVALID_HOST_IMPORT",
@@ -191,8 +190,7 @@ impl BytecodeVerificationError {
             Self::InvalidRegister { .. } => "KG_BYTECODE_INVALID_REGISTER",
             Self::InvalidModuleSlot { .. } => "KG_BYTECODE_INVALID_MODULE_SLOT",
             Self::InvalidFieldReference { .. } => "KG_BYTECODE_INVALID_FIELD_REFERENCE",
-            Self::InvalidPathId { .. } => "KG_BYTECODE_INVALID_PATH_ID",
-            Self::ReadOnlyPath { .. } => "KG_BYTECODE_READ_ONLY_PATH",
+            Self::InvalidHostFieldId { .. } => "KG_BYTECODE_INVALID_HOST_FIELD_ID",
             Self::InvalidFunctionRef { .. } => "KG_BYTECODE_INVALID_FUNCTION_REF",
             Self::MissingConstant { .. } => "KG_BYTECODE_MISSING_CONSTANT",
             Self::DuplicateConstant => "KG_BYTECODE_DUPLICATE_CONSTANT",
@@ -255,29 +253,6 @@ pub(super) fn verify_module_with_program(
     {
         return Err(BytecodeVerificationError::DuplicateConstant);
     }
-    if module
-        .paths
-        .iter()
-        .enumerate()
-        .any(|(index, path)| path.id.index() != index || path.root_ty != ValueType::HostHandle)
-    {
-        return Err(BytecodeVerificationError::InvalidPathLayout);
-    }
-    let path_contracts = module
-        .path_contracts()
-        .map_err(|_| BytecodeVerificationError::InvalidPathLayout)?;
-    for record in &module.paths {
-        cancel
-            .check()
-            .map_err(|_| BytecodeVerificationError::Cancelled)?;
-        if !path_contracts.iter().any(|(_, contract)| {
-            contract.fingerprint().ok() == Some(record.contract_fingerprint)
-                && semantic_representation(&contract.result) == record.result_ty
-                && (record.read_only || contract.access == PathAccess::ReadWrite)
-        }) {
-            return Err(BytecodeVerificationError::InvalidPathLayout);
-        }
-    }
     verify::validate(&module.public_items, &module.identity, &cancel)
         .map_err(|_| BytecodeVerificationError::InvalidPublicAbi)?;
     named_verify::validate(
@@ -304,16 +279,6 @@ pub(super) fn verify_module_with_program(
     })?;
     validate_native_declarations(&module.native_declarations, &module.identity, &cancel)
         .map_err(|_| BytecodeVerificationError::InvalidPublicAbi)?;
-    host::validate_path_operations(
-        &module.native_declarations,
-        &module.named_declarations,
-        &module.external_types,
-        &cancel,
-    )
-    .map_err(|error| match error {
-        LayoutValidationError::Cancelled => BytecodeVerificationError::Cancelled,
-        _ => BytecodeVerificationError::InvalidPathLayout,
-    })?;
     if !native_signatures_match(&module.public_items, &module.native_declarations) {
         return Err(BytecodeVerificationError::InvalidPublicAbi);
     }
@@ -396,6 +361,7 @@ pub(super) fn verify_module_with_program(
         ));
     }
 
+    let host_fields = host_fields::resolve(module, flow_budget)?;
     if module.function_table.len() != module.functions.len() {
         return Err(BytecodeVerificationError::FunctionTableLengthMismatch {
             functions: module.functions.len(),
@@ -455,7 +421,13 @@ pub(super) fn verify_module_with_program(
                 function: function.id,
             });
         }
-        suspensions.push(verify_function(module, function, program, flow_budget)?);
+        suspensions.push(verify_function(
+            module,
+            function,
+            program,
+            &host_fields,
+            flow_budget,
+        )?);
     }
     for function in &module.functions {
         cancel
@@ -708,6 +680,7 @@ fn verify_function(
     module: &BytecodeModule,
     function: &BytecodeFunction,
     program: Option<&BytecodeProgram>,
+    host_fields: &ResolvedHostFields<'_>,
     flow_budget: &mut FlowBudget,
 ) -> Result<Vec<AwaitLiveness>, BytecodeVerificationError> {
     if !matches!(
@@ -737,10 +710,10 @@ fn verify_function(
             .cancel
             .check()
             .map_err(|_| BytecodeVerificationError::Cancelled)?;
-        verify_instruction(module, function, instruction, program)?;
+        verify_instruction(module, function, instruction, program, host_fields)?;
     }
     let flow = flow::verify(function, flow_budget)?;
-    access::verify(module, function, program, &flow, flow_budget)?;
+    access::verify(module, function, program, host_fields, &flow, flow_budget)?;
     Ok(flow.awaits)
 }
 
@@ -947,37 +920,6 @@ fn field_layout(
             function: function.id,
             field: field.clone(),
         })
-}
-
-fn path_record<'a>(
-    module: &'a BytecodeModule,
-    function: &BytecodeFunction,
-    path: PathId,
-) -> Result<&'a PathRecord, BytecodeVerificationError> {
-    let Some(record) = module.paths.get(path.index()) else {
-        return Err(BytecodeVerificationError::InvalidPathId {
-            function: function.id,
-            path,
-        });
-    };
-    if record.id == path {
-        Ok(record)
-    } else {
-        Err(BytecodeVerificationError::InvalidPathId {
-            function: function.id,
-            path,
-        })
-    }
-}
-
-fn verify_dynamic_path_args(
-    function: &BytecodeFunction,
-    dynamic_args: &[Slot],
-) -> Result<(), BytecodeVerificationError> {
-    for arg in dynamic_args {
-        let _ = register_ty(function, *arg)?;
-    }
-    Ok(())
 }
 
 fn verify_jump(

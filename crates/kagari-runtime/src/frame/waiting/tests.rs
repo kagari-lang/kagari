@@ -9,11 +9,15 @@ use crate::{
         binding::NativeResult,
         future::{PendingNative, storage::ColdObject},
     },
-    test_support::layouts::host_values,
+    test_support::{
+        layouts::host_root,
+        parking_graph::{Graphs, Probe},
+    },
     value::{
         aggregates::tuples::TupleObject,
         carriers::{RootedValue, ScopedValue},
         cells::CellObject,
+        native::NativeObject,
         place::{PublishedResult, ResultPlace},
     },
 };
@@ -34,7 +38,7 @@ use std::{
 struct MutatingPoll {
     first_poll: bool,
     awaitable: ValueLocation,
-    path: RootedValue,
+    guarded: RootedValue,
     cancelled: Arc<AtomicUsize>,
 }
 
@@ -56,8 +60,8 @@ impl PendingNative for MutatingPoll {
             .scope(&runtime.resources, |cx, roots| {
                 ExecutionRoots::with(roots, cx, |slots| {
                     let cell = slots.get(self.awaitable)?;
-                    let path = self.path.get(slots.scope())?;
-                    let tuple = TupleObject::alloc(slots.scope(), &[cell, path])?;
+                    let guarded = self.guarded.get(slots.scope())?;
+                    let tuple = TupleObject::alloc(slots.scope(), &[cell, guarded])?;
                     slots.set(self.awaitable, ScopedValue::managed(tuple))
                 })
             })
@@ -75,8 +79,19 @@ impl PendingNative for MutatingPoll {
 fn waiting_commit_rechecks_graph_after_poll_mutation() {
     let mut runtime = Runtime::default();
     let module = module(&mut runtime, 1, false);
+    let graphs = Graphs::install(&mut runtime);
     let baseline = runtime.collected_gc_stats();
-    let (host, path) = host_values(&mut runtime, 7);
+    let host = host_root(&mut runtime, 7);
+    let probe = Arc::new(Probe::default());
+    let guarded = graphs.allocate(&mut runtime, 1, false, &probe);
+    runtime
+        .memory
+        .scope(&runtime.resources, |cx, _| {
+            let object = cx.downcast::<NativeObject>(guarded.get(cx)?.object().unwrap())?;
+            assert!(NativeObject::enter_operation(cx, object)?);
+            Ok(())
+        })
+        .unwrap();
     let handle = runtime.host().root(HostObjectId(7)).unwrap();
     let owner = runtime
         .start_owned_execution(&module, FunctionRef::new(0), &[], Default::default())
@@ -121,7 +136,7 @@ fn waiting_commit_rechecks_graph_after_poll_mutation() {
                 pending: PendingOperation::Native(Box::new(MutatingPoll {
                     first_poll: true,
                     awaitable: pending.awaitable(),
-                    path,
+                    guarded: guarded.clone(),
                     cancelled: cancelled.clone(),
                 })),
                 output,
@@ -168,13 +183,12 @@ fn waiting_commit_rechecks_graph_after_poll_mutation() {
                 Some(replacement)
             );
             assert!(matches!(stack.poll_await(runtime)?, Poll::Pending));
-            assert!(!stack.can_park(runtime)?);
             Ok(())
         })
         .unwrap();
     let error = ExecutionStack::park_waiting(&mut activation).unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
-    assert!(error.to_string().contains("no suspendable pending wait"));
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert!(error.to_string().contains("async state retains"));
     assert!(activation.is_some());
     assert!(!owner.is_ready());
     activation
@@ -190,6 +204,14 @@ fn waiting_commit_rechecks_graph_after_poll_mutation() {
     runtime.finish_owned_execution(&owner).unwrap();
     assert_eq!(cancelled.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.resources().counters().current_call_depth, 0);
+    runtime
+        .memory
+        .scope(&runtime.resources, |cx, _| {
+            let object = cx.downcast::<NativeObject>(guarded.get(cx)?.object().unwrap())?;
+            NativeObject::leave_operation(cx, object)
+        })
+        .unwrap();
+    drop(guarded);
     let after = runtime.collected_gc_stats();
     assert_eq!(after.root_registrations, baseline.root_registrations);
     assert_eq!(after.objects, baseline.objects);

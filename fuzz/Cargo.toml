@@ -13,13 +13,26 @@ fuzzing = ["dep:libfuzzer-sys"]
 
 [dependencies]
 kagari-base.workspace = true
+kagari-bytecode.workspace = true
 kagari-source.workspace = true
 kagari-syntax.workspace = true
 libfuzzer-sys = { version = "0.4", optional = true }
 
+[dev-dependencies]
+kagari-compiler = { workspace = true, features = ["source"] }
+kagari-sema.workspace = true
+
 [[bin]]
 name = "syntax"
 path = "fuzz_targets/syntax.rs"
+test = false
+doc = false
+bench = false
+required-features = ["fuzzing"]
+
+[[bin]]
+name = "compact"
+path = "fuzz_targets/compact.rs"
 test = false
 doc = false
 bench = false

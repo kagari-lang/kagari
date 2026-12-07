@@ -1,0 +1,3 @@
+pub host struct Player {
+    pub var hp: i32,
+}

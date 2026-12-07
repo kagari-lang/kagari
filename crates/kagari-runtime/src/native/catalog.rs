@@ -4,7 +4,6 @@ mod authored;
 mod authored_tests;
 mod dependencies;
 mod ownership;
-mod paths;
 mod projection;
 mod proofs;
 mod rust_types;
@@ -25,9 +24,7 @@ use kagari_base::{
 use kagari_bytecode::program::verified::VerifiedProductIdentity;
 use kagari_core_image::owns as is_builtin_owner;
 use kagari_exec::{
-    declarations::{
-        NativeDeclaration, TraitDef, TypeDef, module::ImplDecl, path::HostPathDeclaration,
-    },
+    declarations::{NativeDeclaration, TraitDef, TypeDef, host::HostFieldRef, module::ImplDecl},
     exec_types::InterfaceTable,
 };
 use std::{
@@ -59,8 +56,8 @@ pub struct DeclarationCatalog {
     pub(crate) implementations: Arc<BTreeMap<DefinitionId, ImplDecl>>,
     /// Script implementation ABI only: no executable bodies, native entries or dispatch bridges.
     pub(crate) source_impls: Arc<BTreeMap<DefinitionId, InterfaceTable>>,
-    /// Path contracts belong to their external root's declaring module.
-    pub(crate) paths: Arc<BTreeMap<DefinitionId, Vec<HostPathDeclaration>>>,
+    /// Exact declared field binding slots, separate from their owning schemas.
+    pub(crate) host_fields: Arc<BTreeSet<HostFieldRef>>,
 }
 
 impl DeclarationCatalog {
@@ -112,7 +109,9 @@ impl DeclarationCatalog {
         remove_owned(&mut self.declarations, &owned.declarations);
         remove_owned(&mut self.implementations, &owned.implementations);
         remove_owned(&mut self.source_impls, &owned.source_impls);
-        remove_owned(&mut self.paths, &owned.paths);
+        if !self.host_fields.is_disjoint(&owned.host_fields) {
+            Arc::make_mut(&mut self.host_fields).retain(|field| !owned.host_fields.contains(field));
+        }
         Arc::make_mut(&mut self.module_owners).retain(|owner| !owned.module_owners.contains(owner));
         if !owned.authored.is_empty() {
             let remaining = self

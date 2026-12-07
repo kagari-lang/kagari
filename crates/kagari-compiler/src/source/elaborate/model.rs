@@ -16,7 +16,7 @@
 //! terminating operands; iterating `operations` is not an execution schedule.
 
 use kagari_base::{identity::definition::DefinitionId, span::Span};
-use kagari_exec::numeric_exec::NumericConversion;
+use kagari_exec::{declarations::host::HostFieldRef, numeric_exec::NumericConversion};
 use kagari_hir::hir::{
     expr::{
         Condition,
@@ -106,12 +106,11 @@ pub enum ValueBinding {
     Static(DefinitionId),
 }
 
-/// Consecutive Host fields in projection order, starting at the evaluated root.
+/// One checked field selection on its immediate Host receiver.
 #[derive(Debug, Clone)]
-pub struct HostFields<R> {
-    pub root: R,
-    pub owner: DefinitionId,
-    pub fields: Vec<(DefinitionId, Ty)>,
+pub struct HostField<R> {
+    pub receiver: R,
+    pub field: HostFieldRef,
 }
 
 /// Executable expression meaning, with names/fields/constructors already selected.
@@ -172,7 +171,7 @@ pub enum CheckedExprKind {
         index: ExprId,
         operation: IndexRead,
     },
-    HostRead(HostFields<ExprId>),
+    HostRead(HostField<ExprId>),
     Struct {
         declaration: DefinitionId,
         fields: Vec<(DefinitionId, ExprId)>,
@@ -339,7 +338,7 @@ pub enum CheckedPlaceKind {
         index: ExprId,
         operation: IndexWrite,
     },
-    Host(HostFields<PlaceId>),
+    HostField(HostField<PlaceId>),
     /// Preparation's evaluated prefix, with no resulting location or access operation.
     Diverging {
         base: Option<PlaceId>,

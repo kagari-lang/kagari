@@ -1,4 +1,4 @@
-//! Canonical fingerprints for shared schemas and typed path member contracts.
+//! Canonical fingerprints for shared schemas, individual fields, and value types.
 use crate::{
     declarations::{TypeDeclaration, TypeDef, wire::declarations::TypeDeclarationRecord},
     type_wire::{WireType, identity::wire_error},

@@ -2,8 +2,8 @@ use crate::{
     Runtime,
     error::{RuntimeError, RuntimeErrorKind},
     host::{
-        HostCallContext, HostError, HostObjectId, HostPathAdapter, HostSchemaEpoch,
-        PreparedHostPathWrite,
+        HostCallContext, HostError, HostObjectId, HostSchemaEpoch,
+        fields::{HostFieldBinding, PreparedHostFieldWrite},
     },
     metadata::{TypeKind, TypeRegistration},
     native::{
@@ -24,9 +24,8 @@ use kagari_exec::declarations::{
     FieldDef, TypeDef, TypeDefKind,
     host::{
         HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
-        HostTypePolicy, PathAccess,
+        HostTypePolicy,
     },
-    path::{HostPathDeclaration, HostPathSegmentDeclaration},
 };
 use kagari_types::{
     scalar::BuiltinType,
@@ -42,7 +41,7 @@ fn assert_catalog_eq(left: &DeclarationCatalog, right: &DeclarationCatalog) {
     assert_eq!(left.traits, right.traits);
     assert_eq!(left.declarations, right.declarations);
     assert_eq!(left.implementations, right.implementations);
-    assert_eq!(left.paths, right.paths);
+    assert_eq!(left.host_fields, right.host_fields);
 }
 
 #[test]
@@ -213,7 +212,6 @@ fn independent_providers_cannot_reuse_a_type_namespace_name() {
         ty.external(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Metadata,
-            path_access: PathAccess::ReadOnly,
         })
         .unwrap();
         ty.finish().unwrap();
@@ -318,17 +316,13 @@ fn external_authoring_uses_common_type_and_member_binding_policies() {
         ty: Ty::builtin(BuiltinType::I32),
         visibility: Visibility::Public,
         mutable: true,
-        host_policy: Some(HostFieldPolicy {
-            readable: true,
-            path_access: PathAccess::ReadWrite,
-        }),
+        host_policy: Some(HostFieldPolicy { readable: true }),
     };
     let mut player = module.define_type("Player").unwrap();
     player
         .external(HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Metadata,
-            path_access: PathAccess::ReadWrite,
         })
         .unwrap();
     assert!(player.type_parameter("T").is_err());
@@ -340,7 +334,7 @@ fn external_authoring_uses_common_type_and_member_binding_policies() {
     player.field(field).unwrap();
     let player = player.finish().unwrap();
     let receiver = player.apply([]).unwrap();
-    let definition = player.id();
+    let field = module.define_host_field(player.clone(), "hp").unwrap();
     assert!(matches!((receiver.abi()).kind(), TyKind::Host(_)));
     let mut interface = module.define_trait("HasHp").unwrap();
     interface
@@ -402,32 +396,18 @@ fn external_authoring_uses_common_type_and_member_binding_policies() {
         assert_eq!(declaration.function.signature.params[0].ty, *receiver.abi());
         assert!(declaration.function.host_policy.is_some());
     }
-    let field = definition
-        .child(DefinitionKind::Field, "hp", 0)
-        .ok()
-        .unwrap();
-    let path = module
-        .define_path(HostPathDeclaration {
-            root: definition,
-            segments: vec![HostPathSegmentDeclaration::Field(field)],
-            access: PathAccess::ReadWrite,
-            schema_epoch: 2,
-        })
-        .unwrap();
+    let getter = HostFieldBinding::new(|_, _| Ok(ValueView::from(0_i32)));
+    let error = module.bind_host_field(&field, getter.clone()).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);
     assert!(
-        module
-            .bind_path(
-                &path,
-                HostPathAdapter::new().with_read(|_, _| Ok(ValueView::from(0i32)))
-            )
-            .is_err()
+        error
+            .to_string()
+            .contains("setter does not match declared writability")
     );
     module
-        .bind_path(
-            &path,
-            HostPathAdapter::new()
-                .with_read(|_, _| Ok(ValueView::from(0i32)))
-                .with_prepare_write(|_, _, _| Ok(PreparedHostPathWrite::new(|| {}))),
+        .bind_host_field(
+            &field,
+            getter.with_setter(|_, _, _| Ok(PreparedHostFieldWrite::new(|| {}))),
         )
         .unwrap();
     let module = module.finish().unwrap();
@@ -443,15 +423,14 @@ fn external_authoring_uses_common_type_and_member_binding_policies() {
         .register_host_root(HostObjectId(9), ty, HostSchemaEpoch::new(2))
         .unwrap();
     assert!(second.host().root(HostObjectId(9)).is_none());
-    assert_eq!(first.host().path_descriptors().count(), 1);
-    assert_eq!(second.host().path_descriptors().count(), 1);
+    assert!(first.native_entries.host_field_binding(&field).is_some());
+    assert!(second.native_entries.host_field_binding(&field).is_some());
     let local = second
         .register_host_root(root.object_id(), ty, root.schema_epoch())
         .unwrap();
-    assert_eq!(
-        second.retire_host_root(root).unwrap_err().kind(),
-        RuntimeErrorKind::TypedPathValidation
-    );
+    let error = second.retire_host_root(root).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(error.to_string().contains("host root is not registered"));
     assert_eq!(second.host().root(root.object_id()), Some(local));
     assert!(!second.host_borrows.permits_root_retention(root));
     assert!(second.host_borrows.permits_root_retention(local));
@@ -467,7 +446,12 @@ fn external_authoring_uses_common_type_and_member_binding_policies() {
     let before = conflicting.native_entries.catalog.clone();
     assert!(module.install(&mut conflicting).is_err());
     assert_catalog_eq(&conflicting.native_entries.catalog, &before);
-    assert_eq!(conflicting.host().path_descriptors().count(), 0);
+    assert!(
+        conflicting
+            .native_entries
+            .host_field_binding(&field)
+            .is_none()
+    );
     assert!(
         conflicting
             .types

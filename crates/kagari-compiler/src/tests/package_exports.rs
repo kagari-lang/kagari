@@ -15,7 +15,7 @@ use kagari_bytecode::{
 use kagari_exec::{
     declarations::{
         TypeDeclaration, TypeDef, TypeDefKind,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
     },
     exec_types::PublicItem,
     exports::{ExportNamespace, TypeExport},
@@ -70,7 +70,6 @@ fn compiled() -> VerifiedMirProgram {
             kind: TypeDefKind::Host(HostTypePolicy {
                 ownership: HostTypeOwnership::Opaque,
                 reflection: HostReflectionPolicy::Hidden,
-                path_access: PathAccess::None,
             }),
             generic_params: vec![],
             bounds: vec![],
@@ -86,7 +85,7 @@ fn compiled() -> VerifiedMirProgram {
         SourceRegistrations {
             host: HostRegistrations {
                 types: vec![schema],
-                paths: vec![],
+                fields: vec![],
             },
             storage: NativeStorageRegistrations {
                 types: vec![(payload, NativeStorage::data::<i32>())],

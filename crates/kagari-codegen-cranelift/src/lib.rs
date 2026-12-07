@@ -1,7 +1,13 @@
 //! Host-native compilation of verified MIR. Execution belongs to the runtime.
 mod emit;
+mod entry;
+mod jit;
 mod object;
 mod scalar;
+
+// MC03 validates compact native execution internally before any runtime integration.
+#[cfg(test)]
+mod compact;
 #[cfg(test)]
 mod tests;
 
@@ -108,7 +114,9 @@ unsafe impl CodegenBackend for CraneliftBackend {
         &mut self,
         input: BackendFunctionInput<'_>,
     ) -> Result<NativeCompilationProduct, BackendCompileError> {
-        emit::compile(self.isa.clone(), &self.configuration, input)
+        jit::compile(self.isa.clone(), |module| {
+            emit::lower(module, &self.configuration, input)
+        })
     }
 }
 

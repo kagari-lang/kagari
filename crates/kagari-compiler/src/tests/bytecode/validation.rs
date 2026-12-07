@@ -1,6 +1,6 @@
 mod slot_facts;
 
-use crate::tests::bytecode::{path_fixtures::actor_path_module, *};
+use crate::tests::bytecode::*;
 use kagari_bytecode::instruction::Slot;
 use kagari_bytecode::module::InstructionOrigin;
 use kagari_bytecode::{
@@ -9,7 +9,7 @@ use kagari_bytecode::{
     module::{FunctionRecord, LocalLiveRange, RootSlotLayout},
     program::verify_program,
 };
-use kagari_exec::{declarations::host::PathAccess, effects::EffectSet};
+use kagari_exec::effects::EffectSet;
 use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::Ty, variant::VariantShape};
 
 fn replace_fixture_code(function: &mut BytecodeFunction, instructions: Vec<BytecodeInstruction>) {
@@ -677,137 +677,6 @@ fn verifier_rejects_invalid_aggregate_writes() {
             found: ValueType::Bool,
             ..
         })
-    ));
-}
-
-#[test]
-fn verifier_rejects_unresolved_and_read_only_typed_paths() {
-    let unresolved_path = BytecodeModule {
-        types: vec![ValueType::HostHandle, ValueType::I32],
-        function_table: vec![FunctionRecord {
-            id: FunctionRef::new(0),
-            identity: None,
-            name: "read_missing_path".to_owned(),
-            params: vec![ValueType::HostHandle],
-            return_type: ValueType::I32,
-            effects: EffectSet::path_read(),
-        }],
-        functions: vec![{
-            let parameter_base: usize = 2;
-            let fixture_instructions = vec![
-                BytecodeInstruction::ReadPath {
-                    dst: Slot::new(1),
-                    root_or_view: Slot::new(0),
-                    path: PathId::new(99),
-                    dynamic_args: Vec::new(),
-                },
-                BytecodeInstruction::Return(Some(Slot::new(1))),
-            ];
-            let mut fixture_metadata: kagari_bytecode::module::FunctionMetadata =
-                FunctionMetadata {
-                    params: vec![ValueType::HostHandle],
-                    return_type: ValueType::I32,
-                    effects: EffectSet::path_read(),
-                    slots: [
-                        vec![ValueType::HostHandle, ValueType::I32],
-                        vec![ValueType::HostHandle],
-                    ]
-                    .concat(),
-                    ..Default::default()
-                };
-            if fixture_metadata.parameter_slots.is_empty() {
-                fixture_metadata.parameter_slots =
-                    (0..1).map(|i| Slot::new(parameter_base + i)).collect();
-            }
-            if fixture_metadata.origins.is_empty() {
-                fixture_metadata.origins = (0..fixture_instructions.len())
-                    .map(|instruction| kagari_bytecode::module::InstructionOrigin {
-                        span: Default::default(),
-                        line: None,
-                        column: None,
-                        instruction,
-                    })
-                    .collect();
-            }
-            BytecodeFunction {
-                id: FunctionRef::new(0),
-                identity: None,
-                name: "read_missing_path".to_owned(),
-                parameter_count: 1,
-                slot_count: u32::try_from(fixture_metadata.slots.len()).unwrap(),
-                metadata: fixture_metadata,
-                instructions: fixture_instructions,
-            }
-        }],
-        ..actor_path_module("health", PathAccess::ReadWrite)
-    };
-    assert!(matches!(
-        verify_module(&unresolved_path, &Default::default()),
-        Err(BytecodeVerificationError::InvalidPathId { .. })
-    ));
-
-    let read_only_path = BytecodeModule {
-        types: vec![ValueType::Unit, ValueType::HostHandle, ValueType::I32],
-        function_table: vec![FunctionRecord {
-            id: FunctionRef::new(0),
-            identity: None,
-            name: "write_readonly_path".to_owned(),
-            params: vec![ValueType::HostHandle, ValueType::I32],
-            return_type: ValueType::Unit,
-            effects: EffectSet::path_write(),
-        }],
-        functions: vec![{
-            let parameter_base: usize = 2;
-            let fixture_instructions = vec![
-                BytecodeInstruction::SetPath {
-                    root_or_view: Slot::new(0),
-                    path: PathId::new(0),
-                    dynamic_args: Vec::new(),
-                    value: Slot::new(1),
-                },
-                BytecodeInstruction::Return(None),
-            ];
-            let mut fixture_metadata: kagari_bytecode::module::FunctionMetadata =
-                FunctionMetadata {
-                    params: vec![ValueType::HostHandle, ValueType::I32],
-                    return_type: ValueType::Unit,
-                    effects: EffectSet::path_write(),
-                    slots: [
-                        vec![ValueType::HostHandle, ValueType::I32],
-                        vec![ValueType::HostHandle, ValueType::I32],
-                    ]
-                    .concat(),
-                    ..Default::default()
-                };
-            if fixture_metadata.parameter_slots.is_empty() {
-                fixture_metadata.parameter_slots =
-                    (0..2).map(|i| Slot::new(parameter_base + i)).collect();
-            }
-            if fixture_metadata.origins.is_empty() {
-                fixture_metadata.origins = (0..fixture_instructions.len())
-                    .map(|instruction| kagari_bytecode::module::InstructionOrigin {
-                        span: Default::default(),
-                        line: None,
-                        column: None,
-                        instruction,
-                    })
-                    .collect();
-            }
-            BytecodeFunction {
-                id: FunctionRef::new(0),
-                identity: None,
-                name: "write_readonly_path".to_owned(),
-                parameter_count: 2,
-                slot_count: u32::try_from(fixture_metadata.slots.len()).unwrap(),
-                metadata: fixture_metadata,
-                instructions: fixture_instructions,
-            }
-        }],
-        ..actor_path_module("id", PathAccess::ReadOnly)
-    };
-    assert!(matches!(
-        verify_module(&read_only_path, &Default::default()),
-        Err(BytecodeVerificationError::ReadOnlyPath { .. })
     ));
 }
 

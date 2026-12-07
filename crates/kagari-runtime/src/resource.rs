@@ -291,14 +291,6 @@ impl ResourceState {
         self.execution.commit(commit)
     }
 
-    pub(crate) fn prepare_dirty_record(&self, current: usize) -> Result<(), RuntimeError> {
-        self.ensure_execution_allowed()?;
-        let _next = current
-            .checked_add(1)
-            .ok_or_else(|| self.limit("dirty records"))?;
-        Ok(())
-    }
-
     pub fn counters(&self) -> ResourceCounters {
         *self.counters.borrow()
     }

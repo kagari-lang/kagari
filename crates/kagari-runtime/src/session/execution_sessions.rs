@@ -9,7 +9,7 @@ use crate::{
     error::RuntimeErrorKind,
     execution::roots::ExecutionRoots,
     frame::types::compatibility::TypeView,
-    host::{HostCallContext, HostPathDescriptorId},
+    host::{HostCallContext, HostObjectId},
     module::managed::source::RevisionSource,
     native::{
         builder::ModuleBuilder, conversion::context::ConversionContext, declarations::FunctionDecl,
@@ -17,7 +17,7 @@ use crate::{
     },
     reload::ReloadValidationError,
     session::{DeterministicInputs, ExecutionEntry, ExecutionPhase},
-    value::{carriers::RootedValue, view::ValueView},
+    value::{carriers::RootedValue, kind::ObjectKind, view::ValueView},
     value_check::scoped,
 };
 use kagari_base::cancellation::CancellationToken;
@@ -446,6 +446,8 @@ fn candidate_effect_limits_survive_nested_entries_and_release_with_the_session()
     declarations.install(&mut runtime).unwrap();
     let module_program = load_bytecode(&mut runtime, "main", program).unwrap();
     let module = runtime.select_program(&module_program).unwrap();
+    drop(support::layouts::host_root(&mut runtime, 1));
+    let handle = runtime.host().root(HostObjectId(1)).unwrap();
     let mut options = runtime.execution_options();
     options.phase = ExecutionPhase::CandidateInitialization;
     let mut outer = runtime
@@ -480,29 +482,23 @@ fn candidate_effect_limits_survive_nested_entries_and_release_with_the_session()
             RuntimeErrorKind::ExecutionPhaseViolation
         );
     }
-    // Reject before descriptor lookup, argument traversal, adapters or dirty records.
-    let missing = HostPathDescriptorId::new(99);
     assert_eq!(
-        runtime
-            .read_host_path(&RootedValue::unit(), missing, &[])
-            .unwrap_err()
-            .kind(),
+        runtime.host_root_value(handle).unwrap_err().kind(),
         RuntimeErrorKind::ExecutionPhaseViolation
     );
-    assert_eq!(
-        runtime
-            .set_host_path(&RootedValue::unit(), missing, &[], &RootedValue::unit())
-            .unwrap_err()
-            .kind(),
-        RuntimeErrorKind::ExecutionPhaseViolation
-    );
-    assert!(runtime.host_dirty_paths().is_empty());
     assert_eq!(runtime.resources().counters(), before);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     nested.retire(&mut runtime);
     assert_eq!(runtime.execution_options().phase, ExecutionPhase::Ordinary);
     let _ = invoke(&mut runtime, &module, 3, &[]).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 3);
+    let root = runtime.host_root_value(handle).unwrap();
+    runtime
+        .with_host_scope(|scope| {
+            assert_eq!(scope.import(&root)?.kind(), Some(ObjectKind::HostRoot));
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

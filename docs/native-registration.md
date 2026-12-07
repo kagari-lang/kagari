@@ -468,37 +468,24 @@ charge does not grant arbitrary editing. See the
 [host accounting contract](spec/host-interop.md#native-payload-accounting) and
 [runtime coverage](spec/runtime.md#gc-heap).
 
-## Registering Host fields and path operations
+## Registering Host fields
 
-Declare the fields as Kagari should see them, including their visibility, type
-and `val`/`var`. Then use `ModuleBuilder::define_path` for each supported chain
-and `bind_path` for its storage adapter. Registration checks the paths you declare:
-a read-write path needs both a read and a prepared-write hook. It does not
-require a path for every possible use of a `var`. HIR records the checked field
-IDs; lowering a field use needs a unique path for that root and ordered chain,
-with matching types and sufficient access. A missing path or a read-only path
-for a write fails lowering without changing the script declaration.
+Declare each field with its Kagari type, visibility, and `val` or `var` access.
+For a local Host type, `ModuleBuilder::define_host_field(owner, "hp")` identifies
+one declared field; `bind_host_field(&field, binding)` supplies its callbacks.
+For checked-source registration, pass the same exact field identity and binding
+in `HostRegistrations::fields`. `HostFieldBinding::new(getter)` provides a getter;
+for a `var` field use `.with_setter(prepare)` to return a `PreparedHostFieldWrite`.
+Installation rejects missing, surplus, duplicate, foreign, and schema-mismatched
+bindings. A source-free program must resolve each demanded field to its exact
+installed schema and binding before execution.
 
-For example, a writable path to `player.baseline.hp` may traverse a readable
-`val baseline: Stats` to a `var hp`. It permits replacing neither `baseline`
-nor a `val hp`, and it does not upgrade a readonly runtime view.
-
-For an index or virtual segment, declare the script-visible operation explicitly.
-Use `bind_path_operation(method, &path, kind)` instead of `bind` for a Native
-method backed by that path; `bind_path` still supplies its storage hooks. A free
-Native function can use the same binding. Declare a non-generic, non-suspending
-call with owned arguments: the Host root first (`self` on a method), then one
-index per index segment in traversal order, then the RHS for `Set` or `Add`.
-Writes require a read-write path and a host-mutation effect. `Read` returns the
-leaf; `Set` takes a leaf value and returns unit; `Add` takes a numeric leaf value
-and returns the updated value. No Rust receiver-loan binding is needed: the
-path service checks access when it performs the operation.
-
-The portable declaration binds the callable identity to the kind and exact path.
-A decoded artifact rejects a missing adapter or a same-signature method bound
-to a different path before execution. For the distinction between argument
-order and descriptor slots, and the commit and dirty-record guarantees, see
-[Host path semantics](spec/host-interop.md#kagari-side-semantics).
+A setter holds a unique loan and prepares only the new value; it does not call
+the getter. For a nested Rust-owned update or an atomic increment, register an
+ordinary Host method rather than exposing an interior reference. A getter that
+returns another independently registered Host handle can be followed by an
+ordinary access to that handle's fields. See the
+[Host field contract](spec/host-interop.md#host-field-registration).
 
 ## Analysis and declaration presentation
 
@@ -507,7 +494,7 @@ registration records. The compiler checks provider documents in the selected
 source closure. The editor checks exported copies under its own
 `PackageEnvironment`, alongside project and bundled core/alloc documents. Both
 supply HIR a complete snapshot and retain the matching AST and source ranges;
-neither gets callback or path authority from text. A `std` re-export preserves the
+neither gets callback or binding authority from text. A `std` re-export preserves the
 original declaration and documentation. Under the split, only `library/core` supplies
 modules in `kagari-core` and `kagari-alloc`; author extensions in your own package.
 

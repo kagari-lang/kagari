@@ -1,15 +1,9 @@
-use crate::tests::bytecode::{path_fixtures::actor_path_module, *};
+use crate::tests::bytecode::*;
 use kagari_bytecode::instruction::ConstructionTarget as BytecodeConstruction;
 use kagari_bytecode::{
-    artifact::KBC_ARTIFACT_FORMAT_VERSION,
-    disassembly::PreparedDisassembly,
-    program::{BytecodeProgram, ModuleRef},
+    artifact::KBC_ARTIFACT_FORMAT_VERSION, disassembly::PreparedDisassembly, program::ModuleRef,
 };
-use kagari_exec::{
-    abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
-    declarations::host::PathAccess,
-    updates::UpdateEvidence,
-};
+use kagari_exec::abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
@@ -533,7 +527,7 @@ pub fn greet(player: Player) -> String {
 }
 
 #[test]
-fn abi_fingerprints_change_with_public_signatures_and_path_descriptors() {
+fn abi_fingerprints_change_with_public_signatures() {
     let first = KbcArtifact::from_program(
         common::bytecode_ok("pub fn main() -> i32 { 1 }"),
         ArtifactBuildOptions::default(),
@@ -559,67 +553,6 @@ fn abi_fingerprints_change_with_public_signatures_and_path_descriptors() {
         .find(|fingerprint| fingerprint.name == "function:main")
         .expect("public main ABI should be fingerprinted");
     assert_ne!(first_main.fingerprint, second_main.fingerprint);
-
-    let path_artifact = KbcArtifact::from_program(
-        BytecodeProgram {
-            exports: Default::default(),
-            update_evidence: UpdateEvidence {
-                source_manifest: None,
-                sources: vec![],
-                bodies: vec![],
-                initializers: vec![],
-                targets: vec![],
-                selections: vec![],
-            },
-            root: ModuleRef::new(0),
-            modules: vec![BytecodeModule {
-                types: vec![ValueType::HostHandle, ValueType::I32],
-                ..actor_path_module("health", PathAccess::ReadWrite)
-            }],
-        },
-        ArtifactBuildOptions::default(),
-        &Default::default(),
-    )
-    .unwrap();
-    assert_eq!(path_artifact.verification.typed_path_fingerprints.len(), 1);
-    assert_ne!(
-        path_artifact.verification.typed_path_fingerprints[0].fingerprint,
-        ArtifactFingerprint::empty()
-    );
-    assert_eq!(
-        path_artifact.verification.typed_path_fingerprints,
-        path_artifact.verification.loader.typed_path_fingerprints
-    );
-    let mut renamed = path_artifact.program.clone();
-    renamed.modules[0].paths[0].debug_name = "diagnostic label only".into();
-    let renamed = KbcArtifact::from_program(
-        renamed,
-        ArtifactBuildOptions::default(),
-        &Default::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        path_artifact.verification.typed_path_fingerprints,
-        renamed.verification.typed_path_fingerprints
-    );
-    let mut changed = renamed.program;
-    let module = &mut changed.modules[0];
-    module.path_declarations[0].schema_epoch += 1;
-    module.paths[0].contract_fingerprint = module.path_declarations[0]
-        .contract(&module.external_types)
-        .unwrap()
-        .fingerprint()
-        .unwrap();
-    let changed = KbcArtifact::from_program(
-        changed,
-        ArtifactBuildOptions::default(),
-        &Default::default(),
-    )
-    .unwrap();
-    assert_ne!(
-        path_artifact.verification.typed_path_fingerprints,
-        changed.verification.typed_path_fingerprints
-    );
 }
 
 #[test]

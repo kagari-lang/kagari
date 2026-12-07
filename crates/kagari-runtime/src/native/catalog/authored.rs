@@ -278,9 +278,8 @@ impl DeclarationCatalog {
             for id in other
                 .implementations
                 .keys()
-                .cloned()
-                .chain(other.declarations.keys().cloned())
-                .chain(other.paths.keys().cloned())
+                .chain(other.declarations.keys())
+                .chain(other.host_fields.iter().map(|field| field.field()))
             {
                 if self.authored.contains_key(id.module()) {
                     return Err(conflict(

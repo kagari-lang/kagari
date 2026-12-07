@@ -154,13 +154,9 @@ impl FrameStack {
                         if matches!(frame.native_entry, NativeEntryState::Running) {
                             return Ok(false);
                         }
-                        if !walk.frame(slots, self.session, frame.slots().banks, resources)? {
-                            return Ok(false);
-                        }
+                        walk.frame(slots, self.session, frame.slots().banks, resources)?;
                     }
-                    if !walk.remaining(slots, self.session, resources)? {
-                        return Ok(false);
-                    }
+                    walk.remaining(slots, self.session, resources)?;
                     if has_control_roots {
                         let state = resources
                             .sessions

@@ -81,7 +81,7 @@ pub(crate) fn admit<'a>(
                 native_declarations: module.native_declarations().unwrap(),
                 native_storage: vec![],
                 host_schemas: vec![],
-                host_paths: module.paths.clone(),
+                host_fields: module.host_fields.clone(),
             };
             for ty in &module.types {
                 let target = match ty.kind {

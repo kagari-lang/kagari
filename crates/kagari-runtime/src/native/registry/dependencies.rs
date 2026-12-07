@@ -464,7 +464,7 @@ mod tests {
     use kagari_exec::declarations::{
         FnDecl, TypeDeclaration, TypeDef, TypeDefKind,
         callable::CallableImplementation,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
         module::{ImplDecl, ModuleDecl},
     };
     use kagari_exec::{
@@ -726,7 +726,6 @@ mod tests {
             kind: TypeDefKind::Host(HostTypePolicy {
                 ownership: HostTypeOwnership::HostRoot,
                 reflection: HostReflectionPolicy::Metadata,
-                path_access: PathAccess::ReadWrite,
             }),
             generic_params: vec![],
             bounds: vec![],

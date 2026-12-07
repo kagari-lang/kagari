@@ -119,7 +119,6 @@ impl Fixture {
                         parents: vec![],
                     }],
                     native_declarations: vec![NativeDeclaration {
-                        path_operation: None,
                         declaration: declaration.clone(),
                         concrete_result: None,
                         callable_requirements: vec![],
@@ -212,7 +211,7 @@ fn field() -> FieldRef {
 }
 
 #[test]
-fn data_movement_aggregate_path_and_control_flow_operands_are_complete() {
+fn data_movement_aggregate_host_field_and_control_flow_operands_are_complete() {
     let fixture = Fixture::new();
     let cases = vec![
         (
@@ -478,53 +477,20 @@ fn data_movement_aggregate_path_and_control_flow_operands_are_complete() {
             "write_aggregate_index base=s1, index=s2, value=s3",
         ),
         (
-            BytecodeInstruction::ReadPath {
+            BytecodeInstruction::HostGetField {
                 dst: r(0),
-                root_or_view: r(1),
-                path: PathId::new(6),
-                dynamic_args: vec![r(3), r(2)],
+                receiver: r(1),
+                field: HostFieldId::new(6),
             },
-            "read_path s0, root_or_view=s1, @1:path#6, dynamic_args=[s3, s2]",
+            "host_get_field s0, receiver=s1, @1:host_field#6",
         ),
         (
-            BytecodeInstruction::SetPath {
-                root_or_view: r(1),
-                path: PathId::new(6),
-                dynamic_args: vec![r(3), r(2)],
+            BytecodeInstruction::HostSetField {
+                receiver: r(1),
+                field: HostFieldId::new(6),
                 value: r(4),
             },
-            "set_path root_or_view=s1, @1:path#6, dynamic_args=[s3, s2], value=s4",
-        ),
-        (
-            BytecodeInstruction::ModifyPath {
-                dst: Some(r(0)),
-                root_or_view: r(1),
-                path: PathId::new(6),
-                dynamic_args: vec![r(3), r(2)],
-                op: BinaryOp::IdentityEq,
-                value: r(4),
-            },
-            "modify_path dst=s0, root_or_view=s1, @1:path#6, dynamic_args=[s3, s2], op=identity_eq, value=s4",
-        ),
-        (
-            BytecodeInstruction::ModifyPath {
-                dst: None,
-                root_or_view: r(1),
-                path: PathId::new(6),
-                dynamic_args: vec![],
-                op: BinaryOp::Add,
-                value: r(4),
-            },
-            "modify_path dst=none, root_or_view=s1, @1:path#6, dynamic_args=[], op=add, value=s4",
-        ),
-        (
-            BytecodeInstruction::MakePathView {
-                dst: r(0),
-                root_or_view: r(1),
-                path: PathId::new(6),
-                dynamic_args: vec![r(3), r(2)],
-            },
-            "make_path_view s0, root_or_view=s1, @1:path#6, dynamic_args=[s3, s2]",
+            "host_set_field receiver=s1, @1:host_field#6, value=s4",
         ),
         (
             BytecodeInstruction::Jump {

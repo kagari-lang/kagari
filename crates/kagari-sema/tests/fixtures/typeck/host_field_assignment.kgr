@@ -1,0 +1,28 @@
+host struct Counter {
+    var tick: i32,
+}
+
+struct Script {
+    var value: i32,
+}
+
+native struct Cell {
+    var value: i32,
+}
+
+host struct World {
+    val counter: Counter,
+    val script: Script,
+    val cell: Cell,
+}
+
+fn allowed(world: World, counter: Counter) {
+    counter.tick = counter.tick + 1;
+    world.script.value += counter.tick;
+    world.cell.value += 1;
+}
+
+fn rejected(world: World, counter: Counter) {
+    counter.tick += 1;
+    world.counter.tick <<= 1u32;
+}

@@ -34,11 +34,7 @@ impl DefinitionReferences for ModuleDecl {
     ) -> Result<(), DefinitionReferenceError> {
         check_cancel(cancel)?;
         self.types.visit_definition_ids(visit, cancel)?;
-        for (id, operation) in &self.path_operations {
-            visit(id)?;
-            operation.visit_definition_ids(visit, cancel)?;
-        }
-        self.paths.visit_definition_ids(visit, cancel)?;
+        self.host_fields.visit_definition_ids(visit, cancel)?;
         for id in self.exports.values() {
             check_cancel(cancel)?;
             visit(id)?;

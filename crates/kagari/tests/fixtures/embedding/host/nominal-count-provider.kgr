@@ -1,3 +1,0 @@
-pub host struct Item {
-    pub val count: i32,
-}

@@ -130,7 +130,6 @@ fn pair<'gc>(
                     | ObjectKind::Closure
                     | ObjectKind::Interface
                     | ObjectKind::HostRoot
-                    | ObjectKind::HostPath
             )
         )
     };

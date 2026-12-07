@@ -17,7 +17,7 @@ use kagari_exec::{
         },
         evidence::EvidenceRef,
     },
-    declarations::{FnDecl, TypeDef, path::HostPathSegmentDeclaration},
+    declarations::{FnDecl, TypeDef},
     exec_types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, key_limits::KeyResource,
         named::NamedContract,
@@ -202,16 +202,6 @@ pub(super) fn module_nested_count_limit(module: &BytecodeModule, total: &mut usi
         }
     }
 
-    for path in module.path_declarations.iter().chain(
-        module
-            .native_declarations
-            .iter()
-            .filter_map(|d| d.path_operation.as_ref().map(|op| &op.path)),
-    ) {
-        if !add(path.segments.len()) {
-            return false;
-        }
-    }
     for declaration in &module.private_types {
         if !add_type_definition(&declaration.definition, &mut add) {
             return false;
@@ -442,28 +432,7 @@ pub(super) fn module_abi_type_limit(module: &BytecodeModule) -> bool {
     {
         return false;
     }
-    if !module
-        .path_declarations
-        .iter()
-        .chain(
-            module
-                .native_declarations
-                .iter()
-                .filter_map(|d| d.path_operation.as_ref().map(|op| &op.path)),
-        )
-        .all(|path| {
-            path.segments.len() <= 256
-                && path.segments.iter().all(|segment| match segment {
-                    HostPathSegmentDeclaration::Field(_) => true,
-                    HostPathSegmentDeclaration::Index(index) => {
-                        valid(&index.collection) && valid(&index.index) && valid(&index.result)
-                    }
-                    HostPathSegmentDeclaration::Virtual(step) => valid(&step.result),
-                })
-        })
-    {
-        return false;
-    }
+
     module
         .native_imports
         .iter()
@@ -606,14 +575,13 @@ pub(super) fn program_count_limit(program: &BytecodeProgram) -> Option<&'static 
                 module.external_types.len(),
                 module.native_imports.len(),
                 module.native_declarations.len(),
-                module.path_declarations.len(),
+                module.host_fields.len(),
                 module.module_slots.len(),
                 module.constants.len(),
                 module.types.len(),
                 module.structures.len(),
                 module.enumerations.len(),
                 module.interface_tables.len(),
-                module.paths.len(),
                 module.function_table.len(),
                 module.public_items.len(),
                 module.private_types.len(),
@@ -741,11 +709,9 @@ pub(super) fn artifact_count_limit(artifact: &KbcArtifact) -> Option<&'static st
         verification.function_layouts.len(),
         verification.function_effects.len(),
         verification.control_flow_targets.len(),
-        verification.typed_path_fingerprints.len(),
         verification.public_abi_fingerprints.len(),
         verification.dependency_fingerprints.len(),
         verification.loader.dependency_fingerprints.len(),
-        verification.loader.typed_path_fingerprints.len(),
         verification.loader.public_abi_fingerprints.len(),
     ]) || tables
         .sections

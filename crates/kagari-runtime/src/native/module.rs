@@ -4,7 +4,7 @@ mod tests;
 use crate::{
     Runtime,
     error::RuntimeError,
-    host::HostPathAdapter,
+    host::fields::HostFieldBinding,
     native::{
         binding::{NativeBinding, NativeResult},
         catalog::DeclarationCatalog,
@@ -18,8 +18,8 @@ use kagari_base::{
 };
 use kagari_core_image::owns as is_builtin_owner;
 use kagari_exec::declarations::{
-    TraitDef, TypeDefKind, callable::CallableImplementation, module::ModuleDecl,
-    path::HostPathDeclaration,
+    TraitDef, TypeDeclaration, TypeDefKind, callable::CallableImplementation, host::HostFieldRef,
+    module::ModuleDecl,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -41,7 +41,7 @@ pub struct NativeModule {
     explicit_owner_pins: Arc<BTreeSet<DefinitionId>>,
     pub(super) authored_seed: Option<DeclarationCatalog>,
     storage: Arc<BTreeMap<DefinitionId, NativeStorage>>,
-    path_bindings: Arc<BTreeMap<DefinitionId, Vec<HostPathAdapter>>>,
+    host_field_bindings: Arc<BTreeMap<HostFieldRef, HostFieldBinding>>,
 }
 
 impl NativeModule {
@@ -49,7 +49,7 @@ impl NativeModule {
         declaration: ModuleDecl,
         bindings: Vec<(DefinitionId, NativeBinding)>,
         storage: BTreeMap<DefinitionId, NativeStorage>,
-        path_bindings: Vec<(HostPathDeclaration, HostPathAdapter)>,
+        host_field_bindings: Vec<(HostFieldRef, HostFieldBinding)>,
         explicit_owner_pins: BTreeSet<DefinitionId>,
         providers: &DeclarationCatalog,
     ) -> NativeResult<Self> {
@@ -59,27 +59,7 @@ impl NativeModule {
         providers.validate_module_shape(&declaration)?;
 
         let mut owned = DeclarationCatalog::declared([&declaration])?;
-        let mut path_bindings = path_bindings;
-        let mut indexed_paths = BTreeMap::new();
-        for (root, paths) in owned.paths.iter() {
-            let mut adapters = Vec::with_capacity(paths.len());
-            for path in paths {
-                let Some(index) = path_bindings.iter().position(|(bound, _)| bound == path) else {
-                    return Err(RuntimeError::metadata_conflict(
-                        "missing manual path binding",
-                    ));
-                };
-                let (_, adapter) = path_bindings.remove(index);
-                adapter.check_access(path.access)?;
-                adapters.push(adapter);
-            }
-            indexed_paths.insert(root.clone(), adapters);
-        }
-        if !path_bindings.is_empty() {
-            return Err(RuntimeError::metadata_conflict(
-                "unknown or duplicate manual path binding",
-            ));
-        }
+        let host_field_bindings = check_host_field_bindings(&owned, host_field_bindings)?;
         owned.copy_rust_types(providers)?;
         let mut entries = BTreeMap::new();
         for declaration in owned.declarations.values() {
@@ -113,7 +93,7 @@ impl NativeModule {
         }
         let mut available = owned.clone();
         available.merge(providers)?;
-        available.validate_paths()?;
+
         available.validate_module_declarations(&declaration)?;
         // Owned traits and implementation bounds are common to every binding.
         // A binding extends this closed seed only with its own signature/proofs.
@@ -199,7 +179,7 @@ impl NativeModule {
             explicit_owner_pins: Arc::new(explicit_owner_pins),
             authored_seed: providers.nonempty_authored_contracts(),
             storage: Arc::new(storage),
-            path_bindings: Arc::new(indexed_paths),
+            host_field_bindings: Arc::new(host_field_bindings),
         })
     }
 
@@ -273,7 +253,7 @@ impl NativeModule {
             module.publish_bindings(&mut staged, &contracts)?;
         }
         contracts.validate_callable_contracts()?;
-        contracts.validate_paths()?;
+
         staged.metadata = staged.metadata.prepare(&contracts)?;
         *registry = staged;
         Ok(())
@@ -337,16 +317,8 @@ impl NativeModule {
         } else {
             registry.required_source_traits.insert(owner, expected);
         }
-        for (root, adapters) in self.path_bindings.iter() {
-            if registry
-                .path_bindings
-                .insert(root.clone(), adapters.clone())
-                .is_some()
-            {
-                return Err(RuntimeError::metadata_conflict(
-                    "duplicate manual path owner",
-                ));
-            }
+        for (reference, binding) in self.host_field_bindings.iter() {
+            registry.install_host_field(reference.clone(), binding.clone())?;
         }
         Ok(())
     }
@@ -381,6 +353,44 @@ impl NativeModule {
             .definition(DefinitionKind::Trait, name)
             .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))
     }
+}
+
+fn check_host_field_bindings(
+    owned: &DeclarationCatalog,
+    bindings: Vec<(HostFieldRef, HostFieldBinding)>,
+) -> NativeResult<BTreeMap<HostFieldRef, HostFieldBinding>> {
+    let mut owners = BTreeMap::new();
+    let mut checked = BTreeMap::new();
+    for (reference, binding) in bindings {
+        if !owned.host_fields.contains(&reference) || checked.contains_key(&reference) {
+            return Err(RuntimeError::metadata_conflict(
+                "unknown or duplicate Host field binding",
+            ));
+        }
+        let owner = owners
+            .entry(reference.owner().clone())
+            .or_insert_with_key(|id| TypeDeclaration {
+                declaration: id.clone(),
+                definition: owned
+                    .types
+                    .get(id)
+                    .expect("validated local Host field owner")
+                    .clone(),
+            });
+        let field = reference
+            .resolve(owner)
+            .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
+        binding
+            .check_schema(field)
+            .map_err(|error| RuntimeError::metadata_conflict(error.to_string()))?;
+        checked.insert(reference, binding);
+    }
+    if checked.len() != owned.host_fields.len() {
+        return Err(RuntimeError::metadata_conflict(
+            "missing Host field binding",
+        ));
+    }
+    Ok(checked)
 }
 
 fn retained_source_trait<'a>(

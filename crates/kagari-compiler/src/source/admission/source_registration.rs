@@ -14,14 +14,14 @@ use kagari_exec::{
         FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
         callable::CallableImplementation,
         executable::ExecutableModule,
+        host::HostFieldRef,
         native::NativeStorageLayout,
-        path::{HostPathDeclaration, HostPathSegmentDeclaration},
         verify::{DeclarationValidationError, type_definition_valid, validate_native_declarations},
     },
     native_import::foundation::FoundationNative,
 };
 use kagari_hir::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     hir::item::{Item, adt::NativeTypeDeclaration, function::FunctionImplementation},
 };
 use kagari_sema::{
@@ -42,7 +42,7 @@ use std::slice;
 #[derive(Default)]
 pub(super) struct ProviderEvidence {
     pub(super) host_schemas: Vec<TypeDeclaration>,
-    pub(super) host_paths: Vec<HostPathDeclaration>,
+    pub(super) host_fields: Vec<HostFieldRef>,
     pub(super) natives: HashMap<DefinitionId, NativeDeclaration>,
 }
 
@@ -63,19 +63,21 @@ impl ProviderEvidence {
             match_storage(module, &catalog, Vec::new(), cancel)?;
             return Ok(Self::default());
         };
-        let records = project_records(module, provider, contains, cancel)?;
-        let host_schemas = match_schemas(module, &catalog, records.host_schemas, cancel)?;
-        match_paths(
-            &host_schemas,
-            &records.host_paths,
-            &records.native_declarations,
-            cancel,
-        )?;
+        let mut records = project_records(module, provider, contains, cancel)?;
+        records.host_schemas = match_schemas(module, &catalog, records.host_schemas, cancel)?;
+        records
+            .validate_host_fields(cancel)
+            .map_err(|error| match error {
+                DefinitionReferenceError::InvalidContract => AdmissionError::InvalidModule(
+                    "invalid executable Host schema or field registration",
+                ),
+                error => AdmissionError::invalid_evidence(error),
+            })?;
         let natives = match_callables(module, records.native_declarations, cancel)?;
         match_storage(module, &catalog, records.native_storage, cancel)?;
         Ok(Self {
-            host_schemas,
-            host_paths: records.host_paths,
+            host_schemas: records.host_schemas,
+            host_fields: records.host_fields,
             natives,
         })
     }
@@ -95,7 +97,7 @@ fn project_records(
     if records
         .host_schemas
         .len()
-        .saturating_add(records.host_paths.len())
+        .saturating_add(records.host_fields.len())
         .saturating_add(records.native_declarations.len())
         .saturating_add(records.native_storage.len())
         > 4096
@@ -304,8 +306,8 @@ fn match_schemas(
         if !matches!(ty.kind, TypeDefKind::Host(_))
             || !checked.generic_params.is_empty()
             || !checked.bounds.is_empty()
+            || !ty.generic_params.is_empty()
             || !ty.bounds.is_empty()
-            || !type_definition_valid(ty, id, cancel)
             || ty.fields.len() != checked.fields.len()
             || ty
                 .fields
@@ -333,52 +335,6 @@ fn match_schemas(
         ));
     }
     Ok(result)
-}
-
-fn match_paths(
-    schemas: &[TypeDeclaration],
-    paths: &[HostPathDeclaration],
-    callables: &[NativeDeclaration],
-    cancel: &CancellationToken,
-) -> Result<(), AdmissionError> {
-    let mut exact = HashSet::default();
-    let mut field_paths = HashSet::default();
-    let roots = schemas
-        .iter()
-        .map(|schema| schema.declaration.clone())
-        .collect::<HashSet<_>>();
-    for path in paths {
-        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-        if !roots.contains(&path.root) {
-            return Err(AdmissionError::InvalidModule(
-                "provider path root has no owned Host schema",
-            ));
-        }
-        if !exact.insert(path)
-            || path
-                .segments
-                .iter()
-                .all(|segment| matches!(segment, HostPathSegmentDeclaration::Field(_)))
-                && !field_paths.insert((path.root.clone(), &path.segments))
-        {
-            return Err(AdmissionError::InvalidModule(
-                "duplicate or ambiguous provider Host path",
-            ));
-        }
-    }
-    for native in callables {
-        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-        if native
-            .path_operation
-            .as_ref()
-            .is_some_and(|operation| !exact.contains(&operation.path))
-        {
-            return Err(AdmissionError::InvalidModule(
-                "Native path operation has no registered provider path",
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn match_callables(
@@ -489,7 +445,6 @@ fn validate_foundation_native(
             implementation: CallableImplementation::Native(authored.declaration().clone()),
             signature,
         },
-        path_operation: None,
         concrete_result: None,
         callable_requirements: Vec::new(),
     };

@@ -47,7 +47,7 @@ impl DeclarationCatalog {
         }
         catalog.check_implementations(modules.iter().copied())?;
         catalog.validate_callable_contracts()?;
-        catalog.validate_paths()?;
+
         Ok(catalog)
     }
 
@@ -217,21 +217,7 @@ impl DeclarationCatalog {
                     .map_err(conflict)?;
                 result.insert_implementation(id, implementation)?;
             }
-            let mut paths = BTreeMap::<_, Vec<_>>::new();
-            for path in &module.paths {
-                paths
-                    .entry(path.root.clone())
-                    .or_default()
-                    .push(path.clone());
-            }
-            for (root, paths) in paths {
-                insert_contract(
-                    &mut result.paths,
-                    root,
-                    paths,
-                    "conflicting native root path contracts",
-                )?;
-            }
+            Arc::make_mut(&mut result.host_fields).extend(module.host_fields.iter().cloned());
         }
         Ok(result)
     }
@@ -341,11 +327,9 @@ impl DeclarationCatalog {
             &other.source_impls,
             "conflicting authored implementation contracts",
         )?;
-        merge_records(
-            &mut self.paths,
-            &other.paths,
-            "conflicting native root path contracts",
-        )?;
+        if !other.host_fields.is_empty() {
+            Arc::make_mut(&mut self.host_fields).extend(other.host_fields.iter().cloned());
+        }
         if !other.documentation.is_empty() {
             Arc::make_mut(&mut self.documentation).extend(
                 other
@@ -417,7 +401,7 @@ impl DeclarationCatalog {
             && subset(&self.declarations, &installed.declarations)
             && subset(&self.implementations, &installed.implementations)
             && subset(&self.source_impls, &installed.source_impls)
-            && subset(&self.paths, &installed.paths))
+            && self.host_fields.is_subset(&installed.host_fields))
     }
 
     pub(crate) fn check_implementations<'a>(

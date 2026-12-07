@@ -2,7 +2,10 @@ use super::*;
 use kagari_bytecode::program::verified::VerifiedBytecodeProgram;
 use kagari_compiler::{
     bytecode::lower_program_to_bytecode,
-    source::{admission::CheckedCompilation, program::lower_program_to_mir},
+    source::{
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
+        program::lower_program_to_mir,
+    },
 };
 use kagari_exec::{
     abi::{
@@ -25,15 +28,19 @@ use rstest::rstest;
 use std::{sync::Arc, thread};
 
 fn mir(source: &str) -> VerifiedMirProgram {
-    let cancel = Default::default();
+    mir_with_options(source, &Default::default())
+}
+
+pub(super) fn mir_with_options(source: &str, options: &MirLoweringOptions) -> VerifiedMirProgram {
+    let cancel = &options.cancel;
     let source = Arc::new(SourceFile::new("native.kgr", source));
     let root = source.id();
     let snapshot = SemanticDb::default()
-        .snapshot(SourceSnapshot::single_file(source), &cancel)
+        .snapshot(SourceSnapshot::single_file(source), cancel)
         .unwrap();
-    let checked = snapshot.check_program(root, &cancel).unwrap();
-    let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
-    lower_program_to_mir(&input, &Default::default()).unwrap()
+    let checked = snapshot.check_program(root, cancel).unwrap();
+    let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
+    lower_program_to_mir(&input, options).unwrap()
 }
 
 fn bytecode(program: &VerifiedMirProgram) -> VerifiedBytecodeProgram {

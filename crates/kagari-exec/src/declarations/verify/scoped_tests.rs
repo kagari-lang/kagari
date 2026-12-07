@@ -204,7 +204,6 @@ fn structured_extras_validate_nominal_types_in_both_native_and_script_routes() {
     let mut declaration = NativeDeclaration {
         declaration: native.clone(),
         function: function.clone(),
-        path_operation: None,
         concrete_result: Some(concrete.clone()),
         callable_requirements: vec![NativeCallableRequirement {
             receiver: concrete.clone(),
@@ -380,7 +379,6 @@ fn native_declarations_validate_scoped_binders_and_canonical_constraints() {
         position: 0,
     });
     let mut declaration = NativeDeclaration {
-        path_operation: None,
         declaration: function.clone(),
         concrete_result: None,
         callable_requirements: vec![],

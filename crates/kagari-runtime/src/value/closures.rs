@@ -10,7 +10,6 @@ use crate::{
     value::{
         carriers::{ManagedRepresentation, ScopedValue, StoredValue},
         kind::ObjectKind,
-        properties::ValueProperties,
     },
 };
 use kagari_bytecode::module::CallableTarget;
@@ -79,11 +78,6 @@ impl ClosureObject {
                 return Err(GcError::Representation);
             }
             CallableTarget::Native(_) => {}
-        }
-        for value in captures {
-            if !ValueProperties::of(cx, *value)?.retainable {
-                return Err(GcError::Representation);
-            }
         }
         // SAFETY: typed supplying state and every captured carrier enter through
         // Init. Partial construction drops inert backing; no owner is published

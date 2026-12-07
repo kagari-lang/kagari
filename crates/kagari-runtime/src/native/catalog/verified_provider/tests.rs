@@ -228,7 +228,6 @@ fn compile(cancel: &CancellationToken) -> VerifiedBytecodeProgram {
                             host_policy: None,
                             method_policy: Default::default(),
                         },
-                        path_operation: None,
                         concrete_result: None,
                         callable_requirements: vec![],
                     })
@@ -258,7 +257,7 @@ fn compile(cancel: &CancellationToken) -> VerifiedBytecodeProgram {
                     })
                     .collect(),
                 host_schemas: vec![],
-                host_paths: vec![],
+                host_fields: vec![],
             }
         })
         .collect::<Vec<_>>();

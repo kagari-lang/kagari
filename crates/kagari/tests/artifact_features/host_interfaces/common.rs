@@ -17,7 +17,7 @@ use kagari_exec::declarations::{
     TypeDeclaration, TypeDef, TypeDefKind,
     host::{
         HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-        HostTypeOwnership, HostTypePolicy, PathAccess,
+        HostTypeOwnership, HostTypePolicy,
     },
 };
 use kagari_runtime::{
@@ -209,7 +209,7 @@ impl Provider {
                 vec![bindings],
                 HostRegistrations {
                     types,
-                    paths: vec![],
+                    fields: vec![],
                 },
                 &Default::default(),
             )
@@ -284,7 +284,6 @@ pub fn host_type(
     owner: &ModuleIdentity,
     name: &str,
     ownership: HostTypeOwnership,
-    path_access: PathAccess,
 ) -> TypeDeclaration {
     let root = DefinitionId::root(owner.clone()).unwrap();
     let declaration = root.child(DefinitionKind::HostType, name, 0).unwrap();
@@ -295,7 +294,6 @@ pub fn host_type(
             kind: TypeDefKind::Host(HostTypePolicy {
                 ownership,
                 reflection: HostReflectionPolicy::Hidden,
-                path_access,
             }),
             generic_params: vec![],
             bounds: vec![],
@@ -306,12 +304,7 @@ pub fn host_type(
 }
 
 pub fn counter_type(owner: &ModuleIdentity) -> TypeDeclaration {
-    host_type(
-        owner,
-        "Counter",
-        HostTypeOwnership::HostRoot,
-        PathAccess::ReadOnly,
-    )
+    host_type(owner, "Counter", HostTypeOwnership::HostRoot)
 }
 
 pub fn bind_host(

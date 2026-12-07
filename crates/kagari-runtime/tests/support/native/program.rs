@@ -295,7 +295,7 @@ pub fn free_function_program(module: &ModuleDecl) -> BytecodeProgram {
     ) && ty.generic_params.is_empty()));
     assert!(module.traits.is_empty());
     assert!(module.implementations.is_empty());
-    assert!(module.paths.is_empty());
+    assert!(module.host_fields.is_empty());
     let native_declarations = module.native_declarations().unwrap();
     let native_imports = native_declarations
         .iter()

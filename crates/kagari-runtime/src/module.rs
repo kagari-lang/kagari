@@ -1,7 +1,7 @@
 use crate::{
     cache::ReloadDependencySnapshot,
     error::{RuntimeError, reason::CancellationReason},
-    host::{HostPathDescriptorId, HostRegistryId},
+    host::{HostRegistryId, fields::BoundHostField},
     metadata::TypeId,
     module::{
         dispatch::{
@@ -60,7 +60,7 @@ mod tests;
 
 use kagari_bytecode::{
     artifact::{ArtifactFingerprint, ArtifactValidationError},
-    instruction::{EnumId, PathId, StructId},
+    instruction::{EnumId, StructId},
     module::BytecodeModule,
     program::{
         BytecodeProgram, ModuleRef,
@@ -438,7 +438,7 @@ pub struct LinkedModule {
     registry_owner: HostRegistryId,
     host_types: HashMap<DefinitionId, TypeId>,
     static_contracts: Vec<StaticContract>,
-    pub(crate) host_paths: Vec<HostPathDescriptorId>,
+    host_fields: Vec<BoundHostField>,
 }
 
 /// Runtime-linked capabilities and immutable native nominal authority for a publication.
@@ -453,7 +453,7 @@ pub(crate) struct LinkedProgramBindings {
 pub(crate) struct LinkedHostBindings {
     pub types: HashMap<DefinitionId, TypeId>,
     pub native: Vec<Arc<LinkedNativeFunction>>,
-    pub paths: Vec<HostPathDescriptorId>,
+    pub fields: Vec<BoundHostField>,
 }
 
 impl Deref for ExecutableModule {
@@ -566,8 +566,12 @@ impl ExecutableModule {
         self.applied_enum_variant(id, &layout.arguments, variant)
     }
 
-    pub fn path_binding(&self, path: PathId) -> Option<HostPathDescriptorId> {
-        self.host_paths.get(path.index()).copied()
+    pub(crate) fn host_field_binding(&self, index: usize) -> Option<&BoundHostField> {
+        self.host_fields.get(index)
+    }
+
+    pub(crate) fn matches_host_bindings(&self, current: &LinkedHostBindings) -> bool {
+        self.host_types == current.types && self.host_fields == current.fields
     }
 
     pub(crate) fn belongs_to(&self, owner: HostRegistryId) -> bool {
@@ -883,7 +887,7 @@ impl ModuleStore {
                 let LinkedHostBindings {
                     types,
                     native,
-                    paths,
+                    fields,
                 } = host_bindings;
                 native_links.push(native);
                 let static_contracts = bytecode
@@ -899,7 +903,7 @@ impl ModuleStore {
                     registry_owner: installation.registry_owner,
                     host_types: types,
                     static_contracts,
-                    host_paths: paths,
+                    host_fields: fields,
                 })
             })
             .collect::<Result<Vec<_>, RuntimeError>>()?;

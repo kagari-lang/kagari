@@ -1,15 +1,12 @@
-use crate::tests::bytecode::{path_fixtures::actor_path_module, *};
+use crate::tests::bytecode::*;
 use crate::tests::common::lower_root;
 use kagari_bytecode::instruction::Slot;
-use kagari_exec::{declarations::host::PathAccess, effects::EffectSet};
 use kagari_mir::{
     ids::{BlockId, TempId},
     instruction::{Constant, Instruction, MirValue, Terminator},
 };
 
-use kagari_bytecode::{
-    instruction::ConstantOperand, module::FunctionRecord, program::verify_program,
-};
+use kagari_bytecode::{instruction::ConstantOperand, program::verify_program};
 
 #[test]
 fn char_constants_keep_distinct_pool_domains_and_slot_types() {
@@ -454,76 +451,6 @@ fn main() -> () {
         BytecodeInstruction::ReadAggregateField { field, .. }
             if bytecode.modules[bytecode.root.index()].structures.get(field.structure.index()).and_then(|layout| layout.fields.get(field.slot as usize)).is_some_and(|record| record.name == "x")
     )));
-}
-
-#[test]
-fn verifier_accepts_resolved_typed_path_instructions() {
-    let mut module = BytecodeModule {
-        types: vec![ValueType::HostHandle, ValueType::I32],
-        function_table: vec![FunctionRecord {
-            id: FunctionRef::new(0),
-            identity: None,
-            name: "read_health".to_owned(),
-            params: vec![ValueType::HostHandle],
-            return_type: ValueType::I32,
-            effects: EffectSet::path_read(),
-        }],
-        functions: vec![{
-            let parameter_base: usize = 2;
-            let fixture_instructions = vec![
-                BytecodeInstruction::ReadPath {
-                    dst: Slot::new(1),
-                    root_or_view: Slot::new(2),
-                    path: PathId::new(0),
-                    dynamic_args: Vec::new(),
-                },
-                BytecodeInstruction::Return(Some(Slot::new(1))),
-            ];
-            let mut fixture_metadata: kagari_bytecode::module::FunctionMetadata =
-                FunctionMetadata {
-                    params: vec![ValueType::HostHandle],
-                    return_type: ValueType::I32,
-                    effects: EffectSet::path_read(),
-                    slots: [
-                        vec![ValueType::HostHandle, ValueType::I32],
-                        vec![ValueType::HostHandle],
-                    ]
-                    .concat(),
-                    ..Default::default()
-                };
-            if fixture_metadata.parameter_slots.is_empty() {
-                fixture_metadata.parameter_slots =
-                    (0..1).map(|i| Slot::new(parameter_base + i)).collect();
-            }
-            if fixture_metadata.origins.is_empty() {
-                fixture_metadata.origins = (0..fixture_instructions.len())
-                    .map(|instruction| kagari_bytecode::module::InstructionOrigin {
-                        span: Default::default(),
-                        line: None,
-                        column: None,
-                        instruction,
-                    })
-                    .collect();
-            }
-            BytecodeFunction {
-                id: FunctionRef::new(0),
-                identity: None,
-                name: "read_health".to_owned(),
-                parameter_count: 1,
-                slot_count: u32::try_from(fixture_metadata.slots.len()).unwrap(),
-                metadata: fixture_metadata,
-                instructions: fixture_instructions,
-            }
-        }],
-        ..actor_path_module("health", PathAccess::ReadWrite)
-    };
-
-    assert_eq!(verify_module(&module, &Default::default()), Ok(()));
-    module.paths[0].root_ty = ValueType::HeapObject;
-    assert_eq!(
-        verify_module(&module, &Default::default()),
-        Err(BytecodeVerificationError::InvalidPathLayout)
-    );
 }
 
 #[test]

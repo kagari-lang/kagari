@@ -5,8 +5,6 @@ mod authored_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
-mod path_operation_tests;
-#[cfg(test)]
 mod tests;
 
 mod named;
@@ -437,7 +435,6 @@ fn declared_native_functions<'a>(
             }
             let function = function_abi(module, catalog, function)?;
             Some(NativeDeclaration {
-                path_operation: None,
                 declaration: declaration.clone(),
                 function,
                 concrete_result: None,
@@ -469,7 +466,6 @@ pub(super) fn native_declarations(
                 .admitted_native_declaration(&method.id)
                 .cloned()
                 .unwrap_or_else(|| NativeDeclaration {
-                    path_operation: None,
                     declaration: method.id.clone(),
                     function: traits::declared_method(module, catalog, method),
                     concrete_result: None,

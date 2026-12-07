@@ -97,7 +97,7 @@ fn load() -> Result<CoreImage, String> {
                 native_declarations,
                 native_storage,
                 host_schemas: vec![],
-                host_paths: vec![],
+                host_fields: vec![],
             });
         }
     }

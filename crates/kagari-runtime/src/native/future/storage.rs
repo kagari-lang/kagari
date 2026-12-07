@@ -7,7 +7,6 @@ use crate::{
     value::{
         carriers::{ScopedValue, StoredValue},
         kind::ObjectKind,
-        properties::ValueProperties,
     },
 };
 use kagari_gc::{
@@ -55,14 +54,6 @@ impl ColdObject {
             // Retain fixed executable evidence rather than unrelated captures
             // from another computation that supplied the conversion's metadata.
             return Err(GcError::Representation.into());
-        }
-        for (index, value) in captures.iter().enumerate() {
-            if index.is_multiple_of(1024) {
-                resources.poll_closed()?;
-            }
-            if !ValueProperties::of(cx, *value)?.retainable {
-                return Err(GcError::Representation.into());
-            }
         }
         // SAFETY: every captured field and exact body comes from protected input;
         // metadata publication below retains/scans every incomplete prefix.

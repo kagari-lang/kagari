@@ -58,7 +58,6 @@ fn only_declaration_records_grant_membership_to_exact_references() {
         native_declarations: vec![NativeDeclaration {
             declaration: declaration.clone(),
             function: entry("native", CallableImplementation::Native(binding.clone())),
-            path_operation: None,
             concrete_result: None,
             callable_requirements: vec![],
         }],
@@ -77,7 +76,6 @@ fn only_declaration_records_grant_membership_to_exact_references() {
                 .child(DefinitionKind::Function, "call", 0)
                 .unwrap(),
             function: call,
-            path_operation: None,
             concrete_result: None,
             callable_requirements: vec![],
         }],

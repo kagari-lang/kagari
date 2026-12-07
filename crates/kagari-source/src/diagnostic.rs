@@ -94,9 +94,6 @@ pub enum DiagnosticKind {
     InvalidGlobTarget {
         path: String,
     },
-    InvalidHostPath {
-        reason: String,
-    },
     GenericHostType {
         name: String,
     },
@@ -215,6 +212,7 @@ pub enum DiagnosticKind {
     InvalidAssignmentTarget {
         reason: String,
     },
+    CompoundAssignmentToHostField,
     AssignmentTypeMismatch {
         expected: String,
         found: String,
@@ -403,7 +401,6 @@ impl DiagnosticKind {
             Self::UnsupportedAttribute { .. } => "KG_ATTRIBUTE_UNSUPPORTED",
             Self::UnsupportedSyntax { .. } => "KG_SYNTAX_UNSUPPORTED",
             Self::InvalidGlobTarget { .. } => "KG_RESOLVE_INVALID_GLOB_TARGET",
-            Self::InvalidHostPath { .. } => "KG_HOST_PATH_INVALID",
             Self::GenericHostType { .. } => "KG_TYPE_GENERIC_HOST_TYPE",
             Self::InvalidReference { .. } => "KG_TYPE_INVALID_REFERENCE",
             Self::DuplicateImport { .. } => "KG_RESOLVE_DUPLICATE_IMPORT",
@@ -440,6 +437,7 @@ impl DiagnosticKind {
                 "KG_TYPE_STANDARD_CONSTRAINT_NOT_SATISFIED"
             }
             Self::InvalidAssignmentTarget { .. } => "KG_TYPE_INVALID_ASSIGNMENT_TARGET",
+            Self::CompoundAssignmentToHostField => "KG_TYPE_COMPOUND_ASSIGNMENT_TO_HOST_FIELD",
             Self::AssignmentTypeMismatch { .. } => "KG_TYPE_ASSIGNMENT_TYPE_MISMATCH",
             Self::ConditionTypeMismatch { .. } => "KG_TYPE_CONDITION_TYPE_MISMATCH",
             Self::BinaryOperandTypeMismatch { .. } => "KG_TYPE_BINARY_OPERAND_TYPE_MISMATCH",
@@ -566,7 +564,6 @@ impl Display for DiagnosticKind {
             Self::InvalidGlobTarget { path } => {
                 write!(f, "wildcard import target `{path}` is not a module")
             }
-            Self::InvalidHostPath { reason } => write!(f, "invalid host field path: {reason}"),
             Self::GenericHostType { name } => {
                 write!(f, "host struct `{name}` cannot declare generic parameters")
             }
@@ -700,6 +697,11 @@ impl Display for DiagnosticKind {
             Self::InvalidAssignmentTarget { reason } => {
                 write!(f, "invalid assignment target: {reason}")
             }
+            Self::CompoundAssignmentToHostField => f.write_str(
+                "compound assignment is not supported on Host fields; for a writable field, \
+                 use explicit read-compute-write (for example, `world.tick = world.tick + 1`), \
+                 which performs two independent accesses. Use a Host method for an atomic update",
+            ),
             Self::AssignmentTypeMismatch { expected, found } => write!(
                 f,
                 "assignment type mismatch: expected `{expected}`, found `{found}`"

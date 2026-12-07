@@ -296,7 +296,6 @@ fn type_name<'gc>(cx: &Scope<'gc>, value: ScopedValue<'gc>) -> Result<String, Gc
         Some(ObjectKind::Closure) => "closure",
         Some(ObjectKind::Cell) => "cell",
         Some(ObjectKind::HostRoot) => "host_root",
-        Some(ObjectKind::HostPath) => "host_path_view",
         Some(ObjectKind::Enum) => {
             return cx.read(object::<EnumObject>(cx, value)?, |value| {
                 let layout = value.layout();

@@ -11,5 +11,5 @@ fn read(value: Outer) -> i32 {
 }
 
 fn write(value: Outer) {
-    value.inner.host.related.count += 1;
+    value.inner.host.related.count = 1;
 }

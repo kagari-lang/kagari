@@ -168,12 +168,7 @@ impl Builder<'_, '_> {
         if let Some(scalar) = facts.scalar {
             return Ok(CheckedExprKind::Constant(scalar.clone()));
         }
-        if matches!(syntax, ExprKind::Field { .. })
-            && let Some(host) = self.host_read(id, span)?
-        {
-            self.expression(host.root)?;
-            return Ok(CheckedExprKind::HostRead(host));
-        }
+
         Ok(match syntax {
             ExprKind::Missing | ExprKind::Literal(_) => {
                 return Err(self.error(Some(span), "missing checked value"));
@@ -247,11 +242,20 @@ impl Builder<'_, '_> {
             }
             ExprKind::Field { receiver, .. } => {
                 self.expression(receiver)?;
-                CheckedExprKind::Field {
-                    receiver,
-                    field: self
-                        .require(facts.field, Some(span), "missing selected field")?
-                        .clone(),
+                let field = self.require(facts.field, Some(span), "missing selected field")?;
+                let receiver_ty = self.require(
+                    self.input
+                        .expression_facts(receiver)
+                        .and_then(|facts| facts.ty),
+                    Some(span),
+                    "missing checked field receiver type",
+                )?;
+                match self.host_field(receiver, &receiver_ty, field, span)? {
+                    Some(host) => CheckedExprKind::HostRead(host),
+                    None => CheckedExprKind::Field {
+                        receiver,
+                        field: field.clone(),
+                    },
                 }
             }
             ExprKind::Index { receiver, index } => {

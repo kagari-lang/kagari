@@ -1,7 +1,7 @@
 //! Complete value matching reads actual providers and preserves lexical type views.
 use crate::{
     Runtime,
-    error::{RuntimeError, RuntimeErrorKind},
+    error::RuntimeError,
     frame::{
         arguments::ArgumentError,
         types::{arguments::TypeArgument, compatibility::TypeView},
@@ -16,7 +16,7 @@ use crate::{
         arrays::ArrayObject,
         carriers::ScopedValue,
         closures::ClosureObject,
-        host_values::{HostRootObject, paths::HostPathObject},
+        host_values::HostRootObject,
         interfaces::InterfaceObject,
         kind::ObjectKind,
         native::NativeObject,
@@ -234,7 +234,7 @@ fn single<'gc, 'ty>(
             cx.read(object, |object| object.record().matches_view(expected))
         }
         TyKind::Host(id) => match LexicalDefinitions::new(expected.owner).host_type(id) {
-            Some(ty) => host_matches(cx, value, ty, host, resources)?,
+            Some(ty) => host_matches(cx, value, ty, host)?,
             None => false,
         },
         TyKind::Projection { .. } | TyKind::SelfType(_) => match expected.closed() {
@@ -253,40 +253,11 @@ fn host_matches<'gc>(
     value: ScopedValue<'gc>,
     expected: TypeId,
     host: &HostRegistry,
-    resources: &ResourceState,
-) -> Result<bool, CheckError> {
-    Ok(match value.kind() {
-        Some(ObjectKind::HostRoot) => {
-            let object = object::<HostRootObject>(cx, value)?;
-            let root = cx.read(object, HostRootObject::handle);
-            root.type_id() == expected && host.matches_root(root)
-        }
-        Some(ObjectKind::HostPath) => {
-            let object = object::<HostPathObject>(cx, value)?;
-            if cx.read(object, |object| object.facts().result) != expected {
-                return Ok(false);
-            }
-            valid_capability(host.validate_path_scoped(cx, object, resources)?)?
-        }
-        _ => false,
-    })
-}
-
-fn valid_capability(result: Result<(), RuntimeError>) -> Result<bool, CheckError> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(error)
-            if matches!(
-                error.kind(),
-                RuntimeErrorKind::Cancelled
-                    | RuntimeErrorKind::EngineFault
-                    | RuntimeErrorKind::ResourceLimitExceeded
-                    | RuntimeErrorKind::StackOverflow
-                    | RuntimeErrorKind::AllocationFailure
-            ) =>
-        {
-            Err(error.into())
-        }
-        Err(_) => Ok(false),
+) -> Result<bool, GcError> {
+    if value.kind() != Some(ObjectKind::HostRoot) {
+        return Ok(false);
     }
+    let object = object::<HostRootObject>(cx, value)?;
+    let root = cx.read(object, HostRootObject::handle);
+    Ok(root.type_id() == expected && host.matches_root(root))
 }

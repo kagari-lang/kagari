@@ -7,32 +7,10 @@ The main goal is to let Rust applications expose types and functions to Kagari w
 Runtime behavior is defined in [runtime.md](runtime.md).
 Execution behavior is defined in [execution.md](execution.md).
 
-Typed-path adapters provide `with_read`, `with_validate`, and `with_prepare_write`.
-The last callback returns a `PreparedHostPathWrite` containing a single commit
-action. The [failure contract](failure-semantics.md#modification-guarantees)
-defines preparation, reservation cleanup, ledger publication and fault isolation.
-Hosts inspect `Runtime::host_dirty_paths` after execution and clear consumed
-records explicitly. There is no synchronous dirty callback. A runnable example is
-`cargo run -p kagari-runtime --example atomic_host_path`; it declares and binds writable and readonly paths once, then checks atomic
-commit and dirty records without changing the readonly target.
-
-Read/prepare callbacks borrow ValueViews in their HostCallContext. Callback path
-contexts expose effective access, labeled dynamic arguments and an opaque protected
-base value; inspect_path reads that base's actual component without executing Host
-code. A read can return inline scalar values or text published with allocate_string.
-Borrowed Host/Runtime results cannot escape the callback scope.
-
-The direct Host API accepts genuine RootedValue inputs and returns genuine roots
-for reads/path construction. host_root_value wraps a registered external root;
-make_host_path_view builds the actual managed path from a root/path value and
-rooted dynamic arguments. The descriptor supplies dynamic-argument TypeId labels;
-Host source admission checks saved path labels against that registered descriptor.
-Inline scalar results have as_i32/as_i64 and corresponding
-typed getters. Dirty records own rooted base/argument/old/new values after commit.
-host_dirty_paths snapshots share that ownership; clearing Runtime's ledger does
-not release values still retained by a detached snapshot.
 Backend abstraction is defined in [codegen-backend.md](codegen-backend.md).
-Typed path mutation is defined in [typed-path-mutation.md](typed-path-mutation.md).
+For direct Host fields, see [registration](#host-field-registration),
+[reads and writes](#host-field-reads-and-writes), and
+[Kagari-side semantics](#kagari-side-semantics).
 
 ## Design Goals
 
@@ -40,7 +18,7 @@ Typed path mutation is defined in [typed-path-mutation.md](typed-path-mutation.m
 - support efficient access to Rust-owned data without copying large objects into script memory
 - preserve Rust aliasing rules at the host boundary
 - keep borrowed host references scoped to a single call frame
-- keep script-visible nested host field access separate from raw Rust borrowing
+- keep script-visible Host field and method access separate from raw Rust borrowing
 - support concrete registration of generic Rust APIs
 
 ## Non-Goals
@@ -84,49 +62,67 @@ Neither the text nor the schema contains a Rust pointer to a live player. Extern
 root metadata, inherent methods and explicitly declared
 Kagari trait impls use the same native module and callable installation as ordinary
 registered APIs. A Rust struct's methods or trait impls are never inferred from a
-data schema. Runtime-owned `Opaque<T>` storage and external Host roots and paths
-use distinct checked adapters under the same callable contract.
+data schema. Runtime-owned `Opaque<T>` storage and external Host roots
+use distinct access checks. Registered methods use ordinary callable contracts.
 
-Catalog imports retain implicit field identities from the checked TypeDef under
-the canonical type owner, as they retain enum variant identities. Scoped type
-references can therefore name a foreign field when declaring a manual path.
-An identity alone grants neither field access nor a runtime binding; ordinary
-visibility, schema, path capability and installed adapter validation still apply.
+### Host field registration
 
-`ModuleDecl::paths` carries explicit manual paths owned by a root in that declaring
-module. `ModuleBuilder::define_path` adopts a scoped declaration;
-`bind_path` checks its read/prepared-write operations against declared access.
-Finishing a module rejects missing, duplicate or foreign path bindings. Installation
-prepares metadata, path descriptors and adapters before publication. Failure leaves
-installed callables, physical slots and path descriptors unchanged. General method
-callbacks still use `bind`; path read/write hooks implement storage operations,
-including preparation, commit and dirty reporting.
+The checked Host type schema owns each field's exact identity, type, visibility,
+readability and `val`/`var` mutability. A binding exposes one existing, readable
+field of a local Host type. It neither defines a second field schema nor grants
+access across visibility boundaries.
 
-`HostPathDeclaration` and its bounded wire representation belong to
-`kagari-exec::declarations::path` and `kagari-exec::declarations::wire::path`.
-They use shared `kagari-types::ty::Ty` and executable `TypeDeclaration` schemas
-without a second host type DSL. Lowering binds checked Host field IDs to an exact
-path declaration; MIR carries the contract and bytecode records the requirement in
-`BytecodeModule::path_declarations`. Source-free loading requires exact installed
-schemas and path bindings, including unused path declarations.
-`Runtime::resolve_host_path` looks up an installed scoped declaration without
-registering another descriptor. The runnable
-[atomic path example](../../crates/kagari-runtime/examples/atomic_host_path.rs)
-shows the complete declaration, binding, installation and checked access sequence.
+- **Structured registration:** After defining the external type and its schema,
+  call `ModuleBuilder::define_host_field(owner: TypeRef, name: &str)` to obtain
+  its `HostFieldRef`, then `ModuleBuilder::bind_host_field(&field, binding)`.
+  These APIs check the local owner, declared field and access; a declared binding
+  slot must be bound exactly once before finishing the module.
+- **Checked-source registration:** Supply `HostRegistrations { types, fields }`.
+  `types` contains the matching `TypeDeclaration` schemas, including fieldless
+  Host types. `fields` contains `(HostFieldRef, HostFieldBinding)` pairs for
+  members of those schemas. The schema must match the checked declaration,
+  including field order, types, visibility and mutability. Sealing checks field
+  identities and bindings before any pending Native adapter factory runs.
 
-`Runtime::register_host_root` issues a registry-local handle; its
-[lifetime and retirement rules](#external-host-access-and-scope) are independent of code reload.
-Calls, temporary scopes and path-view chaining reject
-foreign or expired roots even when object IDs, type slots and schemas coincide.
-Native arguments match the installed result type of a path view and validate every
-parent descriptor, dynamic argument and access capability against that root.
-A shared parameter receives a rooted readonly alias of a writable path view;
-readonly parents cannot create writable children or satisfy a unique parameter.
-The caller's original view retains its capability. Manual path callbacks borrow
-the actual whole root while running, preserving their existing reentry conflicts.
-Metadata does not authorize unrestricted Rust references or turn a DTO into a
-borrowed host object. Common declarations are the sole schema owner for both
-source compilation and source-free path validation.
+Both routes use `HostFieldBinding::new(getter)` and, exactly for a mutable field,
+`.with_setter(prepare)`. A nonreadable field cannot be bound; a missing setter on
+`var` or a surplus setter on `val` rejects registration. A schema alone is not a
+field binding. A source editor can check and navigate a field even when execution
+would reject it for lack of a binding.
+
+Lowering uses the checked field ID and exact type, not a runtime name lookup.
+Bytecode records a `HostFieldRef` for each required field, with its checked owner
+schema in the external type table. Source-free loading checks all carried schema
+and field requirements against the receiving installation without calling the
+adapters. See [bytecode](bytecode.md#host-field-instructions) and the
+[structured registration tests](../../crates/kagari/src/runtime/tests/embedding/embedding_api/host_fields.rs)
+and [checked-source tests](../../crates/kagari/src/runtime/tests/embedding/offline_nominal/host_fields.rs).
+
+### Host field reads and writes
+
+`HostFieldBinding` callbacks take a scoped `HostCallContext` and the direct
+`HostRootHandle`. A get validates the live receiver and takes a shared loan, then
+calls the getter and validates its protected `ValueView` result against the exact
+field type. A set protects the receiver and new value, checks the value type and
+live writable receiver, and takes a unique loan before calling write preparation.
+Conflicting loans and readonly handles reject a set before preparation. No loan
+for the write spans evaluation of the right-hand side.
+
+Preparation receives the checked new `ValueView` and returns
+`Result<PreparedHostFieldWrite, HostError>`. It performs fallible validation and
+reservation without changing the target. `PreparedHostFieldWrite::new` wraps an
+owned `FnOnce()` that only publishes the prepared Host state. The runtime polls
+for cancellation and recorded termination after preparation, revalidates the live
+receiver, then runs the guarded commit. A discarded action releases its
+reservations on drop. Commit does not reenter, collect, or do fallible work; a
+broken commit can quarantine the runtime and has no rollback guarantee. See
+[modification guarantees](failure-semantics.md#modification-guarantees).
+
+A set does not call the getter, read an old value, or produce an implicit log,
+dirty record or hook. An adapter that needs audit, persistence or nested mutation
+must implement that behavior explicitly. Temporary views and borrow tokens cannot
+escape the scope; receiver, input and result protection uses the ordinary Host
+scope and its cleanup rules.
 
 ## Fixed-width numeric host boundary
 
@@ -237,10 +233,10 @@ Nested calls share the session's frame stack and debugger observer. Breakpoint a
 trap snapshots include suspended callers at their actual call instruction, plus
 the nested frames. The synchronous callback path currently uses the interpreter.
 
-`SharedBorrow` and `UniqueBorrow` Host parameters reserve the actual root object,
-including when the argument is a path view. Shared passing narrows a writable
-path view for the callback, without changing the caller's view. Conflicting
-arguments reject before invoking the callback; scope cleanup releases reservations
+`SharedBorrow` and `UniqueBorrow` Host parameters reserve the actual root object.
+Shared passing narrows a writable handle for the callback without changing the
+caller's handle. Conflicting arguments reject before invoking the callback; scope
+cleanup releases reservations
 already acquired for earlier arguments. A Rust-side borrow token identifies its
 borrow table, frame, epoch, object, type and mode. It expires when the frame ends;
 it is neither a script value nor a durable root handle.
@@ -263,12 +259,12 @@ Run `cargo run -p kagari-runtime --example offline_host`.
 `NativeModule::to_declaration` produces cold, address-free `ModuleDecl` metadata
 for executable authoring and validation, not HIR. Its names can be used directly
 with other checked declarations, but required owners and contracts must still be
-supplied and validated. KBC serializes the common native, external schema and
-path contracts through codec-owned records.
+supplied and validated. KBC serializes the common Native, external schema and
+exact Host field requirements through codec-owned records.
 The standalone host declaration format and its reader are removed.
 
 Loading checks all required common declarations against installed bindings without
-calling them, including unused schemas, trait references and paths. It rejects
+calling them, including unused schemas, trait references and carried Host fields. It rejects
 missing or conflicting identities, signatures, access policies, passing styles,
 effects and storage capabilities. Documentation is outside the semantic contract.
 Canonical encoding uses only referenced definitions and their ancestor closure;
@@ -382,7 +378,7 @@ declared effects and borrow checks.
 Receiver borrow leases use the ordinary host call scope, including cleanup after
 failure and rejection of conflicting synchronous reentry. Method source calls,
 artifacts and existing JIT fallback share this execution path. Opaque receivers
-remain roots or valid borrow tokens; this does not make path views opaque objects.
+remain managed Native identities or valid scoped borrow tokens, not external Host roots.
 Public host function, type and module re-exports retain their offline declaration
 identities through source facades. The import graph resolves the final binding once; name resolution,
 signature catalogs and navigation consume it. The original source dependency is
@@ -393,7 +389,7 @@ to import `call` or `service` from the facade, or call `facade::call(...)` and
 ordinary lexical shadowing and require the original host symbol's identity and
 matching runtime binding; re-exporting grants no additional authority.
 [Authored Native provider tests](../../crates/kagari/src/engine/tests/authored_providers.rs)
-exercise checked Host fields and mixed paths. They decode the same schema and path
+exercise checked Host fields. They decode the same schema and field
 requirements from the artifact and execute through the separately supplied Rust
 bindings. Analysis of a declaration does not install a provider.
 
@@ -446,7 +442,7 @@ The registered representation determines conversion and borrowing:
 | --- | --- | --- | --- |
 | Ordinary GC DTO | Independent schema-directed conversion | Rejected | Rejected |
 | Runtime-owned opaque target | No implicit move | Checked payload loan | Checked payload loan with installed editing capability |
-| Registered Host root/path | No implicit snapshot | No generic Rust conversion; use the installed Host adapter | No generic Rust conversion; use the installed writable Host adapter |
+| Registered Host root handle | No implicit snapshot | No generic Rust conversion; use the installed Host adapter | No generic Rust conversion; use the installed writable Host adapter |
 
 DTO schema registration exposes data fields only. Rust methods and Rust trait
 implementations supply no script members or Kagari trait evidence. Declare each
@@ -520,7 +516,7 @@ result conversion finishes. The existing GC guard releases access before result
 allocation and on errors/unwind; completed writes remain visible. Mutable access
 requires the installed fixed-data proof, not merely the callback's `&mut T` type.
 Traced and managed registrations do not gain arbitrary editing.
-External Host path adapters enforce their declaration and binding facts through
+External Host field adapters enforce their declaration and binding facts through
 the independent Host access boundary described below.
 
 ## Protected Native values
@@ -545,17 +541,20 @@ inputs/results at the Host boundary instead of bare unrooted transport values.
 ## External Host access and scope
 
 Host-owned state stays outside runtime-owned payload storage. A script receives a
-registered Host root or typed path capability, not a Rust reference. A
+direct capability to a registered Host root, not a Rust reference. A
 `HostRootHandle` identifies the issuing registry, `HostObjectId`, runtime type,
 schema epoch and ABI fingerprint. `retire_host_root` requires the exact live
 handle and fails while that object has a shared or unique loan. After retirement
 the object is absent from lookup and enumeration, but its ID is reserved for
 the rest of that registry's lifetime. The schema epoch describes the schema;
 it is not an object generation. Independent runtimes may use the same numeric ID.
+`Runtime::register_host_root` issues this registry-local handle; `host_root_value`
+wraps it as a managed handle. Readonly capability restricts writes and unique
+borrows through that handle, not changes through other authorized aliases.
 
 A Future holding player A's handle does not pin A's registration or snapshot
-its fields. A later path read resolves the complete handle, checks the path,
-schema and access, and borrows the root for that operation. If A was retired,
+its fields. A later field read validates the handle, schema and access, and
+borrows the root for that operation. If A was retired,
 the read fails before the adapter runs; registering player B with the same schema
 cannot redirect it. Shared reservations may overlap; a unique reservation conflicts
 with any other reservation on that object, including during synchronous reentry.
@@ -565,15 +564,15 @@ Host calls. Import a rooted Host value into the scope and invoke the checked ent
 with an explicit `ExecutionContext`. The scope protects argument and result views
 without creating owning roots for temporary transport. A call-lifetime `ValueView`
 cannot escape its scope. `scope.retain` validates the value and returns an owning
-`RootedValue`; this can protect a live Host root or path descriptor for Rust. It
+`RootedValue`; this can protect a live Host handle for Rust. It
 neither extends a loan nor makes that value admissible in script storage.
 
 Ordinary script heap fields, array elements and module statics do not accept a
-direct Host root or path view, including inside nested tuples. Computations have
-a different boundary: a managed Native value or same-registry root may be retained
-in a closure, cold Future, capture cell or parked frame. Admission checks for
-reachable active loans/operation guards and rejects path views even inside tuples
-or behind mutable aliases. It need not prove a retained root is still registered;
+direct Host root, including inside nested tuples. Computations have a different
+boundary: a managed Native value or same-registry root may be retained in a
+closure, cold Future, capture cell or parked frame. Admission checks reachable
+active loans and operation guards, including inside tuples or behind mutable
+aliases. It need not prove a retained root is still registered;
 retention alone never grants access. See [owned interpreter driving](execution.md#owned-interpreter-driving).
 Scope and call cleanup release protected values and active loans on success,
 error or supported Rust unwind. Completed writes are not rolled back. See [failure semantics](failure-semantics.md),
@@ -582,118 +581,32 @@ error or supported Rust unwind. Completed writes are not rolled back. See [failu
 
 ## Kagari-Side Semantics
 
-Kagari script code does not need to spell Rust borrow syntax directly.
-Normal member syntax may be backed either by ordinary script-owned values or by host-backed typed paths.
+Declare a readable field on a `host struct` to expose it with normal member
+syntax. `player.hp` invokes the getter; `player.hp = next` invokes the prepared
+setter if `hp` is `var` and the handle authorizes the write. `player.hp += 1`
+is rejected. `player.hp = player.hp + 1` is a read, checked computation and a
+separate write, **not** an atomic read-modify-write. Use an ordinary registered
+method such as `player.increment_hp()` when the host must perform the update as
+one operation under its own synchronization or transaction rules.
 
-Rules:
+An assignment captures the root and dynamic indexes once before the right-hand
+side, then resolves intermediate identity-bearing projections at the current
+location when committing. For `player.stats.hp = rhs()`, if `rhs()` replaces the
+child that the `stats` getter returns, the write uses the new child of the captured
+`player`; rebinding the `player` variable does not retarget the write. No final
+write runs if the RHS fails or exits early. See [evaluation and assignment](value-semantics.md#evaluation-and-assignment).
 
-- host metadata determines the host passing style
-- script code uses normal calls and member access
-- declared Host fields use field syntax; registering an index or virtual segment does not add script syntax
-- a typed path describes checked access, not a retained Rust loan
-
-`HostPathDeclaration` accepts `HostPathSegmentDeclaration`. Its `Field`
-variant contains only a field declaration identity. Registration resolves that
-identity against the current path owner's declared fields and generates the
-field slot, name, result type, path permission and member fingerprint from the
-registered declaration metadata. Private fields and fields without path access
-are rejected. The old caller-supplied field metadata input is removed.
-
-Registration also checks type continuity before publishing a descriptor: an index
-collection must match the preceding segment's result (or the root for the first
-segment), and field identities must belong to that current owner. The requested
-result type and access must agree with the generated segments. Rejection neither
-publishes a descriptor nor consumes its slot. `HostPathSegment` is the resolved
-output exposed to adapters.
-
-`HostIndexSegmentDeclaration` and `HostVirtualSegmentDeclaration` now carry
-portable result and input types (`Ty`) rather than runtime `TypeId`
-slots. Registration resolves these against the current runtime after validating
-the declaration, rejects missing nominal dependencies before publishing a
-descriptor, and derives the same path fingerprint even when unrelated runtime
-type registrations shift slots.
-
-Index and virtual registrations do not accept a caller-supplied member
-fingerprint. They have no portable member declaration yet, so their member
-fingerprint slot is zero. The versioned whole-path encoder still includes the
-index slot and portable collection/index/result types, or the virtual name and
-result type, plus access and schema. Identical resolved contracts
-produce identical path fingerprints; changes to those inputs change the path
-fingerprint. These segments can be included in an offline `HostPathDeclaration`.
-
-The common declaration layer owns `HostPathContract` and the whole-path ABI encoder;
-runtime registration cannot supply its own fingerprint. `HostPathDeclaration::contract`
-resolves a path by declaration identity and portable segment contracts, validates root ownership, visibility
-and path access, and returns its result type and portable contract without callbacks
-or runtime registration. Runtime registration uses the same encoder. The
-`kagari-host-path-v1\0` encoding uses FNV-1a 64 over fixed-order fields:
-root declaration fingerprint, result type fingerprint, schema epoch, access,
-segment count, then ordered segment records. Integers and lengths
-are little-endian u64; tags and flags are bytes; virtual names are length-prefixed
-UTF-8. Each segment includes its kind-specific input contract, result type, access
-and member fingerprint. Types use portable host type contracts, never runtime IDs
-or display strings. Types without such contracts reject registration. Field
-declaration fingerprints and the root contract exclude documentation. Reordering
-unrelated runtime type registrations therefore does not change a path fingerprint.
-
-Common module declarations and KBC executable requirements retain portable
-`HostPathDeclaration` records: root identity, ordered field/index/virtual segments,
-access and schema epoch. Duplicate records, invalid chains, noncontiguous dynamic
-argument slots and paths longer than 256 segments are rejected. Installation
-derives physical descriptors from the same schemas and fingerprints before any
-callback runs. Linking checks required contracts even if a module has no path
-instruction; missing or ambiguous bindings reject publication.
-
-Bytecode path records require that contract fingerprint. The loader resolves all
-records before publishing the program, rejects missing/ambiguous contracts and
-checks result representation and write access. Each loaded version holds its own
-path bindings. VM path operations consume those bindings; registering descriptors
-later cannot retarget an existing version. Debug names are diagnostic text only.
-
-For a field read or assignment, HIR checks the field's owner, visibility, type
-and `val`/`var` declaration. It records each selected field ID and result type,
-not an adapter or path contract. `FileQueries::field_at` uses that same identity
-for navigation, even without an executable path. Lowering groups consecutive
-Host fields and matches the root and ordered field IDs against the provider's
-registered paths without looking up names again. It requires one exact chain,
-matching result types at every step and write access for a write. A missing,
-ambiguous or incompatible path fails lowering, not field lookup. The root is
-evaluated once; `ReadPath`, `SetPath` or `ModifyPath` uses the whole chain
-without separate reads of intermediate fields.
-
-For `player.baseline.hp += 2`, `val baseline: Stats` forbids replacing
-`player.baseline`, not following its Host handle. A writable path may traverse
-that readable prefix to a `var hp`; a `val hp` cannot be assigned through either
-a `val` or a `var` prefix. A readonly runtime view is a separate restriction:
-even a writable leaf and matching writable descriptor cannot upgrade that view.
-
-For a path containing Host index or virtual segments, a provider can expose an
-ordinary Native method such as `player.add_score(first(), second(), rhs())`.
-HIR checks the declared call. Its portable Native declaration pairs an operation
-kind (`Read`, `Set` or `Add`) with the exact path. The call remains a Native
-import, not a path opcode. Source-free loading requires the installed callable
-to bind that same operation and path, the matching schema closure and an adapter
-supporting the declared access. A same-signature method bound to another path
-fails before any callback, even if both descriptors are installed.
-
-The receiver, index arguments in segment order, and finally the RHS each evaluate
-once, left to right. If the two index segments declare slots `1` and `0`, the
-adapter receives `[second_value, first_value]`; neither argument is evaluated again.
-`Read` returns the leaf, `Set` returns unit, and `Add` returns the updated numeric
-leaf. As for field assignment, the captured target is validated and read after
-the RHS. A successful write prepares and commits once and publishes one dirty
-record with the root, descriptor, slot-ordered arguments, operation and old/new
-values. Integer overflow traps after the old value is read and before write
-preparation. Neither overflow nor a target invalidated by the RHS commits that
-write or appends its dirty record; previously completed effects remain visible.
-
-For every read, set, modify and view instruction, linking also checks dynamic
-argument count and register representations against the bound descriptor's index
-parameters. An incompatible instruction rejects the whole program before publication;
-runtime checks still validate actual argument values and ownership during execution.
-
-A Host-rooted path descriptor keeps its access restrictions, not an active loan.
-An adapter acquires fresh checked access when the operation executes.
+A getter can return an ordinary GC-managed object. Mutating a field on that
+object never calls the Host setter or copies it back into Rust state. A fresh
+snapshot remains a snapshot; use `val` fields on a DTO when it should not invite
+nested writes. To expose independently mutable Rust child state, return its own
+registered Host handle or expose methods that act on the parent. For example,
+`player.stats.hp = next` reads `stats` and sets `hp` on that child handle; it is
+not a nested Host operation. A `val stats` prevents replacing the field, not
+using an independently writable child. The getter must return a handle with the
+appropriate capability; parent access does not supply a loan or authority to the
+child. There are no nested Host path views, tuple copy-back through a Host field,
+or atomic compound Host field writes.
 
 ## Generic Host registrations
 
@@ -743,7 +656,7 @@ Behavior:
 - host objects may expose metadata for tooling, diagnostics, or reload validation
 - reflective reads over host objects are limited to declared reflection metadata and adapters
 - reflective writes over host objects are privileged tooling operations, not the ordinary mutation model
-- ordinary script mutation of host-owned structured state uses typed path mutation
+- ordinary script mutation of host-owned state uses direct field writes or declared methods
 
 Reflection is defined in [reflection.md](reflection.md).
 
@@ -827,7 +740,7 @@ dynamic interface. The ordinary interface table selects a verified native import
 through the shared installation, effect, cancellation and borrow checks. Artifact
 verification checks the exact implementation identity, method signature and binding.
 The interface retains only a checked durable `HostRoot`; temporary borrow tokens
-and path views cannot be boxed. It keeps its linked execution version across
+cannot be boxed. It keeps its linked execution version across
 reentry and hot reload. Hosts must explicitly root retained interface objects;
 this keeps the interface alive, without transferring host object ownership to GC.
 Runtime downcast syntax remains future work.
@@ -874,7 +787,7 @@ Security behavior is defined in [security.md](security.md).
 ## Host interop scope
 
 The implemented boundary includes explicit type and function registration, owned
-value conversion, runtime-owned Opaque and checked Host root/path access. These
+value conversion, runtime-owned Opaque and checked access to direct Host handles. These
 contracts do not grant arbitrary open Rust generic registration, automatic
 reflection, borrowed returns or unrestricted Host mutation. Scope-bound Host
 values cannot escape into script-owned storage or across suspension.

@@ -1,7 +1,6 @@
 // Compiler/provider fixtures shared with execution Call lifecycle tests.
 pub(crate) mod common;
 mod execution;
-mod helpers;
 mod jit;
 mod numeric;
 mod owned_drive;

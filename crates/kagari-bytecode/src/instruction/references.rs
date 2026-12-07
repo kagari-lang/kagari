@@ -220,31 +220,15 @@ impl DefinitionReferences for BytecodeInstruction {
                 index: _,
                 value: _,
             } => {}
-            Self::ReadPath {
+            Self::HostGetField {
                 dst: _,
-                root_or_view: _,
-                path: _,
-                dynamic_args: _,
+                receiver: _,
+                field: _,
             } => {}
-            Self::SetPath {
-                root_or_view: _,
-                path: _,
-                dynamic_args: _,
+            Self::HostSetField {
+                receiver: _,
+                field: _,
                 value: _,
-            } => {}
-            Self::ModifyPath {
-                dst: _,
-                root_or_view: _,
-                path: _,
-                dynamic_args: _,
-                op: _,
-                value: _,
-            } => {}
-            Self::MakePathView {
-                dst: _,
-                root_or_view: _,
-                path: _,
-                dynamic_args: _,
             } => {}
             Self::Jump { target: _ } => {}
             Self::Branch {

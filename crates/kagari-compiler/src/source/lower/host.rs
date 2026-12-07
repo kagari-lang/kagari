@@ -5,11 +5,8 @@ use crate::source::{
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::host as module_host;
 
-use kagari_exec::declarations::{
-    TypeDeclaration,
-    path::{HostPathDeclaration, HostPathSegmentDeclaration},
-};
-use kagari_mir::function::MirModule;
+use kagari_exec::declarations::TypeDeclaration;
+use kagari_mir::{function::MirModule, instruction::Instruction};
 use std::{
     collections::{BTreeMap, BTreeSet},
     iter,
@@ -54,11 +51,9 @@ pub(super) fn collect(
             .map_err(|_| MirLoweringError::Cancelled)?,
     );
 
-    // An operation's intermediate Host types need not occur in any call signature.
-    let mut demanded = BTreeSet::new();
     for import in mir.native_applications() {
         cancel.check().map_err(|_| MirLoweringError::Cancelled)?;
-        demanded.insert(import.instance.declaration.clone());
+
         pending.extend(
             module_host::type_references(
                 import
@@ -71,14 +66,7 @@ pub(super) fn collect(
             .map_err(|_| MirLoweringError::Cancelled)?,
         );
     }
-    let imported = demanded
-        .iter()
-        .filter_map(|id| inputs.native_declarations.get(id));
-    for declaration in mir.abi.native_declarations.iter().chain(imported) {
-        if let Some(operation) = &declaration.path_operation {
-            path_roots(&operation.path, &mut pending, cancel)?;
-        }
-    }
+
     let instructions = mir
         .functions
         .iter()
@@ -87,51 +75,16 @@ pub(super) fn collect(
 
     for instruction in instructions {
         cancel.check().map_err(|_| MirLoweringError::Cancelled)?;
-        if let Some(path) = instruction
-            .path_reference()
-            .and_then(|path| path.declaration.as_ref())
+        if let Instruction::HostGetField { field, .. } | Instruction::HostSetField { field, .. } =
+            instruction
         {
-            path_roots(path, &mut pending, cancel)?;
+            pending.push(field.owner().clone());
         }
     }
     schema_closure(inputs.compilation, pending, cancel)
 }
 
-fn path_roots(
-    declaration: &HostPathDeclaration,
-    pending: &mut Vec<DefinitionId>,
-    cancel: &CancellationToken,
-) -> Result<(), MirLoweringError> {
-    pending.push(declaration.root.clone());
-    for segment in &declaration.segments {
-        match segment {
-            HostPathSegmentDeclaration::Field(field) => {
-                let owner = field
-                    .parent()
-                    .ok_or(MirLoweringError::MissingBinding("host field owner"))?;
-                pending.push(owner.clone());
-            }
-            HostPathSegmentDeclaration::Index(index) => {
-                pending.extend(
-                    module_host::type_references(
-                        [&index.collection, &index.index, &index.result],
-                        cancel,
-                    )
-                    .map_err(|_| MirLoweringError::Cancelled)?,
-                );
-            }
-            HostPathSegmentDeclaration::Virtual(virtual_step) => {
-                pending.extend(
-                    module_host::type_references([&virtual_step.result], cancel)
-                        .map_err(|_| MirLoweringError::Cancelled)?,
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn schema_closure(
+fn schema_closure(
     compilation: &CheckedCompilation<'_>,
     mut pending: Vec<DefinitionId>,
     cancel: &CancellationToken,

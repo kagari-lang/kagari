@@ -4,7 +4,7 @@ This document defines Kagari debugger support.
 The target user experience is close to debugging Kotlin in IntelliJ IDEA: source breakpoints, stepping, stack frames, variable inspection, watch expressions, and stable behavior across hot reload.
 
 Debugger support is a host/tooling capability.
-It is not an ordinary script API and it must not bypass runtime security, installed interface contracts, typed path mutation policy, or hot reload validation.
+It is not an ordinary script API and it must not bypass runtime security, installed interface contracts, declared Host field and method access, or hot reload validation.
 
 Implementation status: this document also retains target capabilities that are
 not yet implemented. Current `DebugSession` records rooted snapshots and supports
@@ -57,7 +57,7 @@ FrameInspector
   reads stack frames, locals, parameters, captured values, and receiver values
 
 ValueInspector
-  formats and expands script values, interface values, arrays, enums, and host-visible path values
+  formats and expands script values, interface values, arrays, enums, and Host handles
 
 ExpressionEvaluator
   evaluates watch expressions under debugger policy
@@ -166,7 +166,6 @@ The baseline debugger supports:
 - rejected access breakpoints
 
 Data breakpoints and watchpoint-style field mutation breakpoints are not baseline requirements.
-They may be added later by observing the committed typed-path dirty-record ledger.
 
 ## Safe Debug Points
 
@@ -326,10 +325,11 @@ The value inspector supports:
 - trait/interface values
 - closures as opaque values with optional metadata
 - host handles as opaque values unless host policy exposes metadata
-- host path views through typed path read policy
 
 Value expansion must respect reflection and installed interface contracts.
 Debugger inspection must not become an unrestricted reflection backdoor.
+Displaying a Host handle or its declared metadata does not invoke a getter or
+permit reading Rust storage. Host callbacks are not implicit watch operations.
 
 ## Watch Expressions
 
@@ -346,8 +346,7 @@ It supports:
 
 The evaluator rejects:
 
-- assignment
-- path mutation
+- assignment, including Host field writes
 - host calls outside supported debug evaluation
 - allocation-heavy operations beyond resource limits
 - suspension
@@ -359,7 +358,7 @@ Evaluate Expression is an optional host tooling feature.
 
 When enabled, it uses the same evaluator as watch expressions but may allow a larger expression subset according to host policy.
 Side-effecting evaluation is disabled by default.
-If an embedding enables side effects, they must run through ordinary installed interfaces, typed path contracts, cancellation and call-depth limits.
+If an embedding enables side effects, they must run through ordinary installed interfaces, Host field and method contracts, cancellation and call-depth limits.
 
 ## Trap and Exception Breakpoints
 
@@ -485,7 +484,7 @@ Debugger support is complete when:
 - continue, pause, stop, step into, step over, step out, and run to cursor work in the interpreter
 - call stacks expose module epoch, function, source span, and frame identity
 - locals, parameters, captured bindings, `self`, arrays, structs, enums, and interface values can be inspected according to policy
-- host-owned values respect host metadata and typed path policy
+- Host handles respect declared metadata and installed access contracts
 - read-only watch expressions work in selected frames
 - trap and host failure breakpoints pause execution
 - hot reload re-resolves breakpoints and preserves old-frame source maps

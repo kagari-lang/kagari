@@ -1,5 +1,6 @@
-//! Syntax fuzz entrypoint shared by coverage-guided fuzzing and corpus replay.
+//! Fuzz entrypoints shared by coverage-guided fuzzing and deterministic replay.
 
+pub mod compact;
 mod syntax;
 mod traversal;
 

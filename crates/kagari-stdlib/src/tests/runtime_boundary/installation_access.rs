@@ -220,7 +220,6 @@ fn native_declarations_require_exact_installation_without_calls() {
         .definition(DefinitionKind::Function, &function.signature.name)
         .unwrap();
     let contract = NativeDeclaration {
-        path_operation: None,
         concrete_result: None,
         declaration: id,
         function,

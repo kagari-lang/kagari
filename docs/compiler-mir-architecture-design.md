@@ -144,7 +144,8 @@ compile/execution paths:
 | [rustc `rustc_monomorphize::collector`](https://github.com/rust-lang/rust/blob/5f4effd57950/compiler/rustc_monomorphize/src/collector.rs) | Rooted worklist discovering concrete uses from `instance_mir` before code generation. | Kagari owns specialization and reachability in body lowering itself. MC01 closes over each newly lowered body's edges before linked assembly rather than introducing a second pre-MIR representation. Reload also seeds cumulative published demands and checks dynamic slots against the current implementations, including newly added receivers. |
 | Cranelift CLIF / MLIR / Swift SIL | **Block-Parameter SSA** (`Jump(bb, [args])`, typed block params, no fragile `Phi` nodes) and `mem2reg` promotion of non-captured locals. | Kagari's captured mutable locals are already boxed into heap `Cell`s by HIR/sema, so `mem2reg` needs no escape analysis. Kagari checked integer arithmetic (`+`, `-`, `*`, `/`, `%`) can **trap**, constraining LICM and DCE order. |
 | Poletto & Sarkar / Wimmer & Franz LSRA | Single backward liveness pass + `O(N log N)` Linear Scan register allocation with interval coalescing hints. | Kagari's VM enforces a **signature-fixed Dual-Bank frame ABI** (`refs`: `[0..ref_param_count) \| [ref_param_count..total_refs)` and `scalars`: `[0..scalar_param_count) \| [scalar_param_count..total_scalars)`), so LSRA runs two strictly disjoint pools (`ref` vs. `scalar`) with independent top-of-bank outgoing call windows — enabling simultaneous zero-copy overlapping call windows for both reference and scalar arguments while keeping GC root scanning a single `[0..ref_top)` slice with zero stack maps. |
-| Lua 5.4 / Luau & WebAssembly validation | Compile-time register allocation, compact 4-byte bytecode instructions (with inline 2-word branch/call extensions), and single-pass `O(N)` linear load-time validation without iterative dataflow solvers. | Kagari bytecode carries exact cold `FuncDebugInfo` for traps/lazy `ErrorOriginTable` traces plus hot-reloadable logical call slots relocated at link time; `PreparedFunc::park_liveness` is never trusted from untrusted `.kbc` and is instead derived independently by the verifier only for `is_async` functions. |
+| Lua 5.4 [`lopcodes.h`](https://www.lua.org/source/5.4/lopcodes.h.html) and [`lundump.c`](https://www.lua.org/source/5.4/lundump.c.html) | Compact 32-bit instruction words, several operand formats, and explicitly consumed extra words. | Lua's binary loader does not supply Kagari's independent executable proof. Kagari's compact decoder owns word boundaries; jump targets, bank types, initialization and call-window state are validated separately. |
+| [WebAssembly 2.0 validation](https://www.w3.org/TR/wasm-core-2/) | Validate instruction types and control-flow edges before execution. | WebAssembly's typed operand stack and structured control are not Kagari's mutable local banks and arbitrary relative branches. Kagari separates a linear structural scan from budgeted CFG checks, and derives async reference liveness rather than trusting a serialized mask. |
 
 ### Concrete Scenario: Old Pipeline vs. New Pipeline
 
@@ -355,9 +356,10 @@ borrowed view: `Value(&'a Ty)` or `Cell(&'a Ty)`. Source lowering provides the
 facts at value creation, including generated adapters. For example, an `i8`
 and an `i32` both have the legacy `I32` representation but cannot feed the
 same typed block parameter; a `Cell<i8>` carries a heap handle while its
-payload remains an `i8`. A Host path view has its ordinary Host type and
-separate provenance for retention checks. The `.kbc` v1 frame projection does
-not serialize a new MIR type table or carrier tag.
+payload remains an `i8`. Since `MC03` Slice 0A, a Host field instruction has
+an exact field identity, a direct receiver of its declared Host type, and the
+field's exact semantic value type. The `.kbc` v1 frame projection does not
+serialize a new MIR type table or carrier tag.
 
 `BasicBlock::parameters` define SSA values; `edge_arguments` are indexed by
 successor ordinal, not destination ID. Thus even two arms to the same block
@@ -533,84 +535,114 @@ redundant layer:
      `OptionRef`) and `scalars[0 .. scalar_param_count)` for scalar-bank
      parameters (including `OptionScalar32`). Body-only hot reloads never
      perturb parameter slots in either bank.
-   - **Disjoint local pools & outgoing call windows:** Run two independent LSRA
-     instances over body-private SSA live intervals (extended across back-edge
-     loop spans):
-     - **Ref bank** → locals `refs[ref_param_count .. total_refs)` + outgoing
-       call window `refs[total_refs .. total_refs + max_out_refs)` (zeroed once
-       on frame entry so outgoing ref args stay safely inside `refs[0..ref_top)`
-       across multi-arg evaluation safepoints!).
-     - **Scalar bank** → locals `scalars[scalar_param_count .. total_scalars)` +
-       outgoing call window `scalars[total_scalars .. total_scalars + max_out_scalars)`.
-     GC root scanning reduces to a **single contiguous slice `refs[0..ref_top)`**
-     with zero per-PC stack maps, while interval reuse keeps virtually every
-     function under 256 registers per bank (avoiding `Op::Wide` and shrinking
-     `FutureObj` inline tails).
-   - **Dual call-window coalescing hints & inline 2-word `Call*`:** Each `Call*`
-     site targets `(r_arg_base, s_arg_base)` at the caller's top-of-bank windows
-     (hinting LSRA to materialize argument SSA values directly into those slots
-     when intervals do not conflict, falling back to `Move` on conflict) and
-     encodes `(r_arg_base, s_arg_base, ret_reg)` + full 24/32-bit target ID in
-     an **inline 2-word `CompactOp`** (`pc` and `pc + 1` in the same L1 cache
-     line — zero heap `CallSite` side-table indirection on ordinary calls and no
-     65,535 `FuncId` monomorphization ceiling).
+   - **Exact-executable-type slot & scratch reuse:** Every local slot in
+     `refs[ref_param_count .. total_refs)` and
+     `scalars[scalar_param_count .. total_scalars)` carries one fixed exact
+     executable `MirTy`. Two independent LSRA pools reuse slots and
+     parallel-copy cycle-breaking scratch slots **only within the same exact
+     executable `MirTy`** (never aliasing an `i32` slot/scratch with `i64` or
+     `Ref(StructA)` with `Ref(StructB)`). GC root scanning still reduces to a
+     **single contiguous slice `refs[0..ref_top)`** with zero per-PC stack maps,
+     while keeping typical functions well under 256 registers per bank.
+   - **Staging-to-window call protocol, independent window verification &
+     suspension split:** Evaluate all call arguments into typed local/staging
+     slots inside `0..total_refs` / `0..total_scalars` (so every live reference
+     across an argument `Await` or nested call is covered by current-frame
+     `park_liveness` and debug-ref liveness; whole call-chain suspension
+     *after* a callee enters the stack is owned separately by `RE02`'s
+     `FutureObj` frame-freeze contract). As an independent **product-level
+     verification rule**, outgoing window slots may ONLY be written by
+     designated outgoing-window move ops (`MoveToOutRef`/`MoveToOutScalar`),
+     NEVER read by ordinary instructions, MUST be definitely written on all CFG
+     paths reaching `Call*` with exact callee signature types and zero
+     intervening `Await`/nested `Call*`, and become uninitialized again
+     immediately after `Call*`. `Call*` encodes `(r_arg_base, s_arg_base,
+     ret_reg)` in Word 0 and strictly `[flags:8][target_id:24]` in Word 1 (zero
+     hot-path `CallSite` side-table indirection, max 16,777,215 entries).
+   - **Authoritative `Op::Wide`, overflow & relative offset rules (shared by
+     emitter, verifier, disassembler, Cranelift lifter, and VM):**
+     - `Op::Wide` (`[c_hi:8][b_hi:8][a_hi:8][OP_WIDE:8]`) expands **only** the
+       three 8-bit register fields (up to `u16` = 65,535 per bank) of the
+       immediately following primary word (total length `1 + primary_len`: 2
+       words for single-word ops, 3 words for 2-word ops). Chained or trailing
+       `Op::Wide` and non-zero unused high-byte lanes are rejected.
+     - Jumps/branches exceeding `i16` emit 2-word `i32` long-jump forms
+       (`JumpLong`, `JumpBackLong`, `JumpIfTrueLong`, `JumpIfFalseLong`);
+       `LoadConstWide` provides 2-word 24-bit constant indices, and per-module
+       `u16::MAX` static/field limits emit deterministic `CompileLimitExceeded`
+       diagnostics (never silent truncation).
+     - Only `pc_wide` (for wide ops) or Word 0's PC (for normal ops) is a legal
+       jump/`Switch` target; all relative branch offsets (`AsBx` `sbx`, 2-word
+       `i32`, and `Switch` targets) are relative to that instruction start PC.
    - **SSA deconstruction (block-parameter edge copies):** Lower block-parameter
      arguments on CFG edges into parallel-copy moves (breaking swap cycles via
-     one reserved scratch register in the respective ref/scalar bank; skipping
-     self-moves `r == r`).
+     a per-type reserved scratch slot; skipping self-moves `r == r`).
    - **Why `park_liveness` is NOT serialized in `.kbc`:** Trusting a
      compiler-emitted `park_liveness` bitmask from an external `.kbc` file would
      be unsound — a tampered or corrupt `.kbc` could omit a live ref bit at an
      `Await`, causing
      [runtime §7](runtime-execution-architecture-design.md#7-async-execution-and-host-scheduling-design-task)'s
      4-step parking protocol to clear a still-live reference. Instead, `.kbc`
-     omits `park_liveness` completely, and the load-time verifier derives it
-     independently **only** for `is_async` functions containing `Await`.
-2. **Single-Pass `O(N)` Peephole Fusion & Inline 2-Word Branch/Loop Encoding (`CompactOp(u32)`):**
-   - Linear window pass matching the high-ROI patterns from the
-     [~108-opcode ISA blueprint](runtime-execution-architecture-design.md#prepared-isa-blueprint-108-compactopu32-opcodes-and-specialization--fusion-policy):
+     omits `park_liveness` completely, and the verifier derives it independently
+     over `0..total_refs` (preserving debug-active refs) for `is_async`
+     functions containing `Await`.
+2. **Staged Unfused-First → Oracle-Backed `O(N)` Peephole Pass (`CompactOp(u32)`):**
+   - Validate the **unfused** synchronous emit → encode → decode → complete
+     `VerifiedCompactProgram` verify → Cranelift `Native` execution loop first
+     (Slice 1). In `MC03` Slice 2, enable **only** fusions backed by an active
+     execution differential oracle in `MC03` (scalar `Add*Imm`/`Sub*Imm`/
+     `MulI32Imm` via Cranelift); activate and differentially verify `JumpIf*`,
+     `ForLoopI32`/`ForLoopI64`, `StrConcatN`, and ref-bearing `TailCallSelf`
+     when `RE01`'s synchronous `.kbc` v2 interpreter lands:
      - `LoadImmI` + `Add`/`Sub`/`Mul` → `AddI32Imm` / `SubI32Imm` / `MulI32Imm` / `AddI64Imm` / `SubI64Imm`
-     - `Cmp*` + `JumpIfTrue`/`False` → **2-word** fused `JumpIfLtI32` / `LeI32` / `EqI32` / `LtI64` / `LeI64` / `EqI64` / `LtF64` / `EqPtr` (+ immediate variants: Word 0 holds `[op | lhs | rhs_or_imm8 | flags]`, Word 1 holds signed `i32` branch offset read inline via `*ip` with zero second dispatch, avoiding 8-bit `±127` branch-offset overflow)
-     - `AddImm` + `Cmp` + `JumpBack` → **2-word** `ForLoopI32` / `ForLoopI64` (Word 0 `[op | idx | limit | step_imm8]`, Word 1 signed `i32` back-edge offset)
+     - `Cmp*` + `JumpIfTrue`/`False` → **2-word** fused `JumpIfLtI32` / `LeI32` / `EqI32` / `LtI64` / `LeI64` / `EqI64` / `LtF64` / `EqPtr` (+ immediate variants: Word 0 `[flags:8][rhs_or_imm8:8][lhs:8][op:8]`, Word 1 `[branch_offset:i32]` relative to instruction start PC)
+     - `AddImm` + `Cmp` + `JumpBack` → **2-word** `ForLoopI32` / `ForLoopI64` (Word 0 `[step_imm8:8][limit:8][idx:8][op:8]`, Word 1 `[back_offset:i32]` relative to instruction start PC)
      - `StrConcatN` & `TailCallSelf` direct emission
-   - Guarded by single-use intermediate check and no interior jump target
-     splitting the window. (Disabled in Debug builds when single-step statement
-     granularity is requested.)
-   - Remaps relative jump offsets, `Switch` jump-table targets, and cold
+   - Guarded by single-use intermediate check, no interior jump target
+     splitting the window, and per-pattern trap/write/span preservation
+     (disabled in `OptLevel::Debug`).
+   - Remaps relative jump offsets, `Switch` jump-table targets, and mandatory
      `FileId`-indexed `FuncDebugInfo` PC → relative source-span entries (zero
      duplicated file-path `String`s per instruction or function) in the same
      `O(N)` pass.
 
-### 6.3 Fast `O(N)` Single-Pass `.kbc` Verifier (~600–800 Lines)
+### 6.3 Independent `.kbc` v2 Verifier (Complete `VerifiedCompactProgram`, Linear Structural Scan + Budgeted Init/Window/Access Analysis)
 
-Replacing the current 3,006-line iterative bytecode verifier + 1,244-line
-`trait_bounds` verifier with a WebAssembly-style linear validator:
+Replacing the legacy 3,006-line iterative bytecode verifier + 1,244-line
+`trait_bounds` verifier with a clean, budgeted concrete validator (Host Typed
+Path Mutation explicitly contracted to single-level `HostGetField`/`HostSetField`
++ immediate `define_host_field`/`bind_host_field` API, rejecting Host-field
+`+=` in `kagari-sema`, in `MC03` Slice 0A; structural scan, CFG init/window/
+access, async liveness, and linking timed separately rather than targeting a
+fixed line count):
 
-| Check | How It Verifies in `O(1)` per Instruction / `O(N)` per Function |
+| Check | How It Verifies Safely |
 | --- | --- |
-| **Register bounds & GC safety** | Every ref-bank operand/destination MUST lie in `0 .. total_refs + max_out_refs`; every scalar-bank operand/destination MUST lie in `0 .. total_scalars + max_out_scalars`. Because `refs[ref_param_count .. total_refs + max_out_refs)` is zeroed on frame entry (and on `TailCallSelf`), **no uninitialized pointer or integer can ever reach the GC**, eliminating iterative uninitialized-slot dataflow analysis! |
-| **Exact type safety** | Compact per-slot concrete type headers `[MirTy; total_refs + max_out_refs]` and `[MirTy; total_scalars + max_out_scalars]` (1–2 bytes/slot, cold metadata discarded after load) let every instruction validate exact operand/result types (`i8` vs `i32`, `OptionScalar32`, `OptionRef`, `Struct(LayoutId)`, `Interface(TraitId)`, `Host(HostTypeId)`) in `O(1)` lookup — zero fixpoint iteration! |
-| **Control flow & multi-word boundaries** | Every jump target and `Switch` table target lands on a valid primary instruction boundary (never mid-`Op::Wide` and never on Word 1 of a 2-word `Call*`/`JumpIf*`/`ForLoop*` instruction), within `ops.len()`; last instruction is a terminator (`Return`/`TailCallSelf`/`Jump`/`Trap`). |
-| **Calls, fields, layouts, natives** | Static index bounds against module/program tables (`FuncId`, `LayoutId`/`field_idx`, `VTableId`/`method_idx`, `StaticId`, `NativeImportId`, `ConstId`), matching parameter counts and `(r_arg_base, s_arg_base)` window bounds. |
-| **`park_liveness` soundness (async only)** | Synchronous functions (zero `Await` ops) do **zero** liveness analysis. For `is_async` functions only, the verifier runs a compact (~40-line) backward ref-liveness pass over the verified `CompactOp` stream to **independently derive** `PreparedFunc::park_liveness` over `0..total_refs` — never trusting serialized masks from untrusted `.kbc` files. |
+| **Complete product tables, `UpdateEvidence` & mandatory origins (`O(N)`)** | Validates `ISA_VERSION`, bounded wire limits, module declarations/exports/entrypoint, closed layouts (+ cold Host/Native enum schemas), vtables, statics, constants, concrete `NativeImport`/`NativeCallableApplication` callbacks, single-level Host field descriptors, verified **`UpdateEvidence`** (stable body identities, closure/Future capture evidence, and static initializer evidence), and **mandatory `FileId`-indexed `FuncDebugInfo` origins** covering every execution site with a required origin contract (traps, calls, polls/`Await`, error construction). |
+| **Linear structural & boundary scan (`O(N)`)** | Validates Dual-Bank register bounds (`0 .. total_refs + max_out_refs`, `0 .. total_scalars + max_out_scalars`), canonical `Op::Wide` & 2-word boundaries (no chained/trailing/dirty `Op::Wide`, no jumps into primary word after `Op::Wide` or Word 1 of 2-word ops), `valid_pc` jump/`Switch` targets, static table indices/arities, and valid terminators. |
+| **Exact local & outgoing-window verification** | Compact per-slot concrete type headers `[MirTy; total_refs]` and `[MirTy; total_scalars]` (**retained on `VerifiedCompactProgram` for Cranelift lifting; discardable only in pure-interpreter `PreparedFunc`**) validate every local operand/result type. Outgoing window slots may ONLY be written by designated move ops, NEVER read by ordinary ops, MUST be definitely written on all CFG paths reaching `Call*` with exact callee signature types and zero intervening `Await`/nested `Call*`, and reset to uninitialized after `Call*`. Slice 1 scopes window verification to `CallDirect` (target-table signature); receiver and signature-evidence encoding for `CallClosure` / `CallInterface` is finalized before freezing their layouts. |
+| **Budgeted initialization & access analysis** | Entry zeroing of `refs` guarantees GC safety, **not** definite assignment: a budgeted forward bitset definite-assignment check proves every read of a local slot (especially non-null `Ref` slots across CFG joins) is definitely initialized on all incoming paths, alongside exact single-level Host-field mutability/access validation. |
+| **`park_liveness` soundness (async only)** | Synchronous functions (zero `Await` ops) do **zero** liveness analysis. For `is_async` functions only, the verifier independently derives `PreparedFunc::park_liveness` over `0..total_refs` (preserving both execution-live and debug-active refs across `Await`) — never trusting serialized masks from untrusted `.kbc` files. |
 | **Reload retained-demand coverage** | `SharedProgram::reload` verifies exact concrete coverage of `RetainedDemandSet` across `active_funcs`, `layouts`, constructors, and `vtables` before atomic publication. |
 
 ### 6.4 Future Native Backends: Cranelift JIT and LLVM AOT Readiness
 
 Both Cranelift and a future **LLVM AOT** backend (`kagari-codegen-llvm`) plug
-directly into Phase 2's concrete Block-Parameter SSA `MirFunction` without
-routing through `.kbc` (avoiding LSRA slot reuse and interpreter peephole
-fusions):
+directly into Phase 2's concrete Block-Parameter SSA `MirFunction` for
+source-backed sessions and AOT without routing through `.kbc`:
 
 - **Direct MIR lowering (AOT & source-backed sessions) vs. `.kbc` v2 lifting
   (source-free JIT — Route A):**
   - **Cranelift:** Uses 1:1 Block-Parameter SSA MIR lowering for source-backed
     sessions and `kg build --aot` in `MC02`, and in **`MC03`** adds direct
-    source-free lifting from verified `.kbc` v2 via
-    `cranelift_frontend::FunctionBuilder` `Variable`s using the cold `[MirTy]`
-    bank headers (unfolding the ~4 fused loop/branch opcodes). This makes
-    `.kbc` v2 the single verified source of truth for both interpretation and
-    source-free JIT, permanently eliminating `PortableMir` and
+    source-free lifting from `VerifiedCompactProgram` (consuming its retained
+    cold `[MirTy]` bank headers via `cranelift_frontend::FunctionBuilder`
+    `Variable`s and unfolding fused ops) — validated in `MC03` by actual
+    `Native` execution of supported scalar functions, while public SDK/CLI
+    `kg run --jit <FILE.kbc>` with interpreter fallback opens in **`RE03`**
+    (after `RE01` sync and `RE02` async/Host `.kbc` v2 interpreters land). This
+    makes `.kbc` v2 the single verified source of truth for both interpretation
+    and source-free JIT, permanently eliminating `PortableMir` and
     `kagari-mir::codec`.
   - **LLVM AOT:** Mechanical Block-Parameter → block-head `phi` translation;
     exact `MirTy` widths (`i8`..`f64`, `bool`, `Ref`) and `Switch` terminators
@@ -751,16 +783,17 @@ This sequence avoids any throwaway bridge between compiler and runtime:
 | **`RE00` (Master Prerequisite)** | Whole-trait object-safe dynamic interfaces (`IteratorExt` blanket trait), complete compile-time monomorphization (incl. concrete deduplicated tuple bridges & baseline retained-demand coverage on reload), and retirement of symbolic shared-generic execution. | `SharedCall`, `CallTarget::Shared`, `GenericBody`, `ConstructionTarget::Bound`, `SharedTuple` templates, symbolic `OperationWitness::{SharedMethod, SharedAdapter, Forward}`, symbolic `ConstructionWitness` paths, and shared-only proofs (retaining closed `Iterable` views until `MC01`, plus concrete `NativeCallableApplication` callback bindings and concrete `TypeNormalization` verification until `MC03`/`RE04`). | Cuts ~30–40% complexity across 4 crates; unlocks concrete frames (`RE01`) and concrete MIR (`MC01`). |
 | **`MC01` — Object-Safe `Iterable` Migration, `PortableMir`/`codec` Retirement & Freeze-Plan Collector** | Full `Protocol::Iterable` migration dropping `type Iter` (`fn iter(self) -> Iterator<Item = Self::Item>`, incl. language-item contract, identity impl, and `Sum`/`Product` callbacks); explicit retirement of `PortableMir` & `kagari-mir::codec` (Route A, Rhythm 1); pre-freeze concrete collector eliminating `program.rs` candidate rebuild loops (keeping per-module IDs, cumulative published reload `RetainedDemands`, and cold Host/Native enum schemas) + removing throwaway `candidate.rs` `verify_mir`. | `program.rs` candidate rebuild loop, `Iterable::Iter` + `InterfaceViewRecord` / `InterfaceResultAdapter` / `instances/views.rs`, `PortableMir` + `kagari-mir/src/codec` (1.7k lines), throwaway `candidate.rs` `verify_mir`. | Single-candidate compilation with zero `codec` rewrite tax in `MC02`; pure 1D `VTable`s; zero collection-hierarchy special cases. |
 | **`MC02` — Concrete Block-Param SSA MIR, `legacy_bridge`, Cranelift & Sound Opt Suite (2 Slices)** | **Slice 1:** Replace flat non-SSA `MirFunction` with semantic-typed Block-Param SSA + `mem2reg` + `legacy_bridge` (edge parallel copies, boxed `Option` ABI, intact typed-path ops, scalar TCO) + Cranelift + `MC01` (`f5743e022`) parity oracle. **Slice 2:** SCCP, CFG/`Switch`, path-safe CSE/load & function-local non-escaping constructor projection, loop rotation + pure non-trapping LICM, global DCE + `None` vs. `Release` differential oracle. No call rewrites. | Flat `locals + temps`, block-local `constants.rs`/`copies.rs`, charge-point-blocked `dead.rs`, and allocations for eligible local constructor projections. | Target: semantic-typed Block-Param SSA, measured dynamic instruction/allocation gains and Cranelift subset parity, with no MIR codec or Host/reload regressions. |
-| **`MC03` — Compile-Time Dual-Bank LSRA + Peephole `.kbc` v2, `O(N)` Verifier & `.kbc` v2 → Cranelift JIT** | Emit Dual-Bank `CompactOp(u32)` `.kbc` v2 (with global dense IDs, inline 2-word `Call*`/`JumpIf*`/`ForLoop*`, and cold `[MirTy]` bank headers) directly from MIR; replace iterative bytecode verifier with ~600–800 line linear validator (+ async-only independent `park_liveness` derivation); switch Cranelift JIT to lift `.kbc` v2 directly (Route A end-state, restoring source-free `.kbc` JIT with zero `PortableMir`). | Scalar-only `placement.rs`, `transfers.rs`, `selection.rs`, `tail.rs`; 3k-line iterative bytecode verifier; duplicate runtime load-time LSRA; hot-path `CallSite` side-table indirection. | Sub-millisecond `ProgramImage` load (`O(N)` validate + link only); 3–5× smaller `.kbc`; single-artifact interpreter + JIT; seamless handoff into `RE03`/`RE04`. |
+| **`MC03` — Host Contraction, `.kbc` v2 Unified ISA, Exact-Type LSRA, Independent Verifier & Cranelift v2 Lift** | **Slice 0:** Contract multi-segment Typed Path Mutation to single-level `HostGetField`/`HostSetField` + Host methods and freeze 5-consumer `.kbc` v2 word/`Op::Wide`/offset spec. **Slice 1:** Unfused sync `.kbc` v2 emit → decode → independent verify (linear structural scan + budgeted init/access checks) → Cranelift `Native` lift from `VerifiedCompactProgram` (retaining cold `[MirTy]`). **Slice 2:** Exact-type LSRA reuse, per-fusion gated peepholes, async `park_liveness` + debug-ref retention & Gate 4 fuzzing. (Public CLI `kg run --jit file.kbc` opens in `RE03`.) | Multi-segment Typed Path / `MakePathView`; scalar-only `placement.rs`, `transfers.rs`, `selection.rs`, `tail.rs`; 3k-line iterative bytecode verifier; duplicate runtime load-time LSRA; hot-path `CallSite` side-table indirection. | Sound single-artifact `.kbc` v2 shared by `RE01`–`RE03` interpreter & Cranelift JIT; itemized size/verify/link gains; seamless handoff into `RE01`–`RE04`. |
 
 ### Coordination with `RE01`–`RE04`
 
 - **`RE00`** lands first (unblocking both `MC01` and `RE01`).
 - **`MC01`–`MC02`** can progress independently of `RE01`–`RE02` (stack/heap
   redesign).
-- **`MC03`** lands jointly with (or immediately before) **`RE03`** (compact
-  `CompactOp(u32)` + `ProgramImage`), so `kagari-runtime` never builds or throws
-  away a duplicate load-time LSRA / peephole engine. The
+- **`MC03`** establishes the internal compact `CompactOp(u32)` format and
+  verifier before `RE01` connects the compact interpreter and `RE03` enables
+  the public loader. `ProgramImage` consumes the existing allocation, fusion
+  and verification results, not a duplicate load-time LSRA / peephole engine. The
   [three deferred call rewrites](#65-deferred-call-rewrites-mc03re03) are
   compact-path work shared by these phases, gated on immutable publication
   and method admission.

@@ -88,10 +88,7 @@ pub(super) fn requirement(
                 CallRequirement::RetainedBody(target.instance.clone())
             }
         }
-        Instruction::ReadPath { .. }
-        | Instruction::SetPath { .. }
-        | Instruction::ModifyPath { .. }
-        | Instruction::MakePathView { .. } => {
+        Instruction::HostGetField { .. } | Instruction::HostSetField { .. } => {
             CallRequirement::Unknown(UnknownReason::NativeReentry)
         }
         Instruction::MakeInterface {

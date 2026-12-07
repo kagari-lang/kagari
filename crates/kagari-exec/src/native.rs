@@ -46,7 +46,6 @@ pub enum ExecutableStackValueKind {
     GcManaged,
     Interface,
     HostHandle,
-    HostPathView,
     Ephemeral,
 }
 

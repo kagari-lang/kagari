@@ -12,12 +12,8 @@ use kagari_exec::declarations::{
     callable::CallableImplementation,
     executable::ExecutableModule,
     host::{
-        HostCallPolicy, HostFieldPolicy, HostPassingStyle, HostReflectionPolicy, HostTypeOwnership,
-        HostTypePolicy, PathAccess,
-    },
-    path::{
-        HostPathDeclaration, HostPathSegmentDeclaration, NativePathOperation,
-        NativePathOperationKind,
+        HostCallPolicy, HostFieldPolicy, HostFieldRef, HostPassingStyle, HostReflectionPolicy,
+        HostTypeOwnership, HostTypePolicy,
     },
 };
 
@@ -34,7 +30,7 @@ use kagari_types::{
 };
 
 #[test]
-fn authored_executable_provider_materializes_ordered_operations_and_paths() {
+fn authored_executable_provider_materializes_ordered_operations_and_fields() {
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();
     let root = sources
@@ -81,12 +77,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     let field = child(&player, DefinitionKind::Field, "hp", 0);
     let i32_ty = Ty::builtin(BuiltinType::I32);
     let bool_ty = Ty::builtin(BuiltinType::Bool);
-    let path = HostPathDeclaration {
-        root: player.clone(),
-        segments: vec![HostPathSegmentDeclaration::Field(field)],
-        access: PathAccess::ReadOnly,
-        schema_epoch: 27,
-    };
+    let field = HostFieldRef::new(field).unwrap();
     let requirement = |receiver, member| NativeCallableRequirement {
         receiver,
         interface: NominalTy {
@@ -115,7 +106,6 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
                 },
                 callable_requirements: vec![],
                 concrete_result: None,
-                path_operation: None,
             };
             if id == &default {
                 native
@@ -131,10 +121,6 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
                 native.function.host_policy = Some(HostCallPolicy {
                     passing: vec![HostPassingStyle::Owned],
                     effects: Default::default(),
-                });
-                native.path_operation = Some(NativePathOperation {
-                    path: path.clone(),
-                    kind: NativePathOperationKind::Read,
                 });
             }
 
@@ -152,15 +138,11 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
                 kind: TypeDefKind::Host(HostTypePolicy {
                     ownership: HostTypeOwnership::HostRoot,
                     reflection: HostReflectionPolicy::Metadata,
-                    path_access: PathAccess::ReadOnly,
                 }),
                 generic_params: vec![],
                 bounds: vec![],
                 fields: vec![FieldDef {
-                    host_policy: Some(HostFieldPolicy {
-                        readable: true,
-                        path_access: PathAccess::ReadOnly,
-                    }),
+                    host_policy: Some(HostFieldPolicy { readable: true }),
                     visibility: Visibility::Public,
                     name: "hp".into(),
                     ty: i32_ty,
@@ -169,7 +151,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
                 variants: vec![],
             },
         }],
-        host_paths: vec![path.clone()],
+        host_fields: vec![field.clone()],
     };
     let mut wrong_signature = records.clone();
     wrong_signature.native_declarations[2]
@@ -194,8 +176,6 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     selected.member = child(&unrelated, DefinitionKind::Method, "baseline", 0);
     let mut policy_free = records.clone();
     policy_free.native_declarations[4].function.host_policy = None;
-    let mut missing_path = records.clone();
-    missing_path.host_paths.clear();
     for (records, reason) in [
         (
             wrong_signature,
@@ -218,10 +198,6 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
             "Native callable requirements or concrete result are not proven",
         ),
         (policy_free, "invalid executable Native declaration"),
-        (
-            missing_path,
-            "Native path operation has no registered provider path",
-        ),
     ] {
         assert_eq!(
             CheckedCompilation::from_program_with_provider_evidence(
@@ -245,7 +221,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_paths() {
     let decoded = source_free_bytecode(&mir, &cancel);
     let program = decoded.program();
     let caller = &program.modules[program.root.index()];
-    assert_eq!(caller.path_declarations, [path]);
+    assert_eq!(caller.host_fields, [field]);
     let get_import = |binding: &DefinitionId| {
         caller
             .native_imports

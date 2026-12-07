@@ -1,7 +1,7 @@
 use crate::{
     instruction::{
-        BytecodeInstruction, ConstantOperand, EnumId, JumpTarget, NativeImportId, PathId, Slot,
-        StructId,
+        BytecodeInstruction, ConstantOperand, EnumId, HostFieldId, JumpTarget, NativeImportId,
+        Slot, StructId,
     },
     program::ModuleRef,
 };
@@ -13,7 +13,7 @@ use kagari_base::{
 use kagari_exec::abi::representation::ValueType;
 
 use kagari_exec::{
-    declarations::{NativeDeclaration, TypeDeclaration, path::HostPathDeclaration},
+    declarations::{FieldDef, NativeDeclaration, TypeDeclaration, host::HostFieldRef},
     effects::EffectSet,
     exec_types::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, TraitContract,
@@ -37,8 +37,8 @@ use std::collections::BTreeMap;
 pub struct BytecodeModule {
     pub dependencies: Vec<ModuleRef>,
     pub external_types: Vec<TypeDeclaration>,
-    /// Explicit portable path requirements over the shared external schemas.
-    pub path_declarations: Vec<HostPathDeclaration>,
+    /// Module-local Host field operands; their contracts live in `external_types`.
+    pub host_fields: Vec<HostFieldRef>,
     pub native_imports: Vec<NativeImport>,
     pub native_declarations: Vec<NativeDeclaration>,
     pub identity: ModuleIdentity,
@@ -49,7 +49,6 @@ pub struct BytecodeModule {
     pub structures: Vec<StructLayout>,
     pub enumerations: Vec<EnumLayout>,
     pub interface_tables: Vec<InterfaceTableRecord>,
-    pub paths: PathTable,
     pub function_table: FunctionTable,
     pub public_items: PublicItemTable,
     /// Module-owned private nominal proof metadata, never public export authority.
@@ -65,6 +64,18 @@ pub struct BytecodeModule {
 }
 
 impl BytecodeModule {
+    /// Resolve a module-local Host field operand against its external type declaration.
+    /// Returns `None` for an unknown index, missing owner, or invalid field reference.
+    /// This lookup does not check access or grant authority to use a live handle.
+    pub fn host_field(&self, id: HostFieldId) -> Option<(&HostFieldRef, &FieldDef)> {
+        let reference = self.host_fields.get(id.index())?;
+        let owner = self
+            .external_types
+            .iter()
+            .find(|owner| &owner.declaration == reference.owner())?;
+        Some((reference, reference.resolve(owner).ok()?))
+    }
+
     /// An instruction must name its closed layout, not a declaration blueprint.
     pub(crate) fn closed_enumeration(&self, id: EnumId, arguments: &[Ty]) -> Option<&EnumLayout> {
         self.enumerations
@@ -77,16 +88,6 @@ impl BytecodeModule {
             .get(id.index())
             .filter(|layout| arguments.iter().all(Ty::is_concrete) && layout.arguments == arguments)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PathRecord {
-    pub contract_fingerprint: u64,
-    pub id: PathId,
-    pub root_ty: ValueType,
-    pub result_ty: ValueType,
-    pub read_only: bool,
-    pub debug_name: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -307,8 +308,6 @@ pub type ConstantPool = Vec<ConstantOperand>;
 
 pub type BytecodeTypeTable = Vec<ValueType>;
 
-pub type PathTable = Vec<PathRecord>;
-
 pub type FunctionTable = Vec<FunctionRecord>;
 
 pub type PublicItemRecord = PublicItem;
@@ -331,9 +330,7 @@ pub type CapturedBindingDebugBuffer = Vec<CapturedBindingDebugInfo>;
 
 pub mod indexed_comparison;
 mod origins;
-mod paths;
 mod references;
-
 pub(crate) mod slots;
 
 impl FunctionTypeFacts for BytecodeSemanticSlots {

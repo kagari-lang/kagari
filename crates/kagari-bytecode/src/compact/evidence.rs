@@ -1,0 +1,161 @@
+//! Producer projection and independent reconciliation of compact update evidence.
+
+mod canonical;
+mod inventory;
+
+#[cfg(test)]
+mod tests;
+
+use self::inventory::Index;
+use crate::compact::{
+    catalog::{check, evidence_graph, evidence_proofs, require},
+    program::CompactProgram,
+    verify::VerifyError,
+    word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at},
+};
+use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{
+    decode_limits::MAX_INSTRUCTIONS,
+    updates::{
+        UpdateEvidence, admission,
+        limits::{Budget, Limits, UpdateError},
+    },
+};
+use std::mem;
+
+/// Refresh current targets and actual compact body records after emission.
+///
+/// The caller supplies pre-optimization evidence for the same bodies and source
+/// inventory. This preserves its vocabulary, instructions and call obligations;
+/// it does not authenticate them or grant executable verification authority.
+/// Malformed words, mismatched inventory and bounded-work exhaustion fail without
+/// modifying `program`.
+pub fn project_evidence(
+    program: &mut CompactProgram,
+    cancel: &CancellationToken,
+) -> Result<(), VerifyError> {
+    let graph = evidence_graph(program, cancel)?;
+    let mut budget = Budget::new(Limits::default(), cancel).map_err(update_error)?;
+    let inventory = Index::new(&graph, &mut budget, cancel)?;
+    let mut words_left = MAX_INSTRUCTIONS;
+    let mut decoded = Vec::with_capacity(program.functions.len());
+    for function in &program.functions {
+        check(cancel)?;
+        let words = &function.words;
+        if words.len() > MAX_FUNCTION_WORDS {
+            return Err(VerifyError::Limit("compact function words"));
+        }
+        words_left = words_left
+            .checked_sub(words.len())
+            .ok_or(VerifyError::Limit("total compact words"))?;
+        let mut pc = 0;
+        let mut instructions = Vec::new();
+        while pc < words.len() {
+            budget.visit().map_err(update_error)?;
+            let instruction = decode_at(words, pc).map_err(|_| {
+                VerifyError::InvalidProduct("compact evidence instruction encoding")
+            })?;
+            pc = instruction.next_pc;
+            instructions.push(instruction);
+        }
+        decoded.push(instructions);
+    }
+    // Preserve the producer's source and pre-optimization records. Targets use
+    // compact global placement, regardless of the producer's numbering.
+    let evidence = &program.update_evidence;
+    let bodies = inventory.actual(&graph, &decoded, &mut budget)?;
+    let declared = inventory.declared(evidence, &mut budget)?;
+    inventory.validate_owners(evidence, &mut budget)?;
+    let mut projected = UpdateEvidence {
+        targets: inventory.targets.clone(),
+        source_manifest: evidence.source_manifest.clone(),
+        sources: evidence.sources.clone(),
+        bodies: Vec::new(),
+        initializers: evidence.initializers.clone(),
+        selections: evidence.selections.clone(),
+    };
+    for actual in bodies {
+        budget.visit().map_err(update_error)?;
+        let previous =
+            declared
+                .get(&actual.requirement.origin)
+                .ok_or(VerifyError::InvalidProduct(
+                    "missing preserved compact body",
+                ))?;
+        require(
+            previous.classification == actual.classification
+                && previous.signature == actual.signature
+                && previous.captures == actual.captures,
+            "preserved compact body contract",
+        )?;
+        let mut body = actual;
+        let actual_calls = mem::take(&mut body.requirement.calls);
+        body.format = previous.format;
+        body.instructions.clone_from(&previous.instructions);
+        body.requirement
+            .calls
+            .clone_from(&previous.requirement.calls);
+        for call in actual_calls {
+            let mut found = false;
+            for previous in &body.requirement.calls {
+                budget.visit().map_err(update_error)?;
+                if previous == &call {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                budget.records(1).map_err(update_error)?;
+                body.requirement.calls.push(call);
+            }
+        }
+        projected.bodies.push(body);
+    }
+    admission::validate_inventory(&projected, &inventory.borrowed(), &mut budget)
+        .map_err(update_error)?;
+    program.update_evidence = projected;
+    Ok(())
+}
+
+pub(super) fn verify_evidence(
+    program: &CompactProgram,
+    decoded: &[Vec<DecodedInstruction>],
+    cancel: &CancellationToken,
+) -> Result<(), VerifyError> {
+    let graph = evidence_graph(program, cancel)?;
+    let evidence = &program.update_evidence;
+    let mut budget = Budget::new(Limits::default(), cancel).map_err(update_error)?;
+    let inventory = Index::new(&graph, &mut budget, cancel)?;
+    admission::validate_inventory(evidence, &inventory.borrowed(), &mut budget)
+        .map_err(update_error)?;
+    inventory.validate_owners(evidence, &mut budget)?;
+    inventory::validate_references(&inventory, &graph, evidence, &mut budget, cancel)?;
+    let declared = inventory.declared(evidence, &mut budget)?;
+    for actual in inventory.actual(&graph, decoded, &mut budget)? {
+        let previous = declared
+            .get(&actual.requirement.origin)
+            .ok_or(VerifyError::InvalidProduct("missing compact body evidence"))?;
+        admission::validate_executable_edges(previous, &actual, &mut budget)
+            .map_err(update_error)?;
+    }
+    let catalog = evidence_proofs(&graph, cancel)?;
+    admission::validate_semantics(
+        evidence,
+        &inventory.direct,
+        program
+            .modules
+            .iter()
+            .flat_map(|module| &module.native_imports),
+        &catalog,
+        &mut budget,
+    )
+    .map_err(update_error)
+}
+
+fn update_error(error: UpdateError) -> VerifyError {
+    match error {
+        UpdateError::Cancelled => VerifyError::Cancelled,
+        UpdateError::LimitExceeded => VerifyError::Limit("compact update evidence"),
+        _ => VerifyError::InvalidProduct("compact update evidence"),
+    }
+}

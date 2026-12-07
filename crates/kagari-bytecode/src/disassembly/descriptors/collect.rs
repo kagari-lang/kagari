@@ -6,7 +6,8 @@ use crate::{
         resolution::{Resolution, TraitSource},
     },
     instruction::{
-        BytecodeInstruction, CallTarget, ConstructionTarget as BytecodeConstruction, ScalarOperand,
+        BytecodeInstruction, CallTarget, ConstructionTarget as BytecodeConstruction, HostFieldId,
+        ScalarOperand,
     },
     module::CallableTarget,
 };
@@ -70,11 +71,9 @@ impl References {
                 );
                 self.evidence(resolution, operations, constructions, pending);
             }
-            BytecodeInstruction::ReadPath { path, .. }
-            | BytecodeInstruction::SetPath { path, .. }
-            | BytecodeInstruction::ModifyPath { path, .. }
-            | BytecodeInstruction::MakePathView { path, .. } => {
-                self.insert((owner, Category::Path, path.index()), pending)
+            BytecodeInstruction::HostGetField { field, .. }
+            | BytecodeInstruction::HostSetField { field, .. } => {
+                self.insert((owner, Category::HostField, field.index()), pending)
             }
             BytecodeInstruction::Call { callee, .. } => match callee {
                 CallTarget::Native(import) => {
@@ -227,10 +226,13 @@ impl References {
                     pending,
                 );
             }
-            Category::Constant
-            | Category::Path
-            | Category::PublicTrait
-            | Category::TraitContract => {}
+            Category::HostField => {
+                let (_, field) = module
+                    .host_field(HostFieldId::new(slot))
+                    .expect("verified Host field");
+                self.layout_types(resolution, owner, &field.ty, pending);
+            }
+            Category::Constant | Category::PublicTrait | Category::TraitContract => {}
         }
     }
 

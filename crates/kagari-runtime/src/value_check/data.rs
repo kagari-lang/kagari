@@ -26,7 +26,7 @@ use crate::{
         carriers::{RootedValue, ScopedValue},
         cells::CellObject,
         closures::ClosureObject,
-        host_values::{HostRootObject, paths::HostPathObject},
+        host_values::HostRootObject,
         interfaces::InterfaceObject,
         native::NativeObject,
         properties::ValueProperties,
@@ -115,7 +115,7 @@ fn async_inputs<'gc>(
 }
 
 /// Ordinary async data may contain durable Future/Task values. It cannot hide
-/// path views or active resource guards behind mutable/erased fields.
+/// active resource guards behind mutable/erased fields.
 /// The whole walk borrows a closed scope: no collection, mutation or executing
 /// callback can invalidate its visited set. No admission result is cached.
 pub(crate) fn async_scoped<'gc>(
@@ -197,7 +197,7 @@ impl<'gc, 'a> AsyncDataWalk<'gc, 'a> {
         execution: SessionId,
         banks: FrameBanks,
         resources: &ResourceState,
-    ) -> Result<bool, CheckError> {
+    ) -> Result<(), CheckError> {
         if banks.execution != execution {
             return Err(GcError::Representation.into());
         }
@@ -223,12 +223,10 @@ impl<'gc, 'a> AsyncDataWalk<'gc, 'a> {
         slots: &mut Slots<'_, 'gc>,
         execution: SessionId,
         resources: &ResourceState,
-    ) -> Result<bool, CheckError> {
+    ) -> Result<(), CheckError> {
         for bank in [ValueBank::Local, ValueBank::Queued, ValueBank::Pending] {
             let count = slots.len(execution, bank)?;
-            if !self.bank(slots, execution, bank, 0..count, resources)? {
-                return Ok(false);
-            }
+            self.bank(slots, execution, bank, 0..count, resources)?;
         }
         let count = slots.dependency_count(execution)?;
         for index in 0..count {
@@ -243,7 +241,7 @@ impl<'gc, 'a> AsyncDataWalk<'gc, 'a> {
                 .into());
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     fn bank(
@@ -253,22 +251,7 @@ impl<'gc, 'a> AsyncDataWalk<'gc, 'a> {
         bank: ValueBank,
         range: Range<usize>,
         resources: &ResourceState,
-    ) -> Result<bool, CheckError> {
-        // Check all direct operands before descending, preserving the existing
-        // per-frame distinction between a declined transition and a graph trap.
-        for slot in range.clone() {
-            if slot.is_multiple_of(1024) {
-                resources.ensure_execution_allowed()?;
-            }
-            let value = slots.get(ValueLocation {
-                execution,
-                bank,
-                slot,
-            })?;
-            if !ValueProperties::of(slots.scope(), value)?.retainable {
-                return Ok(false);
-            }
-        }
+    ) -> Result<(), CheckError> {
         for slot in range {
             if slot.is_multiple_of(1024) {
                 resources.ensure_execution_allowed()?;
@@ -287,7 +270,7 @@ impl<'gc, 'a> AsyncDataWalk<'gc, 'a> {
                 .into());
             }
         }
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -367,12 +350,9 @@ impl<'gc, 'a> DataWalk<'gc, 'a> {
         value: ScopedValue<'gc>,
         resources: &ResourceState,
     ) -> Result<bool, CheckError> {
-        let facts = ValueProperties::of(cx, value)?;
-        let admitted = match self.policy {
-            DataPolicy::Retention(_) => facts.retainable,
-            DataPolicy::Candidate(_) => facts.storable,
-        };
-        if !admitted {
+        if matches!(self.policy, DataPolicy::Candidate(_))
+            && !ValueProperties::of(cx, value)?.storable
+        {
             return Ok(false);
         }
         match value.object() {
@@ -409,9 +389,6 @@ impl<'gc, 'a> DataWalk<'gc, 'a> {
             self.seen.try_reserve(1)?;
             if !self.seen.insert(object) {
                 continue;
-            }
-            if is::<HostPathObject>(cx, object)? {
-                return Ok(false);
             }
             match self.policy {
                 DataPolicy::Candidate(_) if is::<HostRootObject>(cx, object)? => return Ok(false),
@@ -480,7 +457,6 @@ pub(crate) fn candidate_access<'gc>(
     };
     let valid = ValueProperties::of(cx, value)?.storable
         && !is::<HostRootObject>(cx, object)?
-        && !is::<HostPathObject>(cx, object)?
         && candidate_object(cx, object, owner)?;
     if !valid {
         return Err(

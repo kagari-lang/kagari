@@ -8,7 +8,6 @@ use crate::{
             declarations::{TraitDefRecord, TypeDefRecord},
             leaf::NominalTyRecord,
             native::NativeCallableRequirementRecord,
-            path::{NativePathOperationRecord, PathDeclarationRecord},
             signature::{FnDeclRecord, GenericBoundRecord, GenericParamRecord},
         },
     },
@@ -34,8 +33,7 @@ struct ModuleInput<'a> {
     package_alias: &'a Option<String>,
     dependencies: &'a BTreeSet<ModuleIdentity>,
     types: Vec<TypeDefRecord>,
-    paths: Vec<PathDeclarationRecord>,
-    path_operations: BTreeMap<PortableDefinitionRef, NativePathOperationRecord>,
+    host_fields: Vec<PortableDefinitionRef>,
     variant_exports: &'a BTreeSet<String>,
     exports: BTreeMap<(u8, &'a str), PortableDefinitionRef>,
     traits: Vec<TraitDefRecord>,
@@ -106,8 +104,7 @@ impl<'a> ModuleInput<'a> {
             package_alias,
             dependencies,
             types,
-            paths,
-            path_operations,
+            host_fields,
             variant_exports,
             exports,
             traits,
@@ -130,18 +127,12 @@ impl<'a> ModuleInput<'a> {
                 .iter()
                 .map(|value| TypeDefRecord::encode(value, encoding, cancel))
                 .collect::<Result<_, _>>()?,
-            path_operations: path_operations
+            host_fields: host_fields
                 .iter()
-                .map(|(id, op)| {
-                    Ok((
-                        encoding.reference(id).map_err(wire_error)?,
-                        NativePathOperationRecord::encode(op, encoding, cancel)?,
-                    ))
+                .map(|field| {
+                    check_cancel(cancel)?;
+                    encoding.reference(field.field()).map_err(wire_error)
                 })
-                .collect::<Result<_, DefinitionReferenceError>>()?,
-            paths: paths
-                .iter()
-                .map(|path| PathDeclarationRecord::encode(path, encoding, cancel))
                 .collect::<Result<_, _>>()?,
             variant_exports,
             exports: exports

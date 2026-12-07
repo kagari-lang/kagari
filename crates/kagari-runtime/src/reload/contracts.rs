@@ -182,13 +182,6 @@ pub(super) fn validate(
                 _ => {}
             }
         }
-        if previous
-            .paths
-            .iter()
-            .any(|path| !candidate.paths.contains(path))
-        {
-            return Err(ReloadValidationError::PathFingerprintMismatch);
-        }
     }
     Ok(())
 }

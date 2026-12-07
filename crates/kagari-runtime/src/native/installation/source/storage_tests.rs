@@ -107,7 +107,6 @@ fn checked_source_storage_fields_are_visible_until_sealing() {
             host_policy: None,
             method_policy: Default::default(),
         },
-        path_operation: None,
         concrete_result: None,
         callable_requirements: vec![],
     };

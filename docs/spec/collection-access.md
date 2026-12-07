@@ -329,7 +329,7 @@ trait declarations and is not a second authority for interface operations.
 | --- | --- |
 | Ty/TypeId Map/Set descriptors and wire encoding | Preserve exact host/storage type identity, including nested invariant arguments. Native declaration adoption records readonly occurrences only after matching the installed signature. |
 | Outer readonly conversion and branch joins | Permit only mutable-to-readonly adaptation of the same concrete Map/Set family. Compiler moves retain the new static view without relabeling another alias. Generic implementation matching requires exact descriptors. |
-| Native Map/Set handles and host paths | Validate declared access, ownership and scoped borrows before reads/writes; an ordinary interface cannot recover writable storage. |
+| Native Map/Set handles and direct Host handles | Validate declared access, ownership and scoped borrows before reads/writes; an ordinary interface cannot recover writable storage. |
 | Bytecode access-flow and callable verification | Reject forged readonly-to-writable flows and incompatible receiver witnesses independently of source checking. |
 | Stdlib concrete registrations | Declare exact readonly read/iteration/content implementations separately from writable implementations; both use the same library algorithms. |
 

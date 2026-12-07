@@ -1,30 +1,55 @@
-use super::*;
 #[cfg(feature = "native")]
 use crate::program::native::NativeCompiler;
-use crate::runtime::tests::language::library_namespaces::standard_session;
-use crate::test_support::execution::prepare_source_jit;
 use crate::{
-    CompileResult, context::JitPolicy, engine::source_bindings::BindingError, program::Compilation,
-    runtime::tests::embedding::providers::host_type,
+    CompileResult,
+    context::{ExecutionContext, JitPolicy},
+    declaration_export::ModuleDecl,
+    engine::{
+        KagariEngine,
+        source::ArtifactOptions,
+        source_bindings::{BindingError, NativeBindings, NativeTarget},
+    },
+    error::EmbeddingError,
+    program::Compilation,
+    runtime::tests::{
+        embedding::providers::{bind_host, declaration, host_type},
+        language::library_namespaces::standard_session,
+    },
+    test_support::execution::prepare_source_jit,
 };
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId};
 use kagari_bytecode::{
-    artifact::KbcArtifact, program::verified::VerifiedBytecodeProgram,
+    artifact::KbcArtifact,
+    program::{verified::VerifiedBytecodeProgram, verify_program},
     verifier::BytecodeVerificationError,
 };
-use kagari_exec::{declarations::callable::CallableImplementation, exec_types::PublicItem};
+use kagari_codegen_cranelift::CraneliftBackend;
+use kagari_exec::{
+    declarations::{
+        TypeDeclaration,
+        callable::CallableImplementation,
+        host::{
+            HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
+            HostTypeOwnership, HostTypePolicy,
+        },
+    },
+    exec_types::PublicItem,
+};
 use kagari_runtime::native::{builder::ModuleBuilder, declarations::FunctionDecl, types::Type};
 use kagari_runtime::{
     error::RuntimeErrorKind,
+    host::{HostError, HostObjectId, HostSchemaEpoch},
     module::entry::ProgramEntry,
     native::{catalog::DeclarationCatalog, host, installation::source::HostRegistrations},
-    value::{carriers::RootedValue, kind::ObjectKind},
+    value::{carriers::RootedValue, kind::ObjectKind, view::ValueView},
 };
 use kagari_source::{
     diagnostic::DiagnosticKind,
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
-    source_database::SourceSnapshot,
+    source_database::{SourceLayer, SourceSnapshot},
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::{Arc, Mutex};
 
 fn verified_owner(
@@ -349,7 +374,6 @@ fn host_trait_table_is_checked_against_script_trait_signatures() {
             .external(HostTypePolicy {
                 ownership: HostTypeOwnership::HostRoot,
                 reflection: HostReflectionPolicy::Metadata,
-                path_access: PathAccess::ReadOnly,
             })
             .unwrap();
         let counter = counter.finish().unwrap();
@@ -617,7 +641,6 @@ fn counter_type(provider: &ModuleDecl) -> TypeDeclaration {
         HostTypePolicy {
             ownership: HostTypeOwnership::HostRoot,
             reflection: HostReflectionPolicy::Metadata,
-            path_access: PathAccess::ReadOnly,
         },
     )
 }

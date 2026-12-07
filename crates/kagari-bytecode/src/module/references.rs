@@ -22,7 +22,10 @@ impl DefinitionReferences for BytecodeModule {
         for value in &self.external_types {
             value.visit_definition_ids(visit, cancel)?;
         }
-        self.path_declarations.visit_definition_ids(visit, cancel)?;
+        for field in &self.host_fields {
+            check_cancel(cancel)?;
+            visit(field.field())?;
+        }
         for value0 in &self.native_imports {
             (value0).visit_definition_ids(visit, cancel)?;
         }

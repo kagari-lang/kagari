@@ -3,7 +3,7 @@
 use crate::tests::common;
 use kagari_bytecode::{
     artifact::KbcArtifact,
-    instruction::{BytecodeInstruction, CallTarget, ConstructionTarget, EnumId},
+    instruction::{BytecodeInstruction, CallTarget, ConstructionTarget, EnumId, HostFieldId},
     program::{BytecodeProgram, verify_program},
     verifier::BytecodeVerificationError,
 };
@@ -121,12 +121,12 @@ pub(super) fn assert_closed(program: &BytecodeProgram) {
     for module in &program.modules {
         assert!(!module.types.contains(&ValueType::Generic));
         assert_types(module.module_slots.iter().map(|slot| &slot.contract.ty));
-        assert!(
+        assert_types(
             module
-                .paths
+                .host_fields
                 .iter()
-                .all(|path| path.root_ty != ValueType::Generic
-                    && path.result_ty != ValueType::Generic)
+                .enumerate()
+                .map(|(index, _)| &module.host_field(HostFieldId::new(index)).unwrap().1.ty),
         );
         for function in &module.functions {
             let metadata = &function.metadata;

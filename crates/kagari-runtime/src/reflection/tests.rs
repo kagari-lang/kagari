@@ -120,7 +120,7 @@ fn wide_indices_do_not_mutate_arrays_or_tuples() {
 #[test]
 fn reports_production_value_category_names() {
     let mut runtime = Runtime::default();
-    let (host, path) = layouts::host_values(&mut runtime, 2);
+    let host = layouts::host_root(&mut runtime, 2);
     let program = runtime
         .load_verified_program(
             "reflection-interface",
@@ -140,7 +140,6 @@ fn reports_production_value_category_names() {
         (&scalar, "i32"),
         (&interface, "interface"),
         (&host, "host_root"),
-        (&path, "host_path_view"),
     ] {
         let name = runtime.reflect_type_of(value).unwrap();
         let actual = runtime

@@ -1,0 +1,614 @@
+use crate::compact::{
+    catalog::{
+        check,
+        graph::Graph,
+        layout_error, require,
+        storage::{self, Storage},
+        type_error,
+    },
+    program::{CompactFunction, CompactProgram, SlotType},
+    verify::VerifyError,
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
+use kagari_exec::{
+    declarations::{
+        applications::ApplicationValidator,
+        callable::CallableImplementation,
+        schema::future_shape_valid,
+        verify::{DeclarationValidationError, validate_native_declarations},
+    },
+    exec_types::{
+        GeneratedEntry, PublicItem, applications, inherent,
+        named::{NamedContract, correspondence, origins, verify as named_verify},
+        proofs::{
+            ProofCatalog,
+            implementation::Implementation,
+            resources::{ProgramProofs, ProofModule},
+        },
+        verify::{self, private_types},
+    },
+    host::{self, external},
+    layout,
+    slots::{self, FunctionTypeFacts},
+};
+use kagari_types::{
+    language::operation::NativeCallableRequirement,
+    ty::{Ty, TyKind, substitution::TypeSubstitution},
+};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+pub(super) fn proofs<'a>(
+    program: &'a CompactProgram,
+    cancel: &CancellationToken,
+) -> Result<ProgramProofs<'a>, VerifyError> {
+    let mut modules = Vec::new();
+    for module in &program.modules {
+        check(cancel)?;
+        let contract = &module.contract;
+        let mut contracts = Vec::new();
+        let mut implementations = Vec::new();
+        let root = DefinitionId::root(module.identity.clone())
+            .map_err(|_| VerifyError::InvalidProduct("module identity"))?;
+        for item in &contract.public_items {
+            check(cancel)?;
+            match item {
+                PublicItem::Trait(abi) => {
+                    let id = root
+                        .child(DefinitionKind::Trait, &abi.name, 0)
+                        .map_err(|_| VerifyError::InvalidProduct("trait identity"))?;
+                    contracts.push((id, abi));
+                }
+                PublicItem::InterfaceTable(table) => {
+                    require(
+                        !table.key.is_bridge() && table.method_origins.is_empty(),
+                        "intrinsic or inherited interface implementation unsupported in Slice 1",
+                    )?;
+                    implementations.push(Implementation::Interface(table));
+                }
+                _ => {}
+            }
+        }
+        contracts.extend(
+            contract
+                .trait_contracts
+                .iter()
+                .map(|record| (record.declaration.clone(), &record.abi)),
+        );
+        modules.push(ProofModule {
+            implementations,
+            enumerations: module.enumerations.iter().collect(),
+            contracts,
+            native_declarations: contract.native_declarations.iter().collect(),
+        });
+    }
+    ProgramProofs::new(modules, cancel).map_err(type_error)
+}
+
+pub(super) fn proof_work(
+    program: &CompactProgram,
+    cancel: &CancellationToken,
+) -> Result<usize, VerifyError> {
+    let mut work = 0usize;
+    for module in &program.modules {
+        check(cancel)?;
+        work = work
+            .saturating_add(module.contract.public_items.len())
+            .saturating_add(module.contract.trait_contracts.len())
+            .saturating_add(module.contract.native_declarations.len())
+            .saturating_add(module.enumerations.len());
+    }
+    Ok(work)
+}
+
+pub(super) fn verify_module(
+    graph: &Graph<'_>,
+    index: usize,
+    bodies: &[(usize, &CompactFunction)],
+    catalog: &ProofCatalog<'_>,
+    storage: &Storage<'_>,
+    cancel: &CancellationToken,
+) -> Result<(), VerifyError> {
+    let module = &graph.program.modules[index];
+    let contract = &module.contract;
+    let owner = &module.identity;
+    require(
+        module.vtables.is_empty(),
+        "executable vtables unsupported in Slice 1",
+    )?;
+    require(
+        contract.function_origins.is_empty(),
+        "relocated executable functions unsupported in Slice 1",
+    )?;
+    verify::validate(&contract.public_items, owner, cancel).map_err(layout_error)?;
+    private_types::validate(
+        &contract.private_types,
+        &contract.public_items,
+        owner,
+        &module.structures,
+        &module.enumerations,
+        cancel,
+    )
+    .map_err(layout_error)?;
+    named_verify::validate(
+        &contract.named_declarations,
+        &contract.public_items,
+        owner,
+        cancel,
+    )
+    .map_err(layout_error)?;
+    validate_native_declarations(&contract.native_declarations, owner, cancel).map_err(
+        |error| match error {
+            DeclarationValidationError::Cancelled => VerifyError::Cancelled,
+            _ => VerifyError::InvalidProduct("native declarations"),
+        },
+    )?;
+    require(
+        inherent::native_signatures_match(&contract.public_items, &contract.native_declarations),
+        "native inherent declaration",
+    )?;
+    verify::validate_trait_contracts(
+        &contract.trait_contracts,
+        &contract.public_items,
+        owner,
+        cancel,
+    )
+    .map_err(layout_error)?;
+    let visible_traits = graph.bind_trait_references(index, cancel)?;
+    for item in &contract.public_items {
+        check(cancel)?;
+        if let PublicItem::InterfaceTable(table) = item {
+            let TyKind::Trait(interface) = table.trait_type.kind() else {
+                return Err(VerifyError::InvalidProduct("interface declaration"));
+            };
+            let declaration = visible_traits
+                .get(&interface.declaration)
+                .ok_or(VerifyError::InvalidProduct("interface owner declaration"))?;
+            require(
+                verify::interface_contract_matches(table, declaration, cancel)
+                    && verify::interface_methods_match(
+                        table,
+                        declaration,
+                        &|ty| catalog.normalize(ty, cancel),
+                        cancel,
+                    ),
+                "interface implementation ABI",
+            )?;
+            require(
+                declaration.associated_types.iter().all(|member| {
+                    member.generic_params.is_empty()
+                        && member.bounds.is_empty()
+                        && member.parameter_bounds.is_empty()
+                }),
+                "constrained or generic associated implementation types unsupported in Slice 1",
+            )?;
+            let assumptions = catalog
+                .expand_bounds(&table.bounds, cancel)
+                .map_err(type_error)?;
+            for parent in catalog
+                .ancestry(interface, &table.for_type, cancel)
+                .map_err(type_error)?
+                .into_iter()
+                .skip(1)
+            {
+                require(
+                    catalog
+                        .holds(&parent, &table.for_type, &assumptions, cancel)
+                        .map_err(type_error)?,
+                    "missing parent implementation proof",
+                )?;
+            }
+            if matches!(table.for_type.kind(), TyKind::Host(_)) {
+                require(
+                    catalog
+                        .implementation_count(interface, &table.for_type, &table.bounds, cancel)
+                        .map_err(type_error)?
+                        == 1,
+                    "ambiguous Host interface implementation",
+                )?;
+            }
+        }
+    }
+    host::validate(
+        &module.external_types,
+        &contract.public_items,
+        &module.structures,
+        &module.enumerations,
+        cancel,
+    )
+    .map_err(layout_error)?;
+    require(
+        external::bindings_match(
+            &module.external_types,
+            |id| match graph.public_type(&id, index) {
+                Some(PublicItem::Type(definition)) => Some(definition),
+                _ => None,
+            },
+            cancel,
+        )
+        .map_err(layout_error)?,
+        "external type differs from its owner",
+    )?;
+    graph.references(contract, index, cancel)?;
+    for named in &contract.named_declarations {
+        check(cancel)?;
+        let parent = named
+            .declaration
+            .parent()
+            .ok_or(VerifyError::InvalidProduct("named declaration parent"))?;
+        graph.declaration(parent, index)?;
+    }
+    graph.references(&module.external_types, index, cancel)?;
+    graph.references(&module.structures, index, cancel)?;
+    graph.references(&module.enumerations, index, cancel)?;
+    graph.references(&module.statics, index, cancel)?;
+    graph.references(&module.host_fields, index, cancel)?;
+    graph.references(&module.native_imports, index, cancel)?;
+    layout::validate_layouts(&module.structures, cancel).map_err(layout_error)?;
+    layout::validate_enum_layouts(&module.enumerations, &module.structures, cancel)
+        .map_err(layout_error)?;
+    require(
+        layout::struct_abi_matches(&module.structures, owner, &contract.public_items, cancel)
+            .map_err(|_| VerifyError::Cancelled)?,
+        "structure layout ABI",
+    )?;
+    require(
+        layout::enum_abi_matches(&module.enumerations, owner, &contract.public_items, cancel)
+            .map_err(|_| VerifyError::Cancelled)?,
+        "enum layout ABI",
+    )?;
+    storage::verify_applied_layouts(graph, index, catalog, cancel)?;
+    storage::verify_fields(module, cancel)?;
+    for value in &module.constants {
+        check(cancel)?;
+        require(value.is_canonical(), "typed constant payload")?;
+    }
+
+    let validator = ApplicationValidator::new(
+        cancel,
+        |id| visible_traits.get(id),
+        |id| {
+            graph
+                .nominal(id, index)
+                .map(|definition| (definition.kind, definition.generic_params.len()))
+        },
+    );
+    applications::validate_declarations(
+        &validator,
+        owner,
+        &contract.public_items,
+        &contract.trait_contracts,
+        &contract.private_types,
+        &contract.named_declarations,
+        cancel,
+    )
+    .map_err(type_error)?;
+    applications::validate_layouts(&validator, &module.structures, &module.enumerations, cancel)
+        .map_err(type_error)?;
+    validate_natives(graph, index, catalog, cancel)?;
+    for declaration in &contract.native_declarations {
+        applications::validate_native_declaration(&validator, declaration, cancel)
+            .map_err(type_error)?;
+    }
+    for slot in &module.statics {
+        applications::validate_types(&validator, [&slot.contract.ty], cancel)
+            .map_err(type_error)?;
+    }
+    for import in &module.native_imports {
+        validator
+            .types(&import.instance.arguments)
+            .map_err(type_error)?;
+        validator.bounds(&import.requirements).map_err(type_error)?;
+        applications::validate_types(
+            &validator,
+            import
+                .signature
+                .params
+                .iter()
+                .chain([&import.signature.result]),
+            cancel,
+        )
+        .map_err(type_error)?;
+    }
+    let native_types = contract
+        .native_declarations
+        .iter()
+        .flat_map(|declaration| {
+            let signature = &declaration.function.signature;
+            signature
+                .params
+                .iter()
+                .map(|param| &param.ty)
+                .chain([&signature.return_type])
+                .chain(&declaration.concrete_result)
+        })
+        .chain(module.native_imports.iter().flat_map(|import| {
+            import
+                .signature
+                .params
+                .iter()
+                .chain([&import.signature.result])
+        }));
+    let body_types = bodies.iter().flat_map(|(_, function)| {
+        function
+            .signature
+            .params
+            .iter()
+            .chain([&function.signature.result])
+            .chain(
+                function
+                    .refs
+                    .iter()
+                    .chain(&function.scalars)
+                    .map(SlotType::semantic_type),
+            )
+    });
+    require(
+        host::references_present(
+            &module.external_types,
+            native_types
+                .chain(body_types)
+                .chain(module.statics.iter().map(|slot| &slot.contract.ty)),
+            cancel,
+        )
+        .map_err(|_| VerifyError::Cancelled)?,
+        "missing external Host schema",
+    )?;
+    let mut by_identity = HashMap::new();
+    let mut facts = Vec::new();
+    for &(slot, function) in bodies {
+        check(cancel)?;
+        let identity = &function.identity;
+        require(
+            identity.within_wire_limits() && identity.valid_placement(owner),
+            "compact body placement",
+        )?;
+        require(
+            match identity.generated.as_deref() {
+                None => !function.is_async,
+                Some(GeneratedEntry::AsyncResume { .. }) => function.is_async,
+                _ => false,
+            },
+            "unsupported compact body suspension role",
+        )?;
+        require(
+            by_identity.insert(identity, function).is_none(),
+            "duplicate compact body",
+        )?;
+        graph.references(identity, index, cancel)?;
+        graph.references(&function.signature.params, index, cancel)?;
+        graph.references(&function.signature.result, index, cancel)?;
+        validator.types(&identity.arguments).map_err(type_error)?;
+        let facts_for_function = Facts::new(function);
+        require(
+            slots::types_valid(&facts_for_function, Some(identity), cancel),
+            "concrete compact slot types",
+        )?;
+        for local in function.refs.iter().chain(&function.scalars) {
+            check(cancel)?;
+            require(
+                matches!(local, SlotType::Value(_)),
+                "cell slots unsupported in Slice 1",
+            )?;
+            graph.references(local.semantic_type(), index, cancel)?;
+        }
+        applications::validate_slots(&validator, &facts_for_function, cancel)
+            .map_err(type_error)?;
+        if identity.declaration.kind() == Some(DefinitionKind::Static) {
+            require(
+                storage.has_initializer(&identity.declaration, slot),
+                "unbound static initializer",
+            )?;
+        } else if identity.generated.is_none() {
+            verify_callable(graph, function, catalog, cancel)?;
+        }
+        facts.push((identity, facts_for_function));
+    }
+    origins::validate(
+        catalog,
+        &contract.function_origins,
+        owner,
+        cancel,
+        facts.iter().map(|(id, facts)| (*id, facts)),
+        |id| graph.named(&id),
+    )
+    .map_err(type_error)?;
+    for &(_, function) in bodies {
+        check(cancel)?;
+        if let Some(GeneratedEntry::AsyncResume { factory }) =
+            function.identity.generated.as_deref()
+        {
+            let factory = by_identity
+                .get(factory.as_ref())
+                .ok_or(VerifyError::InvalidProduct("missing compact async factory"))?;
+            verify_resume(graph, index, factory, function)?;
+        }
+    }
+    check(cancel)
+}
+
+fn verify_resume(
+    graph: &Graph<'_>,
+    owner: usize,
+    factory: &CompactFunction,
+    resume: &CompactFunction,
+) -> Result<(), VerifyError> {
+    // Named bodies in this catalog already proved their top-level script ABI.
+    require(
+        factory.identity.generated.is_none()
+            && factory.identity.named_declaration().is_some()
+            && !factory.is_async,
+        "compact async factory role",
+    )?;
+    let TyKind::NativeObject(future) = factory.signature.result.kind() else {
+        return Err(VerifyError::InvalidProduct(
+            "compact async factory Future ABI",
+        ));
+    };
+    require(
+        future.associated_types.is_empty()
+            && matches!(future.arguments.as_slice(), [output] if output == &resume.signature.result)
+            && matches!(graph.public_type(&future.declaration, owner), Some(PublicItem::Type(definition))
+                if future_shape_valid(&future.declaration, definition)),
+        "compact async factory Future ABI",
+    )?;
+    require(
+        factory.signature.params == resume.signature.params,
+        "compact async resume parameters",
+    )
+}
+
+fn verify_callable(
+    graph: &Graph<'_>,
+    function: &CompactFunction,
+    catalog: &ProofCatalog<'_>,
+    cancel: &CancellationToken,
+) -> Result<(), VerifyError> {
+    let id = &function.identity.declaration;
+    let record = graph.named(id).ok_or(VerifyError::InvalidProduct(
+        "body has no named callable declaration",
+    ))?;
+    let NamedContract::Function(declaration) = &record.contract else {
+        return Err(VerifyError::InvalidProduct(
+            "body has no callable declaration",
+        ));
+    };
+    // This slice has no lexical relocation or receiver/trait-method dispatch contract.
+    require(
+        id.depth() == 1
+            && id.occurrence() == Some(0)
+            && id.kind() == Some(DefinitionKind::Function)
+            && declaration.implementation == CallableImplementation::Script,
+        "only top-level named script functions are executable in Slice 1",
+    )?;
+    require(
+        declaration.signature.generic_params.len() == function.identity.arguments.len(),
+        "callable application arity",
+    )?;
+    let substitution = TypeSubstitution::for_owner(id, &function.identity.arguments);
+    for bound in substitution
+        .apply_bounds(&declaration.signature.bounds, cancel)
+        .map_err(type_error)?
+    {
+        require(
+            catalog
+                .constraints_hold(&bound.ty, &bound.constraints, &[], cancel)
+                .map_err(type_error)?,
+            "callable application bounds",
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_natives(
+    graph: &Graph<'_>,
+    index: usize,
+    catalog: &ProofCatalog<'_>,
+    cancel: &CancellationToken,
+) -> Result<(), VerifyError> {
+    let module = &graph.program.modules[index];
+    for record in &module.contract.named_declarations {
+        check(cancel)?;
+        if let NamedContract::Function(function) = &record.contract
+            && matches!(function.implementation, CallableImplementation::Native(_))
+        {
+            require(
+                catalog
+                    .native_declaration(record.declaration.clone())
+                    .is_some_and(|native| &native.function == function),
+                "native named declaration mismatch",
+            )?;
+        }
+    }
+    for native in &module.contract.native_declarations {
+        check(cancel)?;
+        if let Some(record) = graph.named(&native.declaration) {
+            require(
+                matches!(&record.contract, NamedContract::Function(function) if function == &native.function),
+                "native named declaration mismatch",
+            )?;
+        }
+    }
+    let mut imports = HashSet::new();
+    for import in &module.native_imports {
+        check(cancel)?;
+        require(
+            import.instance.within_wire_limits() && imports.insert(&import.instance),
+            "duplicate or oversized native application",
+        )?;
+        require(
+            import.result_adapter.is_none() && import.callables.is_empty(),
+            "native result adapters and callback applications unsupported in Slice 1",
+        )?;
+        let native = catalog
+            .native_declaration(import.instance.declaration.clone())
+            .ok_or(VerifyError::InvalidProduct(
+                "native import has no visible declaration",
+            ))?;
+        require(
+            import
+                .matches_declaration(native, catalog, cancel)
+                .map_err(type_error)?,
+            "native import differs from declaration",
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn unique_named(
+    program: &CompactProgram,
+    cancel: &CancellationToken,
+) -> Result<(), VerifyError> {
+    correspondence::validate_inventory(
+        program
+            .modules
+            .iter()
+            .flat_map(|module| &module.contract.named_declarations),
+        cancel,
+    )
+    .map_err(super::reference_error)
+}
+
+pub(super) struct Facts<'a> {
+    function: &'a CompactFunction,
+    params: BTreeMap<usize, Ty>,
+}
+
+impl<'a> Facts<'a> {
+    pub(super) fn new(function: &'a CompactFunction) -> Self {
+        Self {
+            function,
+            params: function
+                .signature
+                .params
+                .iter()
+                .cloned()
+                .enumerate()
+                .collect(),
+        }
+    }
+}
+
+impl FunctionTypeFacts for Facts<'_> {
+    fn protocol_adapter(&self) -> Option<&NativeCallableRequirement> {
+        None
+    }
+
+    fn params(&self) -> &BTreeMap<usize, Ty> {
+        &self.params
+    }
+
+    fn result(&self) -> Option<&Ty> {
+        Some(&self.function.signature.result)
+    }
+
+    fn value_types(&self) -> impl Iterator<Item = &Ty> {
+        self.function
+            .refs
+            .iter()
+            .chain(&self.function.scalars)
+            .map(SlotType::semantic_type)
+    }
+}

@@ -19,7 +19,7 @@ use kagari_bytecode::{
 };
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_exec::{
-    declarations::host::{HostCallPolicy, HostPassingStyle, HostTypeOwnership, PathAccess},
+    declarations::host::{HostCallPolicy, HostPassingStyle, HostTypeOwnership},
     exec_types::{PublicItem, bridges::InterfaceTableKey},
 };
 use kagari_runtime::{
@@ -382,12 +382,7 @@ fn host_associated_outputs_are_checked_against_trait_bounds_without_calls() {
         bindings,
         vec![
             common::counter_type(demo.identity()),
-            common::host_type(
-                demo.identity(),
-                "Other",
-                HostTypeOwnership::Opaque,
-                PathAccess::None,
-            ),
+            common::host_type(demo.identity(), "Other", HostTypeOwnership::Opaque),
         ],
     );
     let artifact = provider.compile(

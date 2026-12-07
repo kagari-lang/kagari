@@ -1,6 +1,6 @@
 use crate::{error::RuntimeError, reload::ModuleEpoch};
 use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::declarations::{TypeDef, host::PathAccess};
+use kagari_exec::declarations::TypeDef;
 use kagari_types::{ty::Ty, variant::VariantShape, visibility::Visibility};
 use std::{
     cell::RefCell,
@@ -62,7 +62,6 @@ pub enum TypeKind {
     Interface,
     DynamicInterfaceObject,
     HostObject,
-    HostPathView,
     Set,
 }
 
@@ -74,7 +73,6 @@ pub struct FieldInfo {
     pub readable: bool,
     pub writable: bool,
     pub visibility: Visibility,
-    pub path_access: PathAccess,
     pub abi_fingerprint: AbiFingerprint,
 }
 
@@ -264,7 +262,6 @@ mod tests {
                     readable: true,
                     writable: true,
                     visibility: Visibility::Public,
-                    path_access: PathAccess::ReadWrite,
                     abi_fingerprint: AbiFingerprint(12),
                 }],
                 methods: vec![
@@ -305,7 +302,7 @@ mod tests {
         let player = registry.get_by_name("Player").unwrap();
         assert_eq!(player.id, player_id);
         assert_eq!(player.fields[0].name, "health");
-        assert_eq!(player.fields[0].path_access, PathAccess::ReadWrite);
+        assert!(player.fields[0].readable && player.fields[0].writable);
         assert_eq!(player.methods[0].name, "heal");
         assert_eq!(player.methods[1].origin, MethodOrigin::Trait(trait_id));
         assert_eq!(player.traits[0].trait_type, trait_id);

@@ -1,39 +1,34 @@
 mod borrows;
+pub mod fields;
 pub(crate) mod installation;
-mod path_calls;
-mod paths;
 mod registry;
 mod views;
 use crate::{
     Runtime,
-    error::{RuntimeError, RuntimeErrorKind},
+    error::RuntimeError,
     error_trace::ErrorTrace,
+    execution::roots::ExecutionRoots,
     host_scope::HostResourceScope,
-    metadata::{AbiFingerprint, FieldMetadataId, TypeId},
+    metadata::{AbiFingerprint, TypeId},
     module::ExecutableModule,
     native::conversion::{arguments::ArgumentValues, context::ConversionContext},
     resource::ResourceState,
-    value::{carriers::RootedValue, view::ValueView},
+    value::{
+        carriers::{RootedValue, ScopedValue},
+        strings::StringObject,
+        view::ValueView,
+    },
 };
 use kagari_base::identity::definition::DefinitionId;
-use kagari_bytecode::instruction::BinaryOp;
-use kagari_types::{scalar::BuiltinType, ty::TyKind};
-
-use kagari_exec::declarations::{
-    host::{HostTypePolicy, PathAccess},
-    path::{HostPathContract, HostPathDeclaration, HostPathSegmentDeclaration},
-};
+use kagari_exec::declarations::host::HostTypePolicy;
 use std::{
     cell::RefCell,
     collections::HashMap,
-    fmt,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
 };
-
-pub(crate) mod path_fingerprint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HostObjectId(pub u64);
@@ -58,6 +53,7 @@ pub struct HostRootHandle {
     type_id: TypeId,
     schema_epoch: HostSchemaEpoch,
     abi_fingerprint: AbiFingerprint,
+    readonly: bool,
 }
 
 impl HostRootHandle {
@@ -74,7 +70,28 @@ impl HostRootHandle {
             type_id,
             schema_epoch,
             abi_fingerprint,
+            readonly: false,
         }
+    }
+
+    /// Whether this alias lacks write authority. Other aliases may still mutate the object.
+    pub fn is_readonly(self) -> bool {
+        self.readonly
+    }
+
+    fn readonly(self) -> Self {
+        Self {
+            readonly: true,
+            ..self
+        }
+    }
+
+    fn same_identity(self, other: Self) -> bool {
+        self.owner == other.owner
+            && self.object_id == other.object_id
+            && self.type_id == other.type_id
+            && self.schema_epoch == other.schema_epoch
+            && self.abi_fingerprint == other.abi_fingerprint
     }
 
     pub fn object_id(self) -> HostObjectId {
@@ -92,436 +109,6 @@ impl HostRootHandle {
     pub fn abi_fingerprint(self) -> AbiFingerprint {
         self.abi_fingerprint
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct HostPathDescriptorId(u64);
-
-impl HostPathDescriptorId {
-    pub fn new(index: usize) -> Self {
-        Self(index as u64)
-    }
-
-    pub fn index(self) -> usize {
-        self.0 as usize
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DynamicPathArgSlot(u32);
-
-impl DynamicPathArgSlot {
-    pub fn new(index: usize) -> Self {
-        Self(index as u32)
-    }
-
-    pub fn index(self) -> usize {
-        self.0 as usize
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct DynamicPathArgument<V> {
-    pub ty: TypeId,
-    pub value: V,
-}
-
-impl<V> DynamicPathArgument<V> {
-    pub fn new(ty: TypeId, value: V) -> Self {
-        Self { ty, value }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct DynamicPathArguments<V> {
-    args: Vec<DynamicPathArgument<V>>,
-}
-
-impl<V> DynamicPathArguments<V> {
-    pub fn new(args: Vec<DynamicPathArgument<V>>) -> Self {
-        Self { args }
-    }
-
-    pub fn empty() -> Self {
-        Self { args: Vec::new() }
-    }
-
-    pub fn as_slice(&self) -> &[DynamicPathArgument<V>] {
-        &self.args
-    }
-
-    pub fn len(&self) -> usize {
-        self.args.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.args.is_empty()
-    }
-}
-
-impl<V> Default for DynamicPathArguments<V> {
-    fn default() -> Self {
-        Self::empty()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostPathOperation {
-    Read,
-    Set,
-    Modify(BinaryOp),
-    MakeView,
-}
-
-impl HostPathOperation {
-    pub fn writes(self) -> bool {
-        matches!(self, Self::Set | Self::Modify(_))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DynamicPathParameter {
-    pub slot: DynamicPathArgSlot,
-    pub ty: TypeId,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostPathSegment {
-    Field {
-        name: String,
-        field_id: FieldMetadataId,
-        owner_type: TypeId,
-        result_type: TypeId,
-        access: PathAccess,
-        abi_fingerprint: AbiFingerprint,
-    },
-    Index {
-        slot: DynamicPathArgSlot,
-        collection_type: TypeId,
-        index_type: TypeId,
-        result_type: TypeId,
-        access: PathAccess,
-    },
-    Virtual {
-        name: String,
-        result_type: TypeId,
-        access: PathAccess,
-    },
-}
-
-impl HostPathSegment {
-    pub fn result_type(&self) -> TypeId {
-        match self {
-            Self::Field { result_type, .. }
-            | Self::Index { result_type, .. }
-            | Self::Virtual { result_type, .. } => *result_type,
-        }
-    }
-
-    pub fn access(&self) -> PathAccess {
-        match self {
-            Self::Field { access, .. }
-            | Self::Index { access, .. }
-            | Self::Virtual { access, .. } => *access,
-        }
-    }
-
-    pub fn abi_fingerprint(&self) -> AbiFingerprint {
-        match self {
-            Self::Field {
-                abi_fingerprint, ..
-            } => *abi_fingerprint,
-            Self::Index { .. } | Self::Virtual { .. } => AbiFingerprint(0),
-        }
-    }
-
-    fn dynamic_parameter(&self) -> Option<DynamicPathParameter> {
-        match self {
-            Self::Index {
-                slot, index_type, ..
-            } => Some(DynamicPathParameter {
-                slot: *slot,
-                ty: *index_type,
-            }),
-            Self::Field { .. } | Self::Virtual { .. } => None,
-        }
-    }
-}
-
-/// Declared path segments plus physical type slots from the receiving runtime.
-/// Registration validates the complete contract against installed schemas.
-#[derive(Debug, Clone)]
-pub struct HostPathDescriptorRegistration {
-    pub root_type: TypeId,
-    pub result_type: TypeId,
-    pub segments: Vec<HostPathSegmentDeclaration>,
-    pub access: PathAccess,
-    pub schema_epoch: HostSchemaEpoch,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostPathDescriptor {
-    /// Arithmetic uses the checked schema domain, not the wider value carrier.
-    numeric_leaf: Option<BuiltinType>,
-    pub declaration: HostPathDeclaration,
-    pub id: HostPathDescriptorId,
-    pub root_type: TypeId,
-    pub result_type: TypeId,
-    pub segments: Vec<HostPathSegment>,
-    pub dynamic_parameters: Vec<DynamicPathParameter>,
-    pub access: PathAccess,
-    pub schema_epoch: HostSchemaEpoch,
-    pub abi_fingerprint: AbiFingerprint,
-}
-
-impl HostPathDescriptor {
-    fn from_registration(
-        id: HostPathDescriptorId,
-        registration: HostPathDescriptorRegistration,
-        segments: Vec<HostPathSegment>,
-        contract: &HostPathContract,
-        declaration: HostPathDeclaration,
-    ) -> Result<Self, RuntimeError> {
-        validate_path_access(registration.access, "path descriptor")?;
-        let dynamic_parameters = collect_dynamic_parameters(&segments)?;
-        let Some(last_segment) = segments.last() else {
-            return Err(RuntimeError::typed_path_validation(
-                "path descriptor must contain at least one segment",
-            ));
-        };
-        if last_segment.result_type() != registration.result_type {
-            return Err(RuntimeError::typed_path_validation(
-                "path descriptor result type does not match its final segment",
-            ));
-        }
-        // Contract resolution matched every physical segment to its access-checked
-        // declaration. Check continuity here in the runtime's physical type slots.
-        let mut current_type = registration.root_type;
-        for segment in &segments {
-            let input_type = match segment {
-                HostPathSegment::Field { owner_type, .. } => *owner_type,
-                HostPathSegment::Index {
-                    collection_type, ..
-                } => *collection_type,
-                HostPathSegment::Virtual { .. } => current_type,
-            };
-            if input_type != current_type {
-                return Err(RuntimeError::typed_path_validation(
-                    "path segment input type does not match the preceding result",
-                ));
-            }
-            current_type = segment.result_type();
-        }
-        let abi_fingerprint = contract
-            .fingerprint()
-            .map(AbiFingerprint)
-            .map_err(|error| RuntimeError::typed_path_validation(error.to_string()))?;
-        Ok(Self {
-            numeric_leaf: match contract.result.kind() {
-                TyKind::Builtin(ty) if ty.number_type().is_some() => Some(*ty),
-                _ => None,
-            },
-            id,
-            declaration,
-            root_type: registration.root_type,
-            result_type: registration.result_type,
-            segments,
-            dynamic_parameters,
-            access: registration.access,
-            schema_epoch: registration.schema_epoch,
-            abi_fingerprint,
-        })
-    }
-
-    pub fn requires_dynamic_args(&self) -> bool {
-        !self.dynamic_parameters.is_empty()
-    }
-}
-
-/// A callback snapshot borrows protected values; a durable mutation record uses
-/// the same labeled fields with genuine RootedValue ownership. Base values are
-/// actual path objects, never recursively copied detached descriptor chains.
-#[derive(Debug, Clone)]
-pub struct HostPathContext<V> {
-    pub root: HostRootHandle,
-    pub base_view: Option<V>,
-    pub descriptor: HostPathDescriptor,
-    pub access: PathAccess,
-    pub dynamic_args: DynamicPathArguments<V>,
-}
-
-#[derive(Debug, Clone)]
-pub struct HostPathMutationRecord<V> {
-    pub root: HostRootHandle,
-    pub base_view: Option<V>,
-    pub descriptor_id: HostPathDescriptorId,
-    pub operation: HostPathOperation,
-    pub dynamic_args: DynamicPathArguments<V>,
-    pub old_value: Option<V>,
-    pub new_value: V,
-}
-
-pub type HostPathReadCallback = dyn for<'call> Fn(
-        &mut HostCallContext<'call>,
-        &HostPathContext<ValueView<'call>>,
-    ) -> Result<ValueView<'call>, HostError>
-    + Send
-    + Sync
-    + 'static;
-
-/// Preparation validates and reserves host resources without changing the target.
-pub type HostPathPrepareWriteCallback = dyn for<'call> Fn(
-        &mut HostCallContext<'call>,
-        &HostPathContext<ValueView<'call>>,
-        &HostPathMutationRecord<ValueView<'call>>,
-    ) -> Result<PreparedHostPathWrite, HostError>
-    + Send
-    + Sync
-    + 'static;
-
-/// A prepared target update. The action must only commit prepared host state;
-/// it must not allocate fallibly, invoke scripts, or return a business failure.
-/// Panics and attempts to execute through the runtime quarantine that runtime.
-#[must_use = "prepared writes must be returned to the runtime or dropped to release reservations"]
-pub struct PreparedHostPathWrite(Box<dyn FnOnce()>);
-
-impl PreparedHostPathWrite {
-    pub fn new(commit: impl FnOnce() + 'static) -> Self {
-        Self(Box::new(commit))
-    }
-
-    fn commit(self) {
-        (self.0)()
-    }
-}
-
-pub type HostPathValidateCallback = dyn for<'call> Fn(
-        &mut HostCallContext<'call>,
-        &HostPathContext<ValueView<'call>>,
-        HostPathOperation,
-        Option<&ValueView<'call>>,
-    ) -> Result<(), HostError>
-    + Send
-    + Sync
-    + 'static;
-
-#[derive(Clone, Default)]
-pub struct HostPathAdapter {
-    read: Option<Arc<HostPathReadCallback>>,
-    prepare_write: Option<Arc<HostPathPrepareWriteCallback>>,
-    validate: Option<Arc<HostPathValidateCallback>>,
-}
-
-impl fmt::Debug for HostPathAdapter {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HostPathAdapter")
-            .field("has_read", &self.read.is_some())
-            .field("has_prepare_write", &self.prepare_write.is_some())
-            .field("has_validate", &self.validate.is_some())
-            .finish()
-    }
-}
-
-impl HostPathAdapter {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_read(
-        mut self,
-        read: impl for<'call> Fn(
-            &mut HostCallContext<'call>,
-            &HostPathContext<ValueView<'call>>,
-        ) -> Result<ValueView<'call>, HostError>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        self.read = Some(Arc::new(read));
-        self
-    }
-
-    pub fn with_prepare_write(
-        mut self,
-        prepare: impl for<'call> Fn(
-            &mut HostCallContext<'call>,
-            &HostPathContext<ValueView<'call>>,
-            &HostPathMutationRecord<ValueView<'call>>,
-        ) -> Result<PreparedHostPathWrite, HostError>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        self.prepare_write = Some(Arc::new(prepare));
-        self
-    }
-
-    pub fn with_validate(
-        mut self,
-        validate: impl for<'call> Fn(
-            &mut HostCallContext<'call>,
-            &HostPathContext<ValueView<'call>>,
-            HostPathOperation,
-            Option<&ValueView<'call>>,
-        ) -> Result<(), HostError>
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        self.validate = Some(Arc::new(validate));
-        self
-    }
-}
-
-fn collect_dynamic_parameters(
-    segments: &[HostPathSegment],
-) -> Result<Vec<DynamicPathParameter>, RuntimeError> {
-    let mut parameters = Vec::<DynamicPathParameter>::new();
-    for segment in segments {
-        let Some(parameter) = segment.dynamic_parameter() else {
-            continue;
-        };
-        if let Some(existing) = parameters
-            .iter()
-            .find(|existing| existing.slot == parameter.slot)
-        {
-            if existing.ty != parameter.ty {
-                return Err(RuntimeError::typed_path_validation(
-                    "dynamic path argument slot used with multiple types",
-                ));
-            }
-            continue;
-        }
-        parameters.push(parameter);
-    }
-    parameters.sort_by_key(|parameter| parameter.slot.index());
-    for (expected, parameter) in parameters.iter().enumerate() {
-        if parameter.slot.index() != expected {
-            return Err(RuntimeError::typed_path_validation(
-                "dynamic path argument slots must be contiguous from zero",
-            ));
-        }
-    }
-    Ok(parameters)
-}
-
-fn validate_path_access(access: PathAccess, context: &str) -> Result<(), RuntimeError> {
-    if access == PathAccess::None {
-        Err(RuntimeError::typed_path_validation(format!(
-            "{context} has no path access"
-        )))
-    } else {
-        Ok(())
-    }
-}
-
-fn path_access_allows(available: PathAccess, required: PathAccess) -> bool {
-    matches!(
-        (available, required),
-        (PathAccess::ReadOnly, PathAccess::ReadOnly)
-            | (PathAccess::ReadWrite, PathAccess::ReadOnly)
-            | (PathAccess::ReadWrite, PathAccess::ReadWrite)
-    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -834,6 +421,11 @@ impl<'a> HostCallContext<'a> {
                 "host root is not registered",
             ));
         }
+        if kind == HostBorrowKind::Unique && root.is_readonly() {
+            return Err(RuntimeError::host_call_failure(
+                "host root handle is readonly",
+            ));
+        }
         let guard = self.borrows();
         guard
             .table
@@ -858,6 +450,22 @@ impl<'a> HostCallContext<'a> {
 
     pub fn retain(&mut self, value: &ValueView<'_>) -> Result<RootedValue, RuntimeError> {
         self.scope.retain(value)
+    }
+
+    /// Allocate text in this callback's source without registering a Host root.
+    pub fn allocate_string(&mut self, text: String) -> Result<ValueView<'a>, RuntimeError> {
+        let execution = self.scope.execution_id();
+        let runtime = self.runtime_mut();
+        runtime.resources.poll_execution()?;
+        runtime
+            .memory
+            .scope(&runtime.resources, |cx, roots| {
+                ExecutionRoots::with(roots, cx, |slots| {
+                    let value = ScopedValue::managed(StringObject::alloc(slots.scope(), text)?);
+                    slots.protect_local(execution, value)
+                })
+            })
+            .map_err(|error| runtime.managed_memory_error(error))
     }
 
     /// Borrow a protected String without copying it or registering a Host root.
@@ -916,18 +524,14 @@ impl<'a> HostCallContext<'a> {
 #[derive(Debug)]
 pub struct HostRegistry {
     owner: HostRegistryId,
-    next_path_descriptor_id: usize,
     type_declarations: HashMap<DefinitionId, TypeId>,
     registered_types: HashMap<TypeId, RegisteredHostType>,
     // A retired entry stays vacant of a handle, but its ID remains reserved.
     roots: HashMap<HostObjectId, Option<HostRootHandle>>,
-    path_descriptors: HashMap<HostPathDescriptorId, HostPathDescriptor>,
-    path_adapters: HashMap<HostPathDescriptorId, HostPathAdapter>,
-    dirty_paths: Vec<HostPathMutationRecord<RootedValue>>,
 }
 
 /// Runtime slots derived from checked declaration owners, without another schema
-/// or Rust object store. The legacy producer is retired with its HR03 consumers.
+/// or Rust object store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RegisteredHostType {
     policy: HostTypePolicy,
@@ -965,17 +569,6 @@ impl<'host, T: ?Sized> MutHostRef<'host, T> {
 
     pub fn get_mut(&mut self) -> &mut T {
         self.value
-    }
-}
-
-fn path_scope_error(error: RuntimeError) -> RuntimeError {
-    if matches!(
-        error.kind(),
-        RuntimeErrorKind::HostCallFailure | RuntimeErrorKind::ModuleValidation
-    ) {
-        RuntimeError::typed_path_validation(error.to_string())
-    } else {
-        error
     }
 }
 

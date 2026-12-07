@@ -110,7 +110,9 @@ impl FunctionLowerer<'_, '_> {
         self.planner.check()?;
         let operation = self.source_body().operation(operation).clone();
         let converted = matches!(operation.kind, CheckedExprKind::Convert { .. });
-        let value = self.lower_operation_value(operation.source, &operation.ty, operation.kind)?;
+        let value = self.with_debug_span(operation.span, |this| {
+            this.lower_operation_value(operation.source, &operation.ty, operation.kind)
+        })?;
         // A symbolic result can become Never after the instance substitution.
         if !self.current_block_terminated() && value.ty == ValueType::Never {
             self.set_terminator(Terminator::Unreachable);
@@ -293,7 +295,7 @@ impl FunctionLowerer<'_, '_> {
                 index,
                 operation,
             } => self.lower_index(expr_id, receiver, index, operation),
-            CheckedExprKind::HostRead(path) => self.lower_host_path_read(expr_id, path),
+            CheckedExprKind::HostRead(field) => self.lower_host_field_read(expr_id, field),
             CheckedExprKind::Struct {
                 declaration,
                 fields,

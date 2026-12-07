@@ -22,7 +22,7 @@ use kagari_exec::{
 use kagari_mir::{
     function::{BasicBlock, MirModule, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{CallTarget, Instruction, MirValue, PathRef, Terminator},
+    instruction::{CallTarget, Instruction, MirValue, Terminator},
     program::{ProgramErrorKind, verify_program as verify_mir_program},
     verify::{MirVerificationErrorKind as Error, verify_mir},
 };
@@ -702,36 +702,6 @@ fn native_contracts_apply_before_bytecode_emission() {
     ));
 }
 */
-
-#[test]
-fn readonly_path_modification_is_rejected_before_effects_or_flow() {
-    let mut module = raw("fn main() -> i32 { 7 }");
-    let value = MirValue {
-        temp: TempId::new(0),
-        ty: ValueType::I32,
-    };
-    let block = &mut module.functions[0].blocks[0];
-    block.instructions.push(Instruction::ModifyPath {
-        dst: None,
-        root_or_view: value,
-        path: PathRef {
-            declaration: None,
-            contract_fingerprint: 0,
-            root_ty: ValueType::I32,
-            result_ty: ValueType::I32,
-            read_only: true,
-            debug_name: "readonly".into(),
-        },
-        dynamic_args: Default::default(),
-        op: BinaryOp::Add,
-        value,
-    });
-    block.instruction_spans.push(Default::default());
-    block
-        .instruction_scopes
-        .push(block.terminator_scope.unwrap());
-    assert_eq!(reject(module), Error::ReadOnlyPath);
-}
 
 #[test]
 fn verification_bounds_the_flow_matrix_before_allocating_it() {

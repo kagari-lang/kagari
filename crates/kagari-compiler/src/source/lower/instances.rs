@@ -56,7 +56,7 @@ mod calls;
 mod coercions;
 mod constants;
 mod constructions;
-mod host_paths;
+mod host_fields;
 mod interface_coercions;
 mod key;
 mod lexical_sites;

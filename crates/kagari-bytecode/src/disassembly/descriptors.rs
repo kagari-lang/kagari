@@ -4,15 +4,18 @@ mod collect;
 mod contracts;
 mod interfaces;
 mod native;
-mod paths;
+
 mod values;
 
 #[cfg(test)]
 mod tests;
 
-use crate::disassembly::{
-    presentation::DisplayContext,
-    resolution::{Resolution, TraitReference, TraitSource},
+use crate::{
+    disassembly::{
+        presentation::DisplayContext,
+        resolution::{Resolution, TraitReference, TraitSource},
+    },
+    instruction::HostFieldId,
 };
 use std::{
     collections::BTreeSet,
@@ -28,7 +31,7 @@ enum Category {
     Interface,
     PublicTrait,
     TraitContract,
-    Path,
+    HostField,
     Native,
     Slot,
 }
@@ -130,8 +133,22 @@ impl References {
                         },
                     )?;
                 }
-                Category::Path => {
-                    paths::write(writer, owner, slot, &module.paths[slot])?;
+                Category::HostField => {
+                    let (reference, field) = module
+                        .host_field(HostFieldId::new(slot))
+                        .expect("verified Host field");
+                    writeln!(
+                        writer,
+                        "  @{owner}:host_field#{slot} declaration={} type={} visibility={:?} readable={} mutable={}",
+                        context.definition(reference.field()),
+                        context.ty(&field.ty),
+                        field.visibility,
+                        field
+                            .host_policy
+                            .expect("verified Host field policy")
+                            .readable,
+                        field.mutable,
+                    )?;
                 }
                 Category::Native => native::write(writer, context, resolution, owner, slot)?,
                 Category::Slot => values::static_slot(

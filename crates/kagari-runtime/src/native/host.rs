@@ -1,5 +1,4 @@
 //! External-ID services borrow existing Native inputs and publish before scope exit.
-pub(crate) mod path;
 
 use crate::{
     Runtime,
@@ -11,14 +10,10 @@ use crate::{
         binding::{Codec, LinkedNativeFunction, NativeBinding, NativeResult},
         context::NativeCall,
     },
-    value::{
-        host_values::{HostRootObject, paths::HostPathObject},
-        kind::ObjectKind,
-        view::ValueView,
-    },
+    value::{host_values::HostRootObject, kind::ObjectKind, view::ValueView},
     value_check,
 };
-use kagari_exec::declarations::host::{HostCallPolicy, HostPassingStyle, PathAccess};
+use kagari_exec::declarations::host::{HostCallPolicy, HostPassingStyle};
 use kagari_gc::error::GcError;
 use std::{fmt::Write, slice};
 
@@ -190,32 +185,17 @@ fn acquire_arguments(
                 ExecutionRoots::with(roots, cx, |slots| {
                     let value = value.get(slots)?;
                     let Some(object) = value.object() else {
-                        return Ok(Ok(None));
+                        return Ok(None);
                     };
-                    Ok(match value.kind() {
-                        Some(ObjectKind::HostRoot) => {
-                            let object = slots.scope().downcast::<HostRootObject>(object)?;
-                            Ok(Some(slots.scope().read(object, HostRootObject::handle)))
-                        }
-                        Some(ObjectKind::HostPath) => {
-                            let object = slots.scope().downcast::<HostPathObject>(object)?;
-                            let facts = slots.scope().read(object, HostPathObject::facts);
-                            if kind == HostBorrowKind::Unique
-                                && facts.access != PathAccess::ReadWrite
-                            {
-                                Err(RuntimeError::host_call_failure(
-                                    "host path view is readonly",
-                                ))
-                            } else {
-                                Ok(Some(facts.root))
-                            }
-                        }
-                        _ => Ok(None),
-                    })
+                    if value.kind() != Some(ObjectKind::HostRoot) {
+                        return Ok(None);
+                    }
+                    let object = slots.scope().downcast::<HostRootObject>(object)?;
+                    Ok(Some(slots.scope().read(object, HostRootObject::handle)))
                 })
             })
         }
-        .map_err(|error: GcError| context.runtime().managed_memory_error(error))??;
+        .map_err(|error: GcError| context.runtime().managed_memory_error(error))?;
         // Acquiring/validating a loan can report a traced error. The physical
         // source loan above has ended before entering any borrow-table service.
         if let Some(root) = root {

@@ -10,14 +10,13 @@ mod scripts;
 mod tests;
 use crate::{
     error::RuntimeError,
-    host::{HostPathAdapter, path_fingerprint::AdmittedPaths},
+    host::fields::HostFieldBinding,
     metadata::native::MetadataSnapshot,
     module::VerifiedProgram,
     native::{
-        binding::{BindingEntry, LinkedNativeFunction, NativeBinding, NativeResult},
+        binding::{LinkedNativeFunction, NativeBinding, NativeResult},
         catalog::DeclarationCatalog,
         context::{CallableOwner, LinkedCallable},
-        host::path::LinkedPathOperation,
         result::LinkedResultAdapter,
         storage::NativeStorage,
     },
@@ -34,7 +33,7 @@ use kagari_bytecode::{
 use kagari_exec::{
     builtin_bridges::RuntimePrimitive,
     declarations::{
-        NativeDeclaration, TraitDef, callable::CallableImplementation,
+        NativeDeclaration, TraitDef, callable::CallableImplementation, host::HostFieldRef,
         verify::validate_native_declarations,
     },
     native_import::{
@@ -49,7 +48,7 @@ use kagari_types::{
     ty::TyKind,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet, btree_map::Entry},
     slice,
     sync::{Arc, OnceLock},
 };
@@ -86,7 +85,7 @@ pub(crate) struct NativeRegistry {
     pub(super) source_validation: Option<DeclarationCatalog>,
     scripts: BTreeMap<DefinitionId, scripts::InstalledScript>,
     authored_requirements: BTreeMap<ModuleIdentity, DeclarationCatalog>,
-    pub(crate) path_bindings: BTreeMap<DefinitionId, Vec<HostPathAdapter>>,
+    host_field_bindings: BTreeMap<HostFieldRef, HostFieldBinding>,
     pub(super) required_source_traits: BTreeMap<DefinitionId, BTreeSet<DefinitionId>>,
     pinned_source_traits: BTreeMap<DefinitionId, TraitDef>,
     // Only declarations published by providers, never their foreign requirements.
@@ -108,7 +107,7 @@ impl Default for NativeRegistry {
             required_source_traits: BTreeMap::new(),
             pinned_source_traits: BTreeMap::new(),
             source_validation: None,
-            path_bindings: BTreeMap::new(),
+            host_field_bindings: BTreeMap::new(),
             catalog,
         }
     }
@@ -144,6 +143,24 @@ impl DependencyValidation {
 }
 
 impl NativeRegistry {
+    pub(super) fn install_host_field(
+        &mut self,
+        reference: HostFieldRef,
+        binding: HostFieldBinding,
+    ) -> NativeResult<()> {
+        let Entry::Vacant(slot) = self.host_field_bindings.entry(reference) else {
+            return Err(RuntimeError::metadata_conflict(
+                "duplicate Host field binding",
+            ));
+        };
+        slot.insert(binding);
+        Ok(())
+    }
+
+    pub(crate) fn host_field_binding(&self, reference: &HostFieldRef) -> Option<&HostFieldBinding> {
+        self.host_field_bindings.get(reference)
+    }
+
     pub(super) fn pin_source_trait(
         &mut self,
         id: DefinitionId,
@@ -265,13 +282,7 @@ impl NativeRegistry {
             {
                 return Err(invalid());
             }
-            if matches!(registration.binding.entry, BindingEntry::PathOperation)
-                != declaration.path_operation.is_some()
-            {
-                return Err(RuntimeError::metadata_conflict(
-                    "native path operation requires a bound path service",
-                ));
-            }
+
             registration.binding.check_policies(&declaration.function)?;
             registration.binding.check(&Signature {
                 params: declaration
@@ -306,7 +317,6 @@ impl NativeRegistry {
         importer: &BytecodeModule,
         program: &VerifiedProgram,
         validated: &mut DependencyValidation,
-        paths: &AdmittedPaths<'_>,
     ) -> NativeResult<Arc<LinkedNativeFunction>> {
         if !FoundationNative::import_allowed(import, &importer.identity) {
             return Err(RuntimeError::module_validation(
@@ -409,11 +419,7 @@ impl NativeRegistry {
             .collect::<NativeResult<Vec<_>>>()?;
         Ok(Arc::new(LinkedNativeFunction {
             declaration: import.instance.declaration.clone(),
-            path_operation: declaration
-                .path_operation
-                .as_ref()
-                .map(|op| LinkedPathOperation::link(op, paths.for_operation(&op.path)?))
-                .transpose()?,
+
             binding,
             signature,
             result_adapter: LinkedResultAdapter::link(import, program)?,

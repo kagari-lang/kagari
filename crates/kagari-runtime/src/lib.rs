@@ -19,7 +19,7 @@ use crate::{
     execution_metadata::{identity::MetadataIds, managed::applications::ApplicationObject},
     frame::ExecutionStack,
     host::{
-        FrameHostBorrowToken, HostBorrowKind, HostBorrowTable, HostRegistry,
+        FrameHostBorrowToken, HostBorrowKind, HostBorrowTable, HostRegistry, HostRootHandle,
         installation::PreparedHostTypes,
     },
     host_scope::HostResourceScope,
@@ -49,7 +49,8 @@ use crate::{
     },
     task::store::TaskStore,
     value::{
-        carriers::RootedValue,
+        carriers::{RootedValue, ScopedValue},
+        host_values::HostRootObject,
         place::{PublishedResult, ResultPlace},
     },
 };
@@ -59,9 +60,7 @@ pub mod loading;
 mod objects;
 mod observer;
 
-use kagari_exec::{
-    builtin_bridges::RuntimePrimitive, declarations::path::HostPathDeclaration, ids::FunctionRef,
-};
+use kagari_exec::{builtin_bridges::RuntimePrimitive, ids::FunctionRef};
 use kagari_gc::{
     error::GcError,
     heap::{CollectionReport, HeapStats, Phase},
@@ -598,6 +597,23 @@ impl Runtime {
         self.host.register_root(object_id, type_id, schema_epoch)
     }
 
+    /// Wrap a registered external root. The managed wrapper holds only its capability.
+    pub fn host_root_value(&mut self, root: HostRootHandle) -> Result<RootedValue, RuntimeError> {
+        self.resources.ensure_synchronous_thread()?;
+        self.resources.ensure_execution_allowed()?;
+        self.reject_candidate_external_access()?;
+        if !self.host.matches_root(root) {
+            return Err(RuntimeError::host_call_failure(
+                "host root is not registered",
+            ));
+        }
+        self.memory
+            .scope(&self.resources, |cx, _| {
+                ScopedValue::managed(HostRootObject::alloc(cx, root)?).retain(cx)
+            })
+            .map_err(|error| self.managed_memory_error(error))
+    }
+
     /// Revoke this runtime's live root and permanently reserve its object ID.
     /// Shared or unique borrows must end before the root can be retired.
     pub fn retire_host_root(&mut self, root: host::HostRootHandle) -> Result<(), RuntimeError> {
@@ -605,46 +621,6 @@ impl Runtime {
         self.resources.ensure_execution_allowed()?;
         self.reject_candidate_external_access()?;
         self.host.retire_root(root, &self.host_borrows)
-    }
-
-    pub fn register_host_path_descriptor(
-        &mut self,
-        registration: host::HostPathDescriptorRegistration,
-    ) -> Result<host::HostPathDescriptorId, RuntimeError> {
-        self.host
-            .register_path_descriptor(registration, &self.types)
-    }
-
-    pub fn register_host_path(
-        &mut self,
-        declaration: &HostPathDeclaration,
-    ) -> Result<host::HostPathDescriptorId, RuntimeError> {
-        self.host.register_path(declaration, &self.types)
-    }
-
-    pub fn register_host_path_adapter(
-        &mut self,
-        descriptor_id: host::HostPathDescriptorId,
-        adapter: host::HostPathAdapter,
-    ) -> Result<(), RuntimeError> {
-        self.host.register_path_adapter(descriptor_id, adapter)
-    }
-
-    /// Resolve an explicitly installed manual path in this runtime.
-    /// Reject unknown or ambiguous contracts without creating a descriptor or binding.
-    pub fn resolve_host_path(
-        &self,
-        declaration: &HostPathDeclaration,
-    ) -> Result<host::HostPathDescriptorId, RuntimeError> {
-        self.host.resolve_path(declaration)
-    }
-
-    pub fn host_dirty_paths(&self) -> Vec<host::HostPathMutationRecord<RootedValue>> {
-        self.host.dirty_paths()
-    }
-
-    pub fn clear_host_dirty_paths(&mut self) {
-        self.host.clear_dirty_paths();
     }
 
     pub fn types(&self) -> &TypeRegistry {

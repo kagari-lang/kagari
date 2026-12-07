@@ -5,7 +5,7 @@ The on-disk artifact encoding is versioned separately from the semantic bytecode
 
 Execution-model context is defined in [execution.md](execution.md).
 Backend abstraction rules are defined in [codegen-backend.md](codegen-backend.md).
-Typed path mutation rules are defined in [typed-path-mutation.md](typed-path-mutation.md).
+Direct Host access is defined in [host interop](host-interop.md#kagari-side-semantics).
 
 ## Scope
 
@@ -28,7 +28,7 @@ This document does not define:
 - avoid coupling bytecode directly to AST or HIR structure
 - keep the format compatible with SSA and machine-code backend work
 - make VM execution straightforward and predictable
-- represent host-backed typed path access explicitly
+- represent direct Host field access explicitly
 - carry enough metadata for hot reload validation and JIT lowering
 
 ## Position in the Pipeline
@@ -146,7 +146,7 @@ no unchecked bytecode-lowering entry point.
 Verification checks instance identity and uniqueness, direct-call targets and
 signatures, parameter/local layout, operand annotations, operation representations,
 return and branch types, block targets and terminators, debug-table alignment,
-read-only paths, and conservative instruction effects. Standard calls and numeric
+readonly access, and conservative instruction effects. Standard calls and numeric
 operations share representation contracts with the bytecode verifier; intrinsic
 arity comes from the standard declaration table. IR rejects unsupported indirect
 calls. The declared entry block is emitted first, even when its arena index is
@@ -329,7 +329,7 @@ scalar producer's sole adjacent assignment into its binding home only when full
 types and required debug states agree. For example, `x = x + y` may become one
 checked operation with `dst=x`: it reads both inputs, computes, and commits only
 on success. Overflow leaves the old `x` intact. Calls, awaits, managed/cell writes
-and compound path writes are not redirected by this pass. Uncertain snapshots stay
+and Host field operations are not redirected by this pass. Uncertain snapshots stay
 explicit `Move` operations. Final PCs, branch targets, debug ranges and origins are
 repacked after selection; unused temporary slots are removed.
 
@@ -360,7 +360,7 @@ BytecodeModule {
   module_slots: [ModuleSlot],
   constants: ConstantPool,
   types: TypeTable,
-  paths: PathTable,
+  host_fields: [HostFieldRef],
   public_items: PublicItemTable
 }
 ```
@@ -420,15 +420,14 @@ The operand model includes:
 - `NativeImportId`
 - `RuntimeHelperId`
 - `TypeId`
-- `PathId`
+- `HostFieldId`
 - `FieldId`, if ordinary script fields are indexed directly
-- `DynamicArgList`, for path operations with runtime index operands
 
 Rust representation types are implementation-defined.
 Operands must not require runtime string lookup in ordinary compiled execution paths.
 
 String names are valid in debug metadata, diagnostics, or early implementation placeholders.
-They are not the semantic identity of hot bytecode operations such as field access, host path mutation, function calls, or type checks.
+They do not identify fields, call targets or types during compiled execution.
 
 ## Instruction Families
 
@@ -449,7 +448,7 @@ The complete bytecode instruction model also includes:
 
 - aggregate construction
 - ordinary script aggregate access
-- host-backed typed path access
+- direct Host field access
 - interface dispatch or helper calls, when needed
 - runtime helper calls
 - module slot load/store
@@ -497,7 +496,7 @@ Selection does not fuse instructions during runtime preparation.
 
 ## Aggregate Instructions
 
-Bytecode distinguishes ordinary script-owned aggregate access from host-backed path access.
+Bytecode distinguishes ordinary script-owned aggregate access from direct Host field access.
 
 Ordinary aggregate instructions:
 
@@ -526,95 +525,34 @@ same non-moving GC as other script objects. A closure retains its linked program
 version, including the dependency set used by subsequent calls. Invalid slots,
 capture counts and slot types are rejected during bytecode verification.
 
-If a field or index chain is resolved as host-backed, it lowers to the typed path instruction family.
+## Host Field Instructions
 
-## Typed Path Instructions
-
-Host-backed field and index chains are represented explicitly.
-
-Typed path instructions include:
+Each operation names one declared field on a direct Host handle:
 
 ```text
-ReadPath dst, root_or_view, path_id, dynamic_args
-SetPath root_or_view, path_id, dynamic_args, value
-ModifyPath dst?, root_or_view, path_id, dynamic_args, op, value
-MakePathView dst, root_or_view, path_id, dynamic_args
+HostGetField dst, receiver, field
+HostSetField receiver, field, value
 ```
 
-Opcode names are implementation details.
-The semantic properties are:
+`field` is a module-local `HostFieldId` indexing `BytecodeModule::host_fields`.
+The indexed `HostFieldRef` names the exact field declaration under its Host type
+owner. Its type and access come from the checked external `TypeDeclaration`, not
+from a duplicate descriptor, debug name or runtime registry slot.
 
-- `path_id` identifies a typed path descriptor, not a string path
-- `dynamic_args` contain runtime index values such as `item_id`
-- the path descriptor records root type, result type, access policy, and schema or ABI fingerprint
-- path operations can call host code, trap, validate declared access, validate epochs, and mark dirty state
+Verification requires an in-range field ID, exact resolution in the owner schema,
+and visibility from the accessing module. A get requires readability; a set
+requires mutability. The receiver slot must be `HostHandle` with the exact
+nominal Host owner type. The result or input slot must match the precise field
+semantic type and its physical representation. Ordinary initialization and flow
+checks apply to the receiver and set input; a successful get defines its result.
 
-Example source:
-
-```kagari
-player.inventory.items[item_id].count -= 1
-```
-
-Bytecode shape:
-
-```text
-Move         s0, s_player
-Move         s1, s_item_id
-LoadConst    s2, 1
-ModifyPath   _, s0, path_Player_inventory_items_count, [s1], SubAssign, s2
-```
-
-Example with a local path view:
-
-```kagari
-val combat = player.combat
-combat.hp -= damage
-```
-
-Bytecode shape:
-
-```text
-Move          s0, s_player
-MakePathView  s1, s0, path_Player_combat, []
-Move          s_combat, s1
-
-Move          s2, s_combat
-Move          s3, s_damage
-ModifyPath    _, s2, path_Combat_hp, [], SubAssign, s3
-```
-
-Here `s_player`, `s_item_id`, `s_combat` and `s_damage` label logical binding
-homes, not a second operand namespace; numbered slots retain once-only snapshots.
-The managed/path operations are not direct-destination scalar selection candidates.
-
-`MakePathView` must create a lightweight root-plus-path handle.
-It must not create or store a Rust `&mut` reference.
-
-## Path Table
-
-Bytecode modules that use typed path mutation contain or reference a path table.
-
-The path table model is:
-
-```text
-PathTable {
-  paths: [PathDescriptor]
-}
-
-PathDescriptor {
-  id: PathId,
-  root_type: TypeId,
-  result_type: TypeId,
-  segments: [PathSegment],
-  access: ReadOnly | ReadWrite,
-  dynamic_arg_count: u16,
-  abi_fingerprint: AbiFingerprint
-}
-```
-
-The path table is produced by the compiler, module loader, host binding generator, or a combination of those components.
-The bytecode interpreter treats `PathId` as an already resolved path identity.
-It does not resolve ordinary path operations by repeatedly looking up field-name strings.
+Linking independently requires the matching installed schema and field binding
+before publication. Execution checks the live handle (including readonly capability
+for a set) and uses the linked callback under a scoped borrow. A set has no
+implicit get or dirty record. For a chain such as `player.stats.hp = next`, an
+intermediate `HostGetField` can produce another registered Host handle for the
+final `HostSetField`; managed aggregate projections use their own instructions.
+There is no compound Host field instruction or nested Host view.
 
 ## Calls and Helpers
 
@@ -639,9 +577,6 @@ Host calls and runtime helpers remain explicit because they can:
 - enter frame-scoped host borrow guards
 - interact with hot reload metadata
 
-Typed path operations are represented as dedicated instructions or as strongly typed runtime helper calls.
-Dedicated instructions preserve path structure for interpreters and machine-code backends.
-
 ## Effect Metadata
 
 Instructions and instruction families are classifiable by effect.
@@ -654,7 +589,6 @@ Effect flags include:
 - `may_access_reflection`
 - `may_mutate_script_heap`
 - `may_mutate_host_state`
-- `may_mark_dirty`
 - `may_suspend`
 - `is_safepoint`
 
@@ -667,9 +601,8 @@ BinaryOperands  same checked numeric semantics as the corresponding binary opera
 PredicateBranch comparison contract plus explicit control transfer
 MakeArray       may_allocate, is_safepoint
 Call host       may_call_host, may_trap, is_safepoint
-ReadPath        may_call_host, may_trap
-SetPath         may_call_host, may_trap, may_mutate_host_state, may_mark_dirty
-ModifyPath      may_call_host, may_trap, may_mutate_host_state, may_mark_dirty
+HostGetField    may_call_host, may_trap, is_safepoint
+HostSetField    may_call_host, may_trap, may_mutate_host_state, is_safepoint
 ```
 
 This metadata supports:
@@ -696,12 +629,10 @@ The bytecode verifier checks:
 - instruction operands match the expected type layout when type metadata is retained
 - private core Native helpers require the declaring module as caller and exact
   semantic argument/result slots in addition to ordinary Native import checks
-- field/path writes and semantic reference access respect their checked writeability
+- field writes and semantic reference access respect their checked writability
   contracts; source `val` / `var` binding rules remain owned by source/MIR checking
-- `PathId` operands exist in the path table
-- path dynamic argument counts match the descriptor
-- path result values are used with compatible types
-- write operations target writable paths
+- Host field IDs resolve in the checked owner schema and satisfy the
+  [Host field operand and access checks](#host-field-instructions)
 - public function signatures are concrete and ABI-supported
 - private trait contracts have local canonical identities and do not duplicate
   public trait ABI records; host trait tables match the defining public or
@@ -733,7 +664,7 @@ Module metadata includes:
 - public function ABI fingerprints
 - referenced type fingerprints
 - referenced host function fingerprints
-- referenced path ABI fingerprints
+- referenced Host schemas and exact field identities
 
 Reload validation happens before publishing a new module epoch.
 Failed validation must not replace the currently active epoch.
@@ -756,7 +687,7 @@ Physical scalar reuse does not rename the portable logical root contract.
 Additional GC and safepoint metadata planned for later backends includes:
 
 - which logical values contain GC-managed references at safepoints
-- which logical values contain host handles or path views
+- which logical values contain Host handles
 - which Host capabilities must not cross suspension points
 - call boundary metadata for host calls and runtime helpers
 
@@ -777,7 +708,6 @@ Debug metadata includes:
 - captured binding names and locations
 - frame layout metadata
 - function names and module names
-- path names for diagnostics
 - type names for diagnostics
 
 `LocalLiveRange { slot, binding, name, span, start, end, ty, is_parameter }`
@@ -836,17 +766,17 @@ is no execution, optimization, control-flow restructuring or inferred callee bod
 References retain artifact-local owning-module/table slots beside resolved portable
 names and types. For example, `@1:const#2` addresses module 1's constant slot 2,
 not slot 2 in the function's current module. Process-local definition IDs are not
-artifact offsets. Referenced constants, layouts, interfaces/trait contracts, paths,
+artifact offsets. Referenced constants, layouts, interfaces/trait contracts, Host fields,
 native imports and module slots (including their descriptor dependencies) are
 printed once per output operation in module/category/slot order. Unrelated tables
 are not dumped; calls do not recursively expand callee bodies. Interface dispatch
 shows its declared member/signature without inventing a concrete receiver target.
 Native imports describe declared call contracts, not provider implementations.
 
-Path descriptors print only retained executable `PathRecord` facts: owning slot,
-path ID, contract fingerprint, root/result physical types, readonly access and
-escaped debug name. The fingerprint is not a declaration-vector index. Rendering
-does **not** rebuild host schemas or expand source path declarations from it.
+Host field operands print `@<module>:host_field#<slot>`. The descriptor identifies
+the portable field and reports its type and declared access from the retained owner
+schema. Rendering does not consult a runtime binding or infer the live receiver's
+capability.
 
 Constants retain their stored type. Every `f32`/`f64` constant includes its exact
 hexadecimal bits beside decimal text, preserving signed zero and NaN payloads.
@@ -874,7 +804,8 @@ to `s3`. The listing shows logical slots, not runtime bank offsets or native reg
 `recorded_effects` lists set `FunctionMetadata.effects` fields in this order:
 `reads_local`, `writes_local`, `reads_module`, `writes_module`, `reads_aggregate`,
 `writes_aggregate`, `reads_path`, `writes_path`, `allocates`, `calls`,
-`touches_runtime`, `may_trap`, `may_suspend`; the empty set is `[]`. These are
+`touches_runtime`, `may_trap`, `may_suspend`; the empty set is `[]`. The legacy
+summary names `reads_path` and `writes_path` do not imply path opcodes. These are
 recorded summaries, **not recomputed transitive effects**, permissions, purity or
 execution-cost guarantees. An unset bit does not prove callees cannot allocate or
 mutate. The separately displayed `may_suspend` is an execution-entry fact, not
@@ -917,7 +848,7 @@ Logical tables:
 - types
 - host functions
 - runtime helpers
-- typed paths
+- Host field references
 - public items
 - debug metadata
 
@@ -948,7 +879,7 @@ records in a module table or metadata table. Section-declared counts have the
 same bound independently of payload size. These are format resource limits;
 compiler instance and diagnostic budgets are separate.
 Directly nested layout fields, enum variants and payloads, host type members and
-parameters, host path segments, and public ABI declaration members each have a
+parameters, and public ABI declaration members each have a
 4,096-record vector limit; their combined count across the program is limited
 to 1,000,000. ABI types use flat preorder nodes with limits of 4,096 nodes and
 depth 64. Encoded input size, executable operands, identity paths and metadata
@@ -1171,21 +1102,20 @@ The following artifact and implementation details are not fixed by this document
 - full opcode set
 - final aggregate-value opcodes
 - exact `CallTarget` encoding
-- exact `PathId` and dynamic path operand encoding
 - exact effect flag representation
 - exact per-program-point root liveness beyond the function-wide conservative layout
-- final module, type, host function, and path table layouts
+- final module, type, Native import, and Host field table layouts
 - bytecode verification rules
 - `.kbc` binary artifact encoding
 - debug metadata and source mapping for bytecode instructions
 
-These details are finalized as the typed IR, host path metadata, VM frame model, and module reload model stabilize.
+These details are finalized as the typed IR, Host field metadata, VM frame model, and module reload model stabilize.
 
 Host calls use `CallTarget::Native(NativeImportId)` and the same ordinary native
 import/declaration contract as standard and application callbacks. Verification
 checks exact declaration identity, concrete arguments, callable requirements,
 receiver access and semantic/physical signatures. External `TypeDeclaration`
-schemas and explicit path requirements accompany the module. Loading checks them
+schemas and exact Host field requirements accompany the module. Loading checks them
 against installed common modules and pins the selected entries to the loaded
 version; diagnostic labels never select callbacks. Invocation retains effect,
 cancellation, roots, scoped borrow and result validation.
@@ -1212,8 +1142,6 @@ general equality nor heap-object identity comparison is valid for it. `Ty::Host`
 Host declaration table retain nominal identity; display strings are not evidence. Signature-only references
 and member reference closure participate in mandatory linking. This representation
 does not enable storing host handles in default script-owned heap payloads.
-Path table roots and `MakePathView` destinations also require `HostHandle`; path
-tables carrying the former heap-object representation are rejected before execution.
 
 
 ## Native iteration instructions

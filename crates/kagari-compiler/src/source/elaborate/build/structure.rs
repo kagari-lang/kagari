@@ -347,55 +347,48 @@ impl Builder<'_, '_> {
             self.require(facts.ty, Some(span), "missing place type")?,
             Some(span),
         )?;
-        let kind = if let Some(host) = self.host_place(id, span)? {
-            self.place(host.root)?;
-            CheckedPlaceKind::Host(host)
-        } else {
-            let node = self.require(self.input.place(id), Some(span), "missing mutation target")?;
-            match node.kind {
-                PlaceKind::Name(_) => {
-                    let binding =
-                        self.require(facts.binding, Some(span), "missing mutation binding")?;
-                    CheckedPlaceKind::Binding(self.value_binding(&binding, span)?)
-                }
-                PlaceKind::Expr(expr) => {
-                    self.expression(expr)?;
-                    CheckedPlaceKind::Value(expr)
-                }
-                PlaceKind::Field { base, .. } => {
-                    self.place(base)?;
-                    CheckedPlaceKind::Field {
+        let node = self.require(self.input.place(id), Some(span), "missing mutation target")?;
+        let kind = match node.kind {
+            PlaceKind::Name(_) => {
+                let binding =
+                    self.require(facts.binding, Some(span), "missing mutation binding")?;
+                CheckedPlaceKind::Binding(self.value_binding(&binding, span)?)
+            }
+            PlaceKind::Expr(expr) => {
+                self.expression(expr)?;
+                CheckedPlaceKind::Value(expr)
+            }
+            PlaceKind::Field { base, .. } => {
+                self.place(base)?;
+                let field = self.require(facts.field, Some(span), "missing mutation field")?;
+                match self.host_field(base, &self.body.places[&base].ty, field, span)? {
+                    Some(host) => CheckedPlaceKind::HostField(host),
+                    None => CheckedPlaceKind::Field {
                         base,
-                        field: self
-                            .require(facts.field, Some(span), "missing mutation field")?
+                        field: field.clone(),
+                    },
+                }
+            }
+            PlaceKind::Index { base, index } => {
+                self.place(base)?;
+                self.expression(index)?;
+                let operation = if let Some((write, setter)) = facts.index_write {
+                    IndexWrite::Method {
+                        read: self
+                            .require(facts.index_read, Some(span), "missing index read contract")?
                             .clone(),
+                        write: write.clone(),
+                        setter: setter.clone(),
                     }
-                }
-                PlaceKind::Index { base, index } => {
-                    self.place(base)?;
-                    self.expression(index)?;
-                    let operation = if let Some((write, setter)) = facts.index_write {
-                        IndexWrite::Method {
-                            read: self
-                                .require(
-                                    facts.index_read,
-                                    Some(span),
-                                    "missing index read contract",
-                                )?
-                                .clone(),
-                            write: write.clone(),
-                            setter: setter.clone(),
-                        }
-                    } else if let Some(read) = facts.index_read {
-                        IndexWrite::ReadMethod(read.clone())
-                    } else {
-                        IndexWrite::Aggregate
-                    };
-                    CheckedPlaceKind::Index {
-                        base,
-                        index,
-                        operation,
-                    }
+                } else if let Some(read) = facts.index_read {
+                    IndexWrite::ReadMethod(read.clone())
+                } else {
+                    IndexWrite::Aggregate
+                };
+                CheckedPlaceKind::Index {
+                    base,
+                    index,
+                    operation,
                 }
             }
         };

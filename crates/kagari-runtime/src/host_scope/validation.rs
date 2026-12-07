@@ -6,12 +6,8 @@ use crate::{
     native::binding::NativeResult,
     resource::ResourceState,
     value::{
-        aggregates::tuples::TupleObject,
-        carriers::ScopedValue,
-        host_values::{HostRootObject, paths::HostPathObject},
-        kind::ObjectKind,
-        properties::ValueProperties,
-        view::ValueView,
+        aggregates::tuples::TupleObject, carriers::ScopedValue, host_values::HostRootObject,
+        kind::ObjectKind, properties::ValueProperties, view::ValueView,
     },
 };
 use kagari_gc::{access::Scope, error::GcError};
@@ -38,7 +34,7 @@ pub(super) fn values(
 }
 
 /// Match the existing Host boundary: nested tuple carriers and direct external
-/// descriptors. Persistent object stores own their separate admission contracts;
+/// roots. Persistent object stores own their separate admission contracts;
 /// async graph safety is a different traversal, never approximated here.
 pub(super) fn validate<'gc>(
     cx: &Scope<'gc>,
@@ -80,13 +76,6 @@ pub(super) fn validate<'gc>(
                     return Ok(Err(RuntimeError::host_call_failure(
                         "host root belongs to another registry or is not registered",
                     )));
-                }
-            }
-            Some(ObjectKind::HostPath) => {
-                let object =
-                    cx.downcast::<HostPathObject>(value.object().ok_or(GcError::Representation)?)?;
-                if let Err(error) = registry.validate_path_scoped(cx, object, resources)? {
-                    return Ok(Err(error));
                 }
             }
             _ => {}

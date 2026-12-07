@@ -4,7 +4,6 @@ use crate::{
     value::{
         carriers::{ManagedRepresentation, ScopedValue, StoredValue},
         kind::ObjectKind,
-        properties::ValueProperties,
     },
 };
 use kagari_exec::abi::representation::ValueType;
@@ -29,7 +28,7 @@ impl CellObject {
         value: ScopedValue<'gc>,
         origin: CandidateOrigin,
     ) -> Result<Gc<'gc, Self>, GcError> {
-        Self::check_value(cx, representation, value)?;
+        Self::check_value(representation, value)?;
         // SAFETY: one initialized field imported through Init. Its immutable
         // contract is checked before all construction and replacement operations.
         unsafe {
@@ -66,7 +65,7 @@ impl CellObject {
     ) -> Result<(), GcError> {
         // Preserve input-before-target validation; the semantic owner maps these
         // checks to its distinct invalid-value and invalid-capture diagnostics.
-        Self::check_value(cx, representation, value)?;
+        Self::check_value(representation, value)?;
         if cx.read(cell, |cell| cell.representation) != representation {
             return Err(GcError::Representation);
         }
@@ -83,13 +82,8 @@ impl CellObject {
         }
     }
 
-    fn check_value<'gc>(
-        cx: &Scope<'gc>,
-        representation: ValueType,
-        value: ScopedValue<'gc>,
-    ) -> Result<(), GcError> {
-        if !value.has_representation(representation) || !ValueProperties::of(cx, value)?.retainable
-        {
+    fn check_value(representation: ValueType, value: ScopedValue<'_>) -> Result<(), GcError> {
+        if !value.has_representation(representation) {
             return Err(GcError::Representation);
         }
         Ok(())

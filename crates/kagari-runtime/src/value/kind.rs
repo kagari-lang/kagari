@@ -6,7 +6,6 @@ pub enum ObjectKind {
     Tuple,
     Range,
     HostRoot,
-    HostPath,
     Native,
 
     Array,

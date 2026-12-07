@@ -4,8 +4,8 @@ use crate::{
     function::{BasicBlock, MirFunction, MirModule, MirTemp},
     ids::{BlockId, InstanceId, TempId},
     instruction::{
-        AggregateFieldRef, CallTarget, Constant, Instruction as I, MirValue, PathRef,
-        StructFieldInit, Terminator,
+        AggregateFieldRef, CallTarget, Constant, Instruction as I, MirValue, StructFieldInit,
+        Terminator,
     },
     verify::verify_mir,
 };
@@ -16,6 +16,7 @@ use kagari_base::{
 };
 use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
+    declarations::host::HostFieldRef,
     exec_types::ConcreteFunctionIdentity,
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
     operations::BinaryOp,
@@ -370,8 +371,21 @@ fn keeps_a_struct_projection_with_a_different_layout_application() {
 }
 
 #[test]
-fn array_forwarding_restarts_after_an_alias_write_path_access_or_call() {
-    // This isolates invalidation from linking host paths and callable contracts.
+fn array_forwarding_restarts_after_an_alias_write_host_field_access_or_call() {
+    // This isolates invalidation from linking Host fields and callable contracts.
+    let owner = nominal(
+        ModuleIdentity::single_file("host"),
+        DefinitionKind::HostType,
+        "Player",
+    );
+    let field = HostFieldRef::new(
+        owner
+            .declaration
+            .child(DefinitionKind::Field, "hp", 0)
+            .unwrap(),
+    )
+    .unwrap();
+    let receiver = value(10, ValueType::HostHandle);
     let get = |dst, index| I::ReadAggregateIndex {
         dst: int(dst),
         base: object(0),
@@ -388,20 +402,18 @@ fn array_forwarding_restarts_after_an_alias_write_path_access_or_call() {
                 value: int(4),
             },
             get(8, 2),
-            I::ReadPath {
+            I::HostGetField {
                 dst: int(9),
-                root_or_view: value(10, ValueType::HostHandle),
-                path: PathRef {
-                    declaration: None,
-                    contract_fingerprint: 0,
-                    root_ty: ValueType::HostHandle,
-                    result_ty: ValueType::I32,
-                    read_only: true,
-                    debug_name: "virtual".into(),
-                },
-                dynamic_args: Default::default(),
+                receiver,
+                field: field.clone(),
             },
             get(11, 2),
+            I::HostSetField {
+                receiver,
+                field,
+                value: int(9),
+            },
+            get(14, 2),
             I::Call {
                 dst: None,
                 callee: CallTarget::Function(InstanceId::new(0)),
@@ -420,12 +432,12 @@ fn array_forwarding_restarts_after_an_alias_write_path_access_or_call() {
         cancel: &cancel,
     };
     forward_loads(&mut block, &SemanticSlots::default(), &mut work).unwrap();
-    for (index, dst, src) in [(2, 7, 5), (9, 13, 12)] {
+    for (index, dst, src) in [(2, 7, 5), (11, 13, 12)] {
         assert!(
             matches!(block.instructions[index], I::Move { dst: d, src: s } if d == int(dst) && s == int(src))
         );
     }
-    for (position, dst) in [(0, 5), (1, 6), (4, 8), (6, 11), (8, 12)] {
+    for (position, dst) in [(0, 5), (1, 6), (4, 8), (6, 11), (8, 14), (10, 12)] {
         assert!(
             matches!(block.instructions[position], I::ReadAggregateIndex { dst: d, .. } if d == int(dst))
         );
@@ -434,8 +446,9 @@ fn array_forwarding_restarts_after_an_alias_write_path_access_or_call() {
         block.instructions[3],
         I::WriteAggregateIndex { .. }
     ));
-    assert!(matches!(block.instructions[5], I::ReadPath { .. }));
-    assert!(matches!(block.instructions[7], I::Call { .. }));
+    assert!(matches!(block.instructions[5], I::HostGetField { .. }));
+    assert!(matches!(block.instructions[7], I::HostSetField { .. }));
+    assert!(matches!(block.instructions[9], I::Call { .. }));
     assert_eq!(block.instruction_spans, spans);
 }
 

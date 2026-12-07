@@ -15,7 +15,7 @@ use kagari_source::source::SourceFile;
 use kagari_stdlib::io;
 use std::sync::{Arc, Mutex};
 
-mod host_paths;
+mod host_fields;
 
 #[test]
 fn compiles_loads_executes_and_reloads_through_embedding_api() {

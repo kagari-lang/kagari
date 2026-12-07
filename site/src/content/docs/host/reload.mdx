@@ -71,7 +71,7 @@ prepared candidate and publishes it. Publication requires a host-top-level bound
 with no synchronous script, driver, callback or reentry scope; parked work may remain.
 Staging checks
 the candidate's module/schema and ABI contracts, public paths and signatures,
-host registrations and typed-path fingerprints. It does not install an unchecked
+and required Host schemas and field bindings. It does not install an unchecked
 body just because the source file has the same name.
 
 Publication rechecks the expected base version and candidate references before
@@ -80,13 +80,10 @@ entry unchanged; dropping a staged candidate discards it. Atomicity is **per
 runtime**, not a transaction across all your actors, persistent storage or services.
 The host owns any coordination across runtimes.
 
-For an observable rejection, the same test source contains
-`reload_rejects_typed_path_fingerprint_changes_without_publishing_epoch`. It
-changes the host path contract and expects `KG_RELOAD_PATH_FINGERPRINT_MISMATCH`,
-then checks that both the loaded count and the current epoch are unchanged.
-Treat this as a failed update, keep serving with the existing generation, and
-report the structured code. Renaming/removing public paths or changing their
-signatures is also incompatible, not an invitation to repair callers at runtime.
+Treat a rejected update as a failed publication: keep serving with the existing
+generation and report the structured error code. Renaming or removing public paths,
+or changing their signatures, is incompatible; reload does not repair callers at
+runtime.
 
 ## Distinguish live bindings from retained computations
 
@@ -94,7 +91,7 @@ Existing live handles observe the current publication. For example, if a public
 `heal` wrapper keeps its signature but changes the amount it passes to a registered
 method, the next ordinary call uses the new amount. It does not copy an Opaque
 payload or move an external Host object into script storage. Publication still
-checks the relevant storage or path contract; old code cannot make a revoked Host
+checks the relevant storage and Host contracts; old code cannot make a revoked Host
 capability valid again.
 
 Ordinary named `Function` bindings, direct calls, interface calls and native callback

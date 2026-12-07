@@ -109,7 +109,6 @@ impl NativeAdapter<(), ()> for Adapter {
             Provenance::DeclaredAuthored => {
                 let declaration = NativeDeclaration {
                     declaration: authored_owner,
-                    path_operation: None,
                     function: authored.clone(),
                     concrete_result: None,
                     callable_requirements: vec![self.authored_requirement.clone()],

@@ -320,7 +320,6 @@ fn a_dead_evidence_predecessor_keeps_its_unthreaded_edge() {
                 return_type: unit,
             },
         },
-        path_operation: None,
         concrete_result: None,
         callable_requirements: vec![],
     });

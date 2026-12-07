@@ -19,14 +19,17 @@ use crate::{
     test_support::{
         bytecode::load_bytecode,
         future::isolated_provider,
-        layouts::{allocation_owner, host_values},
+        layouts::{allocation_owner, host_root},
         native::program::ProgramFixture,
         parking_graph::{Graphs, Probe},
     },
-    value::{carriers::ScopedValue, host_values::HostRootObject, strings::StringObject},
+    value::{
+        carriers::ScopedValue, host_values::HostRootObject, native::NativeObject,
+        strings::StringObject,
+    },
 };
 use kagari_bytecode::{module::BytecodeModule, program::ModuleRef};
-use kagari_exec::exec_types::PublicItem;
+use kagari_exec::{declarations::TypeDeclaration, exec_types::PublicItem};
 use kagari_gc::{error::GcError, object::GcObject, root::Root};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{
@@ -66,15 +69,20 @@ fn storage_error(error: MetadataError) -> GcError {
 fn cold_claim_and_capture_handoff_keep_their_distinct_lifetimes() {
     let mut runtime = Runtime::default();
     let id = HostObjectId(7);
-    drop(host_values(&mut runtime, id.0));
+    drop(host_root(&mut runtime, id.0));
     let root = runtime.host().root(id).unwrap();
-    let schema = runtime
+    let (player, definition) = runtime
+        .native_entries
+        .catalog
         .types
-        .external_declarations()
-        .into_iter()
-        .find(|record| record.definition.name == "Player")
+        .iter()
+        .find(|(declaration, _)| runtime.host().matches_type(root.type_id(), declaration))
         .unwrap();
-    let player = schema.declaration.clone();
+    let player = player.clone();
+    let schema = TypeDeclaration {
+        declaration: player.clone(),
+        definition: definition.clone(),
+    };
     let host_module = load_bytecode(
         &mut runtime,
         "future-host-owner",
@@ -239,7 +247,7 @@ fn pending_native_repark_rechecks_its_only_protected_receiver() {
         .clone();
     let applied = runtime.native_type_argument(&owner, &future_type).unwrap();
     let output = applied.parameter(&runtime, &owner, 0).unwrap();
-    let (_, path) = host_values(&mut runtime, 7);
+
     let cancelled = Arc::new(AtomicUsize::new(0));
     let on_cancel = cancelled.clone();
     let recipe = ColdFuture::Native(NativeFuture {
@@ -296,8 +304,18 @@ fn pending_native_repark_rechecks_its_only_protected_receiver() {
 
     // Submission cleared the scalar capture and released the awaitable slot.
     // Only the pending result converter retains this interface and its receiver.
-    graphs.set_child(&mut runtime, &receiver, &path);
-    drop((receiver, path));
+    // Introduce an active Native operation reachable through the retained receiver.
+    let guarded = graphs.allocate(&mut runtime, 2, false, &Arc::new(Probe::default()));
+    runtime
+        .memory
+        .scope(&runtime.resources, |cx, _| {
+            let object = cx.downcast::<NativeObject>(guarded.get(cx)?.object().unwrap())?;
+            assert!(NativeObject::enter_operation(cx, object)?);
+            Ok(())
+        })
+        .unwrap();
+    graphs.set_child(&mut runtime, &receiver, &guarded);
+    drop(receiver);
     runtime.collect_garbage().unwrap();
     assert_eq!(probe.drops.load(Ordering::Relaxed), 0);
     let mut activation = Some(runtime.resume_owned_execution(&execution).unwrap());
@@ -317,6 +335,14 @@ fn pending_native_repark_rechecks_its_only_protected_receiver() {
     drop(activation);
     runtime.finish_owned_execution(&execution).unwrap();
     assert_eq!(cancelled.load(Ordering::SeqCst), 1);
+    runtime
+        .memory
+        .scope(&runtime.resources, |cx, _| {
+            let object = cx.downcast::<NativeObject>(guarded.get(cx)?.object().unwrap())?;
+            NativeObject::leave_operation(cx, object)
+        })
+        .unwrap();
+    drop(guarded);
     runtime.collect_garbage().unwrap();
     assert_eq!(probe.drops.load(Ordering::Relaxed), 1);
     assert!(!runtime.is_quarantined());

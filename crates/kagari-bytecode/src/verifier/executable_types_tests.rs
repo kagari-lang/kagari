@@ -83,7 +83,7 @@ fn enum_instructions_require_a_closed_layout_slot() {
     };
     for instruction in instructions(1) {
         assert_eq!(
-            verify_instruction(&module, &function, &instruction, None),
+            verify_instruction(&module, &function, &instruction, None, &[]),
             Ok(())
         );
     }
@@ -94,7 +94,7 @@ fn enum_instructions_require_a_closed_layout_slot() {
         "enum pattern payload",
     ]) {
         assert_eq!(
-            verify_instruction(&module, &function, &instruction, None),
+            verify_instruction(&module, &function, &instruction, None, &[]),
             Err(BytecodeVerificationError::InvalidOperation {
                 function: function.id,
                 reason

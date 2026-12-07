@@ -5,6 +5,7 @@ use crate::{
         fault::EngineFault,
         reason::{CancellationReason, StaleHandleReason},
     },
+    host::fields::BoundHostField,
     module::{
         ExecutableModule, Installation, InstalledProgram, LinkedHostBindings,
         LinkedProgramBindings, ModuleEpochRetention, VerifiedProgram,
@@ -24,13 +25,13 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::{ArtifactCompatibility, KbcArtifact},
-    instruction::NativeImportId,
+    instruction::{HostFieldId, NativeImportId},
     module::BytecodeModule,
     program::BytecodeProgram,
 };
 use kagari_exec::exec_types::trait_contract;
 use kagari_gc::root::Root;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 impl Runtime {
     /// Retain an exact module version from publication, an admitted execution or
@@ -89,16 +90,59 @@ impl Runtime {
     ) -> Result<LinkedHostBindings, RuntimeError> {
         self.native_entries
             .validate_installed_contracts(module, program)?;
-        let (mut bindings, paths) = self.host.link_module(module, &self.types)?;
-        bindings.native = module
-            .native_imports
-            .iter()
-            .map(|import| {
-                self.native_entries
-                    .link(import, module, program, validated, &paths)
+        let catalog = &self.native_entries.catalog;
+        // Installed-contract validation has already matched every external schema
+        // against the catalog. Resolve its live metadata placement before linking fields.
+        let mut types = HashMap::with_capacity(module.external_types.len());
+        for required in &module.external_types {
+            let id = self
+                .types
+                .external_type(required)
+                .filter(|id| self.host.matches_type(*id, &required.declaration))
+                .ok_or_else(|| {
+                    RuntimeError::module_validation(
+                        "external type lacks its exact installed metadata slot",
+                    )
+                })?;
+            if types.insert(required.declaration.clone(), id).is_some() {
+                return Err(RuntimeError::module_validation(
+                    "external type has duplicate metadata owners",
+                ));
+            }
+        }
+        let fields = (0..module.host_fields.len())
+            .map(|index| {
+                let (reference, field) =
+                    module.host_field(HostFieldId::new(index)).ok_or_else(|| {
+                        RuntimeError::module_validation("unresolved Host field operand")
+                    })?;
+                let owner = types.get(reference.owner()).copied().ok_or_else(|| {
+                    RuntimeError::module_validation("Host field lacks live owner metadata")
+                })?;
+                if !catalog.host_fields.contains(reference) {
+                    return Err(RuntimeError::module_validation(
+                        "Host field is not declared for binding",
+                    ));
+                }
+                let binding = self
+                    .native_entries
+                    .host_field_binding(reference)
+                    .ok_or_else(|| {
+                        RuntimeError::module_validation("Host field binding is not installed")
+                    })?;
+                BoundHostField::new(binding.clone(), owner, field)
             })
             .collect::<Result<_, _>>()?;
-        Ok(bindings)
+        let native = module
+            .native_imports
+            .iter()
+            .map(|import| self.native_entries.link(import, module, program, validated))
+            .collect::<Result<_, _>>()?;
+        Ok(LinkedHostBindings {
+            types,
+            fields,
+            native,
+        })
     }
 
     fn link_program(
@@ -298,7 +342,7 @@ impl Runtime {
                 member.verified_program(),
                 &mut validated,
             )?;
-            if current.paths != member.host_paths {
+            if !member.matches_host_bindings(&current) {
                 return Err(RuntimeError::module_validation(
                     "host bindings changed after candidate staging",
                 ));
@@ -403,7 +447,7 @@ impl Runtime {
             let current = self
                 .link_native_module(module, &program, &mut validated)
                 .map_err(ReloadValidationError::Runtime)?;
-            if current.paths != prepared.paths {
+            if current.types != prepared.types || current.fields != prepared.fields {
                 return Err(ReloadValidationError::Runtime(
                     RuntimeError::module_validation(
                         "host bindings changed after reload preparation",

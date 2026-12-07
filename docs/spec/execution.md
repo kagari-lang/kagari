@@ -305,7 +305,7 @@ Examples:
 - allocation
 - GC write barriers
 - host calls
-- typed host path access and mutation
+- direct Host field reads and writes
 - declared interface checks
 - reflection access
 - downcast checks
@@ -533,12 +533,10 @@ conversion. The parking walk does not revisit receiver data reachable only
 through that root's executable dependencies.
 
 Retention is not ordinary heap storage. For example, `(player, 1)` with a
-registry root can be captured, but is not an ordinary storable tuple. Replacing
-`player` with a typed path view makes the tuple ineligible for capture or parking.
-A Host type annotation alone cannot distinguish these values. Closure/Future
-publication and capture-cell creation or replacement inspect the actual data:
-a reachable path view, root with an active shared or unique loan, or Native
-object under an operation guard fails admission. An unrelated outer loan does
+registry root can be captured, but is not an ordinary storable tuple. Closure/Future
+publication, capture-cell creation or replacement, and parking inspect the actual
+data. A reachable root with an active shared or unique loan, or a Native object
+under an operation guard, fails admission. An unrelated outer loan does
 not by itself forbid constructing a cold Future during synchronous reentry.
 Retaining a root does not keep its registry entry live; subsequent access obeys
 the [Host handle contract](host-interop.md#external-host-access-and-scope).

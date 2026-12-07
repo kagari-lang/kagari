@@ -304,7 +304,7 @@ checked `Eq + Hash` contracts; Map/Set interfaces do not:
   unsatisfied bounds reject comparison without an identity fallback. See
   [collection protocols and helpers](collection-access.md#content-protocols-and-helpers).
 
-Float, collection-interface, host handle/path and function values are not keys.
+Float, collection-interface, Host handles and function values are not keys.
 Conditional core enum eligibility checks every variant. A complete explicit user
 enum protocol may ignore payloads which do not themselves implement Eq/Hash.
 Objects referenced by keys are traced while the owning container is reachable.
@@ -588,8 +588,7 @@ from the receiver. `&&`/`||` remain bool-only short-circuit operators.
 
 `core::ops::Index<Key>` declares `type Output` and `fn index(self, key: Key) ->
 Self::Output`. `container[i]` and `container.index(i)` use the selected method.
-Arrays supply builtin integer indexing; existing Tuple and host-path syntax
-retain their specialized rules. No Map/String indexing is added by this checkpoint.
+Arrays supply builtin integer indexing; Tuple indexing retains its specialized rules. No Map/String indexing is added by this checkpoint.
 Returned values obey ordinary value semantics. A returned Struct shares its
 object identity: `container[i].field = value` requires a writable field but no
 container setter or writeback. A custom getter runs once during target preparation,
@@ -797,7 +796,7 @@ See [iterators.kgr](../../examples/syntax/iterators.kgr).
 
 Filesystem, network, timers, logging sinks and application services are host APIs.
 The native library mechanism does not implicitly grant them authority. Host-owned
-Rust state remains outside the script heap and uses declared typed access paths.
+Rust state remains outside the script heap and uses declared Host fields and methods.
 
 Executable contracts carry checked identities, signatures, associated outputs,
 selected callables and concrete layouts. Metadata supports verification, interface

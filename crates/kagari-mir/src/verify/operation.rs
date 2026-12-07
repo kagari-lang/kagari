@@ -1,5 +1,5 @@
 use crate::{
-    function::{MirFunction, MirModule},
+    function::{MirFunction, MirModule, MirTy},
     instruction::{
         CallTarget, Constant, ConstructionTarget as MirConstruction, Instruction, MirValue,
         RuntimeHelper,
@@ -12,7 +12,7 @@ use crate::{
 use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
     contracts::{self, ContractError},
-    declarations::{TypeDefKind, host::PathAccess, native::NativeStorageLayout},
+    declarations::{FieldDef, TypeDefKind, host::HostFieldRef, native::NativeStorageLayout},
     exec_types::{PublicItem, type_contract},
     native_import::foundation::FoundationNative,
     numeric_exec::NumericSignature,
@@ -31,23 +31,7 @@ pub(super) fn verify(
     context: Context<'_>,
 ) -> Result<(), MirVerificationError> {
     let contract = |error| context.error(Error::Contract(error));
-    if let Some(path) = instruction.path_reference()
-        && let Some(declaration) = &path.declaration
-    {
-        let resolved = declaration
-            .contract(&module.external_types)
-            .map_err(|_| context.error(Error::InvalidHostInterface))?;
-        if resolved
-            .fingerprint()
-            .map_err(|_| context.error(Error::InvalidHostInterface))?
-            != path.contract_fingerprint
-            || path.root_ty != ValueType::HostHandle
-            || path.result_ty != semantic_representation(&resolved.result)
-            || (!path.read_only && declaration.access != PathAccess::ReadWrite)
-        {
-            return Err(context.error(Error::InvalidHostInterface));
-        }
-    }
+
     let aggregate = match instruction {
         Instruction::MakeStruct { structure, .. } => Some(structure),
         Instruction::MakeEnum { enumeration, .. }
@@ -645,53 +629,74 @@ pub(super) fn verify(
                 }));
             }
         }
-        Instruction::ReadPath {
+        Instruction::HostGetField {
             dst,
-            root_or_view,
-            path,
-            ..
+            receiver,
+            field,
         } => {
-            context.expect(path.root_ty, ValueType::HostHandle, "path representation")?;
-            context.expect(root_or_view.ty, path.root_ty, "path root")?;
-            context.expect(dst.ty, path.result_ty, "path result")?;
-        }
-        Instruction::MakePathView {
-            dst,
-            root_or_view,
-            path,
-            ..
-        } => {
-            context.expect(path.root_ty, ValueType::HostHandle, "path representation")?;
-            context.expect(root_or_view.ty, path.root_ty, "path root")?;
-            context.expect(dst.ty, ValueType::HostHandle, "path view")?;
-        }
-        Instruction::SetPath {
-            root_or_view,
-            path,
-            value,
-            ..
-        }
-        | Instruction::ModifyPath {
-            root_or_view,
-            path,
-            value,
-            ..
-        } => {
-            if path.read_only {
-                return Err(context.error(Error::ReadOnlyPath));
+            let field = resolve_host_field(module, function, *receiver, field, context)?;
+            if !field.host_policy.is_some_and(|policy| policy.readable) {
+                return Err(context.error(Error::InvalidField));
             }
-            context.expect(path.root_ty, ValueType::HostHandle, "path representation")?;
-            context.expect(root_or_view.ty, path.root_ty, "path root")?;
-            context.expect(value.ty, path.result_ty, "path value")?;
-            if let Instruction::ModifyPath { dst, op, .. } = instruction {
-                let ty =
-                    contracts::binary_result(*op, path.result_ty, value.ty).map_err(contract)?;
-                context.expect(ty, path.result_ty, "path modification result")?;
-                if let Some(dst) = dst {
-                    context.expect(dst.ty, ty, "path modification destination")?;
-                }
-            }
+            verify_host_field_value(function, *dst, field, context)?;
         }
+        Instruction::HostSetField {
+            receiver,
+            field,
+            value,
+        } => {
+            let field = resolve_host_field(module, function, *receiver, field, context)?;
+            if !field.mutable {
+                return Err(context.error(Error::ReadOnlyField));
+            }
+            verify_host_field_value(function, *value, field, context)?;
+        }
+    }
+    Ok(())
+}
+
+fn resolve_host_field<'m>(
+    module: &'m MirModule,
+    function: &MirFunction,
+    receiver: MirValue,
+    field: &HostFieldRef,
+    context: Context<'_>,
+) -> Result<&'m FieldDef, MirVerificationError> {
+    let owner = field.owner();
+    if !matches!(function.temp_type(receiver.temp), Some(MirTy::Value(ty))
+        if matches!(ty.kind(), TyKind::Host(id) if id == owner))
+    {
+        return Err(context.error(Error::InvalidHostInterface));
+    }
+    let schema = module
+        .external_types
+        .iter()
+        .find(|schema| &schema.declaration == owner)
+        .ok_or_else(|| context.error(Error::InvalidHostInterface))?;
+    let definition = field
+        .resolve(schema)
+        .map_err(|_| context.error(Error::InvalidField))?;
+    if !definition
+        .visibility
+        .allows(owner.module(), &module.identity)
+    {
+        return Err(context.error(Error::InvalidField));
+    }
+    Ok(definition)
+}
+
+fn verify_host_field_value(
+    function: &MirFunction,
+    value: MirValue,
+    field: &FieldDef,
+    context: Context<'_>,
+) -> Result<(), MirVerificationError> {
+    if function.temp_type(value.temp) != Some(MirTy::Value(&field.ty)) {
+        return Err(
+            context.error(Error::Contract(ContractError::InvalidOperation {
+                reason: "Host field value has incompatible semantic type",
+            })),
+        );
     }
     Ok(())
 }

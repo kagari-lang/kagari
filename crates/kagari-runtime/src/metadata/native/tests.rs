@@ -9,7 +9,7 @@ use kagari_exec::declarations::{
     callable::CallableImplementation,
     host::{
         HostCallPolicy, HostFieldPolicy, HostFunctionEffects, HostPassingStyle,
-        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess,
+        HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
     },
     module::{ImplDecl, ModuleDecl},
 };
@@ -26,7 +26,6 @@ fn declarations_in(package: &str) -> DeclarationCatalog {
     let kind = TypeDefKind::Host(HostTypePolicy {
         ownership: HostTypeOwnership::HostRoot,
         reflection: HostReflectionPolicy::Metadata,
-        path_access: PathAccess::ReadWrite,
     });
     for (name, kind) in [
         ("Player", kind),
@@ -47,21 +46,9 @@ fn declarations_in(package: &str) -> DeclarationCatalog {
     let player = id(DefinitionKind::HostType, "Player");
     let stats = id(DefinitionKind::HostType, "Stats");
     let reward = id(DefinitionKind::Struct, "Reward");
-    for (name, ty, visibility, mutable, access) in [
-        (
-            "parent",
-            Ty::host(player),
-            Visibility::Private,
-            false,
-            PathAccess::ReadOnly,
-        ),
-        (
-            "stats",
-            Ty::host(stats),
-            Visibility::Public,
-            true,
-            PathAccess::ReadWrite,
-        ),
+    for (name, ty, visibility, mutable) in [
+        ("parent", Ty::host(player), Visibility::Private, false),
+        ("stats", Ty::host(stats), Visibility::Public, true),
         (
             "reward",
             Ty::structure(NominalTy {
@@ -71,7 +58,6 @@ fn declarations_in(package: &str) -> DeclarationCatalog {
             }),
             Visibility::Public,
             false,
-            PathAccess::ReadOnly,
         ),
     ] {
         module.types[0].fields.push(FieldDef {
@@ -79,10 +65,7 @@ fn declarations_in(package: &str) -> DeclarationCatalog {
             ty,
             visibility,
             mutable,
-            host_policy: Some(HostFieldPolicy {
-                readable: true,
-                path_access: access,
-            }),
+            host_policy: Some(HostFieldPolicy { readable: true }),
         });
     }
     for (slot, name) in [(1, "hp"), (2, "amount")] {
@@ -91,10 +74,7 @@ fn declarations_in(package: &str) -> DeclarationCatalog {
             ty: Ty::builtin(BuiltinType::I32),
             visibility: Visibility::Public,
             mutable: true,
-            host_policy: (slot == 1).then_some(HostFieldPolicy {
-                readable: true,
-                path_access: PathAccess::ReadWrite,
-            }),
+            host_policy: (slot == 1).then_some(HostFieldPolicy { readable: true }),
         });
     }
 
@@ -124,10 +104,10 @@ fn prepared_external_metadata_preserves_schema_ownership_and_runtime_isolation()
     assert_eq!(player.fields[0].visibility, Visibility::Private);
     assert!(!player.fields[0].writable);
     assert_eq!(player.fields[1].ty, stats.id);
-    assert_eq!(player.fields[1].path_access, PathAccess::ReadWrite);
+    assert!(player.fields[1].readable && player.fields[1].writable);
     let reward = first.get(player.fields[2].ty).unwrap();
     assert_eq!(reward.kind, TypeKind::Struct);
-    assert_eq!(reward.fields[0].path_access, PathAccess::None);
+    assert!(reward.fields[0].readable && reward.fields[0].writable);
     assert!(reward.methods.is_empty() && reward.traits.is_empty());
     assert_eq!(first.get(stats.fields[0].ty).unwrap().name, "i32");
     let other = MetadataSnapshot::default()

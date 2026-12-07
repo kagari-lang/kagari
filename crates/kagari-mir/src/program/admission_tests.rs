@@ -1,8 +1,10 @@
 use crate::{
-    debug::{MirFunctionDebugMetadata, MirLexicalScope},
-    function::{BasicBlock, MirFunction, MirLocal, MirModule, MirTemp},
+    analysis::SafepointKind,
+    debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
+    function::{BasicBlock, MirFunction, MirLocal, MirModule, MirParameter, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{Constant, Instruction, MirValue, Terminator},
+    passes::optimize,
     program::{
         ProgramError, ProgramErrorKind, VerifiedMirProgram,
         records::MirProgram,
@@ -16,14 +18,17 @@ use kagari_exec::{
     abi::representation::ValueType,
     contracts::ContractError,
     declarations::{
-        TypeDeclaration, TypeDef, TypeDefKind,
-        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, PathAccess},
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+        host::{
+            HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+        },
     },
     exec_types::{ConcreteFunctionIdentity, PublicItem},
     layout::{EnumLayout, EnumVariantLayout},
     numeric_exec::NumericConversion,
     operations::BinaryOp,
     statics::{StaticContract, StaticDescriptor},
+    updates::{CallRequirement, CanonicalOperand, UnknownReason, limits::UpdateError},
 };
 use kagari_types::{
     declaration::VariantDef,
@@ -391,7 +396,6 @@ fn source_free_array_elements_require_exact_host_identity_in_consumer_closure() 
         kind: TypeDefKind::Host(HostTypePolicy {
             ownership: HostTypeOwnership::Opaque,
             reflection: HostReflectionPolicy::Hidden,
-            path_access: PathAccess::None,
         }),
         generic_params: vec![],
         bounds: vec![],
@@ -449,6 +453,287 @@ fn source_free_array_elements_require_exact_host_identity_in_consumer_closure() 
         ),
         "{error:?}"
     );
+}
+
+fn host_field_modules() -> [MirModule; 2] {
+    let mut consumer = module("field-consumer");
+    let mut provider = module("field-provider");
+    consumer.dependencies.push(provider.identity.clone());
+    let player = DefinitionId::root(provider.identity.clone())
+        .unwrap()
+        .child(DefinitionKind::HostType, "Player", 0)
+        .unwrap();
+    let field = HostFieldRef::new(player.child(DefinitionKind::Field, "hp", 0).unwrap()).unwrap();
+    let scalar = Ty::builtin(BuiltinType::I32);
+    let definition = TypeDef {
+        name: "Player".into(),
+        kind: TypeDefKind::Host(HostTypePolicy {
+            ownership: HostTypeOwnership::HostRoot,
+            reflection: HostReflectionPolicy::Hidden,
+        }),
+        generic_params: vec![],
+        bounds: vec![],
+        variants: vec![],
+        fields: ["hp", "mana"]
+            .map(|name| FieldDef {
+                host_policy: Some(HostFieldPolicy { readable: true }),
+                visibility: Visibility::Public,
+                name: name.into(),
+                ty: scalar.clone(),
+                mutable: true,
+            })
+            .to_vec(),
+    };
+    provider
+        .abi
+        .public_items
+        .push(PublicItem::Type(definition.clone()));
+    consumer.external_types.push(TypeDeclaration {
+        declaration: player.clone(),
+        definition,
+    });
+
+    let function = &mut consumer.functions[0];
+    let host = Ty::host(player);
+    let ty = ValueType::HostHandle;
+    let local = LocalId::new(0);
+    function.params.push(MirParameter {
+        name: "arg0".into(),
+        local,
+        ty,
+    });
+    function.locals.push(MirLocal {
+        name: "arg0".into(),
+        ty,
+    });
+    function.debug.locals.push(MirLocalDebugInfo {
+        local,
+        name: "arg0".into(),
+        ty,
+        is_parameter: true,
+        span: Default::default(),
+    });
+    function.semantic.params.insert(0, host.clone());
+    function.semantic.locals.insert(0, host.clone());
+    let types = [host.clone(), host, scalar.clone(), scalar.clone(), scalar];
+    let value = |index| MirValue {
+        temp: TempId::new(index),
+        ty: if index < 2 {
+            ValueType::HostHandle
+        } else {
+            ValueType::I32
+        },
+    };
+    function.temps = (0..types.len())
+        .map(|index| MirTemp {
+            ty: value(index).ty,
+        })
+        .collect();
+    function.semantic.registers = types.into_iter().enumerate().collect();
+    let receiver = value(1);
+    let block = &mut function.blocks[0];
+    block.instructions = vec![
+        Instruction::LoadLocal {
+            dst: value(0),
+            local,
+        },
+        Instruction::Move {
+            dst: receiver,
+            src: value(0),
+        },
+        Instruction::LoadConst {
+            dst: value(2),
+            constant: Constant::I32(7),
+        },
+        Instruction::HostGetField {
+            dst: value(3),
+            receiver,
+            field: field.clone(),
+        },
+        Instruction::HostGetField {
+            dst: value(4),
+            receiver,
+            field: field.clone(),
+        },
+        Instruction::HostSetField {
+            receiver,
+            field,
+            value: value(2),
+        },
+    ];
+    block.instruction_spans = vec![Default::default(); block.instructions.len()];
+    block.instruction_scopes = vec![0; block.instructions.len()];
+    function.effects = block
+        .instructions
+        .iter()
+        .fold(Default::default(), |effects, instruction| {
+            effects.union(instruction.effects())
+        });
+    [consumer, provider]
+}
+
+#[test]
+fn host_field_ops_require_exact_values_and_declared_access() {
+    let [consumer, provider] = host_field_modules();
+    let cancel = Default::default();
+    verify_modules(vec![consumer.clone(), provider.clone()]).unwrap();
+    let rejects = |bad, instruction, expected| {
+        let error = verify_mir(bad, &cancel).unwrap_err();
+        assert_eq!(error.instruction, Some(instruction));
+        assert_eq!(error.kind, expected);
+    };
+    let wrong_value = MirVerificationErrorKind::Contract(ContractError::InvalidOperation {
+        reason: "Host field value has incompatible semantic type",
+    });
+    // i8 and i32 share a physical slot tag, but both operation directions need i32.
+    for (register, instruction) in [(3, 3), (2, 5)] {
+        let mut bad = consumer.clone();
+        bad.functions[0]
+            .semantic
+            .registers
+            .insert(register, Ty::builtin(BuiltinType::I8));
+        rejects(bad, instruction, wrong_value.clone());
+    }
+    let mut bad = consumer.clone();
+    bad.external_types[0].definition.fields[0].visibility = Visibility::Private;
+    rejects(bad, 3, MirVerificationErrorKind::InvalidField);
+    let mut bad = consumer.clone();
+    bad.external_types[0].definition.fields[0]
+        .host_policy
+        .as_mut()
+        .unwrap()
+        .readable = false;
+    rejects(bad, 3, MirVerificationErrorKind::InvalidField);
+    let mut bad = consumer.clone();
+    bad.external_types[0].definition.fields[0].mutable = false;
+    rejects(bad, 5, MirVerificationErrorKind::ReadOnlyField);
+
+    let mut bad = consumer.clone();
+    let owner = &consumer.external_types[0].declaration;
+    let Instruction::HostGetField { field, .. } = &mut bad.functions[0].blocks[0].instructions[3]
+    else {
+        unreachable!()
+    };
+    *field = HostFieldRef::new(owner.child(DefinitionKind::Field, "missing", 0).unwrap()).unwrap();
+    rejects(bad, 3, MirVerificationErrorKind::InvalidField);
+    let mut bad = consumer.clone();
+    let wrong_owner = owner
+        .parent()
+        .unwrap()
+        .child(DefinitionKind::HostType, "Other", 0)
+        .unwrap();
+    let Instruction::HostGetField { field, .. } = &mut bad.functions[0].blocks[0].instructions[3]
+    else {
+        unreachable!()
+    };
+    *field = HostFieldRef::new(wrong_owner.child(DefinitionKind::Field, "hp", 0).unwrap()).unwrap();
+    rejects(bad, 3, MirVerificationErrorKind::InvalidHostInterface);
+
+    // Shape alone cannot authorize a locally valid but forged provider schema.
+    let mut bad = consumer;
+    bad.external_types[0].definition.fields[1].mutable = false;
+    verify_mir(bad.clone(), &cancel).unwrap();
+    assert!(matches!(
+        verify_modules(vec![bad, provider]).unwrap_err().kind,
+        ProgramErrorKind::InvalidGraph
+    ));
+}
+
+#[test]
+fn host_field_callbacks_survive_optimization_and_keep_exact_update_evidence() {
+    let cancel = Default::default();
+    let mut modules = host_field_modules().to_vec();
+    let update_evidence = evidence(&mut modules).unwrap();
+    let mut program = MirProgram {
+        root: modules[0].identity.clone(),
+        modules,
+        exports: Default::default(),
+        update_evidence,
+    };
+    verify_program(program.clone(), &cancel).unwrap();
+    let consumer = &program.modules[0];
+    let owner = &consumer.external_types[0].declaration;
+    let hp = owner.child(DefinitionKind::Field, "hp", 0).unwrap();
+    let mana = owner.child(DefinitionKind::Field, "mana", 0).unwrap();
+    let body = program
+        .update_evidence
+        .bodies
+        .iter()
+        .find(|body| body.requirement.origin == consumer.functions[0].instance)
+        .unwrap();
+    assert_eq!(
+        body.requirement.calls,
+        [CallRequirement::Unknown(UnknownReason::NativeReentry)]
+    );
+    assert_eq!(
+        body.actual_instructions
+            .iter()
+            .filter(|instruction| {
+                instruction
+                    .operands
+                    .contains(&CanonicalOperand::Declaration(hp.clone()))
+            })
+            .count(),
+        3
+    );
+
+    let module = verify_mir(consumer.clone(), &cancel).unwrap();
+    let optimized = optimize(module, &Default::default(), &cancel).unwrap();
+    let function = &optimized.module.functions[0];
+    let instructions = &function.blocks[0].instructions;
+    let [
+        Instruction::LoadLocal { dst: loaded, .. },
+        Instruction::LoadConst {
+            dst: input,
+            constant: Constant::I32(7),
+        },
+        Instruction::HostGetField {
+            receiver: first,
+            field: a,
+            ..
+        },
+        Instruction::HostGetField {
+            receiver: second,
+            field: b,
+            ..
+        },
+        Instruction::HostSetField {
+            receiver: last,
+            field: c,
+            value,
+        },
+    ] = instructions.as_slice()
+    else {
+        panic!("expected two gets and a set after copy propagation: {instructions:?}");
+    };
+    assert_eq!([first, second, last], [loaded; 3]);
+    assert_eq!(input, value);
+    assert_eq!([a.field(), b.field(), c.field()], [&hp; 3]);
+    let facts = optimized
+        .module
+        .analysis(function.id)
+        .unwrap()
+        .block(function.entry)
+        .unwrap();
+    for index in 2..=4 {
+        let point = facts.instruction(index).unwrap();
+        assert_eq!(point.safepoint(), SafepointKind::Runtime);
+        assert!(point.live().contains_temp(loaded.temp));
+        assert!(point.live().contains_temp(input.temp));
+    }
+
+    // Another valid field has the same type and access, but not the same identity.
+    let Instruction::HostSetField { field, .. } =
+        &mut program.modules[0].functions[0].blocks[0].instructions[5]
+    else {
+        unreachable!()
+    };
+    *field = HostFieldRef::new(mana).unwrap();
+    verify_mir(program.modules[0].clone(), &cancel).unwrap();
+    assert!(matches!(
+        verify_program(program, &cancel).unwrap_err().kind,
+        ProgramErrorKind::Updates(UpdateError::InvalidEvidence)
+    ));
 }
 
 #[test]

@@ -2,13 +2,7 @@
 use super::{DefinitionNormalization, NormalizeDefinitions, map_entries, map_sequence};
 use crate::declarations::{
     AssociatedConstDef, ConstDef, FieldDef, FnDecl, NativeDeclaration, TraitDef, TypeDeclaration,
-    TypeDef,
-    callable::CallableImplementation,
-    path::{
-        HostIndexSegmentDeclaration, HostPathDeclaration, HostPathInput,
-        HostPathSegmentDeclaration, HostVirtualSegmentDeclaration, NativePathOperation,
-    },
-    script::ScriptExpr,
+    TypeDef, callable::CallableImplementation, script::ScriptExpr,
 };
 use kagari_base::identity::references::DefinitionReferenceError;
 use kagari_types::{
@@ -218,11 +212,6 @@ impl NormalizeDefinitions for NativeDeclaration {
     ) -> Result<Self, DefinitionReferenceError> {
         mapper.check()?;
         Ok(NativeDeclaration {
-            path_operation: self
-                .path_operation
-                .as_ref()
-                .map(|op| op.normalize_definitions(mapper))
-                .transpose()?,
             concrete_result: self
                 .concrete_result
                 .as_ref()
@@ -263,110 +252,6 @@ impl NormalizeDefinitions for NativeCallableRequirement {
             arguments: map_sequence(&self.arguments, |value| {
                 (value).normalize_definitions(mapper)
             })?,
-        })
-    }
-}
-
-impl NormalizeDefinitions for NativePathOperation {
-    fn normalize_definitions(
-        &self,
-        mapper: &mut DefinitionNormalization<'_>,
-    ) -> Result<Self, DefinitionReferenceError> {
-        Ok(Self {
-            kind: self.kind,
-            path: self.path.normalize_definitions(mapper)?,
-        })
-    }
-}
-
-impl NormalizeDefinitions for HostPathDeclaration {
-    fn normalize_definitions(
-        &self,
-        mapper: &mut DefinitionNormalization<'_>,
-    ) -> Result<Self, DefinitionReferenceError> {
-        mapper.check()?;
-        Ok(HostPathDeclaration {
-            root: mapper.reference(&self.root)?,
-            segments: map_sequence(&self.segments, |value| {
-                (value).normalize_definitions(mapper)
-            })?,
-            access: self.access,
-            schema_epoch: self.schema_epoch,
-        })
-    }
-}
-
-impl NormalizeDefinitions for HostPathSegmentDeclaration {
-    fn normalize_definitions(
-        &self,
-        mapper: &mut DefinitionNormalization<'_>,
-    ) -> Result<Self, DefinitionReferenceError> {
-        mapper.check()?;
-        Ok(match self {
-            Self::Field(field0) => HostPathSegmentDeclaration::Field(mapper.reference(field0)?),
-            Self::Index(field0) => {
-                HostPathSegmentDeclaration::Index((field0).normalize_definitions(mapper)?)
-            }
-            Self::Virtual(field0) => {
-                HostPathSegmentDeclaration::Virtual((field0).normalize_definitions(mapper)?)
-            }
-        })
-    }
-}
-
-impl NormalizeDefinitions for HostIndexSegmentDeclaration {
-    fn normalize_definitions(
-        &self,
-        mapper: &mut DefinitionNormalization<'_>,
-    ) -> Result<Self, DefinitionReferenceError> {
-        mapper.check()?;
-        Ok(HostIndexSegmentDeclaration {
-            slot: self.slot,
-            collection: self.collection.normalize_definitions(mapper)?,
-            index: self.index.normalize_definitions(mapper)?,
-            result: self.result.normalize_definitions(mapper)?,
-            access: self.access,
-        })
-    }
-}
-
-impl NormalizeDefinitions for HostVirtualSegmentDeclaration {
-    fn normalize_definitions(
-        &self,
-        mapper: &mut DefinitionNormalization<'_>,
-    ) -> Result<Self, DefinitionReferenceError> {
-        mapper.check()?;
-        Ok(HostVirtualSegmentDeclaration {
-            name: self.name.clone(),
-            result: self.result.normalize_definitions(mapper)?,
-            access: self.access,
-        })
-    }
-}
-
-impl NormalizeDefinitions for HostPathInput {
-    fn normalize_definitions(
-        &self,
-        mapper: &mut DefinitionNormalization<'_>,
-    ) -> Result<Self, DefinitionReferenceError> {
-        mapper.check()?;
-        Ok(match self {
-            Self::Field { owner, mutable } => HostPathInput::Field {
-                owner: owner.normalize_definitions(mapper)?,
-                mutable: *mutable,
-            },
-            Self::Index {
-                slot,
-                collection,
-                index,
-            } => HostPathInput::Index {
-                slot: *(slot),
-                collection: (collection).normalize_definitions(mapper)?,
-                index: (index).normalize_definitions(mapper)?,
-            },
-            Self::Virtual { name } => HostPathInput::Virtual {
-                name: (name).clone(),
-            },
         })
     }
 }

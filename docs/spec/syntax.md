@@ -719,7 +719,7 @@ Rules:
 - `val x = ...` declares a local binding that cannot be rebound
 - `var x = ...` declares a local binding that may be rebound
 - `val field: T` declares a field that cannot be assigned after initialization
-- `var field: T` declares a field that may be assigned through normal field or typed path mutation
+- `var field: T` declares a field that may be assigned through member syntax, subject to its access rules
 - assigning to a `val` local or `val` field is rejected
 - field writeability is not Rust borrowing and does not imply exclusive access
 - host-backed fields follow the same source-level rule when exposed as Kagari fields, plus host policy checks
@@ -1063,7 +1063,10 @@ Kagari keeps Rust-like blocks and control-flow shape while using Kotlin-like `va
 - `var x = ...` declares a local binding that may be rebound.
 - function parameters are local bindings and cannot be rebound.
 - `const` declares a compile-time immutable value.
-- writeability of fields, host paths, and host APIs is controlled by `val`/`var`, type rules, and host policy.
+- writability of fields is controlled by `val`/`var`, types and visibility;
+  direct Host fields additionally require a writable handle and installed setter.
+  Compound assignment to a Host field is rejected. See
+  [Host field and method access](host-interop.md#kagari-side-semantics).
 - `for` syntax is Rust-like and requires the source to satisfy
   [the `Iterable` protocol](builtins.md#iteration-protocols). An `Iterator` bound
   alone is not enough; builtin arrays and ranges are not iterable.
@@ -1098,7 +1101,7 @@ is not. The block must not complete normally on any path (`return`, a valid
 `break` or `continue`, or another diverging expression); the final `;` is required.
 Neither form accepts a bare top-level alternative or a match guard. Grouped and
 nested alternatives must bind the same names with the same types.
-Decomposition supports owned tuples, structs and enum payloads, not Host objects, path views or
+Decomposition supports owned tuples, structs and enum payloads, not Host objects or
 interface values. This restriction does not exclude otherwise valid
 simple name/wildcard bindings of those values. Required extraction follows pattern
 source order; `_`, rest and nested subpatterns needing neither a binding nor a

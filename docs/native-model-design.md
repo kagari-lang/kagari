@@ -751,7 +751,7 @@ LibraryContracts {
 
     modules: CheckedModuleMetadata,
     declarations: CheckedDeclarations,
-    host_paths: HostPathContracts,
+    host_fields: Set<HostFieldRef>,
     body_contracts: BodyContracts,
 }
 
@@ -759,7 +759,7 @@ NativeProvider {
     contracts: Arc<LibraryContracts>,
     functions: Map<DefinitionId, RustFunctionBinding>,
     types: Map<DefinitionId, RustTypeBinding>,
-    paths: Map<HostPathId, RustPathBinding>,
+    fields: Map<HostFieldRef, HostFieldBinding>,
 }
 
 RustTypeBinding {
@@ -782,7 +782,7 @@ binding setup creates actual Rust TypeIds/codecs/GC adapters in the process and 
 services; none are serialized. Only suitably immutable bindings share across recipients.
 
 Admission rejects undeclared/duplicate/wrong-context bindings, missing demanded implementations
-and incompatible required declaration/type/trait-reference/path metadata, including metadata unused
+and incompatible required declaration/type/trait-reference/field metadata, including metadata unused
 by a Native call. An origin marker, fingerprint or serialized checked flag grants no authority.
 
 ## 5. Calls, generics and reload

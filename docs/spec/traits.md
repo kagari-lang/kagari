@@ -927,7 +927,7 @@ A host object may:
 - participate in `is<T>` and `downcast<T>` if the runtime assigns it a stable concrete type identity
 
 Host borrowing rules do not leak into the script trait model.
-If a host-backed value is exposed through an interface, method calls must still respect host registration, declared access, path mutation and call-boundary rules.
+If a host-backed value is exposed through an interface, method calls must still respect host registration, declared access and call-boundary rules.
 Concrete host types with a checked applied trait table satisfy matching static
 trait bounds. Ordered arguments distinguish `Readable<i32>` from
 `Readable<bool>` on the same host type. A specialized bound call selects the
@@ -1109,8 +1109,8 @@ the mapping and forwarding code before execution. Host effects, installed bindin
 cancellation and call-scoped receiver borrowing remain enforced.
 
 The interface payload may retain a registered durable `HostRoot`, whose registry
-ownership, concrete type and schema are checked. Borrow tokens and path views
-cannot be retained in an interface. Boxing does not transfer ownership of the
+ownership, concrete type and schema are checked. Borrow tokens cannot be
+retained in an interface. Boxing does not transfer ownership of the
 underlying host object to the script GC. An embedding must explicitly root the
 interface while retaining it. Interface objects retain checked implementation/type
 evidence; ordinary method calls select current bodies. Admitted frames retain exact
