@@ -1,0 +1,633 @@
+mod aggregates;
+mod arrays_strings;
+mod closures;
+mod control;
+mod interfaces;
+mod interpolation;
+mod mutations;
+#[cfg(not(debug_assertions))]
+mod probes;
+mod result;
+mod statics;
+mod tail;
+
+use super::{
+    Argument, CallFrame, Execution, ExecutionError, Fault, GcError, GcHeap, GcSlot, Limits, Loan,
+    ProgramImage, Scratch, SharedProgram, StaticCells, TypedRoot, Value, Vm,
+};
+use crate::kernel::code::tests::{
+    add_body, calling_product, emit, empty_product, i32_constant, verify, wire_draft,
+};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
+use kagari_bytecode::compact::{
+    program::{CompactProgram, Origin, SlotBank, SlotType},
+    verify::VerifiedCompactProgram,
+    wire,
+    word::{Opcode, Operands, ResultSlot},
+};
+use kagari_compiler::{
+    bytecode::compact_emit,
+    source::{
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
+        program::lower_program_to_mir,
+    },
+};
+
+use kagari_bytecode::program::ModuleRef;
+use kagari_exec::{
+    declarations::{
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+        host::{
+            HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+        },
+    },
+    exec_types::{ConcreteFunctionIdentity, PublicItem, named::NamedContract},
+    ids::FunctionRef,
+};
+use kagari_mir::passes::OptLevel;
+use kagari_sema::db::SemanticDb;
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use kagari_types::{declaration::Param, scalar::BuiltinType, ty::Ty, visibility::Visibility};
+
+use crate::kernel::code::LinkError;
+use std::sync::Arc;
+
+const SCALARS: &str = include_str!("../../../tests/fixtures/compact-kernel.kgr");
+
+fn compile(source: &str) -> VerifiedCompactProgram {
+    compile_as("compact-kernel.kgr", source)
+}
+
+fn compile_as(uri: &str, source: &str) -> VerifiedCompactProgram {
+    compile_with_level(uri, source, OptLevel::None)
+}
+
+fn compile_with_level(uri: &str, source: &str, level: OptLevel) -> VerifiedCompactProgram {
+    let cancel = CancellationToken::default();
+    let draft = compile_draft_with_level(uri, source, level, &cancel);
+    VerifiedCompactProgram::new(draft, &cancel).unwrap()
+}
+
+fn compile_draft(uri: &str, source: &str, cancel: &CancellationToken) -> CompactProgram {
+    compile_draft_with_level(uri, source, OptLevel::None, cancel)
+}
+
+fn compile_draft_with_level(
+    uri: &str,
+    source: &str,
+    level: OptLevel,
+    cancel: &CancellationToken,
+) -> CompactProgram {
+    let file = Arc::new(SourceFile::new(uri, source));
+    let root = file.id();
+    let snapshot = SemanticDb::default()
+        .snapshot(SourceSnapshot::single_file(file), cancel)
+        .unwrap();
+    let checked = snapshot.check_program(root, cancel).unwrap();
+    let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
+    let mir = lower_program_to_mir(&input, &MirLoweringOptions::default()).unwrap();
+    let product = compact_emit::emit_with_level(&mir, level, cancel).unwrap();
+    let bytes = wire::encode(&product, cancel).unwrap();
+    wire::decode(&bytes, cancel).unwrap()
+}
+
+fn function(
+    product: &VerifiedCompactProgram,
+    name: &str,
+) -> (FunctionRef, ConcreteFunctionIdentity) {
+    let (wire, body) = product
+        .program()
+        .functions
+        .iter()
+        .enumerate()
+        .find(|(_, body)| {
+            body.identity.declaration.name() == Some(name) && body.identity.generated.is_none()
+        })
+        .unwrap_or_else(|| panic!("missing authored body {name}"));
+    (FunctionRef::new(wire), body.identity.clone())
+}
+
+#[test]
+fn source_free_scalar_calls_and_overflow_use_linked_origin() {
+    let cancel = CancellationToken::default();
+    let verified = compile(SCALARS);
+    let identity = verified
+        .program()
+        .functions
+        .iter()
+        .find(|body| body.identity.declaration.name() == Some("add_three"))
+        .unwrap()
+        .identity
+        .clone();
+    let image = ProgramImage::link(verified, &cancel).unwrap();
+    let entry = image.entry().unwrap();
+    let overflow = image.function_ref(&identity).unwrap();
+    let mut vm = Vm::dedicated(image.clone(), Limits::default());
+    assert!(matches!(
+        vm.run(entry, &[], &cancel).unwrap(),
+        Value::Scalar(12)
+    ));
+    let Err(error) = vm.run(overflow, &[Argument::Scalar(i32::MAX as u64)], &cancel) else {
+        panic!("checked add must fail")
+    };
+    assert!(matches!(error.fault, Fault::Overflow));
+    let location = error.location.unwrap();
+    assert_eq!(location.function, overflow);
+    assert_eq!(location.image_id, image.image_id());
+    assert_eq!(
+        image.function(overflow).unwrap().origin(location.pc),
+        location.origin.as_ref()
+    );
+    assert!(
+        location
+            .origin
+            .is_some_and(|origin| origin != Origin::Synthetic)
+    );
+    assert!(image.source_document(0).is_some());
+    assert!(matches!(
+        vm.run(entry, &[], &cancel).unwrap(),
+        Value::Scalar(12)
+    ));
+}
+
+#[test]
+fn idle_publication_and_nested_actor_scratch_do_not_change_old_code() {
+    let cancel = CancellationToken::default();
+    let program = calling_product(i32_constant(7), false);
+    let helper = program.functions[1].identity.clone();
+    let first = ProgramImage::link(verify(program), &cancel).unwrap();
+    let held = Arc::downgrade(&first);
+    let helper = first.bind_named(&helper).unwrap();
+    let shared = Arc::new(SharedProgram::new(first.clone()));
+    let mut old = Vm::dedicated(first.clone(), Limits::default());
+    let mut actor = Vm::actor(shared.clone(), Limits::default());
+    let candidate = shared
+        .prepare(&cancel, |_| {
+            Ok(wire_draft(calling_product(i32_constant(19), true)))
+        })
+        .unwrap();
+    shared.publish(candidate.clone()).unwrap();
+    assert!(matches!(shared.publish(candidate), Err(Fault::StaleImage)));
+    drop(first);
+    let mut outer = Loan::take(usize::MAX, [0, 0]);
+    outer.scratch().scalars.push(123);
+    assert!(matches!(
+        actor.run_named(&helper, &[], &cancel).unwrap(),
+        Value::Scalar(19)
+    ));
+    assert_eq!(outer.scratch().scalars, [123]);
+    assert!(matches!(
+        old.run_named(&helper, &[], &cancel).unwrap(),
+        Value::Scalar(7)
+    ));
+    drop(old);
+    assert!(held.upgrade().is_none());
+}
+
+#[test]
+fn actor_entry_can_bypass_a_scratch_with_the_wrong_bank_capacity() {
+    let cancel = CancellationToken::default();
+    let program = calling_product(i32_constant(7), false);
+    let identity = program.functions[1].identity.clone();
+    let image = ProgramImage::link(verify(program), &cancel).unwrap();
+    let helper = image.bind_named(&identity).unwrap();
+    let bytes = size_of::<CallFrame>() + size_of::<u64>();
+    {
+        let mut loan = Loan::take(usize::MAX, [0, 0]);
+        let scratch = loan.scratch();
+        *scratch = Scratch {
+            refs: Vec::with_capacity(1),
+            ..Scratch::default()
+        };
+        assert!(scratch.fits_entry(bytes, [0, 0]));
+        assert!(!scratch.fits_entry(bytes, [0, 1]));
+    }
+    let mut vm = Vm::actor(
+        Arc::new(SharedProgram::new(image)),
+        Limits { frames: 1, bytes },
+    );
+    assert!(matches!(
+        vm.run_named(&helper, &[], &cancel).unwrap(),
+        Value::Scalar(7)
+    ));
+}
+
+fn parameter(program: &mut CompactProgram, function: usize, name: &str, ty: &Ty) {
+    let body = &mut program.functions[function];
+    body.signature.params.push(ty.clone());
+    match SlotBank::for_value(ty) {
+        SlotBank::Ref => &mut body.refs,
+        SlotBank::Scalar => &mut body.scalars,
+    }
+    .push(SlotType::Value(ty.clone()));
+    let declaration = program.modules[0]
+        .contract
+        .named_declarations
+        .iter_mut()
+        .find(|decl| decl.declaration == body.identity.declaration)
+        .unwrap();
+    let NamedContract::Function(declaration) = &mut declaration.contract else {
+        unreachable!()
+    };
+    declaration.signature.params.push(Param {
+        name: name.into(),
+        ty: ty.clone(),
+        mutable: false,
+    });
+    let evidence = program
+        .update_evidence
+        .bodies
+        .iter_mut()
+        .find(|record| record.requirement.origin == body.identity)
+        .unwrap();
+    evidence.signature.params.push(ty.clone());
+}
+
+#[test]
+fn a_verified_host_field_read_is_rejected_before_execution() {
+    let cancel = CancellationToken::default();
+    let mut program = empty_product("kernel-host-admission");
+    program
+        .modules
+        .extend(empty_product("kernel-host-provider").modules);
+    program.modules[0].dependencies.push(ModuleRef::new(1));
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    let read = add_body(&mut program, "read", i32_ty.clone());
+    let owner = DefinitionId::root(program.modules[1].identity.clone())
+        .unwrap()
+        .child(DefinitionKind::HostType, "Counter", 0)
+        .unwrap();
+    let field = HostFieldRef::new(owner.child(DefinitionKind::Field, "value", 0).unwrap()).unwrap();
+    let definition = TypeDef {
+        name: "Counter".into(),
+        kind: TypeDefKind::Host(HostTypePolicy {
+            ownership: HostTypeOwnership::HostRoot,
+            reflection: HostReflectionPolicy::Hidden,
+        }),
+        generic_params: Vec::new(),
+        bounds: Vec::new(),
+        variants: Vec::new(),
+        fields: vec![FieldDef {
+            host_policy: Some(HostFieldPolicy { readable: true }),
+            visibility: Visibility::Public,
+            name: "value".into(),
+            ty: i32_ty.clone(),
+            mutable: false,
+        }],
+    };
+    program.modules[1]
+        .contract
+        .public_items
+        .push(PublicItem::Type(definition.clone()));
+    parameter(&mut program, read, "counter", &Ty::host(owner.clone()));
+    program.modules[0].external_types.push(TypeDeclaration {
+        declaration: owner,
+        definition,
+    });
+    program.modules[0].host_fields.push(field);
+    let body = &mut program.functions[read];
+    body.scalars.push(SlotType::Value(i32_ty));
+    emit(
+        body,
+        Opcode::HostGetFieldScalar,
+        Operands::Field {
+            receiver: 0,
+            value: 0,
+            field: 0,
+        },
+    );
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    assert_eq!(
+        ProgramImage::link(verify(program), &cancel).unwrap_err(),
+        LinkError::UnsupportedOpcode {
+            function: FunctionRef::new(read),
+            pc: 0,
+            opcode: Opcode::HostGetFieldScalar,
+        }
+    );
+}
+
+fn window_program() -> CompactProgram {
+    let mut program = empty_product("window-kernel");
+    let string = Ty::builtin(BuiltinType::String);
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    let caller = add_body(&mut program, "caller", string.clone());
+    let relay = add_body(&mut program, "relay", string.clone());
+    let empty = add_body(&mut program, "empty", Ty::builtin(BuiltinType::Unit));
+    parameter(&mut program, caller, "value", &string);
+    parameter(&mut program, relay, "value", &string);
+    parameter(&mut program, relay, "scalar", &i32_ty);
+    let empty_body = &mut program.functions[empty];
+    empty_body.refs.push(SlotType::Value(string.clone()));
+    empty_body.scalars.push(SlotType::Value(i32_ty.clone()));
+    emit(
+        empty_body,
+        Opcode::LoadImmI,
+        Operands::Imm { dst: 0, imm: 99 },
+    );
+    emit(empty_body, Opcode::ReturnUnit, Operands::None);
+    let caller = &mut program.functions[caller];
+    caller.refs.push(SlotType::Value(string.clone()));
+    caller.scalars.push(SlotType::Value(i32_ty.clone()));
+    caller.max_out_refs = 2;
+    caller.max_out_scalars = 2;
+    emit(caller, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 71 });
+    emit(
+        caller,
+        Opcode::CallDirect,
+        Operands::CallDirect {
+            ref_base: 0,
+            scalar_base: 0,
+            result: ResultSlot::Unit,
+            target: empty as u32,
+        },
+    );
+    for _ in 0..2 {
+        emit(caller, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
+        // Dirty the unused prefix so handoff must clear it, not just skip it.
+        emit(caller, Opcode::MoveToOutRef, Operands::Ab { a: 2, b: 0 });
+        emit(caller, Opcode::MoveToOutRef, Operands::Ab { a: 3, b: 0 });
+        emit(
+            caller,
+            Opcode::CallDirect,
+            Operands::CallDirect {
+                ref_base: 3,
+                scalar_base: 2,
+                result: ResultSlot::Ref(1),
+                target: relay as u32,
+            },
+        );
+        emit(caller, Opcode::Poll, Operands::None);
+    }
+    emit(caller, Opcode::ReturnRef, Operands::A { a: 1 });
+    let relay = &mut program.functions[relay];
+    relay.refs.resize(3, SlotType::Value(string));
+    relay.scalars.resize(3, SlotType::Value(i32_ty));
+    emit(relay, Opcode::ReturnRef, Operands::A { a: 0 });
+    program
+}
+
+fn root_string(heap: &mut GcHeap) -> TypedRoot {
+    let slot = heap.alloc_leaf(1, &[0]).unwrap();
+    // SAFETY: the slot was allocated by this heap and has not crossed a safepoint.
+    let root = unsafe { heap.root(slot) }.unwrap();
+    TypedRoot {
+        root,
+        ty: Ty::builtin(BuiltinType::String),
+    }
+}
+
+fn assert_idle(scratch: &Scratch) {
+    assert!(scratch.refs.is_empty());
+    assert!(scratch.scalars.is_empty());
+    assert!(scratch.frames.is_empty());
+    assert!(scratch.images.is_empty());
+}
+
+#[test]
+fn ref_calls_restore_both_banks_before_gc_and_nonfirst_window_reuse() {
+    let cancel = CancellationToken::default();
+    let image = ProgramImage::link(verify(window_program()), &cancel).unwrap();
+    let entry = FunctionRef::new(0);
+    let mut vm = Vm::dedicated(image.clone(), Limits::default());
+    let foreign = root_string(&mut GcHeap::new());
+    assert!(matches!(
+        vm.run(entry, &[Argument::Ref(&foreign)], &cancel),
+        Err(ExecutionError {
+            fault: Fault::Heap(GcError::InvalidSlot),
+            location: None
+        })
+    ));
+    let heap = &mut vm.heap;
+    let value = root_string(heap);
+    let expected = heap.root_slot(&value.root).unwrap();
+    let scratch = vm.dedicated.as_deref_mut().unwrap();
+    assert_idle(scratch);
+    let mut polls = 0;
+    let mut moves = 0;
+    let mut observe = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
+        let null = GcSlot::NULL;
+        match (frame.function, op) {
+            (function, Opcode::LoadImmI) if function == FunctionRef::new(2) => {
+                // Both zero-parameter banks begin after caller locals, not at operand base 0.
+                assert_eq!(scratch.refs, [expected, null, null]);
+                assert_eq!(scratch.scalars, [71, 0]);
+            }
+            (function, Opcode::MoveToOutScalar) if function == entry => {
+                let result = if moves == 0 { null } else { expected };
+                assert_eq!(scratch.refs, [expected, result, null, null]);
+                assert_eq!(scratch.scalars.len(), 3);
+                assert_eq!(scratch.scalars[0], 71);
+                if moves == 1 {
+                    assert!(
+                        !heap.collection_due(),
+                        "the preceding Poll must have collected"
+                    );
+                }
+                moves += 1;
+            }
+            (function, Opcode::ReturnRef) if function == FunctionRef::new(1) => {
+                let previous = if polls == 0 { null } else { expected };
+                assert_eq!(
+                    scratch.refs,
+                    [expected, previous, null, expected, null, null]
+                );
+                assert_eq!(scratch.scalars.len(), 5);
+                assert_eq!(scratch.scalars[frame.scalar_base as usize], 71);
+            }
+            (function, Opcode::Poll) if function == entry => {
+                assert_eq!(scratch.refs, [expected, expected, null, null]);
+                if polls == 0 {
+                    heap.set_min_gc_threshold(1);
+                    heap.alloc_leaf(2, &[0]).unwrap();
+                    assert!(
+                        heap.collection_due(),
+                        "force GC before the next MoveToOutRef"
+                    );
+                }
+                polls += 1;
+            }
+            _ => {}
+        }
+    };
+    let mut execution = Execution {
+        image: &image,
+        scratch,
+        heap,
+        statics: &mut vm.statics,
+        limits: Limits::default(),
+        cancel: &cancel,
+        before_instruction: Some(&mut observe),
+    };
+    execution.enter(entry, &[Argument::Ref(&value)]).unwrap();
+    // The VM bank, not the input lease, must keep the object alive at the Poll.
+    drop(value);
+    let Value::Ref(result) = execution.run_loop().unwrap() else {
+        panic!("expected exact returned reference");
+    };
+    drop(execution);
+    assert_eq!((polls, moves), (2, 2));
+    assert_eq!(result.ty, Ty::builtin(BuiltinType::String));
+    assert_eq!(heap.root_slot(&result.root).unwrap(), expected);
+    // SAFETY: the returned lease now owns the root, and there are no VM roots.
+    unsafe { heap.collect(&[]) }.unwrap();
+    // SAFETY: `result` keeps this same-heap slot live.
+    assert_eq!(unsafe { heap.layout_tag(expected) }.unwrap(), 1);
+}
+
+#[test]
+fn failed_call_reservations_keep_both_caller_banks_and_frame() {
+    let cancel = CancellationToken::default();
+    let image = ProgramImage::link(verify(window_program()), &cancel).unwrap();
+    let mut heap = GcHeap::new();
+    let root = root_string(&mut heap);
+    let mut scratch = Scratch::default();
+    let entry = FunctionRef::new(0);
+    let args = [Argument::Ref(&root)];
+    let mut fail_at_call = |_: &mut GcHeap, scratch: &mut Scratch, _: CallFrame, op| {
+        if op == Opcode::CallDirect {
+            scratch.fail_frame_growth = true;
+        }
+    };
+    let mut execution = Execution {
+        image: &image,
+        scratch: &mut scratch,
+        heap: &mut heap,
+        statics: &mut StaticCells::default(),
+        limits: Limits::default(),
+        cancel: &cancel,
+        before_instruction: None,
+    };
+    execution.enter(entry, &args).unwrap();
+    let frame = execution.scratch.frames[0];
+    let slot = execution.scratch.refs[0];
+    execution.scratch.refs[2..].fill(slot);
+    execution.scratch.scalars.copy_from_slice(&[71, 0, 71]);
+    execution.scratch.scalars.try_reserve_exact(32).unwrap();
+    let saved_refs = execution.scratch.refs.clone();
+    let saved_scalars = execution.scratch.scalars.clone();
+    let assert_unchanged = |scratch: &Scratch| {
+        assert_eq!(scratch.frames, [frame]);
+        assert_eq!(scratch.refs, saved_refs);
+        assert_eq!(scratch.scalars, saved_scalars);
+    };
+    let call = |execution: &mut Execution<'_>| {
+        execution.call(frame, FunctionRef::new(1), [3, 2], ResultSlot::Ref(1))
+    };
+    let ref_capacity = execution.scratch.refs.capacity();
+    execution.scratch.fail_frame_growth = true;
+    for limits in [
+        Limits {
+            frames: 1,
+            ..Limits::default()
+        },
+        // Fits both callee bank lengths and both frames, but not the inherited scalar capacity.
+        Limits {
+            bytes: 6 * size_of::<GcSlot>() + 5 * size_of::<u64>() + 2 * size_of::<CallFrame>(),
+            ..Limits::default()
+        },
+    ] {
+        execution.limits = limits;
+        assert!(matches!(call(&mut execution), Err(Fault::StackOverflow)));
+        assert!(execution.scratch.fail_frame_growth);
+        assert_eq!(execution.scratch.refs.capacity(), ref_capacity);
+        assert_unchanged(execution.scratch);
+    }
+    execution.limits = Limits::default();
+    assert!(matches!(
+        call(&mut execution),
+        Err(Fault::AllocationFailure)
+    ));
+    assert!(!execution.scratch.fail_frame_growth);
+    assert!(execution.scratch.refs.capacity() > ref_capacity);
+    assert_unchanged(execution.scratch);
+
+    execution.scratch.clear();
+    execution.before_instruction = Some(&mut fail_at_call);
+    let Err(error) = execution.run(entry, &args) else {
+        panic!("expected the call's in-budget allocation failure");
+    };
+    assert!(matches!(error.fault, Fault::AllocationFailure));
+    let location = error.location.unwrap();
+    assert_eq!(location.function, entry);
+    assert_eq!(location.pc, 1, "word PC after the entry's LoadImmI");
+    assert_idle(execution.scratch);
+}
+
+#[test]
+fn cancellation_stops_at_entry_call_back_edge_poll_and_callee_return() {
+    let mut program = window_program();
+    let loop_body = add_body(&mut program, "back_edge", Ty::builtin(BuiltinType::Unit));
+    parameter(
+        &mut program,
+        loop_body,
+        "value",
+        &Ty::builtin(BuiltinType::String),
+    );
+    let body = &mut program.functions[loop_body];
+    body.scalars
+        .push(SlotType::Value(Ty::builtin(BuiltinType::I32)));
+    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 1 });
+    emit(body, Opcode::JumpBack, Operands::Jump { offset: -1 });
+    let verified = verify(program);
+    let caller = FunctionRef::new(0);
+    let relay = FunctionRef::new(1);
+    let loop_body = FunctionRef::new(loop_body);
+    let cases = [
+        (caller, caller, None),
+        (caller, caller, Some(Opcode::CallDirect)),
+        (loop_body, loop_body, Some(Opcode::JumpBack)),
+        (caller, caller, Some(Opcode::Poll)),
+        (caller, relay, Some(Opcode::ReturnRef)),
+    ]
+    .map(|(entry, at, op)| {
+        let pc = verified
+            .instructions(at)
+            .unwrap()
+            .iter()
+            .find(|inst| op.is_none_or(|op| inst.opcode == op))
+            .unwrap()
+            .start_pc;
+        (entry, at, op, pc)
+    });
+    let image = ProgramImage::link(verified, &CancellationToken::default()).unwrap();
+    let mut heap = GcHeap::new();
+    let value = root_string(&mut heap);
+    let mut scratch = Scratch::default();
+    for (entry, at, op, pc) in cases {
+        let cancel = CancellationToken::default();
+        if op.is_none() {
+            cancel.cancel();
+        }
+        let mut injections = 0;
+        let mut observe = |_: &mut GcHeap, _: &mut Scratch, frame: CallFrame, opcode| {
+            assert!(op.is_some(), "pre-cancelled entry must not dispatch");
+            if frame.function == at && Some(opcode) == op {
+                injections += 1;
+                assert_eq!(injections, 1, "must not reach a cancelled boundary twice");
+                cancel.cancel();
+            }
+        };
+        let mut execution = Execution {
+            image: &image,
+            scratch: &mut scratch,
+            heap: &mut heap,
+            statics: &mut StaticCells::default(),
+            limits: Limits::default(),
+            cancel: &cancel,
+            before_instruction: Some(&mut observe),
+        };
+        let Err(error) = execution.run(entry, &[Argument::Ref(&value)]) else {
+            panic!("expected cancellation at {op:?}");
+        };
+        assert!(matches!(error.fault, Fault::Cancelled), "{op:?}: {error:?}");
+        let location = error.location.unwrap();
+        assert_eq!((location.function, location.pc), (at, pc), "{op:?}");
+        assert_idle(execution.scratch);
+        drop(execution);
+        assert_eq!(injections, usize::from(op.is_some()));
+    }
+}

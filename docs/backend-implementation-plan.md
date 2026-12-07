@@ -2,8 +2,9 @@
 
 **Status:** `RE00`, `MC01` and `MC02` are implemented. `MC03` implements the
 Host contraction and internal compact product through Slice 2; see its local
-evidence, unsupported cases and carried baseline failures below. `RE01` and
-later phases are not activated.
+evidence, unsupported cases and carried baseline failures below. `RE01`
+implements the internal synchronous kernel; its local evidence and limits are
+recorded below. `RE02` and later phases are not activated.
 Prerequisite milestones complete on branch `design/hir-native-model`:
 `FA01`–`FA06` (`f66cff432`), `SY01`–`SY04` (`089370cb8`), `SE01`–`SE04`
 (`2faa82413`), and subsequent sema hardening up to **`d8962fdd1`**.
@@ -61,7 +62,7 @@ Track 1: Compiler, MIR & Compact .kbc (existing runtime stays green throughout!)
                    └─▶ 4. MC03 (Slice 0A: Host single-field migration; Slice 0B: .kbc v2 format & window/verify spec; Slice 1: Unfused .kbc v2 + verify + Cranelift lift; Slice 2: Exact-type LSRA, oracle-backed fusions & async liveness)
 
 Track 2: Zero-RefCell Runtime Kernel & Full Cutover (zero duplicate LSRA!)
-  5. RE01 (kernel/{heap,vm,code}: 7-class paged GC + Miri, VmScratch, 24B frame, CompactOp run_loop, ProgramImage)
+  5. RE01 (Slice 1: 128B-PageHeader heap + GcSlot + Miri; Slice 2: MC03 sync kernel + full-image reload; Slice 3: end-to-end sync objects/closures/interfaces/fusions)
        └─▶ 6. RE02 (kernel/{task,host}: inline-tail FutureObj, 4-step park, drive_bounded, HostStore)
              └─▶ 7. RE03 (kernel/native + first-class Engine/Runtime + derive + thin kagari + stdlib/cli/web cutover)
                    └─▶ 8. RE04 (Delete legacy runtime, kagari-gc, .kbc v1, redundant exec machinery + final bench)
@@ -87,7 +88,7 @@ Track 2: Zero-RefCell Runtime Kernel & Full Cutover (zero duplicate LSRA!)
 | 2 | **`MC01`** | Object-safe `Iterable` protocol migration, `PortableMir`/`kagari-mir::codec` retirement & freeze-plan collector | `library/core`, `kagari-types`, `kagari-sema`, `kagari-compiler`, `kagari-mir`, `kagari-bytecode`, `kagari-exec`, `kagari-runtime`, `kagari`, `kagari-core-image`, `kagari-stdlib`, `docs/spec/` | Migrates `Protocol::Iterable` (dropping `type Iter`) & `Sum`/`Product` callbacks, retires `InterfaceViewRecord` / `InterfaceResultAdapter` / `views.rs`, explicitly retires `PortableMir` + `kagari-mir::codec` (Route A rhythm 1), replaces `program.rs` candidate rebuild loop with pre-freeze discovery (retaining per-module IDs), and removes throwaway `candidate.rs` `verify_mir`. |
 | 3 | **`MC02`** | Concrete Block-Param SSA `kagari-mir`, `legacy_bridge`, Cranelift & sound SSA opt suite (2 slices) | `kagari-mir`, `kagari-compiler`, `kagari-codegen-cranelift` | **Slice 1:** Replaces flat non-SSA `MirFunction` with semantic-typed Block-Param SSA + `legacy_bridge` + Cranelift (preserving boxed `Option`, typed-path ops, scalar TCO & 1:1 parity vs. `MC01` `f5743e022`). **Slice 2:** Adds sound SSA opt suite (function-local constructor projection, path-safe CSE/load forwarding, pure non-trapping LICM; call rewrites move to `MC03`/`RE03`) + `None` vs. `Release` differential oracle. |
 | 4 | **`MC03`** | Host single-field contraction, `.kbc` v2 format & verification spec, Dual-Bank LSRA & Cranelift v2 lift | `kagari-sema`, `kagari-analyzer`, `kagari-exec`, `kagari-bytecode`, `kagari-compiler`, `kagari-runtime`, `kagari-codegen-cranelift` | **Slice 0A:** Contracts Typed Path Mutation to single-level `HostGetField`/`HostSetField` + immediate `define_host_field`/`bind_host_field` API (rejecting Host-field `+=` in `kagari-sema`). **Slice 0B:** Freezes 5-consumer `.kbc` v2 encoding, overflow rules, outgoing-window verification contract & `VerifiedCompactProgram` tables/diagnostics. **Slice 1:** Unfused sync `.kbc` v2 emit → decode → independent verify → Cranelift `Native` execution. **Slice 2:** Exact-type LSRA reuse, oracle-backed fusions only (non-scalar/multi-block fusions activate in `RE01`), async `park_liveness` & Gate 4 fuzzing. (Public CLI `kg run --jit file.kbc` opens in `RE03`.) |
-| 5 | **`RE01`** | New zero-`RefCell` runtime core (`kernel/{heap,vm,code}`) | `kagari-runtime` | 7-class 4 KB `4×u64` bitmap `tzcnt` GC (with standalone Miri/GC stress), flat `ObjHeader` + unboxed `Option` niches, Dual-Bank `VmScratch` (TLS `Vec` LIFO pool), 24B `CallFrame`, `CompactOp` `run_loop`, `ProgramImage` (`lineage_id`) + per-actor `retained_func_marks`. |
+| 5 | **`RE01`** | New zero-`RefCell` runtime core (`kernel/{heap,vm,code}`) in 3 slices | `kagari-runtime`, `kagari-bytecode`, `kagari-compiler` | **Slice 1:** 128B-`PageHeader` 7-class 4 KB `4×u64` bitmap GC + `GcSlot(Option<GcPtr>)` + standalone Miri/GC stress. **Slice 2:** Minimal sync `kernel/{code,vm}` executing `MC03`'s existing scalar/branch/`CallDirect` `.kbc` v2 (exact Dual-Bank handoff, full `Arc<ProgramImage>` reload retention, spec-preserving static init & full cancellation boundaries). **Slice 3:** End-to-end compact emitter + verifier + VM for core sync heap objects, `Switch`, `JumpIf*`/`ForLoop*`/`StrConcatN`, `static`, closures/cells, interfaces/vtables & scalar `TailCallSelf` (boxed `Option`; ref tail-transfer & unboxed `OptionScalar32`/`OptionRef` deferred). |
 | 6 | **`RE02`** | Async `kernel/task/` & host `kernel/host/` | `kagari-runtime` | Inline-tail Dual-Bank `FutureObj`, 4-step overlapping-window parking, `drive_bounded`, `HostStore`/`HostHandleObj` (incl. `rt.scope_host` RAII scoped borrows) + 3-gen reload GC gates. |
 | 7 | **`RE03`** | Three-Tier `native/`, first-class facade, `kagari-derive` & full workspace cutover | `kagari-runtime`, `kagari-derive`, `kagari-stdlib`, `kagari`, `kagari-cli`, `kagari-web`, `kagari-core-image` | Tier-0 / Tier-1 (`LeafRead`+`LeafMut`) / Tier-2 natives (`(r_arg_base, s_arg_base)` reentry-safe + `with_traced_mut`), first-class `Engine`/`Runtime` + `Program`-scoped `TypedFunc`, `#[derive(HostType)]` auto-fields, collapses `kagari` to ~0.5k thin umbrella, migrates stdlib/CLI/web, refreshes `core.kbc` & `standard.kbc` in `.kbc` v2, and owns publication/admission and runtime acceptance for deferred call rewrites. |
 | 8 | **`RE04`** | Legacy retirement, `kagari-exec` POD slimming & final benchmark acceptance | `kagari-runtime`, `kagari-gc` (deleted), `kagari-bytecode`, `kagari-compiler`, `kagari-exec`, `Cargo.toml`, `docs/` | Deletes all 3 temporary bridges, legacy runtime (43 modules), `kagari-gc`, legacy `.kbc`/placement and internal-mirror tests; closes final benchmark gates. |
@@ -1138,8 +1139,8 @@ oracle-backed optimizations stay cleanly isolated without building a throwaway
    Enable exact-executable-type LSRA slot/scratch reuse, enable **only**
    peephole fusions that have an actual execution differential oracle in `MC03`
    (e.g., scalar single-block `Add*Imm`/`Sub*Imm`/`MulI32Imm` against Cranelift
-   execution; defer `JumpIf*`, `ForLoop*`, `StrConcatN`, and ref-bearing
-   `TailCallSelf` activation & differential validation to `RE01` when the
+   execution; defer `JumpIf*`, `ForLoop*`, `StrConcatN`, and scalar self-tail
+   activation & differential validation to `RE01` when the
    synchronous `.kbc` v2 interpreter lands), add independent async
    `park_liveness` derivation (preserving debug-active references across
    `Await`), run Gate 4 fuzzing, and measure itemized size & timing breakdowns.
@@ -1356,7 +1357,7 @@ checks passed locally. Full-workspace tests remain CI-only.
      `Native` execution, proving unchanged overflow traps and diagnostic source
      spans; disabled in `OptLevel::Debug`).
    - **Defer activation & differential execution validation of `JumpIf*`,
-     `ForLoopI32`/`ForLoopI64`, `StrConcatN`, and ref-bearing `TailCallSelf`
+     `ForLoopI32`/`ForLoopI64`, `StrConcatN`, and scalar self-tail reuse
      to `RE01`** (their first actual synchronous `.kbc` v2 interpreter
      consumer), rather than shipping unexecuted fusions in `MC03`.
 3. **Async `park_liveness` & Debug-Ref Retention:**
@@ -1445,7 +1446,7 @@ separate end-to-end evidence.
     enabled in `MC03` (scalar `Add*Imm`/`Sub*Imm`/`MulI32Imm`) through actual
     Cranelift `Native` execution, preserving exact overflow traps and
     diagnostic source spans (`JumpIf*`, `ForLoop*`, `StrConcatN`, and
-    ref-bearing `TailCallSelf` are activated and differentially verified in
+    scalar self-tail reuse are activated and differentially verified in
     `RE01`).
   - **Async `park_liveness`:** Verify independently derived masks over
     `0..total_refs` match ground-truth live-ref sets across loops, diamonds,
@@ -1570,12 +1571,42 @@ runtime and cutover measurements.
 ## 6. Phase `RE01` — New Zero-`RefCell` Runtime Core (`kernel/{heap,vm,code}`)
 
 ### Objective
-Implement the core zero-`RefCell`/`Rc` runtime kernel (`heap/`, `code/`, `vm/`)
-inside `crates/kagari-runtime/src/kernel/` executing `MC03` compact `.kbc` v2
-directly, while keeping the legacy runtime compiling until `RE03`–`RE04`.
-*(Recommended branch commit split: Commit 1 = `kernel/heap/` + standalone GC
-stress & Miri verification; Commit 2 = `kernel/code/` + `kernel/vm/` + `run_loop`
-integration tests.)*
+Build and verify the zero-`RefCell`/`Rc` runtime kernel (`heap/`, `code/`, `vm/`)
+inside `crates/kagari-runtime/src/kernel/` across **three independently
+verifiable slices** so unsafe heap invariants, minimal `MC03` execution, and
+full synchronous compact-bytecode feature bringup are never conflated (legacy
+runtime continues compiling and serving public loaders/async/Host until
+`RE03`–`RE04`):
+
+1. **Slice 1 — `kernel/heap/` (Exact 128 B `PageHeader`, `GcSlot`, Drop-Free
+   GC Core, Standalone Miri & Stress):** Finalize exact 7-class 4 KB page math,
+   complete `Layout` small-page admission, alignment, strict provenance &
+   heap-ownership checks, and nullable `GcSlot(Option<GcPtr>)` root carrier
+   before writing `unsafe`, and verify drop-free managed objects independently
+   with stress tests and Miri (deferring real `NativeObj` finalizers — with
+   detach-before-drop, no early slot reuse, and panic-safe cleanup — to `RE03`
+   when Native bindings connect).
+2. **Slice 2 — `kernel/code/` + `kernel/vm/` (Minimal Sync Kernel Strictly on
+   Existing `MC03` Output):** Execute **strictly what `MC03` (`9aadc7563`)
+   already emits and verifies** (scalars, branches, sync `CallDirect`, checked
+   arithmetic & trap origins, complete Dual-Bank outgoing-window lifecycle,
+   complete cancellation boundaries, TLS `VmScratch` reentry, idle hot-reload
+   publication + stable-identity relinking + old-`Arc<ProgramImage>` retention
+   lifecycle) with dedicated zero-fallback new-kernel benchmarks.
+3. **Slice 3 — End-to-End Compact Synchronous Feature Bringup (`kagari-bytecode`
+   + `kagari-compiler` + `kernel/vm`):** Explicitly extend compact emission,
+   independent verification, and `RE01` VM together for core synchronous heap
+   objects (`Struct`/`Enum`/`Array`/`String`), `StringLiteralPool` cross-reload
+   survival, `ErrorOriginTable` `Result::Err` propagation, `Switch`,
+   `JumpIf*`/`ForLoop*`/`StrConcatN`, spec-preserving lazy `static` init,
+   closures/cells (including live cross-reload "retained v1 closure calls v2"
+   verification), interfaces/vtables, and **scalar-only** `TailCallSelf`
+   (reference-bearing tail calls keep the verified ordinary `Call`+`Return`
+   path because managed tail transfer is outside the current execution spec).
+   *(Explicit deferral: unboxed `OptionScalar32` / `OptionRef` niches change
+   call signatures, bank classification, and verifier rules — keep normal boxed
+   `Option` throughout `RE01` bringup and deliver unboxed `Option` niches in a
+   dedicated follow-up slice once the full compact runtime is green.)*
 
 - **Design reference:**
   [Runtime §3](runtime-execution-architecture-design.md#3-crate-consolidation-module-layout-and-core-data-structures),
@@ -1583,89 +1614,393 @@ integration tests.)*
   [Runtime §5](runtime-execution-architecture-design.md#5-gc-architecture-design-heap-keep-vs-replace-memory-layout-and-evolution).
 
 ### Owned Files & Key Changes
-1. **`kernel/heap/` (Internal Non-Moving Mark-Sweep GC):**
-   - 8B `ObjHeader` (`gc_color` incl. reserved `GC_OLD` bit, `kind`,
-     `layout_id`, `aux` carrying inline ref counts / array len / vtable ID /
-     variant tag), split `ObjKind` (`ArrayScalar`/`ArrayRef`,
+
+#### Slice 1 — `kernel/heap/` (Exact Memory Layout, Nullable Root Carrier & Miri)
+1. **Nullable vs. Non-Null Root Representation & Target-Width Layout (Zero UB,
+   `wasm32`-Safe):**
+   - Keep `GcPtr(NonNull<ObjHeader>)` strictly for guaranteed-live non-null
+     object pointers.
+   - Define `#[repr(transparent)] pub(crate) struct GcSlot(Option<GcPtr>)`
+     (`GcSlot::NULL = Self(None)` = `0usize`) for `VmScratch::refs`, nullable
+     object fields, and future `saved_refs` — never zero-initializing or
+     storing `0` into `NonNull<ObjHeader>`.
+   - **Target-width layout discipline (preserve `wasm32` / Pages builds):**
+     Compute layout sizes from target pointer width (`size_of::<GcSlot>() ==
+     size_of::<usize>()` — `8 B` on 64-bit targets, `4 B` on `wasm32`; gate
+     `size_of::<GcSlot>() == 8` and `size_of::<CallFrame>() == 24` assertions
+     under `#[cfg(target_pointer_width = "64")]`), rather than asserting 64-bit
+     sizes unconditionally.
+2. **Exact 128-Byte `PageHeader` & 7-Class 4 KB Page Geometry (Fixed Before
+   `unsafe`):**
+   - `PageHeader` occupies **`0..128` bytes** (2 cache lines, `size_of::<PageHeader>() <= 128`
+     checked by `const` assertion): `occupied: [u64; 4]` (32 B) + `marked: [u64; 4]`
+     (32 B) + `slot_size: u16`, `slot_count: u16`, `data_offset: u16` (`128`),
+     `size_class: u8`, `mark_epoch: u64`, and page-list links.
+   - Exact usable payload (`4096 - 128 = 3968` bytes, all slots ≥ 16-byte
+     aligned starting at `page_base + 128`, unused high bitmap bits permanently
+     `0`):
+     - `16 B`: 248 slots (`<= 256`) | `32 B`: 124 slots | `48 B`: 82 slots |
+       `64 B`: 62 slots | `128 B`: 31 slots | `256 B`: 15 slots | `512 B`: 7 slots.
+   - **Complete `Layout` admission & strict ownership/provenance rules for
+     Miri:**
+     - An allocation enters a small-page size class **only** if its complete
+       `Layout` (8B `ObjHeader` + payload + inline tail + padding + alignment
+       `<= 16 B`, plus exact traced-slot/scan length) fits inside `slot_size`;
+       any larger or over-aligned allocation routes to `large_objects` via
+       exact `std::alloc::Layout`.
+     - Derive slot pointers from the page allocation's base raw pointer
+       (`page_base.byte_add(128 + idx * slot_size)`). Remember that
+       `ptr.map_addr(|a| a & !0x0FFF)` only preserves existing provenance — it
+       does **not** prove `ptr` belongs to *this* heap, resides in a small page
+       (vs. `GC_LARGE` / `GC_IMMORTAL`), or names an occupied live slot. Always
+       check `GC_IMMORTAL`/`GC_LARGE` flags on `ObjHeader` first, enforce
+       heap-ownership boundaries before calling internal heap helpers, and
+       assert page-slot bounds and occupied bits in debug/Miri tests.
+3. **Unified `ObjHeader`, Drop-Free Flat Objects & 2-Phase Bitmap Sweep (Real
+   `NativeObj` Finalizers Deferred to `RE03`):**
+   - 8B `ObjHeader` (`gc_color` incl. reserved `GC_OLD` & `GC_IMMORTAL` bits,
+     `kind`, `layout_id`, `aux`), split `ObjKind` (`ArrayScalar`/`ArrayRef`,
      `CellScalar`/`CellRef`, `InterfaceScalar`/`InterfaceRef`), and inline
      `heap.write_barrier(parent, child)` hook (no-op in Phase-1 STW).
-   - Flat `#[repr(C)]` objects: `StructObj`, `EnumObj` (+ zero-alloc unboxed
-     `OptionRef` null niche & `OptionScalar32` high-bit tag), `ArrayObj` (8B
-     header; explicit `len <= u32::MAX` overflow trap on `MakeArray`),
-     `StringObj` (lazy-hashed, `GC_IMMORTAL` support), `CellObj`,
-     `ClosureObj` (16B header), `InterfaceObj` (16B).
-   - 7-class 4 KB lazy pages (`16..512 B`) with **`4 × u64` bitmap word sweep**
-     (`occupied[i] &= marked[i]; marked[i] = 0` — zero dead-cache-line writes)
-     and **`tzcnt` bit-scan slot allocation**, plus `large_objects` backed by
-     shared `PagePool`; zero pages allocated until first script heap allocation.
-   - Single-slice VM stack root scan (`scratch.refs[0..ref_top)`),
-     `HandleScope` (`handle_stack: Vec<GcPtr>`, `O(1)` truncate on drop) +
-     `RootSlab` (generation-checked persistent `Root<T>`).
-   - Strict 3-phase Sweep ordering: **(1)** prune weak `ErrorOriginTable` keys &
-     detach `RawTrace`/`spawn_func` for unmarked `retained_funcs` (using
-     actor-private `ProgramState::retained_func_marks` — never mutating shared
-     `Arc<PreparedFunc>`) → **(2)** `NativeObj` finalizers → **(3)** 4-word
-     bitmap sweep & return empty pages to `PagePool`, free `large_objects`,
-     drop unmarked `retained_funcs`.
-2. **`kernel/code/` (`StringLiteralPool`, `ProgramImage`, `SharedProgram`):**
-   - `StringLiteralPool` owned by `SharedProgram` (append-only deduplicated
-     `GC_IMMORTAL` `StringObj`s outliving retired `ProgramImage`s).
-   - `ProgramImage` (`Send + Sync`, carrying reload-invariant `lineage_id: u64`):
-     `PreparedFunc`s, `active_funcs: Box<[*const PreparedFunc]>`, `layouts`,
-     `vtables`, `static_meta`; constructed via `O(N)` `.kbc` v2 verification +
-     direct index/offset/string linking.
-   - `SharedProgram` (`ArcSwap<ProgramImage>` + cold `Mutex<PublishHistory>`
-     exact-baseline `stage_reload` / `commit` verifying concrete
-     `RetainedDemandSet` coverage) + per-actor `ProgramState` (`active_image`,
-     exact-pointer `retained_funcs`, actor-private `retained_func_marks`, lazy
-     `statics`/`static_states`).
-3. **`kernel/vm/` (Dual-Bank `VmScratch`, 24B `CallFrame`, Single `run_loop`):**
+   - Drop-free flat `#[repr(C)]` objects: `StructObj`, `EnumObj` (normal boxed
+     `Option` in `RE01`), `ArrayObj` (8B header; explicit `len <= u32::MAX`
+     overflow trap), `StringObj` (lazy-hashed, `GC_IMMORTAL` support),
+     `CellObj`, `ClosureObj` (16B header), `InterfaceObj` (16B).
+   - 7-class 4 KB lazy pages backed by shared `PagePool`, `large_objects`,
+     `4 × u64` bitmap sweep (`occupied[i] &= marked[i]; marked[i] = 0`) +
+     `tzcnt` slot allocation, single-slice `scratch.refs[0..ref_top)` root
+     scan, `HandleScope` (`Vec<GcPtr>`), and `RootSlab`.
+   - Sweep order in Slice 1 (standalone `kernel/heap/` — zero reverse
+     dependency on unbuilt `code/` or `vm/`): **(1)** invoke standalone
+     weak-table pruning callback BEFORE freeing any slot/page (tested with a
+     standalone weak-key table inside `kernel/heap`, not by coupling `heap/` to
+     not-yet-implemented `code/`/`vm/` diagnostics) → **(2)** 4-word bitmap
+     sweep, return empty pages to `PagePool`, and free unmarked
+     `large_objects`. *(Retiring/detaching old `Arc<ProgramImage>` diagnostics
+     hooks into that weak-before-free phase in Slice 2/3, and real `NativeObj`
+     finalizers — detaching traceable state first, forbidding premature slot
+     reuse during drop, and continuing cleanup even if a destructor panics —
+     land with Native integration in `RE03`.)*
+
+#### Slice 2 — `kernel/code/` + `kernel/vm/` (Minimal Sync Kernel Strictly on Existing `MC03` Output)
+1. **`kernel/code/` (`ProgramImage`, `SharedProgram`):**
+   - `ProgramImage` (`Send + Sync`, `lineage_id: u64`, `epoch: u64`): linked
+     `PreparedFunc`s, `active_funcs`, `layouts`, `vtables`, `static_meta`;
+     constructed from verified `.kbc` v2 (`VerifiedCompactProgram`) via direct
+     stable-identity linking (pure-interpreter `PreparedFunc` may drop cold
+     `[MirTy]` headers when JIT is unused).
+   - **Full old-image retention & explicit image identity (no pointer guessing;
+     skipped-epoch `A → C` static recipes):**
+     - Do **not** guess an owning `ProgramImage` from a shared
+       `*const PreparedFunc` pointer: either do not share `PreparedFunc` across
+       images in `RE01` or carry explicit image identity on retained frames and
+       closures so every retained computation unambiguously pins its exact
+       `Arc<ProgramImage>` (keeping its epoch's constants, layouts, and type
+       environment alive while ordinary inner calls resolve through current
+       `active_image.active_funcs`) via actor-private `retained_images` /
+       `retained_image_marks`. Per-function fine-grained reclamation remains a
+       deferred optimization.
+     - **Spec-preserving static initialization & bounded `PublishHistory`
+       release across skipped epochs:** Preserve
+       [module-activation.md](spec/module-activation.md#lazy-static-activation)
+       including the `A → B → C` skipped-epoch case **without permanently
+       pinning `B`**:
+       - `PublishHistory` holds strong references to `B`'s introduction-time
+         recipe/image **only while subscribing actors could still adopt it from
+         an epoch older than `B`** (once all active subscribers have advanced
+         past `B` or dropped, `PublishHistory` releases `B`'s recipe);
+       - When an actor jumping `A → C` adopts `B`'s recipe into its cold
+         `Uninitialized` cell, that cell owns the strong reference; first read
+         executes `B`'s recipe while ordinary inner calls inside it select
+         `C`'s current implementations (never substituting `C`'s recipe);
+       - As soon as the cell transitions to **`Ready` or `Failed`**, or when
+         the actor is dropped, the cell immediately releases its strong
+         reference to `B`'s recipe/image so `B` becomes reclaimable.
+2. **`kernel/vm/` (Dual-Bank `VmScratch`, Complete Outgoing-Window Lifecycle &
+   Cancellation Boundaries):**
    - `RuntimeConfig::actor()` (lock-free `thread_local!` `Vec<VmScratch>` LIFO
-     pool — 0B idle and 100% safe for same-thread cross-actor reentry!) and
-     `RuntimeConfig::dedicated()` (embedded `VmScratch`).
-   - Signature-fixed Dual-Bank frame ABI (`refs`: `[0..ref_param_count)` |
-     `[ref_param_count..total_refs + max_out_refs)` zeroed on entry &
-     `TailCallSelf`; `scalars`: `[0..scalar_param_count)` | locals + outgoing
-     window), 24-byte `CallFrame { func, pc, s_base, r_base, ret_reg: u16, flags: u16 }`,
-     and mandatory `(s_base_ptr, r_base_ptr)` re-derivation after any
-     reallocating transfer.
-   - Single `run_loop` executing the **synchronous core `CompactOp(u32)`
-     subset** (first actual execution consumer enabling and differentially
-     validating `JumpIf*`, `ForLoopI32`/`ForLoopI64`, `StrConcatN`, and
-     ref-bearing `TailCallSelf` against unfused `.kbc` v2; leaving
-     `Await`/`MakeFuture` and `HostGetField`/`HostSetField` to `RE02`, and
-     Three-Tier `CallNative*` + public CLI `kg run --jit file.kbc` to `RE03`),
-     with register-pinned `(ip, s_base_ptr, r_base_ptr, consts_ptr)`, all
-     slow/allocating helpers marked `#[cold] #[inline(never)]` to prevent
-     hot-loop LLVM register spills, `safepoint_flag` polled on back-edges/
-     `ForLoop*`/calls/`TailCallSelf` (`GC_DUE | INTERRUPTED | TASK_CANCELLED |
-     DEBUG_STEP`), and `ErrorOriginTable` (`MakeErr`, `?` + `map_err` origin
-     forwarding, read-only `Result::error_trace()`).
+     pool — 0B idle, safe for same-thread cross-actor reentry) and
+     `RuntimeConfig::dedicated()` (embedded `VmScratch`), with
+     `refs: Vec<GcSlot>` and `scalars: Vec<u64>`.
+   - **Complete Dual-Bank physical call-window lifecycle (handles `arg_base == 0`
+     AND non-first `r_arg_base` within the caller's outgoing window):**
+     - **Active logical-length & GC-scan invariant:** Whenever frame `F` is the
+       active top frame, `scratch.refs.len() == F.r_base + F.total_refs + F.max_out_refs`
+       (and `scratch.scalars.len() == F.s_base + F.total_scalars + F.max_out_scalars`),
+       and GC always scans `scratch.refs[0 .. scratch.refs.len())`.
+     - **Call (`F` → `G`) — fallible reservation BEFORE mutating caller state
+       (atomic failure safety):**
+       1. Compute `G.r_base = if G.ref_param_count > 0 { F.r_base + r_arg_base } else { F.r_base + F.total_refs }`,
+          `G.s_base = if G.scalar_param_count > 0 { F.s_base + s_arg_base } else { F.s_base + F.total_scalars }`,
+          and required end lengths `new_ref_len = G.r_base + G.total_refs + G.max_out_refs`
+          and `new_scalar_len = G.s_base + G.total_scalars + G.max_out_scalars`.
+       2. **Check committed-capacity stack budgets and reserve BEFORE mutating
+          caller state:** Account stack budgets against **actual committed
+          capacity** (including capacity inherited from a TLS-pooled
+          `VmScratch`, not merely target `len` before `try_reserve`), then
+          perform fallible capacity reservations (`refs.try_reserve`,
+          `scalars.try_reserve`, `frames.try_reserve`). Exceeding stack/frame
+          budget returns **`StackOverflow`**; an in-budget reservation failure
+          returns **`AllocationFailure`** — leaving caller `F`'s outgoing
+          window values and `frames` completely untouched and publishing no
+          callee frame *(note: this does not require shrinking already-committed
+          vector capacity back down)*.
+       3. **Infallible commit after reservations succeed:** Clear any unused
+          prefix of `F`'s outgoing window below `G.r_base`
+          (`refs[F.r_base + F.total_refs .. G.r_base].fill(GcSlot::NULL)`),
+          resize `refs`/`scalars` within already-reserved capacity, clear
+          `refs[G.r_base + G.ref_param_count .. new_ref_len].fill(GcSlot::NULL)`
+          (preserving incoming `ref_param_count` args in place), and push `G`'s
+          `CallFrame`.
+     - **Normal return (`G` → `F`) — infallible (never allocates):** Write
+       return value into `F`'s `ret_reg`, resize `refs` back to
+       `F.r_base + F.total_refs + F.max_out_refs` (using existing capacity) AND
+       clear `F`'s entire outgoing window
+       `refs[F.r_base + F.total_refs .. F.r_base + F.total_refs + F.max_out_refs].fill(GcSlot::NULL)`,
+       and resize `scalars` back to `F.s_base + F.total_scalars + F.max_out_scalars`
+       (so callee dead refs & spent outgoing args are never retained by GC, AND
+       `F`'s outgoing window stays immediately initialized and in-bounds for a
+       subsequent `MoveToOutRef`!).
+     - **Trap / unwind — infallible (never allocates):** Unconditionally resize
+       `refs` back to the surviving frame's `r_base + total_refs + max_out_refs`
+       with its outgoing window cleared to `GcSlot::NULL` (or `0` at top-level
+       unwind).
+   - **Preserve ALL cooperative cancellation boundaries:** Merging flags into
+     `safepoint_flag` (`GC_DUE | INTERRUPTED | TASK_CANCELLED | DEBUG_STEP`)
+     MUST preserve existing cancellation checks at **entry, calls, back-edges,
+     explicit `Opcode::Poll`, and returns** (never dropping entry/return/
+     explicit-poll checks).
+   - Execute strictly `MC03`'s currently emitted & verified `.kbc` v2 subset
+     (scalars, branches, sync `CallDirect`, checked arithmetic & trap origins,
+     cancellation, TLS reentry, zero legacy fallback).
+
+#### Slice 3 — End-to-End Compact Sync Feature Bringup (`kagari-bytecode` + `kagari-compiler` + `kernel/vm`)
+- Extend compact emission, independent verification, and `kernel/vm::run_loop`
+  **together** (no unverified stubs; execute all 3 slices sequentially with
+  each slice as a verification checkpoint, stopping only if forced to change
+  language semantics, pull in general Native/Host calls, or alter public switch
+  boundaries):
+  1. **Heap objects, real `?` propagation & unfused strings first:**
+     - `StructObj`, boxed `EnumObj`, `ArrayObj`, `StringObj`, `Switch`, and
+       `StringLiteralPool` cross-reload immortal string survival (once ref
+       `LoadConst` / `StringObj` emit).
+     - **Real `?` & `ErrorOriginTable` ("no general Native" ≠ "no narrow
+       builtins"):** Preserve the checked `Try::branch` / `FromResidual` script
+       calls that real `?` already lowers to, and provide narrow internal
+       builtins strictly for precisely identified `core` error-origin transfer
+       bindings (validating with real Kagari source, not synthetic mock enums).
+  2. **Dynamic calls (`CallClosure` / `CallInterface`) encoding & admission:**
+     - Keep `CallDirect` unchanged; give `CallClosure` and `CallInterface`
+       explicit receiver encoding (allowing an explicit extension word rather
+       than forcing receiver + contract into `CallDirect`'s 2-word layout).
+     - **Separate hidden captures from user parameters:** Verify and lay out
+       closure captures independently of user parameters (e.g., a `Cell`-captured
+       `i32` occupies a **ref-bank** `CellObj` slot, never an ordinary scalar
+       `i32` parameter slot).
+     - Generated closure bodies retain their selected `ProgramImage`; named
+       function values and ordinary interface methods still select the current
+       implementation after reload. Scope `CallInterface` in `RE01` strictly to
+       verified synchronous script targets (no general Native/Host calls yet).
+  3. **Spec-preserving lazy `static` initialization:** Cycle trap +
+     introduction-time recipe preservation including the skipped-epoch `A → C`
+     case (`COUNT` introduced in `B` runs `B`'s recipe with inner calls
+     selecting `C`).
+  4. **Sync fusions & conditional self-tail-call (real-source differential
+     validation against unfused execution):**
+     - **Strings:** Land the existing **`MakeArray → StringPartsJoin`**
+       unfused path first (preserving fragment evaluation order, length checks,
+       and long-operation polling), then enable `StrConcatN` over those
+       already-evaluated, in-order `String` fragments (tested on real Kagari
+       source, not hand-assembled fused ops).
+     - **Loops (`ForLoopI32` / `ForLoopI64`) & `JumpIf*`:** Restrict first-round
+       loop fusion strictly to provable **`checked update → compare →
+       back-edge`** patterns where overflow leaves the index slot unmodified
+       and the successful index update occurs strictly **before** the back-edge
+       `safepoint_flag` poll (never inferring fusion from arbitrary `for` or
+       loop shapes).
+     - **Scalar-only self-tail-call (keep ref calls on ordinary `Call`+`Return`):**
+       Keep the verified ordinary `Call` + `Return` path intact. Because the
+       current [execution spec](spec/execution.md) explicitly excludes managed/
+       reference tail transfer, `RE01` enables **scalar self-tail-call reuse
+       only** (preserving existing argument snapshot, cancellation/GC boundary,
+       diagnostic elision markers, and fallback to ordinary `Call`/`Return`
+       whenever an observer is active or the selected target differs from the
+       currently executing body). Reference-bearing tail calls continue using
+       ordinary `Call` + `Return` until the execution spec explicitly defines
+       managed tail transfer.
+  *(Unboxed `OptionScalar32` / `OptionRef` niches stay explicitly deferred to a
+  dedicated follow-up slice.)*
 
 ### Local Acceptance (`RE01`)
-- Standalone `kernel::heap` stress & provenance suite (run under `cargo test`
-  and Miri where supported): multi-size-class `4×u64` bitmap `tzcnt`
-  alloc/sweep, `PagePool` reuse, `large_objects`, `GC_IMMORTAL`, `MakeArray`
-  `u32::MAX` overflow trap, `HandleScope`/`RootSlab`, 3-phase Sweep order,
-  multi-actor concurrent GC `retained_func_marks` thread-safety test, and OOM
-  threshold handling.
-- Focused `kernel` integration tests running compiled `MC03` `.kbc` v2 scripts:
-  checked arithmetic & traps, 2-word `ForLoopI32/I64` & `JumpIf*`, `Switch`,
-  `StrConcatN`, unboxed `OptionRef`/`OptionScalar32` (asserting 0 GC
-  allocations), `TailCallSelf` (scalar + ref), closures/cells,
-  interfaces/vtables, `static` lazy init & cycle trap, `ErrorOriginTable`
-  traces, `InterruptHandle`, same-thread cross-actor TLS `Vec<VmScratch>`
-  reentry, `StringLiteralPool` survival across retired images, and exact-pointer
-  `retained_funcs` survival across hot reload.
-- Release assembly spot-check on `run_loop` (`AddI32`, `GetField`, `ArrayGet`,
-  `CallDirect`) verifying zero hot-loop register spills, plus structural check
-  confirming **zero** `RefCell`/`Rc`/`Cell` in
-  `crates/kagari-runtime/src/kernel/`.
-- Early micro-benchmark check on `kernel` (`arithmetic`, `fibonacci`, `calls`,
-  `arrays`, `forms_field`, `forms_capture_cell`, `forms_interface`,
-  `forms_string_constants`), `scripts/benchmark_gc.py`, and 50k-actor idle RSS
-  probe.
+- **Slice 1 Acceptance (`kernel/heap/` standalone drop-free GC + Miri):**
+  - Standalone `kernel::heap` stress & strict-provenance suite (zero dependency
+    on `code/`/`vm/`) running under `cargo test` and Miri (where supported):
+    target-width layout checks (keeping `wasm32` / Pages builds compiling),
+    complete `Layout` admission (small-page vs. over-aligned/oversized
+    `large_objects`), all 7 exact 128B-header size classes (`248..7`
+    slots/page), `GcSlot::NULL` zeroing with zero UB, `GC_IMMORTAL`/`GC_LARGE`
+    flag checks before page lookup, `4×u64` bitmap `tzcnt` alloc/sweep for
+    drop-free managed objects, `PagePool` reuse, `MakeArray` `u32::MAX`
+    overflow trap, `HandleScope`/`RootSlab`, standalone weak-key-table pruning
+    strictly before slot/page free, and OOM threshold handling. *(Real
+    `NativeObj` finalizer tests land in `RE03`.)*
+- **Slice 2 Acceptance (Minimal Sync Kernel Strictly on `MC03` Output):**
+  - End-to-end execution of `MC03` `.kbc` v2 fixtures strictly through
+    `kernel/` (zero legacy fallback): return values, checked arithmetic & trap
+    origins, sync `CallDirect` (explicitly testing **(a)** `ref_param_count == 0`
+    callee with ref locals, **(b)** a **hand-built compact fixture passed
+    through encode → decode → independent verify** exercising non-first
+    `r_arg_base > caller.total_refs` → call → return → GC → same caller
+    performing a second `MoveToOutRef` + call — where **the test host allocates
+    an object on the same `kernel/heap` and passes it in through a type-checked
+    entry parameter** without opening ref `LoadConst` or bypassing validation,
+    **(c)** call-entry failure distinguishing committed-capacity
+    `StackOverflow` vs. in-budget `AllocationFailure` and asserting no callee
+    frame is published and caller window values stay intact, **(d)** a
+    **pre-execution admission negative test** confirming a product that passes
+    the general compact verifier but contains an instruction unsupported by the
+    current `kernel/` slice is rejected **before the first script instruction
+    executes**, and **(e)** infallible unwind `refs` cleanup), full
+    cancellation boundaries (**entry, call, back-edge, explicit `Opcode::Poll`,
+    and return**), and same-thread cross-actor TLS `Vec<VmScratch>` reentry.
+  - Hot-reload checks matching Slice 2's top-level switch boundary (no
+    artificial mid-frame switch backdoor): idle top-level publication switch
+    (v1 → v2), exact old `Arc<ProgramImage>` retention & GC reclamation
+    lifecycle, and stable-identity linking when compiled function wire indices
+    are renumbered across v1 → v2.
+- **Slice 3 Acceptance (Full Compact Sync Features — Real Source):**
+  - End-to-end emit → decode → independent verify → `kernel/` execution on
+    real Kagari source (no synthetic mock enums or hand-built fusion ops) for:
+    - `Struct`/`Enum`/`Array`/`String`, `StringLiteralPool` survival across
+      retired images, real `?` (`Try::branch` / `FromResidual` + narrow `core`
+      error-origin transfer) & `ErrorOriginTable` traces, and `Switch`;
+    - Real unfused `MakeArray → StringPartsJoin` concatenation (preserving
+      order, length checks, and long-operation polling) followed by unfused vs.
+      fused differential tests for `StrConcatN`, `JumpIf*`, and provable
+      `checked update → compare → back-edge` `ForLoopI32`/`I64` (verifying
+      overflow leaves index unmodified and successful update precedes back-edge
+      poll);
+    - Spec-preserving lazy `static` init & cycle trap — explicitly including
+      the **skipped-epoch `A → C` reload test** proving both that `COUNT`
+      introduced in `B` executes `B`'s recipe on first read (with inner
+      ordinary calls selecting `C`) **and** that once `COUNT` becomes
+      `Ready`/`Failed` or its holding actor drops, and no older subscriber or
+      other exact computation needs B, `B`'s `ProgramImage` is actually
+      reclaimed (`Weak::upgrade().is_none()`). Adoption alone must not release
+      a cold cell's recipe;
+    - Closures/cells (explicitly testing `Cell`-captured `i32` in the ref bank,
+      named function values selecting current implementation, and **real
+      cross-reload test: retained v1 closure keeps v1's image while its
+      ordinary inner call selects v2**) and synchronous script-target
+      interfaces/vtables;
+    - **Scalar-only** self-tail-call (verifying frame reuse only on exact same
+      active body with diagnostic markers and fallback to ordinary
+      `Call`/`Return` under active observer or post-reload target change, while
+      reference-bearing tail calls remain on ordinary `Call`/`Return`).
+- **Structural & Dedicated New-Kernel Benchmarks (No Legacy Numbers):**
+  - Structural check confirming **zero** `RefCell`/`Rc`/`Cell` in
+    `crates/kagari-runtime/src/kernel/`, plus release assembly spot-check on
+    `run_loop` (`AddI32`, `GetField`, `ArrayGet`, `CallDirect`).
+  - Dedicated **new-kernel-only micro-benchmarks** executing strictly on
+    `kernel/` with zero legacy interpreter fallback (do **not** report legacy
+    `scripts/benchmark_lua.py` or `scripts/benchmark_gc.py` numbers as `RE01`
+    results), plus standalone `kernel/heap` GC stress timing and 50k-actor idle
+    RSS probe.
 - Required quality gates.
+
+### RE01 implementation and local evidence
+
+- `kernel/heap` owns 4 KiB pages with a reserved 128-byte header and seven size
+  classes. Nullable, pointer-sized `GcSlot` entries carry provenance in traced
+  tails and VM banks. Allocation checks complete `Layout`; mark, weak cleanup
+  and bitmap sweep are ordered. External root ingress checks the owning heap.
+  Immutable literal leases, closure image leases and detached `Err` traces have
+  different owners; diagnostics do not pin executable images.
+- `kernel/code` accepts independently verified KBC2, resolves stable operands
+  once, and retains one packed word stream per body. The frame PC stays at a
+  logical word start, including `Wide`; relocated words are not re-exported as
+  wire artifacts. The kernel's support check rejects unsupported code before
+  execution. The source-free linker has no production compiler dependency.
+- `kernel/vm` runs one synchronous dispatch loop with 24-byte frames and typed
+  ref/scalar banks. It checks committed scratch capacity (including pooled
+  capacity) before transfer and preserves entry/call/back-edge/explicit/return
+  cancellation. Calls leave both caller banks unchanged above the logical
+  boundary on failed admission. Public loaders still use the legacy runtime.
+- Private publication captures the exact base before preparation and checks
+  source-free declaration correspondence, public namespace continuity,
+  concrete demand coverage and initializer recipes. Stable slots carry their
+  introducing image identity, so competing candidates cannot exchange new
+  named bindings. The coordinator uses a cold mutex for the current image and
+  subscriber history; dispatch never locks it. Skipped recipe ownership is
+  transferred to the actor's cold cell. Old closures keep their exact frames
+  and environments; ordinary calls from them and from old interface boxes
+  still dispatch in the actor's current snapshot.
+- Source-to-wire execution witnesses cover typed aggregate writes, arrays,
+  boxed enums, real `Result ?`, cold statics, captures/cells, closed local
+  script vtables, and unfused vs. fused control flow and interpolation. Fused
+  loops retain separate overflow and cancellation origins. `StrConcatN`
+  fuses dispatch, not allocation: it still roots the intermediate array and
+  preserves the original sizing, allocation and polling phases. Scalar
+  self-tail eligibility is derived from verified code without changing the
+  ordinary call and return words. Ref tails continue to use the ordinary path.
+- This is a bring-up subset, not general synchronous language or Core/Std
+  parity. General Native, Host, async and public cutover remain in their
+  existing later phases. Omitted compact forms include generic/inherited/
+  default/cross-module interface witnesses, non-String display and array
+  repeats of composite values. Keep rejecting them at the owning boundary;
+  do not widen RE01 by routing them through legacy execution.
+
+**Local checks (Windows x64):** 51 kernel tests passed in the release test
+harness (3 manual probes below); 59 compact bytecode, 32 compact compiler and
+8 compact Cranelift tests passed, plus 7 legacy `core_calls` (2 manual tests
+ignored). The 9 standalone heap tests passed in in-crate Miri with strict
+provenance; the `wasm32-unknown-unknown` runtime build with `web` passed.
+Workspace Clippy, formatting, structure and whitespace gates passed. The full
+source-driven interface test under Miri requires disabling isolation for source
+folder discovery and then exceeded the 120-second bound; the minimal interface
+receiver trace is covered by the passing strict-provenance heap suite. A broader
+interface filter exposed `static_bound_calls_preserve_explicit_self_typed_arguments_and_checked_signatures`
+in the unchanged legacy interpreter: it expects a different verification error
+than `ArityMismatch` for a forged call. It is not a KBC2 failure; no clean-tree
+baseline run is claimed for that test. Full-workspace tests remain CI-only.
+
+**New-kernel measurements:** Windows 11 x64, Intel i9-12900K, Rust 1.100.0,
+workspace release profile. Serial test execution; 10,000 warm-up and 200,000
+measured invocations per dedicated VM workload, with source preparation, link,
+and input rooting excluded. The probes ran in the release test executable
+from `cargo test --release -p kagari-runtime --lib kernel::`, filtered with
+`kernel:: --ignored --nocapture --test-threads=1`.
+
+| Workload | Total time for 200,000 calls |
+| --- | ---: |
+| Scalar | 65.63 ms |
+| Aggregate | 200.03 ms |
+| Array | 208.36 ms |
+| Closure | 178.43 ms |
+| Preboxed interface (two method calls) | 131.65 ms |
+
+The 100-round heap probe (4,096 allocations and 2,048 surviving objects per
+round) observed 8.14 ms allocation, 1.11 ms collection, and 3.6 µs final sweep.
+The 50,000-idle-actor probe observed 4.82 ms construction and a 28,004,352-byte
+process working-set delta. These are single-run observations, not speedup
+claims; MC03 has no matched compact interpreter baseline. The packed storage
+witness measured 12 and 20 bytes for three and five words respectively,
+excluding side tables.
+
+**Release assembly spot-check:** the optimized test-harness assembly export
+exceeded its 150-second bound. Instead, the matching release PE/PDB pair
+(GUID and age checked) supplied `Execution::run_loop` boundaries via the x64
+unwind table. `llvm-pdbutil` and `llvm-objdump` were used to follow the packed
+opcode dispatch. `AddI32` calls an out-of-line arithmetic helper that checks
+signed overflow. Struct field and array reads inlined their bank/tail loads
+and retain bounds checks. `CallDirect` polls cancellation/GC, then calls the
+helper that selects the current body and performs admission or tail reuse.
+This binary includes the test observer and has stack traffic for VM state (for
+example, its scalar frame base is reloaded on the `AddI32` path). It does not
+establish spill-free production codegen or an achieved speedup. Consider
+eliminating the arithmetic redispatch only after measuring its contribution.
+The design's later lock-free publication and SDK/CLI prerequisites are not
+implemented here.
 
 ---
 
@@ -1711,7 +2046,7 @@ invariants.
 - Mandatory falsifiable tests from Runtime §8.3:
   1. **2-GC 3-generation `spawn_func` reload test** (`v1` spawns `FutureObj` →
      reload `v2` reusing `v1` fn → reload `v3` replacing it → GC #1 & GC #2 →
-     verify zero UAF on `spawn_func` and `RawTrace`, and `retained_funcs`
+     verify zero UAF on `spawn_func` and `RawTrace`, and `retained_images`
      reclaimed once `FutureObj` dies).
   2. **Overlapping-window nested `await` test** (caller & callee share physical
      `refs` window slots; verify live-wins snapshot + non-overlapping resume

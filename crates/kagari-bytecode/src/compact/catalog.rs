@@ -3,7 +3,10 @@
 mod declarations;
 mod exports;
 pub(super) mod graph;
+pub(super) mod interfaces;
+pub(super) mod result;
 mod storage;
+pub(super) mod strings;
 
 use self::{
     graph::{Graph, Work},
@@ -11,15 +14,23 @@ use self::{
 };
 use crate::compact::{program::CompactProgram, verify::VerifyError};
 use kagari_base::{
-    cancellation::CancellationToken, identity::references::DefinitionReferenceError,
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId, references::DefinitionReferenceError},
 };
-use kagari_exec::{exec_types::proofs::ProofCatalog, layout::LayoutValidationError};
-use kagari_types::ty::substitution::TypeTransformError;
+use kagari_exec::{
+    declarations::callable::CallableImplementation,
+    exec_types::{
+        named::{NamedContract, NamedDeclaration},
+        proofs::ProofCatalog,
+    },
+    layout::LayoutValidationError,
+};
+use kagari_types::{ty::substitution::TypeTransformError, visibility::Visibility};
 
-pub(super) fn verify_product(
-    program: &CompactProgram,
+pub(super) fn verify_product<'a>(
+    program: &'a CompactProgram,
     cancel: &CancellationToken,
-) -> Result<(), VerifyError> {
+) -> Result<Graph<'a>, VerifyError> {
     let graph = Graph::new(program, cancel)?;
     let storage = Storage::new(program, &graph, cancel)?;
     declarations::unique_named(program, cancel)?;
@@ -49,7 +60,8 @@ pub(super) fn verify_product(
         }
     }
     let full = full.ok_or(VerifyError::InvalidProduct("root module"))?;
-    exports::verify(&graph, &full, cancel)
+    exports::verify(&graph, &full, cancel)?;
+    Ok(graph)
 }
 
 /// Evidence uses the same owner inventory and scope rules as the product catalog.
@@ -68,6 +80,39 @@ pub(super) fn evidence_proofs<'a>(
     declarations::proofs(program, cancel)?
         .view(graph.scope(program.root.index()).iter().copied(), cancel)
         .map_err(type_error)
+}
+
+/// Named values for this slice come from unambiguous monomorphic local functions.
+/// A local declaration gives authority only to code in its declaring body.
+pub(super) fn local_callable_owner(record: &NamedDeclaration) -> Option<&DefinitionId> {
+    let id = &record.declaration;
+    let parent = id.parent()?;
+    (id.depth() == 2
+        && id.kind() == Some(DefinitionKind::Function)
+        && id.occurrence() == Some(0)
+        && parent.kind() == Some(DefinitionKind::Function)
+        && record.visibility == Visibility::Private
+        && record.ambiguous_local_body.is_none()
+        && matches!(&record.contract, NamedContract::Function(decl)
+            if decl.implementation == CallableImplementation::Script && decl.signature.generic_params.is_empty()))
+        .then_some(parent)
+}
+
+pub(super) fn direct_script(record: &NamedDeclaration) -> bool {
+    let id = &record.declaration;
+    id.occurrence() == Some(0)
+        && match id.kind() {
+            Some(DefinitionKind::Function) => id.depth() == 1,
+            Some(DefinitionKind::Method) => {
+                id.depth() == 2
+                    && id
+                        .parent()
+                        .is_some_and(|parent| parent.kind() == Some(DefinitionKind::Impl))
+            }
+            _ => false,
+        }
+        && matches!(&record.contract, NamedContract::Function(decl)
+            if decl.implementation == CallableImplementation::Script)
 }
 
 pub(super) fn check(cancel: &CancellationToken) -> Result<(), VerifyError> {

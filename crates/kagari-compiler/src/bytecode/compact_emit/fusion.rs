@@ -1,9 +1,14 @@
+mod branches;
+mod loops;
+mod strings;
+
 use crate::bytecode::compact_emit::{EmitError, check_cancel};
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::compact::word::Opcode;
 use kagari_exec::operations::BinaryOp;
 use kagari_mir::{
     function::{BasicBlock, MirFunction, MirTy},
+    ids::{BlockId, LocalId},
     instruction::{Constant, Instruction, MirValue},
 };
 use kagari_types::{integer::IntegerOp, scalar::BuiltinType, ty::TyKind};
@@ -20,11 +25,69 @@ pub(super) struct Immediate {
 pub(super) enum Selected<'a> {
     Mir(&'a Instruction),
     Immediate(Immediate),
+    Concat(strings::Concat<'a>),
 }
 
-/// Store only accepted pairs, keyed by block and the index of the removed load.
+#[derive(Clone, Copy)]
+enum Sequence {
+    Immediate(Immediate),
+    Concat,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CompareRhs {
+    Value(MirValue),
+    Immediate(i8),
+}
+
+pub(super) enum TailKind {
+    Compare {
+        lhs: MirValue,
+        rhs: CompareRhs,
+    },
+    Switch {
+        selector: MirValue,
+        cases: Vec<(i32, BlockId)>,
+        default: BlockId,
+    },
+    Loop {
+        opcode: Opcode,
+        index: LocalId,
+        limit: LocalId,
+        step: i8,
+        head: BlockId,
+        update: Span,
+        back_edge: Span,
+    },
+}
+
+pub(super) struct Tail {
+    start: usize,
+    pub(super) kind: TailKind,
+}
+
+impl Tail {
+    pub(super) fn inputs(&self) -> [Option<MirValue>; 2] {
+        match self.kind {
+            TailKind::Compare { lhs, rhs } => [
+                Some(lhs),
+                match rhs {
+                    CompareRhs::Value(rhs) => Some(rhs),
+                    CompareRhs::Immediate(_) => None,
+                },
+            ],
+            TailKind::Switch { selector, .. } => [Some(selector), None],
+            TailKind::Loop { .. } => [None, None],
+        }
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Fusions(Vec<Vec<(usize, Immediate)>>);
+pub(super) struct Fusions {
+    sequences: Vec<Vec<(usize, Sequence)>>,
+    tails: Vec<Option<Tail>>,
+    skipped: Vec<bool>,
+}
 
 impl Fusions {
     pub(super) fn select(
@@ -58,41 +121,84 @@ impl Fusions {
             }
         }
 
-        let mut blocks = Vec::with_capacity(function.blocks.len());
-        for block in &function.blocks {
+        let (tails, skipped) = branches::select(function, &uses, cancel)?;
+        let mut by_block = Vec::with_capacity(function.blocks.len());
+        for (index, block) in function.blocks.iter().enumerate() {
             check_cancel(cancel)?;
-            let mut pairs = Vec::new();
-            for (index, pair) in block.instructions.windows(2).enumerate() {
+            let mut sequences = Vec::new();
+            let len = tails[index]
+                .as_ref()
+                .map_or(block.instructions.len(), |tail| tail.start);
+            let mut start = 0;
+            while start < len {
                 check_cancel(cancel)?;
-                if let Some(immediate) = select_pair(function, &uses, &pair[0], &pair[1]) {
-                    pairs.push((index, immediate));
+                if start + 3 <= len && strings::candidate(function, block, start, &uses) {
+                    sequences.push((start, Sequence::Concat));
+                    start += 3;
+                } else if start + 2 <= len
+                    && let Some(immediate) = select_pair(
+                        function,
+                        &uses,
+                        &block.instructions[start],
+                        &block.instructions[start + 1],
+                    )
+                {
+                    sequences.push((start, Sequence::Immediate(immediate)));
+                    start += 2;
+                } else {
+                    start += 1;
                 }
             }
-            blocks.push(pairs);
+            by_block.push(sequences);
         }
-        Ok(Self(blocks))
+        Ok(Self {
+            sequences: by_block,
+            tails,
+            skipped,
+        })
     }
 
-    /// The index of a fused operation is the arithmetic instruction's index,
-    /// so both placement and origin attribution see the surviving operation.
+    pub(super) fn tail(&self, index: usize) -> Option<&Tail> {
+        self.tails.get(index)?.as_ref()
+    }
+
+    pub(super) fn skips(&self, index: usize) -> bool {
+        self.skipped.get(index).copied().unwrap_or(false)
+    }
+
+    /// Attribute a fused operation to its last original point. Concat requires
+    /// the construction and join to share that point's source origin.
     pub(super) fn instructions<'a>(
         &'a self,
         index: usize,
         block: &'a BasicBlock,
     ) -> impl Iterator<Item = (usize, Selected<'a>)> {
-        let mut pairs = self.0.get(index).map_or(&[][..], Vec::as_slice).iter();
-        let mut pair = pairs.next();
-        let mut instructions = block.instructions.iter().enumerate();
+        let mut sequences = self
+            .sequences
+            .get(index)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .peekable();
+        let len = self
+            .tail(index)
+            .map_or(block.instructions.len(), |tail| tail.start);
+        let mut instructions = block.instructions[..len].iter().enumerate();
         iter::from_fn(move || {
             let (index, instruction) = instructions.next()?;
-            if let Some(&(load, immediate)) = pair
-                && load == index
-            {
-                instructions.next().expect("adjacent arithmetic");
-                pair = pairs.next();
-                Some((index + 1, Selected::Immediate(immediate)))
-            } else {
-                Some((index, Selected::Mir(instruction)))
+            if sequences.peek().is_none_or(|(start, _)| *start != index) {
+                return Some((index, Selected::Mir(instruction)));
+            }
+            match sequences.next().expect("selected sequence").1 {
+                Sequence::Immediate(immediate) => {
+                    instructions.next().expect("adjacent arithmetic");
+                    Some((index + 1, Selected::Immediate(immediate)))
+                }
+                Sequence::Concat => {
+                    instructions.nth(1).expect("adjacent separator and join");
+                    let (concat, _) = strings::pattern(&block.instructions[index..index + 3])
+                        .expect("selected string sequence");
+                    Some((index + 2, Selected::Concat(concat)))
+                }
             }
         })
     }

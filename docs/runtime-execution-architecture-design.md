@@ -221,10 +221,19 @@ pub(crate) struct ObjHeader {
     pub aux: u32,        // Struct ref_field_count, Enum (variant_tag<<16)|ref_count, Array len, Interface vtable_id, Closure capture counts
 }
 
-/// 8-byte VM-internal managed pointer. Never exposed outside heap/vm internals.
+/// Pointer-sized non-null VM-internal managed pointer (`8 B` on 64-bit, `4 B` on `wasm32`).
+/// Never stores 0 (NonNull validity invariant).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub(crate) struct GcPtr(NonNull<ObjHeader>);
+
+/// Pointer-sized nullable reference slot carrier (`None` == 0usize via NonNull niche — Miri-clean;
+/// `size_of::<GcSlot>() == size_of::<usize>()`, asserted `== 8` under `target_pointer_width = "64"`).
+/// Used for `VmScratch::refs`, nullable object fields, and `FutureObj::saved_refs`.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[repr(transparent)]
+pub(crate) struct GcSlot(Option<GcPtr>);
+impl GcSlot { pub const NULL: Self = Self(None); }
 
 pub(crate) struct GcHeap {
     allocator: PageAllocator,   // nonmoving 4 KB lazy pages backed by Engine-shared PagePool
@@ -239,10 +248,11 @@ pub(crate) struct GcHeap {
 
 Flat single-allocation physical object layouts (zero secondary pointer chases):
 
-- **`StructObj`**: `[ObjHeader (8B, aux = ref_field_count)] [fields: [u64; N]]`
-  — reference fields are packed first (`0..header.aux`), scalar fields follow;
-  field `k` is at `ptr + 8 + k * 8`, and GC Mark traces `0..header.aux`
-  directly with **zero `layouts` table lookup**.
+- **`StructObj`**: `[ObjHeader] [optional tail shape] [refs: [GcSlot]] [scalars: [u64]]`.
+  The checked allocation `Layout` owns alignment and tail offsets. Linking
+  maps declared fields to bank and offset; GC reads the initialized reference
+  tail directly without a layout-table lookup. Reference fields are never
+  stored as integer bits, and Wasm uses the target's pointer width.
 - **`EnumObj` & unboxed `Option` niches**:
   - **Zero-allocation immediate `Option`s:** Single-layer `Option<NonNullRef>`
     (`Option<String>`, `Option<Struct>`, `Option<HostHandle>`, etc.) uses the
@@ -255,18 +265,16 @@ Flat single-allocation physical object layouts (zero secondary pointer chases):
     `Str::find`, and `Iterator::next`).
   - **General heap `EnumObj`** (multi-field enums, `Result<T, E>`, `Option<i64>`,
     nested `Option<Option<...>>`):
-    `[ObjHeader (8B, aux = (variant_tag << 16) | ref_field_count)] [fields: [u64; N]]`
-    — identical flat, drop-free layout to `StructObj`; GC Mark traces
-    `0..(header.aux & 0xFFFF)` with zero `layouts` lookup. Carries **no** inline
+    `[ObjHeader with variant] [optional tail shape] [refs: [GcSlot]] [scalars: [u64]]`
+    — flat and drop-free like `StructObj`. GC follows the reference tail
+    without consulting a layout table. Carries **no** inline
     `Option<Arc<ErrorTrace>>` field; `Result::Err` origins live out-of-line in
     `ErrorOriginTable` (`vm/` below) so ordinary enums (`Result::Ok`, user
     enums) pay 0 extra bytes and 0 sweep-time `Drop` cost.
 - **`ArrayObj`** (fixed length at construction in Kagari, 8B header):
-  `[ObjHeader (8B, kind = ArrayScalar | ArrayRef, aux = len)] [elems: [u64; len]]`
-  — one allocation (`MakeArray` explicitly validates `len <= u32::MAX as usize`,
-  trapping `OutOfMemory` before storing into `aux: u32`), `arr.len()` reads
-  `*(ptr + 4)`, `elems` starts directly at `ptr + 8`; GC Mark skips
-  `ArrayScalar` in 1 `match` arm without entering a loop.
+  `[ObjHeader (8B, aux = len)] [elems: [u64] or [GcSlot]]` — one allocation
+  with a checked `u32` length, target-specific element alignment and short
+  typed accessors. GC skips the scalar tail entirely.
 - **`StringObj`**: `[ObjHeader (8B)] [len: u32] [hash: u32] [utf8: [u8; len]]`
   — one allocation, UTF-8 bytes inline. Script string literals are laid out
   identically inside `SharedProgram::literals` (`Arc<StringLiteralPool>`,
@@ -280,19 +288,21 @@ Flat single-allocation physical object layouts (zero secondary pointer chases):
   path); `StrEq` short-circuits in order: pointer equality (instant O(1) for
   immortal literals) → `len` equality → non-zero `hash` equality → `memcmp`.
 - **`CellObj` (16 B mutable capture cell)**:
-  `[ObjHeader (8B, kind = CellScalar | CellRef)] [value: u64]` — allocated
+  `[ObjHeader] [value: u64 or GcSlot]` — allocated
   only for variables actually mutated across a closure (read-only captures are
   copied directly into `ClosureObj::captures`); single instruction `CellGet` /
   `CellSet` directly at `ptr + 8`, closing the 43.73x gap on
   `forms_capture_cell`.
-- **`ClosureObj` (16 B header, zero padding)**:
-  `[ObjHeader (8B, aux = (capture_count << 16) | ref_capture_count)] [func: *const PreparedFunc] [captures: [u64; N]]`
-  — pins the exact immutable `PreparedFunc` directly across hot reload with
-  zero array indirection (kept alive by `active_image` or, once replaced, by
-  exact pointer matching in `ProgramState::retained_funcs` until GC sweep);
-  leading `ref_capture_count` captures are GC-traced.
+- **`ClosureObj` (16–24 B header on 64-bit)**:
+  `[ObjHeader (8B, aux = (capture_count << 16) | ref_capture_count)] [func: *const PreparedFunc] [image_id / owner_image] [ref captures: [GcSlot]] [scalar captures: [u64]]`
+  — pins the exact immutable `PreparedFunc` AND unambiguously identifies its
+  owning `Arc<ProgramImage>` (never guessing image epoch from a shared function
+  pointer; kept alive by `active_image` or `ProgramState::retained_images`
+  until GC sweep); leading `ref_capture_count` captures (including `Cell`-captured
+  scalars boxed into `CellObj`) are GC-traced in the ref bank.
 - **`InterfaceObj` (16 B dynamic trait object, zero padding)**:
-  `[ObjHeader (8B, kind = InterfaceScalar | InterfaceRef, aux = vtable_id)] [receiver: u64]`
+  `[ObjHeader (aux = vtable_id)] [receiver: GcSlot]` for the RE01 script
+  struct profile; future scalar receivers use `u64` in a distinct layout.
   — 1-step dispatch via `active_image.vtables[header.aux].methods[method_idx]`,
   replacing `InterfaceCache` / `DescriptionCache` / `MethodInvocation`.
 - **`HostHandleObj` (16 B script proxy for `host struct`)**:
@@ -320,8 +330,8 @@ client loops):
 /// Splitting scalars and refs into two contiguous banks enables simultaneous zero-copy overlapping call windows
 /// for both reference and scalar arguments while reducing GC stack scanning to a single slice `refs[0..ref_top)`.
 pub(crate) struct VmScratch {
-    pub scalars: Vec<u64>,         // contiguous 8-byte scalar stack (incl. OptionScalar32; skipped by GC)
-    pub refs: Vec<GcPtr>,          // contiguous GC-traced reference stack (0 = null / OptionRef::None)
+    pub scalars: Vec<u64>,         // contiguous 8-byte scalar stack (skipped by GC)
+    pub refs: Vec<GcSlot>,         // contiguous GC-traced nullable reference stack (GcSlot::NULL == 0; Miri-clean)
     pub frames: Vec<CallFrame>,    // active call stack (24 bytes/frame, zero heap allocation)
     pub handle_stack: Vec<GcPtr>,  // call-scoped HandleScope root stack (O(1) truncate on exit)
     pub gray_stack: Vec<GcPtr>,    // GC mark worklist
@@ -343,7 +353,7 @@ pub(crate) struct CallFrame {
     pub ret_reg: u16,              // caller-frame-relative return register index (in caller's scalar or ref bank)
     pub flags: u16,                // bit 0 = ret_is_ref | async | native-boundary | tail-elided flags
 }
-// size_of::<CallFrame>() == 24 bytes (zero padding, zero generic_env needed)
+// size_of::<CallFrame>() == 24 bytes on 64-bit (`#[cfg(target_pointer_width = "64")]`)
 ```
 
 #### `code/`: Fixed-Width `CompactOp`, Monomorphized `PreparedFunc`, `VTable`, and O(1) Hot Reload
@@ -360,10 +370,12 @@ while sharing the single `Arc<ProgramImage>` at **0 bytes per Actor**.
 ///   ABC : [c:8][b:8][a:8][op:8]     3-register ops (AddI32, GetField, ArrayGet, ...)
 ///   ABx : [bx:16][a:8][op:8]        constants / statics / narrow helpers
 ///   AsBx: [sbx:i16][a:8][op:8]      unconditional jumps & simple branches (offset relative to start PC)
-/// Inline 2-word forms (2 words, +2 PC; Word 1 read inline via `*ip` — 0 extra dispatch, same L1 line):
-///   Call*    : Word 0 [ret_reg:8][s_arg_base:8][r_arg_base:8][op:8], Word 1 [flags:8][target_id:24]
-///              (strictly 24-bit target_id + 8-bit flags; eliminates hot-path CallSite heap indirection)
-///   JumpIf*  : Word 0 [flags:8][rhs_or_imm8:8][lhs:8][op:8],         Word 1 [branch_offset:i32]
+/// Inline multi-word forms (Word 1+ read inline via `*ip` — 0 extra dispatch, same L1 line):
+///   CallDirect   : Word 0 [ret_reg:8][s_arg_base:8][r_arg_base:8][op:8], Word 1 [flags:8][target_id:24]
+///                  (strictly 24-bit target_id + 8-bit flags; eliminates hot-path CallSite heap indirection)
+///   CallClosure / CallInterface: explicit receiver register + verified signature/contract evidence
+///                  (permitted an explicit extension word; NOT crammed into CallDirect's 2-word layout)
+///   JumpIf*      : Word 0 [flags:8][rhs_or_imm8:8][lhs:8][op:8],         Word 1 [branch_offset:i32]
 ///   ForLoop* : Word 0 [step_imm8:8][limit:8][idx:8][op:8],           Word 1 [back_offset:i32]
 ///   Jump*Long: Word 0 [0:8][0:8][cond_or_0:8][op:8],                 Word 1 [offset:i32] (for >i16 branches)
 ///   LoadConstWide: Word 0 [0:8][0:8][dst:8][op:8],                   Word 1 [0:8][const_id:24]
@@ -429,13 +441,15 @@ pub(crate) struct ProgramImage {
 pub(crate) struct ProgramState {
     pub shared: Option<Arc<SharedProgram>>,         // present when instantiated from SharedProgram
     pub active_image: Arc<ProgramImage>,            // synced at host top-level entry if shared.epoch changed
-    /// Exact retired function bodies kept alive until GC proves no live CallFrame,
-    /// ClosureObj, or FutureObj holds `Arc::as_ptr(&f)` — immune to multi-generation
-    /// reuse across v1 -> v2 (reused) -> v3 (replaced), and frees superseded ProgramImages immediately!
-    pub retained_funcs: Vec<Arc<PreparedFunc>>,
-    /// Per-actor GC mark side-table parallel to `retained_funcs` (empty when `retained_funcs.is_empty()`).
-    /// NEVER store GC mark bits on shared `Arc<PreparedFunc>`, which would race across concurrent actor GCs!
-    pub retained_func_marks: Vec<bool>,
+    /// Phase-1 (`RE01`) retention: keep full retired `Arc<ProgramImage>`s alive while any
+    /// live CallFrame, ClosureObj, or FutureObj still executes a body from that epoch (preserving
+    /// that epoch's constants, layouts, and type environment while ordinary inner calls dispatch
+    /// via current `active_image.active_funcs`). Per-function fine-grained reclamation is an
+    /// optional post-lifecycle optimization.
+    pub retained_images: Vec<Arc<ProgramImage>>,
+    /// Per-actor GC mark side-table parallel to `retained_images` (empty when `retained_images.is_empty()`).
+    /// NEVER store GC mark bits on shared `Arc<ProgramImage>`, which would race across concurrent actor GCs!
+    pub retained_image_marks: Vec<bool>,
     pub statics: Vec<u64>,                          // len == active_image.static_meta.len() inside run_loop (0B if static_count == 0)
     pub static_states: Vec<u8>,                     // Uninit | Initializing | Ready | Failed (lazy static activation + cycle detection)
 }
@@ -487,30 +501,34 @@ pub(crate) struct ProgramState {
      drive boundary** (zero active synchronous frames or host callbacks). An
      actor currently inside a native callback finishes its active top-level
      call on v1 and switches cleanly on its next top-level entry. Before
-     mutating any local state, the actor identifies the exact `Arc<PreparedFunc>`
-     bodies present in `active_image` that were replaced in the new image and
-     completes all fallible capacity reservations (`statics.try_reserve(...)`,
-     `static_states.try_reserve(...)`, `retained_funcs.try_reserve(...)`); on
-     OOM, the actor retains its complete v1 `active_image` and arrays untouched
-     (never pairing a v3 `active_image` with shorter v1 static arrays). Once
-     reserved, moving replaced `Arc<PreparedFunc>`s into `retained_funcs`,
-     extending new `Uninitialized` slots, and swapping `active_image` is
-     infallible.
-- **Explicit product-level spec simplifications (update
-  [module-activation.md](spec/module-activation.md) on activation):**
-  1. **Simplified `static` reload semantics:** Compatible reload freezes each
-     existing `static`'s declared **type schema and `val`/`var` mutability**
-     only. Already-`Ready` cells keep their live actor values untouched;
-     still-`Uninitialized` cells (and newly instantiated actors) execute the
-     latest `active_image` initializer on first access (retiring old-generation
-     cold-recipe pinning and token-level initializer provenance comparison).
-  2. **Retire restricted candidate sessions:** Pre-publication trial execution
-     on a half-isolated live actor heap (and its per-write `candidate_access`
-     check on `SetField`) is retired; hosts wishing to test candidate code
-     before publishing instantiate an independent disposable `Runtime` (note: a
-     disposable `Runtime` isolates the script heap and `static`s, not external
-     side effects from real writable host bindings — use mock or readonly host
-     bindings for dry runs).
+     mutating any local state, the actor completes all fallible capacity
+     reservations (`statics.try_reserve(...)`, `static_states.try_reserve(...)`,
+     `retained_images.try_reserve(1)`, `retained_image_marks.try_reserve(1)`);
+     on OOM, the actor retains its complete v1 `active_image` and arrays
+     untouched (never pairing a v3 `active_image` with shorter v1 static
+     arrays). Once reserved, pushing the superseded `Arc<ProgramImage>` into
+     `retained_images`, extending new `Uninitialized` slots, and swapping
+     `active_image` is infallible. *(Sole `RE01` retention strategy;
+     per-function fine-grained reclamation is a future optimization, never
+     implemented alongside full-image retention.)*
+- **Preserving `static` reload semantics & retiring restricted candidate
+  sessions:**
+  1. **Preserve [module-activation.md](spec/module-activation.md#lazy-static-activation)
+     `static` reload contract in `RE01` (including skipped epochs `A → C`):**
+     Do **not** smuggle a spec change into `RE01` — already-`Ready` cells keep
+     their live actor values, while still-`Uninitialized` cells preserve their
+     introduction-time initializer recipe (carried via `PublishHistory` so an
+     actor jumping `A → C` adopts `B`'s introduction recipe for `COUNT`,
+     executing `B`'s recipe on first read with inner ordinary calls selecting
+     `C`, and incompatible initializer recipe changes remain rejected on
+     reload).
+  2. **Retire restricted candidate sessions (in `RE03`/`RE04`):** Pre-publication
+     trial execution on a half-isolated live actor heap (and its per-write
+     `candidate_access` check on `SetField`) is retired; hosts wishing to test
+     candidate code before publishing instantiate an independent disposable
+     `Runtime` (note: a disposable `Runtime` isolates the script heap and
+     `static`s, not external side effects from real writable host bindings —
+     use mock or readonly host bindings for dry runs).
 
 #### `native/`: Shared `NativeEntry` / `HostTypeMeta`, Actor-Local `HostStore`, and Ergonomic `NativeCtx`
 
@@ -590,7 +608,7 @@ pub struct Root<T> { id: u32, generation: u32, _marker: PhantomData<T> }
 #[repr(C)]
 pub(crate) struct FutureObj {
     pub header: ObjHeader,               // kind = Future, aux = (state << 16) | total_refs
-    pub func: *const PreparedFunc,       // pinned async fn body (kept alive by active_image or retained_funcs)
+    pub func: *const PreparedFunc,       // pinned async fn body (kept alive by active_image or retained_images)
     pub pc: u32,
     pub spawn_pc: u32,                   // 4B raw PC in spawn_func
     pub spawn_func: *const PreparedFunc, // 8B raw spawn site (zero string alloc on spawn)
@@ -668,8 +686,8 @@ Key mechanics:
 3. **GC cleanup & zero old-code retention across hot reload:** Because `GcHeap`
    is nonmoving, `GcPtr` keys stay stable; GC sweep runs
    `entries.retain(|ptr, _| heap.is_marked(*ptr))` in O(live `Err`s). Before an
-   actor drops a retired `Arc<PreparedFunc>` from `ProgramState::retained_funcs`, any
-   live `ErrTraceEntry::Raw` referencing that function pointer is materialized
+   actor drops a retired `Arc<ProgramImage>` from `ProgramState::retained_images`, any
+   live `ErrTraceEntry::Raw` referencing a body owned by that image is materialized
    in-place to `Detached(Arc<ErrorTrace>)`, so retaining an `Err` value never
    pins retired code.
 4. **Zero-alloc async provenance & ergonomic error propagation:**
@@ -749,7 +767,7 @@ flowchart TD
   directly onto the caller's outgoing `(s_arg_base, r_arg_base)` windows inside
   `VmScratch` (zero heap allocation, simultaneous zero-copy overlapping windows
   for both refs and scalars, and zero `CallSite` side-table indirection via
-  inline 2-word `Call*` instructions!). **Pointer-safety invariant:** `run_loop`
+  inline `CallDirect` words). **Pointer-safety invariant:** `run_loop`
   pins `(ip, s_base_ptr, r_base_ptr, consts_ptr)` in local registers across
   non-growing instructions within a frame, and **must re-derive both
   `s_base_ptr = scratch.scalars.as_mut_ptr().add(frame.s_base as usize)` and
@@ -760,12 +778,12 @@ flowchart TD
 
 ### Pillar 2: Compact Prepared Instructions, Single-Loop Interpreter, and Simple Reentry
 
-- **Compact fixed-width instruction encoding (`CompactOp(u32)` + inline 2-word `Call*`/`JumpIf*`/`ForLoop*`):**
+- **Compact fixed-width instruction words (`CompactOp(u32)` with extensions):**
   Verified `.kbc` v2 instructions execute directly as a dense 32-bit word stream
   (`ABC` / `ABx` / `AsBx` + `Op::Wide` escape + inline 2-word operands for
-  `Call*`, `JumpIf*`, and `ForLoop*` read via `*ip` in the same 64B L1 cache
-  line with zero second dispatch), replacing the oversized `ExecutionInstruction`
-  enum. Constant pool indices, struct field byte/slot offsets, direct call
+  `CallDirect`, `JumpIf*`, and `ForLoop*`). Dynamic calls encode a receiver
+  and their own contract/result lanes. One logical word PC dispatches each
+  instruction, replacing the oversized `ExecutionInstruction` enum. Constant pool indices, struct field byte/slot offsets, direct call
   slots, and native entry indices resolve once during linking.
 - **Single continuous dispatch loop (`run_loop(rt, stop_depth)`):** Scalar ops,
   struct/tuple/enum field reads and writes, array indexing, fast-path object
@@ -777,18 +795,18 @@ flowchart TD
   same `VmState` and calls `run_loop(rt, current_frame_depth)`, returning when
   `frames.len() == current_frame_depth`. No separate session/activation state
   machine is required.
-- **Minimal back-edge interrupt instead of pervasive runtime cancellation:**
+- **Unified `safepoint_flag` preserving full cooperative cancellation
+  boundaries (without business-layer `cx.poll()?` boilerplate):**
   - **Retire pervasive runtime `CancellationToken` plumbing and mandatory
-    `cx.poll()?` boilerplate** across `kagari-runtime`, bytecode loading/linking,
-    registration APIs, and ordinary Native callbacks. (Frontend/IDE cancellation
-    remains in `kagari-syntax` / `kagari-hir` / `kagari-analyzer` where LSP
-    responsiveness requires cancelling stale analyses.)
-  - Instead, piggyback a single `INTERRUPTED` bit onto the existing
-    `safepoint_flag` polled **only at backward jumps (`JumpBack` / `ForLoop*`)
-    and function calls** alongside `GC_DUE` and `DEBUG_STEP`. This adds zero
-    extra hot-path branches, avoids maintaining two `#[cfg]` interpreter loops,
-    and still lets hosts cleanly interrupt runaway scripts (`while true {}`) via
-    a lightweight `InterruptHandle`.
+    `cx.poll()?` boilerplate** across ordinary Tier-1 business host callbacks,
+    registration APIs, and internal helper plumbing. (Frontend/IDE cancellation
+    remains in `kagari-syntax` / `kagari-hir` / `kagari-analyzer`.)
+  - Instead, piggyback a single `INTERRUPTED` bit onto `safepoint_flag` polled
+    at **entry, calls, backward jumps (`JumpBack` / `ForLoop*`), explicit
+    `Opcode::Poll`, and returns** alongside `GC_DUE`, `TASK_CANCELLED`, and
+    `DEBUG_STEP` — preserving all existing [execution.md](spec/execution.md)
+    cancellation boundaries while letting hosts cleanly interrupt runaway
+    scripts via a lightweight `InterruptHandle`.
   - Heavier sandboxing controls (step/instruction budgets, hard memory quotas,
     strict long-native interruption policies) belong strictly to optional
     sandbox configuration/mode, never baseline runtime overhead. (When
@@ -805,9 +823,9 @@ sweet spot so `run_loop` stays within ~16–24 KB of machine code:
 | **1. Data & Constants** | `MoveScalar`, `MoveRef`, `LoadImmI` (16-bit signed immediate), `LoadBool`, `LoadZero`, `LoadConst` (incl. immortal `StringObj`), `LoadStatic` / `StoreStatic` | ~11 | Small integers (`-32768..32767`) live inline in the instruction word, bypassing constant-pool loads; separate scalar/ref moves preserve bank verification. |
 | **2. Hot Typed Arithmetic & Bitwise** | Dedicated checked `Add`/`Sub`/`Mul`/`Div`/`Rem`/`Neg` + bitwise ops for **`i32`, `i64`, `u64`, `f64`**; narrow/cold widths (`i8`/`i16`/`u8`/`u16`/`u32`/`f32`) share one `NumericNarrow` helper opcode | ~32 | Static typing grants zero-guard specialization on primary types without exploding opcode count for cold widths. |
 | **3. Immediate Arithmetic** | `AddI32Imm`, `SubI32Imm`, `MulI32Imm`, `AddI64Imm`, `SubI64Imm` | ~7 | Eliminates `LoadImm` + dispatch on ubiquitous `i += 1`, `n - 1`, and `state * 3` steps. |
-| **4. Fused Compare-Branch & Loops** | `Jump`, `JumpBack` (**only backward edges poll `safepoint_flag`**), `JumpIfTrue`/`False`, **2-word `JumpIfLtI32`/`LeI32`/`EqI32`/`LtI64`/`LeI64`/`EqI64`/`LtF64`/`EqPtr`** (+ immediate variants), **2-word `ForLoopI32` / `ForLoopI64`** | ~22 | Word 1 carries a full signed `i32` branch offset read inline via `*ip` (Lua 5.4 style — zero second dispatch, no `±127` offset overflow); fuses `i += step; if i < limit { safepoint; jump_back }` into 1 loop-tail dispatch. |
+| **4. Fused Compare-Branch & Loops** | `Jump`, `JumpBack` (polls `safepoint_flag`), `JumpIfTrue`/`False`, **2-word `JumpIfLtI32`/`LeI32`/`EqI32`/`LtI64`/`LeI64`/`EqI64`/`LtF64`/`EqPtr`** (+ immediate variants), **2-word `ForLoopI32` / `ForLoopI64`** | ~22 | Word 1 carries a full signed `i32` branch offset read inline via `*ip` (Lua 5.4 style — zero second dispatch, no `±127` offset overflow); fuses `i += step; if i < limit { safepoint; jump_back }` into 1 loop-tail dispatch. |
 | **5. Objects, Fields, Arrays & Cells** | `GetField`/`SetField` (`ptr + 8 + idx*8`), `GetEnumTag`, `MakeStruct`, `MakeEnum`, **`MakeErr`** (only `Result::Err` touches `ErrorOriginTable`), `OptionIsSome`/`OptionUnwrap`, `CellGet`/`CellSet`, `ArrayGet`/`ArraySet`/`ArrayLen`, `StrLen`/`StrEq`/`StrConcatN`, `HostGetField`/`HostSetField` | ~25 | Link-time resolved offsets; Tier-0 built-in instructions close 44x–80x array/cell/string gaps; unboxed `Option` ops avoid heap `EnumObj` allocation; `StrConcatN` allocates multi-segment concatenations in one pass. |
-| **6. Calls, Dispatch, Async & Traps** | **2-word** `CallDirect` (O(1) `active_funcs[slot]`), `CallClosure`, `CallInterface` (`vtable`), `CallNativeLeafRead`/`CallNativeLeafMut` (Tier 1), `CallNativeManaged` (Tier 2), `TailCallSelf`, `Return`/`ReturnUnit`, `MakeFuture`, `Await`, `Trap` | ~16 | Inline 2-word call operands encode `(r_arg_base, s_arg_base, ret_reg)` in Word 0 and strictly `[flags:8][target_id:24]` in Word 1 (zero `CallSite` heap indirection); arguments stage in typed `0..total_refs`/`0..total_scalars` locals before moving into the transient call window right before `Call*` (safe across argument `Await`); all generics monomorphized to `CallDirect`. |
+| **6. Calls, Dispatch, Async & Traps** | **2-word** `CallDirect` (O(1) `active_funcs[slot]`), `CallClosure`, `CallInterface` (`vtable`), `CallNativeLeafRead`/`CallNativeLeafMut` (Tier 1), `CallNativeManaged` (Tier 2), `TailCallSelf`, `Return`/`ReturnUnit`, `MakeFuture`, `Await`, `Trap` | ~16 | `CallDirect` embeds its target and banks directly; dynamic calls use explicit receivers and verified contracts. Arguments stage in typed locals before moving into the outgoing window (safe across argument `Await`); generated closure captures use separate checked prefixes. |
 
 **Explicit specialization, superinstruction, and Rust dispatch policy:**
 
@@ -870,8 +888,8 @@ hot-reload publication sub-millisecond — preparation splits cleanly along the
      After validating the unfused path, enables only fusions backed by an
      actual execution oracle in `MC03` (`Add*Imm`/`Sub*Imm`/`MulI32Imm` via
      Cranelift), then activates and differentially verifies 2-word `JumpIf*`,
-     2-word `ForLoopI32`/`ForLoopI64`, `StrConcatN`, and ref-bearing
-     `TailCallSelf` when `RE01`'s synchronous `.kbc` v2 interpreter lands
+     2-word `ForLoopI32`/`ForLoopI64`, `StrConcatN`, and scalar self-tail
+     reuse when `RE01`'s synchronous `.kbc` v2 interpreter lands
      (disabled in `OptLevel::Debug`), remapping relative offsets, `Switch`
      tables, and mandatory `FuncDebugInfo` spans in the same pass.
 - **Load-time `ProgramImage` construction (`kagari-bytecode` + `kagari-runtime`,
@@ -971,28 +989,39 @@ outer abstractions**:
      splitting allocator needed in v1):
 
 ```text
-[PageHeader @ page_base (64 B): slot_size | occupied: [u64; 4] | marked: [u64; 4] | mark_epoch]
-[Slot 0: ObjHeader (8B) + inline payload]
-[Slot 1: ObjHeader (8B) + inline payload]
+[PageHeader @ page_base (128 B, 2 cache lines, const-asserted <= 128 B):
+   occupied: [u64; 4] (32 B) | marked: [u64; 4] (32 B) |
+   slot_size: u16 | slot_count: u16 | data_offset: u16 (128) | size_class: u8 |
+   mark_epoch: u64 | page-list links]
+[Slot 0 @ page_base + 128: ObjHeader (8B) + inline payload]
+[Slot 1 @ page_base + 128 + slot_size: ObjHeader (8B) + inline payload]
 ...
 ```
 
-   - **Fast-path bitmap `tzcnt` allocation (zero intrusive freelist cache misses):**
-     Because each 4 KB page holds at most `4096 / 16 = 256` slots, its full
-     occupancy and mark bitmaps fit in **four `u64` words each (`[u64; 4]`)**
-     inside the 64-byte `PageHeader`. Each size-class cursor caches
-     `(cur_slots_base, free_word: u64, word_offset)` so allocation executes
-     `let bit = free_word.trailing_zeros(); free_word &= free_word - 1;` — 3
-     register instructions (`tzcnt` + `blsr`) with **zero memory load from the
-     newly allocated slot** (pure write-allocate, no linked-freelist pointer
-     chase!).
+   - **Exact 7-class geometry, complete `Layout` admission & Miri Strict
+     Provenance (`4096 - 128 = 3968` usable bytes; all slots ≥ 16-byte aligned;
+     unused top bitmap bits permanently `0`):**
+     `16 B` → **248** slots (`<= 256`), `32 B` → **124**, `48 B` → **82**,
+     `64 B` → **62**, `128 B` → **31**, `256 B` → **15**, `512 B` → **7**.
+     An object enters a small-page class ONLY if its complete `Layout` (8B
+     `ObjHeader` + payload + inline tail + padding + alignment `<= 16 B`, plus
+     exact scan length) fits `slot_size`; larger or over-aligned allocations
+     route to `large_objects`. Slot pointers derive from `page_base.byte_add(...)`;
+     `ptr.map_addr(|a| a & !0x0FFF)` preserves existing provenance only after
+     checking `GC_IMMORTAL`/`GC_LARGE` flags and heap-ownership boundaries (it
+     does not itself prove heap membership or live slot occupancy). Each
+     size-class cursor caches `(cur_slots_base, free_word: u64, word_offset)`
+     so allocation executes `let bit = free_word.trailing_zeros(); free_word &= free_word - 1;`
+     — 3 register instructions (`tzcnt` + `blsr`) with **zero memory load from
+     the newly allocated slot** (pure write-allocate, no linked-freelist
+     pointer chase!).
    - **O(1) immortal skip & page/bitmap lookup during Mark:** Check
      `header.gc_color & GC_IMMORTAL != 0` first (returns immediately for shared
      `StringLiteralPool` string literals without touching any page bitmap; the
      pool outlives retired `ProgramImage`s so escaped literals never dangle).
-     For small heap `GcPtr`s, `page = ptr & !0x0FFF` and
-     `slot = (ptr - slots_start) / slot_size` — direct bitmap access without
-     `Table<Page>` or `ObjectHeader.allocation`.
+     For small heap `GcPtr`s, `page = ptr.map_addr(|a| a & !0x0FFF)` and
+     `slot = (ptr.addr() - (page.addr() + 128)) / slot_size` — direct bitmap
+     access without `Table<Page>` or `ObjectHeader.allocation`.
    - **Large objects (`> 512 B`):** Allocated individually on the system
      allocator, tracked in `large_objects: Vec<LargeAlloc>`, marked via
      `ObjHeader.gc_color`.
@@ -1016,33 +1045,37 @@ outer abstractions**:
      `0..header.aux`, `ArrayScalar`/`CellScalar`/`InterfaceScalar`/`String` are
      leaf-skipped in 1 arm, `Closure` scans `0..ref_capture_count`, `Future`
      scans its inline tail `saved_refs[0..total_refs)` via `func`, `NativeObj`
-     invokes `Trace::trace`). When `!code.retained_funcs.is_empty()` (skipped
-     in 1 branch when empty), mark matching `*const PreparedFunc` pointers from
-     `CallFrame`, `ClosureObj`, and `FutureObj` in the actor-private
-     **`ProgramState::retained_func_marks`** bitset — never mutating shared
-     `Arc<PreparedFunc>` across worker threads!
+     invokes `Trace::trace`). When `!code.retained_images.is_empty()` (skipped
+     in 1 branch when empty), mark the owning retired `Arc<ProgramImage>` of
+     every live `CallFrame`, `ClosureObj`, and `FutureObj` in the actor-private
+     **`ProgramState::retained_image_marks`** bitset — never mutating shared
+     `Arc<ProgramImage>` across worker threads!
    - **Sweep (strictly ordered so no weak key ever inspects freed/reused memory):**
-     1. **Weak tables & retired-function diagnostic detachment FIRST (while
+     1. **Weak tables & retired-image diagnostic detachment FIRST (while
         every page and `large_objects` allocation is still exclusively owned
         and unmodified):** Prune dead `Result::Err` keys from `ErrorOriginTable`
         (`entries.retain(|ptr, _| is_marked(*ptr))`), materialize any surviving
-        `ErrTraceEntry::Raw` referencing an unmarked `retained_funcs` pointer
-        into `Detached(Arc<ErrorTrace>)`, and **materialize any live task /
-        `FutureObj` `spawn_func` referencing an unmarked `retained_funcs`
-        pointer into a detached `SpawnOrigin`** (so a long-lived child task
-        running `G` neither pins retired parent `F`'s bytecode nor loses `F`'s
+        `ErrTraceEntry::Raw` referencing a body in an unmarked `retained_images`
+        entry into `Detached(Arc<ErrorTrace>)`, and **materialize any live task /
+        `FutureObj` `spawn_func` referencing an unmarked `retained_images`
+        entry into a detached `SpawnOrigin`** (so a long-lived child task
+        running `G` neither pins retired parent `F`'s image nor loses `F`'s
         spawn location if `G` traps later).
-     2. **Finalizers:** Walk the small `finalizers: Vec<GcPtr>` list and invoke
-        Rust `Drop` on unmarked `NativeObj` entries (all plain script objects,
-        including inline-tail `FutureObj`, need zero `Drop`).
+     2. **Finalizers (in `RE03` when `NativeObj` connects; `RE01` Slice 1 is
+        drop-free managed objects only):** Detach traceable state before
+        running Rust `Drop` on unmarked `NativeObj` entries, forbid premature
+        slot reuse while finalizers execute, and ensure cleanup continues
+        safely even if a destructor panics (all plain script objects need zero
+        `Drop`).
      3. **Reclaim memory & retired code LAST (zero dead-cache-line writes):**
         Sweep each 4 KB small page using **4 `u64` bitwise ops on `PageHeader`
         alone** (`occupied[i] &= marked[i]; marked[i] = 0;` — never touching or
-        threading dead slots inside the remaining 4,032 bytes of the page!),
+        threading dead slots inside the remaining 3,968 bytes of the page!),
         return empty pages (`occupied == [0; 4]`) to the `Engine`-shared
         `PagePool`, enqueue non-full pages for `tzcnt` allocation, free unmarked
-        `large_objects`, and drop unmarked `Arc<PreparedFunc>`s from
-        `ProgramState::retained_funcs` (using actor-private `retained_func_marks`).
+        `large_objects`, and drop unmarked `Arc<ProgramImage>`s from
+        `ProgramState::retained_images` (using actor-private
+        `retained_image_marks`).
    - **Pacing:** Classic 2x growth factor with configurable floor:
      `next_gc_threshold = (live_bytes * 2).max(config.min_gc_threshold)`
      (`16–32 KB` under `RuntimeConfig::actor()`, `256 KB` general default).
@@ -1877,9 +1910,9 @@ irreducible semantic work set indicates a design leak.
 | Domain | Proven Before Execution (**0 Runtime Cost**) | Irreducible Semantic Work Kept at Runtime |
 | --- | --- | --- |
 | **Values & registers** | Bank kind (`refs` vs. `scalars`), register index bounds, `initialized: [bool]` bitmap, scalar width agreement, unboxed `OptionScalar32`/`OptionRef` layouts, full generic monomorphization (`RE00`), signature-fixed parameter prefixes. | Entry zeroing of `refs[ref_param_count .. total_refs + max_out_refs)` only (0 ops for pure-scalar frames; incoming params untouched across hot reload). |
-| **Control flow & safepoints** | Jump target validity (primary-instruction boundaries), non-fallthrough function ends, `bool` branch condition type. | One `if unlikely(safepoint_flag != 0)` at backward jumps (`JumpBack` / 2-word `ForLoop*`) and call entries (shared by GC pacing, host interrupt, and debugger step). |
+| **Control flow & safepoints** | Jump target validity (primary-instruction boundaries), non-fallthrough function ends, `bool` branch condition type. | One `if unlikely(safepoint_flag != 0)` at entry, calls, backward jumps (`JumpBack` / 2-word `ForLoop*`), explicit `Poll`, and returns (preserving all cooperative cancellation boundaries; shared by GC pacing, host interrupt, and debugger step). |
 | **Objects & fields** | `ObjectKind` check, `downcast`, `layout.matches`, `field.mutable`, struct/tuple field byte offsets. | Direct pointer dereference `*(obj_ptr + offset)`; inline `heap.write_barrier(parent, child)` (0-cost no-op in Phase-1 STW) on reference-field writes only. |
-| **Script calls & hot reload** | Callee existence, arity, parameter/return type compatibility, dual outgoing window bounds. | One `code.active_funcs[slot]` array load (hot-reload call selection) + one stack-depth bound check (inline 2-word `Call*`, zero `CallSite` indirection). |
+| **Script calls & hot reload** | Callee existence, arity, parameter/return type compatibility, dual outgoing window bounds. | One `code.active_funcs[slot]` array load (hot-reload call selection) + one stack-depth bound check (inline two-word `CallDirect`, no `CallSite` indirection). |
 | **Native & Host boundaries** | Arity, scalar widths, `Option`/`ScriptResult` shape, `Ref`/`RefMut`/`HostRef`/`HostMut` access contracts, `BoundCall` slots (all checked at link time via `ModuleLinker` + `ParamExpectation`). | Tier 0: language bounds/overflow traps only; Tier 1 (`LeafRead` / `LeafMut`): one indirect `{ func, ctx }` call (+ 3 integer ops for `HostMut` generation/borrow check); Tier 2: `handle_mark` integer save/truncate + Host `generation` & `borrow_state` integer checks. |
 
 ### 8.2 Operation-by-Operation Cost Accounting (7 Canonical Workloads)
@@ -2032,13 +2065,13 @@ enforces five automated verification gates:
    (2-GC check) + multi-actor concurrent GC**: v1 creates `F`, v2 reuses
    `Arc<PreparedFunc>` `F`, an actor started on v2 creates a closure to `F`,
    and parent `F` spawns a child task running `G` then exits; v3 replaces `F` →
-   **GC #1** (closure still live) proves `F` stays alive in `retained_funcs`
-   (marked strictly in actor-private `retained_func_marks`, verified race-free
-   across two threads running GC concurrently on sibling actors sharing
-   `SharedProgram`) without UAF; then drop the closure while keeping `G` live
-   and run **GC #2** → proves `F` *is* reclaimed while `G`'s `spawn_func` was
-   detached into `SpawnOrigin`, so a subsequent trap in `G` still reports `F`'s
-   exact spawn site; (b) **same-thread cross-actor reentry**: inside a Host
+   **GC #1** (closure still live) proves `F`'s owning image stays alive in
+   `retained_images` (marked strictly in actor-private `retained_image_marks`,
+   verified race-free across two threads running GC concurrently on sibling
+   actors sharing `SharedProgram`) without UAF; then drop the closure while
+   keeping `G` live and run **GC #2** → proves the retired image *is* reclaimed
+   while `G`'s `spawn_func` was detached into `SpawnOrigin`, so a subsequent
+   trap in `G` still reports `F`'s exact spawn site; (b) **same-thread cross-actor reentry**: inside a Host
    callback invoked by `Actor A` (`RuntimeConfig::actor()`), synchronously call
    `Actor B` on the same worker thread — verifying TLS `Vec<VmScratch>` LIFO
    pool pops a second scratch without borrow conflict; (c) **`rt.scope_host`
@@ -2095,17 +2128,24 @@ boundaries:
 
 ## 10. Staged Evolution Plan and Open Detail-Design Topics
 
-Implementation should proceed in five independently measurable stages (`RE00`–`RE04`), each
-validated against `scripts/benchmark_lua.py` and the full runtime semantic test
-suite before starting the next:
-
-| Stage | Scope | Primary Target Workloads |
-| --- | --- | --- |
-| **RE00 — Complete Compile-Time Monomorphization (Prerequisite)** | Complete monomorphization in `kagari-compiler` / `kagari-mir` (including baseline retained-demand emission for reloads) and retire shared-generic bytecode so every executable frame has a statically concrete layout before `RE01` begins (zero temporary mixed-stack bridge). | `forms_shared_generic` (91x); unlocks zero-tag `RE01` stack |
-| **RE01 — Dual-Bank Value Stacks & Single-Loop Interpreter** | Dual-Bank `VmScratch` (`scalars` + `refs`, TLS `Vec` LIFO pool) + 24B `CallFrame` (signature-fixed parameter prefixes + `(s_base_ptr, r_base_ptr)` re-derivation), single `run_loop` (anti-spill register pinning) for all monomorphized script calls and synchronous reentry, back-edge/call/`TailCallSelf` `safepoint_flag` with `InterruptHandle` & `drive_bounded` (retiring pervasive runtime `CancellationToken` plumbing). | `calls` (20x), `fibonacci` (40x), `forms_string_calls` (48x), `arithmetic` (1.76x) |
-| **RE02 — Consolidated Internal `heap/` & `HandleScope`** | Fold `kagari-gc` into `kagari-runtime::heap` (`ObjHeader` with inline `aux` ref counts & reserved `GC_OLD`, unboxed `Option` niches, flat object layouts incl. Dual-Bank inline-tail `FutureObj`, weak-before-free Sweep order + actor-private `retained_func_marks`, 7-class 4 KB `4×u64` bitmap `tzcnt` lazy pages + `PagePool`, `HandleScope` + `RootSlab`), retiring `ValueView(48B)` / `ValueLocation` / closure exits. | Eliminates GC/VM friction; collapses 40+ modules and unlocks fast allocation/object paths |
-| **RE03 — Compact Instructions, Shared `ProgramImage` & Pre-Resolved Offsets** | Fixed-width `CompactOp(u32)` + inline 2-word `Call*`/`JumpIf*`/`ForLoop*` (paired with [`MC03`](compiler-mir-architecture-design.md#8-phased-roadmap-integration-re00--mc01mc03--re01re04) compile-time Dual-Bank LSRA/peephole `.kbc` emission + linear `O(N)` verifier so load time is pure validation + linking), `SharedProgram::literals` (`StringLiteralPool`), `Send + Sync` `ProgramImage` (`lineage_id`) + O(1) `SharedProgram` publication + full concrete retained-demand reload verification, link-time resolved field/method/call offsets, removal of redundant hot-path layout/downcast/ownership re-checks. | `forms_field` (6x), `forms_capture_cell` (44x), `forms_interface` (58x), `forms_string_constants` (42x) |
-| **RE04 — Three-Tier Native Model & `ModuleLinker` API** | Tier-0 intrinsics (`[T]`, `String::len`, checked integer ops), complete-adapter Tier-1 leaf natives (`LeafRead` & `LeafMut` with `{ func, ctx }`), Tier-2 `IntoNativeFn` / `NativeCtx` (coordinate-based `(r_arg_base, s_arg_base)` reentry safety), `Program`-scoped `TypedFunc`, `rt.scope_host`, `#[derive(HostType)]` auto-fields, and `ModuleLinker` with link-time `ParamExpectation` verification. | `arrays` (80x), `forms_byte_state` (100x), `forms_native` (26x), `forms_host_callback` (13x), `entry` (46x) |
+The **authoritative execution sequence, per-phase scope, slices, and acceptance
+criteria** live exclusively in
+[Backend & Runtime Implementation Plan (`RE00`–`RE04`)](backend-implementation-plan.md#1-strategic-order-target-footprint-and-non-negotiable-rules)
+(8 sequential phases: `RE00` → `MC01` → `MC02` → `MC03` → `RE01` → `RE02` →
+`RE03` → `RE04`). Do not duplicate or diverge from that schedule here:
+- **`RE01`** owns `kernel/{heap,code,vm}` (drop-free 128B-header paged GC +
+  Miri, `ProgramImage` + `retained_images`, Dual-Bank `VmScratch` + sync
+  `run_loop`, and dedicated zero-fallback new-kernel benchmarks); see the
+  [implementation evidence](backend-implementation-plan.md#re01-implementation-and-local-evidence)
+  for the current packed code, mutex-protected publication coordinator and
+  supported synchronous interface profile.
+- **`RE02`** owns `kernel/{task,host}` (`FutureObj` async suspension,
+  `drive_bounded`, `HostStore`);
+- **`RE03`** owns `kernel/native` (Three-Tier Native, `NativeObj` finalizers,
+  `ModuleLinker`, `kagari-derive`, public SDK/CLI `.kbc` v2 + JIT cutover, and
+  deferred call-rewrite publication/admission);
+- **`RE04`** owns legacy deletion (`kagari-gc`, legacy runtime, `.kbc` v1,
+  `kagari-exec` POD slimming) and final paired benchmarks.
 
 ### Remaining Implementation-Level Details (Deferred to Per-Stage Specs)
 
@@ -2214,7 +2254,7 @@ archive**:
      `shared.commit(candidate)` publishes the new `Arc<ProgramImage>` atomically
      on `SharedProgram` per §3, each actor adopts it at its next host top-level
      boundary, and GC reclaims only the superseded `Arc<PreparedFunc>`s from
-     `ProgramState::retained_funcs` once no live frames/closures/Futures
+     `ProgramState::retained_images` once no live frames/closures/Futures
      reference them.
    - **Link-time cross-module resolution:** cross-module calls and type
      references inside a `ModuleBlob` stay symbolic (by canonical

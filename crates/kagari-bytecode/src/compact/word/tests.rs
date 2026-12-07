@@ -1,6 +1,7 @@
 use super::{
-    CompactOp, DecodeError, EncodeError, MAX_FUNCTION_WORDS, Opcode, Operands, ResultSlot,
-    check_function_word_count, decode_at, encode,
+    AggregateMember, CompactOp, DecodeError, EncodeError, MAX_FUNCTION_WORDS, Opcode, Operands,
+    ResultSlot, check_function_word_count, decode_at, encode,
+    read::{Extension, InstructionWords, Lanes},
 };
 
 fn golden(requested: Opcode, actual: Opcode, operands: Operands, bytes: &[[u8; 4]]) {
@@ -22,6 +23,68 @@ fn golden(requested: Opcode, actual: Opcode, operands: Operands, bytes: &[[u8; 4
     assert_eq!(decoded.opcode, actual);
     assert_eq!(decoded.operands, operands);
     assert_eq!(decoded.next_pc, words.len());
+    let read = InstructionWords::at(&words, 0).unwrap();
+    assert_eq!((read.opcode, read.next_pc), (actual, words.len()));
+    match operands {
+        Operands::Index { reg, index } => assert_eq!((read.lanes.a(), read.index()), (reg, index)),
+        Operands::Jump { offset } => assert_eq!(read.relative_offset(), offset),
+        Operands::Branch { condition, offset } => assert_eq!(
+            (read.lanes.a(), read.relative_offset()),
+            (condition, offset)
+        ),
+        Operands::CallDirect { result, target, .. } => assert_eq!(
+            (
+                read.extension().direct_result(read.lanes),
+                read.extension().function_target()
+            ),
+            (Some(result), target)
+        ),
+        Operands::CallClosure { result, .. } => {
+            assert_eq!(read.extension().closure_result(), Some(result))
+        }
+        Operands::CallInterface {
+            result, contract, ..
+        } => assert_eq!(
+            (
+                read.extension().interface_result(),
+                read.extension().interface_contract()
+            ),
+            (Some(result), contract)
+        ),
+        _ => {}
+    }
+}
+
+#[test]
+fn packed_relocations_preserve_unrelated_fields_and_reject_narrow_overflow() {
+    let call = Extension(CompactOp(0x0200_0007));
+    assert_eq!(
+        call.replace_function_target(0xff_ffff),
+        Some(CompactOp(0x02ff_ffff))
+    );
+    assert_eq!(call.replace_function_target(0x100_0000), None);
+    let interface = Extension(CompactOp(0x001e_9abc));
+    assert_eq!(
+        interface.replace_interface_contract(0x3fff),
+        Some(CompactOp(0xfffe_9abc))
+    );
+    assert_eq!(interface.replace_interface_contract(0x4000), None);
+    let primary = CompactOp::from_le_bytes([Opcode::LoadStaticScalar as u8, 0x51, 1, 2]);
+    assert_eq!(
+        Lanes::replace_bx(primary, 0xabcd).to_le_bytes(),
+        [0x35, 0x51, 0xcd, 0xab]
+    );
+
+    // Framing accepts private linked payloads without making them wire encodings.
+    let linked = [CompactOp(0x4e), CompactOp(0x1234_5678)];
+    let read = InstructionWords::at(&linked, 0).unwrap();
+    assert_eq!((read.next_pc, read.extension().bits()), (2, 0x1234_5678));
+    assert_eq!(
+        decode_at(&linked, 0),
+        Err(DecodeError::ReservedExtensionBits {
+            opcode: Opcode::MakeInterface
+        })
+    );
 }
 
 #[test]
@@ -50,6 +113,16 @@ fn word_lanes_and_little_endian_bytes() {
             c: 65535,
         },
         &[[0, 1, 2, 255], [0x08, 0, 10, 255]],
+    );
+    golden(
+        Opcode::LtI64,
+        Opcode::LtI64,
+        Operands::Abc {
+            a: 1,
+            b: 0x203,
+            c: 4,
+        },
+        &[[0, 0, 2, 0], [0x50, 1, 3, 4]],
     );
     golden(
         Opcode::MoveToOutRef,
@@ -110,6 +183,354 @@ fn word_lanes_and_little_endian_bytes() {
             index: 0x3412,
         },
         &[[0x17, 11, 0x12, 0x34]],
+    );
+}
+
+#[test]
+fn field_write_and_array_repeat_words_keep_sources_explicit() {
+    for (opcode, tag) in [
+        (Opcode::SetStructFieldScalar, 0x53),
+        (Opcode::SetStructFieldRef, 0x54),
+    ] {
+        golden(
+            opcode,
+            opcode,
+            Operands::StructFieldWrite {
+                receiver: 0x101,
+                src: 0x202,
+                layout: 0xabcd,
+                field: 0x8976,
+            },
+            &[[0, 1, 2, 0], [tag, 1, 2, 0], [0xcd, 0xab, 0x76, 0x89]],
+        );
+        for (words, wide) in [
+            (
+                vec![CompactOp::from_le_bytes([tag, 1, 2, 1]), CompactOp(0)],
+                false,
+            ),
+            (
+                vec![
+                    CompactOp::from_le_bytes([0, 1, 2, 1]),
+                    CompactOp(u32::from(tag)),
+                    CompactOp(0),
+                ],
+                true,
+            ),
+        ] {
+            assert_eq!(
+                decode_at(&words, 0),
+                Err(DecodeError::DirtyLane { lane: 'C', wide })
+            );
+        }
+    }
+    golden(
+        Opcode::ArrayRepeat,
+        Opcode::ArrayRepeat,
+        Operands::Abc {
+            a: 0x101,
+            b: 0x202,
+            c: 0x303,
+        },
+        &[[0, 1, 2, 3], [0x55, 1, 2, 3]],
+    );
+}
+
+#[test]
+fn string_display_and_concat_keep_exact_registers_and_count() {
+    golden(
+        Opcode::DisplayString,
+        Opcode::DisplayString,
+        Operands::Ab { a: 1, b: 0x102 },
+        &[[0, 0, 1, 0], [0x51, 1, 2, 0]],
+    );
+    golden(
+        Opcode::StrConcatN,
+        Opcode::StrConcatN,
+        Operands::StrConcatN {
+            dst: 0x101,
+            base: 0x202,
+            array: 0x303,
+            count: 0xff,
+        },
+        &[[0, 1, 2, 3], [0x52, 1, 2, 3], [0xff, 0, 0, 0]],
+    );
+    assert_eq!(
+        decode_at(&[CompactOp(0x52), CompactOp(0x10000)], 0),
+        Err(DecodeError::ReservedExtensionBits {
+            opcode: Opcode::StrConcatN
+        })
+    );
+}
+
+#[test]
+fn interface_words_keep_the_receiver_and_contract_explicit() {
+    golden(
+        Opcode::MakeInterface,
+        Opcode::MakeInterface,
+        Operands::MakeInterface {
+            dst: 0x101,
+            receiver: 0x202,
+            table: 0x9876,
+        },
+        &[[0, 1, 2, 0], [0x4e, 1, 2, 0], [0x76, 0x98, 0, 0]],
+    );
+    golden(
+        Opcode::CallInterface,
+        Opcode::CallInterface,
+        Operands::CallInterface {
+            receiver: 0x101,
+            ref_base: 0x202,
+            scalar_base: 0x303,
+            result: ResultSlot::Ref(0xabcd),
+            contract: 0x3fff,
+        },
+        &[[0, 1, 2, 3], [0x4f, 1, 2, 3], [0xcd, 0xab, 0xfe, 0xff]],
+    );
+    for (opcode, extension) in [
+        (Opcode::MakeInterface, 0x10000),
+        (Opcode::CallInterface, 0x40001),
+    ] {
+        assert_eq!(
+            decode_at(&[CompactOp(opcode as u32), CompactOp(extension)], 0),
+            Err(DecodeError::ReservedExtensionBits { opcode })
+        );
+    }
+}
+
+#[test]
+fn result_origin_words_preserve_explicit_refs_and_reject_reserved_bits() {
+    golden(
+        Opcode::MakeErrResidual,
+        Opcode::MakeErrResidual,
+        Operands::ResultOrigin {
+            dst: 0x101,
+            original: 0x203,
+            replacement: 0x305,
+            import: 0x9876,
+        },
+        &[[0, 1, 2, 3], [0x4b, 1, 3, 5], [0x76, 0x98, 0, 0]],
+    );
+    golden(
+        Opcode::ForwardErrOrigin,
+        Opcode::ForwardErrOrigin,
+        Operands::ResultOrigin {
+            dst: 1,
+            original: 2,
+            replacement: 3,
+            import: 4,
+        },
+        &[[0x4c, 1, 2, 3], [4, 0, 0, 0]],
+    );
+    golden(
+        Opcode::MakeResultErr,
+        Opcode::MakeResultErr,
+        Operands::Construct {
+            ref_base: 1,
+            scalar_base: 2,
+            dst: 3,
+            layout: 0x0304,
+            variant: Some(1),
+        },
+        &[[0x4d, 1, 2, 3], [4, 3, 1, 0]],
+    );
+    assert_eq!(
+        decode_at(&[CompactOp(0x4c), CompactOp(0x10000)], 0),
+        Err(DecodeError::ReservedExtensionBits {
+            opcode: Opcode::ForwardErrOrigin
+        }),
+    );
+}
+
+#[test]
+fn aggregate_words_preserve_explicit_registers_and_members() {
+    golden(
+        Opcode::MakeEnum,
+        Opcode::MakeEnum,
+        Operands::Construct {
+            ref_base: 0x100,
+            scalar_base: 0x201,
+            dst: 0x304,
+            layout: 0x1234,
+            variant: Some(0xabcd),
+        },
+        &[[0, 1, 2, 3], [0x2e, 0, 1, 4], [0x34, 0x12, 0xcd, 0xab]],
+    );
+    golden(
+        Opcode::GetEnumPayloadRef,
+        Opcode::GetEnumPayloadRef,
+        Operands::AggregateRead {
+            receiver: 0x101,
+            dst: 0x203,
+            layout: 0x4243,
+            member: AggregateMember::Payload {
+                variant: 0x1234,
+                field: 0xff,
+            },
+        },
+        &[[0, 1, 2, 0], [0x32, 1, 3, 0xff], [0x43, 0x42, 0x34, 0x12]],
+    );
+    assert_eq!(
+        decode_at(&[CompactOp(0x2d), CompactOp(0x10000)], 0),
+        Err(DecodeError::ReservedExtensionBits {
+            opcode: Opcode::MakeStruct
+        }),
+    );
+    assert_eq!(
+        decode_at(&[CompactOp(0x0100_0033), CompactOp(0)], 0),
+        Err(DecodeError::DirtyLane {
+            lane: 'C',
+            wide: false
+        }),
+    );
+    assert_eq!(
+        decode_at(&[CompactOp(0x0100_0000), CompactOp(0x31), CompactOp(0)], 0),
+        Err(DecodeError::DirtyLane {
+            lane: 'C',
+            wide: true
+        }),
+    );
+    assert!(matches!(
+        encode(
+            Opcode::GetEnumPayloadScalar,
+            Operands::AggregateRead {
+                receiver: 0,
+                dst: 0,
+                layout: 0,
+                member: AggregateMember::Payload {
+                    variant: 0,
+                    field: 256
+                },
+            }
+        ),
+        Err(EncodeError::CompileLimitExceeded {
+            resource: "compact enum payload position",
+            ..
+        }),
+    ));
+}
+
+#[test]
+fn static_access_widens_the_register_not_the_index() {
+    golden(
+        Opcode::LoadStaticRef,
+        Opcode::LoadStaticRef,
+        Operands::Index {
+            reg: 0x201,
+            index: 0xabcd,
+        },
+        &[[0, 2, 0, 0], [0x36, 1, 0xcd, 0xab]],
+    );
+    golden(
+        Opcode::StoreStaticScalar,
+        Opcode::StoreStaticScalar,
+        Operands::Index {
+            reg: 0x11,
+            index: 0x1234,
+        },
+        &[[0x37, 0x11, 0x34, 0x12]],
+    );
+    assert_eq!(
+        decode_at(&[CompactOp(0x0100_0000), CompactOp(0x38)], 0),
+        Err(DecodeError::DirtyLane {
+            lane: 'C',
+            wide: true
+        })
+    );
+    assert_eq!(
+        encode(
+            Opcode::LoadStaticScalar,
+            Operands::Index {
+                reg: 0,
+                index: 0x10000
+            }
+        ),
+        Err(EncodeError::CompileLimitExceeded {
+            resource: "compact static index",
+            min: 0,
+            limit: 0xffff
+        })
+    );
+}
+
+#[test]
+fn closure_call_words_keep_receiver_arguments_and_result_distinct() {
+    golden(
+        Opcode::MakeClosure,
+        Opcode::MakeClosure,
+        Operands::MakeClosure {
+            ref_base: 0x101,
+            scalar_base: 2,
+            dst: 3,
+            target: 0x123456,
+        },
+        &[[0, 1, 0, 0], [0x39, 1, 2, 3], [0x56, 0x34, 0x12, 0]],
+    );
+    golden(
+        Opcode::CallClosure,
+        Opcode::CallClosure,
+        Operands::CallClosure {
+            receiver: 0x104,
+            ref_base: 0x205,
+            scalar_base: 0x306,
+            result: ResultSlot::Ref(0x789a),
+        },
+        &[[0, 1, 2, 3], [0x3a, 4, 5, 6], [0x9a, 0x78, 2, 0]],
+    );
+    assert_eq!(
+        decode_at(&[CompactOp(0x3a), CompactOp(1)], 0),
+        Err(DecodeError::ReservedExtensionBits {
+            opcode: Opcode::CallClosure
+        })
+    );
+    assert_eq!(
+        decode_at(&[CompactOp(0x39), CompactOp(0x0100_0000)], 0),
+        Err(DecodeError::ReservedExtensionBits {
+            opcode: Opcode::MakeClosure
+        })
+    );
+}
+
+#[test]
+fn array_counts_and_string_indices_are_not_register_lanes() {
+    golden(
+        Opcode::MakeArray,
+        Opcode::MakeArray,
+        Operands::MakeArray {
+            dst: 0x103,
+            base: 0x204,
+            count: 0x1234,
+        },
+        &[[0, 1, 2, 0], [0x43, 3, 4, 0], [0x34, 0x12, 0, 0]],
+    );
+    golden(
+        Opcode::LoadString,
+        Opcode::LoadStringWide,
+        Operands::Index {
+            reg: 0x301,
+            index: 0x123456,
+        },
+        &[[0, 3, 0, 0], [0x46, 1, 0, 0], [0x56, 0x34, 0x12, 0]],
+    );
+    assert_eq!(
+        decode_at(&[CompactOp(0x43), CompactOp(0x10000)], 0),
+        Err(DecodeError::ReservedExtensionBits {
+            opcode: Opcode::MakeArray
+        })
+    );
+    assert_eq!(
+        encode(
+            Opcode::MakeArray,
+            Operands::MakeArray {
+                dst: 0,
+                base: 0,
+                count: 0x10000
+            }
+        ),
+        Err(EncodeError::CompileLimitExceeded {
+            resource: "compact array element count",
+            min: 0,
+            limit: 0xffff
+        })
     );
 }
 
@@ -393,7 +814,7 @@ fn malformed_primary_and_wide_encodings_are_rejected() {
 
     let cases: &[(&[u32], DecodeError)] = &[
         (&[0xff], UnknownOpcode { tag: 0xff }),
-        (&[0x0100, 0x2d], UnknownOpcode { tag: 0x2d }),
+        (&[0x0100, 0x56], UnknownOpcode { tag: 0x56 }),
         (
             &[0x0100, 0x2c],
             MissingExtension {

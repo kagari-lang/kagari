@@ -1,0 +1,7 @@
+use alloc::string::String;
+
+use core::fmt::Display;
+
+pub fn render(left: String, right: String) -> String {
+    "«{left}|{right}|{left}»"
+}

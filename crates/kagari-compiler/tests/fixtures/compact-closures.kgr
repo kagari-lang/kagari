@@ -1,0 +1,45 @@
+fn apply(callback: fn(i32) -> i32, n: i32, _flag: bool) -> i32 {
+    callback(n)
+}
+
+fn named(n: i32) -> i32 {
+    fn twice(x: i32) -> i32 {
+        x + x
+    }
+    val callback = twice;
+    apply(callback, n, true)
+}
+
+fn make(initial: i32, bias: i32) -> fn(i32) -> i32 {
+    var total = initial;
+    |n: i32| {
+        total += n;
+        total + bias
+    }
+}
+
+fn other(initial: i32, bias: i32) -> fn(i32) -> i32 {
+    var total = initial;
+    |n: i32| {
+        total += n;
+        total - bias
+    }
+}
+
+struct Item {
+    val value: i32,
+}
+
+fn ref_cell(first: Item) -> fn(Item) -> Item {
+    var held = first;
+    |next: Item| {
+        val previous = held;
+        held = next;
+        previous
+    }
+}
+
+fn run(initial: i32, n: i32) -> i32 {
+    val callback = make(initial, 3);
+    apply(callback, n, false) + callback(n)
+}

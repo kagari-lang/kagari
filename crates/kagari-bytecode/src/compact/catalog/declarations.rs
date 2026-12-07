@@ -1,8 +1,8 @@
 use crate::compact::{
     catalog::{
-        check,
+        check, direct_script,
         graph::Graph,
-        layout_error, require,
+        interfaces, layout_error, local_callable_owner, require,
         storage::{self, Storage},
         type_error,
     },
@@ -21,7 +21,7 @@ use kagari_exec::{
         verify::{DeclarationValidationError, validate_native_declarations},
     },
     exec_types::{
-        GeneratedEntry, PublicItem, applications, inherent,
+        ClosureKind, GeneratedEntry, PublicItem, applications, inherent,
         named::{NamedContract, correspondence, origins, verify as named_verify},
         proofs::{
             ProofCatalog,
@@ -32,11 +32,15 @@ use kagari_exec::{
     },
     host::{self, external},
     layout,
+    native_import::foundation::FoundationNative,
     slots::{self, FunctionTypeFacts},
 };
 use kagari_types::{
-    language::operation::NativeCallableRequirement,
+    language::{
+        binding::result_declaration, operation::NativeCallableRequirement, schema::CoreEnum,
+    },
     ty::{Ty, TyKind, substitution::TypeSubstitution},
+    visibility::Visibility,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -114,10 +118,7 @@ pub(super) fn verify_module(
     let module = &graph.program.modules[index];
     let contract = &module.contract;
     let owner = &module.identity;
-    require(
-        module.vtables.is_empty(),
-        "executable vtables unsupported in Slice 1",
-    )?;
+
     require(
         contract.function_origins.is_empty(),
         "relocated executable functions unsupported in Slice 1",
@@ -156,6 +157,17 @@ pub(super) fn verify_module(
         cancel,
     )
     .map_err(layout_error)?;
+    let result = result_declaration();
+    if module
+        .enumerations
+        .iter()
+        .any(|layout| layout.declaration == result)
+    {
+        require(
+            matches!(graph.public_type(&result, index), Some(PublicItem::Type(ty)) if CoreEnum::Result.shape_valid(&result, ty.shape())),
+            "canonical Result layout declaration",
+        )?;
+    }
     let visible_traits = graph.bind_trait_references(index, cancel)?;
     for item in &contract.public_items {
         check(cancel)?;
@@ -244,6 +256,7 @@ pub(super) fn verify_module(
     graph.references(&module.structures, index, cancel)?;
     graph.references(&module.enumerations, index, cancel)?;
     graph.references(&module.statics, index, cancel)?;
+    interfaces::verify_tables(graph, index, catalog, cancel)?;
     graph.references(&module.host_fields, index, cancel)?;
     graph.references(&module.native_imports, index, cancel)?;
     layout::validate_layouts(&module.structures, cancel).map_err(layout_error)?;
@@ -367,7 +380,11 @@ pub(super) fn verify_module(
         )?;
         require(
             match identity.generated.as_deref() {
-                None => !function.is_async,
+                None
+                | Some(GeneratedEntry::Closure {
+                    kind: ClosureKind::Sync,
+                    ..
+                }) => !function.is_async,
                 Some(GeneratedEntry::AsyncResume { .. }) => function.is_async,
                 _ => false,
             },
@@ -389,8 +406,8 @@ pub(super) fn verify_module(
         for local in function.refs.iter().chain(&function.scalars) {
             check(cancel)?;
             require(
-                matches!(local, SlotType::Value(_)),
-                "cell slots unsupported in Slice 1",
+                !function.is_async || matches!(local, SlotType::Value(_)),
+                "cell slots unsupported in async bodies",
             )?;
             graph.references(local.semantic_type(), index, cancel)?;
         }
@@ -417,13 +434,20 @@ pub(super) fn verify_module(
     .map_err(type_error)?;
     for &(_, function) in bodies {
         check(cancel)?;
-        if let Some(GeneratedEntry::AsyncResume { factory }) =
-            function.identity.generated.as_deref()
-        {
-            let factory = by_identity
-                .get(factory.as_ref())
-                .ok_or(VerifyError::InvalidProduct("missing compact async factory"))?;
-            verify_resume(graph, index, factory, function)?;
+        match function.identity.generated.as_deref() {
+            Some(GeneratedEntry::AsyncResume { factory }) => {
+                let factory = by_identity
+                    .get(factory.as_ref())
+                    .ok_or(VerifyError::InvalidProduct("missing compact async factory"))?;
+                verify_resume(graph, index, factory, function)?;
+            }
+            Some(GeneratedEntry::Closure { owner, .. }) => {
+                require(
+                    by_identity.contains_key(owner.as_ref()),
+                    "missing compact closure creator",
+                )?;
+            }
+            _ => {}
         }
     }
     check(cancel)
@@ -475,22 +499,76 @@ fn verify_callable(
             "body has no callable declaration",
         ));
     };
-    // This slice has no lexical relocation or receiver/trait-method dispatch contract.
+    if local_callable_owner(record).is_some() {
+        require(
+            function.identity.arguments.is_empty()
+                && function.signature.params.iter().eq(declaration
+                    .signature
+                    .params
+                    .iter()
+                    .map(|param| &param.ty))
+                && function.signature.result == declaration.signature.return_type,
+            "local function body signature differs from declaration",
+        )?;
+        return Ok(());
+    }
     require(
-        id.depth() == 1
-            && id.occurrence() == Some(0)
-            && id.kind() == Some(DefinitionKind::Function)
-            && declaration.implementation == CallableImplementation::Script,
-        "only top-level named script functions are executable in Slice 1",
+        direct_script(record),
+        "body has no checked direct script declaration",
     )?;
     require(
         declaration.signature.generic_params.len() == function.identity.arguments.len(),
         "callable application arity",
     )?;
-    let substitution = TypeSubstitution::for_owner(id, &function.identity.arguments);
+    let mut substitution = TypeSubstitution::default();
+    for (parameter, argument) in declaration
+        .signature
+        .generic_params
+        .iter()
+        .zip(&function.identity.arguments)
+    {
+        substitution.bind(&parameter.owner, parameter.position, argument);
+    }
+    let impl_bounds = if id.kind() == Some(DefinitionKind::Method) {
+        let parent = id.parent().and_then(|id| graph.named(id));
+        let Some(NamedContract::Implementation(implementation)) =
+            parent.map(|record| &record.contract)
+        else {
+            return Err(VerifyError::InvalidProduct(
+                "missing script method implementation",
+            ));
+        };
+        require(
+            declaration
+                .signature
+                .generic_params
+                .starts_with(&implementation.generic_params),
+            "script method implementation binders",
+        )?;
+        if implementation.trait_type.is_some() || record.visibility == Visibility::Public {
+            // The named inventory already checked the table's enclosing header.
+            let mut member = declaration.clone();
+            member
+                .signature
+                .remove_enclosing_scope(&implementation.generic_params, &implementation.bounds);
+            require(
+                graph.method_member(id) == Some(&member),
+                "script method differs from checked implementation table",
+            )?;
+        }
+        implementation.bounds.as_slice()
+    } else {
+        &[]
+    };
     for bound in substitution
-        .apply_bounds(&declaration.signature.bounds, cancel)
+        .apply_bounds(impl_bounds, cancel)
         .map_err(type_error)?
+        .into_iter()
+        .chain(
+            substitution
+                .apply_bounds(&declaration.signature.bounds, cancel)
+                .map_err(type_error)?,
+        )
     {
         require(
             catalog
@@ -524,6 +602,20 @@ fn validate_natives(
     }
     for native in &module.contract.native_declarations {
         check(cancel)?;
+        let reserved = FoundationNative::for_id(&native.declaration);
+        require(
+            match reserved {
+                Some(entry) => {
+                    entry.declaration_matches(native)
+                        && entry.schema_matches(&module.identity, &module.contract.public_items)
+                }
+                None => {
+                    !matches!(&native.function.implementation, CallableImplementation::Native(binding)
+                    if FoundationNative::for_id(binding).is_some())
+                }
+            },
+            "reserved Foundation native declaration or schema",
+        )?;
         if let Some(record) = graph.named(&native.declaration) {
             require(
                 matches!(&record.contract, NamedContract::Function(function) if function == &native.function),
@@ -531,12 +623,24 @@ fn validate_natives(
             )?;
         }
     }
+    require(
+        !module.contract.public_items.iter().any(|item| {
+            matches!(item, PublicItem::Function(function)
+        if matches!(&function.implementation, CallableImplementation::Native(binding)
+            if FoundationNative::for_id(binding).is_some()))
+        }),
+        "reserved Foundation native is not public",
+    )?;
     let mut imports = HashSet::new();
     for import in &module.native_imports {
         check(cancel)?;
         require(
             import.instance.within_wire_limits() && imports.insert(&import.instance),
             "duplicate or oversized native application",
+        )?;
+        require(
+            FoundationNative::import_allowed(import, &module.identity),
+            "reserved Foundation import ownership",
         )?;
         require(
             import.result_adapter.is_none() && import.callables.is_empty(),

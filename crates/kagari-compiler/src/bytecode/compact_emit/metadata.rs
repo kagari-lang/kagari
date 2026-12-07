@@ -1,3 +1,5 @@
+mod interfaces;
+
 use crate::bytecode::compact_emit::{EmitError, FunctionError, check_cancel, check_limit};
 use kagari_base::{
     cancellation::CancellationToken,
@@ -6,27 +8,58 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     compact::{
-        program::{CompactModule, Origin, TypedConstant},
+        program::{CompactModule, CompactVTable, Origin, TypedConstant},
         word::EncodeError,
     },
     program::ModuleRef,
 };
 use kagari_exec::{
     decode_limits::{MAX_FUNCTIONS, MAX_MODULES},
+    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
     ids::FunctionRef,
+    layout::{EnumLayout, StructLayout},
+    native_import::{NativeImport, foundation::FoundationNative},
     source::{AuthoredDeclaration, manifest::SourceManifest},
     statics::StaticDescriptor,
+    updates::CallRequirement,
 };
 use kagari_mir::{
-    function::MirFunction, ids::InstanceId, program::VerifiedMirProgram, verify::VerifiedMirModule,
+    function::MirFunction,
+    ids::InstanceId,
+    instruction::{CallTarget, Instruction},
+    program::VerifiedMirProgram,
+    verify::VerifiedMirModule,
 };
-use kagari_types::callable::Signature;
+use kagari_types::{
+    callable::Signature,
+    language::binding::result_declaration,
+    ty::{NominalTy, Ty},
+};
 use std::collections::HashMap;
+
+type LayoutIndices<'a> = HashMap<(&'a DefinitionId, &'a [Ty]), usize>;
+
+#[derive(Default)]
+struct Layouts<'a> {
+    structures: LayoutIndices<'a>,
+    enumerations: LayoutIndices<'a>,
+    closed_enums: Vec<&'a EnumLayout>,
+}
+
+struct NativeImports<'a> {
+    values: Vec<NativeImport>,
+    indices: HashMap<&'a ConcreteFunctionIdentity, usize>,
+}
 
 pub(super) struct Links<'a> {
     pub(super) mir: &'a VerifiedMirProgram,
     modules: HashMap<&'a ModuleIdentity, usize>,
     starts: Vec<usize>,
+    layouts: Vec<Layouts<'a>>,
+    captures: Vec<Vec<Option<usize>>>,
+    natives: Vec<NativeImports<'a>>,
+    body_calls: HashMap<&'a ConcreteFunctionIdentity, &'a [CallRequirement]>,
+    vtables: Vec<Vec<CompactVTable>>,
 }
 
 impl<'a> Links<'a> {
@@ -37,6 +70,9 @@ impl<'a> Links<'a> {
         check_limit(mir.modules().len(), MAX_MODULES, "compact modules")?;
         let mut modules = HashMap::new();
         let mut starts = Vec::new();
+        let mut layouts = Vec::new();
+        let mut captures = Vec::new();
+        let mut natives = Vec::new();
         let mut next = 0;
         for (index, module) in mir.modules().iter().enumerate() {
             check_cancel(cancel)?;
@@ -44,12 +80,50 @@ impl<'a> Links<'a> {
             starts.push(next);
             next += module.functions.len();
             check_limit(next, MAX_FUNCTIONS, "compact global functions")?;
+            let mut local = Layouts::default();
+            for (index, layout) in module.structures.iter().enumerate() {
+                check_cancel(cancel)?;
+                local
+                    .structures
+                    .insert((&layout.declaration, &layout.arguments), index);
+            }
+            for layout in &module.enumerations {
+                check_cancel(cancel)?;
+                // Open enum schemas are declaration templates, not instruction layouts.
+                if layout.arguments.iter().all(Ty::is_concrete) {
+                    local.enumerations.insert(
+                        (&layout.declaration, &layout.arguments),
+                        local.closed_enums.len(),
+                    );
+                    local.closed_enums.push(layout);
+                }
+            }
+            layouts.push(local);
+            captures.push(closure_captures(module, cancel)?);
+            natives.push(native_imports(module, cancel)?);
         }
-        Ok(Self {
+        let mut body_calls = HashMap::new();
+        for record in &mir.update_evidence().bodies {
+            check_cancel(cancel)?;
+            body_calls.insert(
+                &record.requirement.origin,
+                record.requirement.calls.as_slice(),
+            );
+        }
+        let mut links = Self {
             mir,
             modules,
             starts,
-        })
+            layouts,
+            captures,
+            natives,
+            body_calls,
+            vtables: Vec::with_capacity(mir.modules().len()),
+        };
+        for module in mir.modules() {
+            links.vtables.push(links.project_vtables(module, cancel)?);
+        }
+        Ok(links)
     }
 
     pub(super) fn module_ref(&self, identity: &ModuleIdentity) -> ModuleRef {
@@ -60,17 +134,57 @@ impl<'a> Links<'a> {
         FunctionRef::new(self.starts[module] + function.index())
     }
 
+    pub(super) fn capture_count(&self, module: usize, body: &MirFunction) -> Option<usize> {
+        match body.instance.generated.as_deref() {
+            None => Some(0),
+            Some(GeneratedEntry::Closure {
+                kind: ClosureKind::Sync,
+                ..
+            }) => self.captures[module][body.id.index()],
+            _ => None,
+        }
+    }
+
+    pub(super) fn structure(
+        &self,
+        module: usize,
+        ty: &NominalTy,
+    ) -> Option<(usize, &'a StructLayout)> {
+        if !ty.associated_types.is_empty() {
+            return None;
+        }
+        let index = *self.layouts[module]
+            .structures
+            .get(&(&ty.declaration, ty.arguments.as_slice()))?;
+        Some((index, &self.mir.modules()[module].structures[index]))
+    }
+
+    pub(super) fn enumeration(
+        &self,
+        module: usize,
+        ty: &NominalTy,
+    ) -> Option<(usize, &'a EnumLayout)> {
+        if !ty.associated_types.is_empty() {
+            return None;
+        }
+        let index = *self.layouts[module]
+            .enumerations
+            .get(&(&ty.declaration, ty.arguments.as_slice()))?;
+        Some((index, self.layouts[module].closed_enums[index]))
+    }
+
+    pub(super) fn native_import(&self, module: usize, import: &NativeImport) -> Option<usize> {
+        let table = &self.natives[module];
+        let &index = table.indices.get(&import.instance)?;
+        (&table.values[index] == import).then_some(index)
+    }
+
     pub(super) fn module(
         &self,
         module: &VerifiedMirModule,
         constants: Vec<TypedConstant>,
         cancel: &CancellationToken,
     ) -> Result<CompactModule, EmitError> {
-        if !module.interface_instances.is_empty() {
-            return Err(EmitError::UnsupportedMetadata(
-                "executable interface tables",
-            ));
-        }
         let mut statics = Vec::new();
         for slot in &module.module_slots {
             check_cancel(cancel)?;
@@ -80,24 +194,116 @@ impl<'a> Links<'a> {
                     .function_ref(self.modules[&slot.contract.supplier], slot.initializer),
             });
         }
+        let index = self.modules[&module.identity];
         Ok(CompactModule {
             identity: module.identity.clone(),
             dependencies: module
                 .dependencies
                 .iter()
+                .filter(|id| *id != &module.identity)
                 .map(|id| self.module_ref(id))
                 .collect(),
             contract: module.abi.clone(),
             external_types: module.external_types.clone(),
             structures: module.structures.clone(),
-            enumerations: module.enumerations.clone(),
+            enumerations: self.layouts[index]
+                .closed_enums
+                .iter()
+                .map(|layout| (*layout).clone())
+                .collect(),
             constants,
             statics,
-            vtables: vec![],
-            native_imports: module.native_targets.clone(),
+            vtables: self.vtables[index].clone(),
+            native_imports: self.natives[index].values.clone(),
             host_fields: vec![],
         })
     }
+}
+
+fn native_imports<'a>(
+    module: &'a VerifiedMirModule,
+    cancel: &CancellationToken,
+) -> Result<NativeImports<'a>, EmitError> {
+    let mut imports = module.native_targets.clone();
+    let mut indices: HashMap<_, _> = module
+        .native_targets
+        .iter()
+        .enumerate()
+        .map(|(index, import)| (&import.instance, index))
+        .collect();
+    if &module.identity != result_declaration().module() {
+        return Ok(NativeImports {
+            values: imports,
+            indices,
+        });
+    }
+    // Sealed direct native calls own their applications. Some applications are
+    // present only at the instruction, not in MIR's native-target inventory.
+    for function in &module.functions {
+        check_cancel(cancel)?;
+        for (_, block) in function.emission_order() {
+            check_cancel(cancel)?;
+            for instruction in &block.instructions {
+                check_cancel(cancel)?;
+                if let Instruction::Call {
+                    callee: CallTarget::Native(import),
+                    ..
+                } = instruction
+                    && matches!(
+                        FoundationNative::for_id(&import.instance.declaration),
+                        Some(
+                            FoundationNative::MakeErrResidual | FoundationNative::ForwardErrOrigin
+                        )
+                    )
+                    && FoundationNative::import_allowed(import, &module.identity)
+                {
+                    if let Some(&index) = indices.get(&import.instance) {
+                        if &imports[index] != import.as_ref() {
+                            return Err(EmitError::UnsupportedMetadata(
+                                "conflicting Result origin native import",
+                            ));
+                        }
+                    } else {
+                        indices.insert(&import.instance, imports.len());
+                        imports.push(import.as_ref().clone());
+                    }
+                }
+            }
+        }
+    }
+    Ok(NativeImports {
+        values: imports,
+        indices,
+    })
+}
+
+fn closure_captures(
+    module: &VerifiedMirModule,
+    cancel: &CancellationToken,
+) -> Result<Vec<Option<usize>>, EmitError> {
+    let mut counts = vec![None; module.functions.len()];
+    for creator in &module.functions {
+        check_cancel(cancel)?;
+        for (_, block) in creator.emission_order() {
+            check_cancel(cancel)?;
+            for op in &block.instructions {
+                check_cancel(cancel)?;
+                if let Instruction::MakeClosure {
+                    function, captures, ..
+                } = op
+                {
+                    let count = &mut counts[function.index()];
+                    if count.is_some_and(|count| count != captures.len()) {
+                        return Err(EmitError::UnsupportedMetadata(
+                            "inconsistent closure capture counts",
+                        ));
+                    }
+                    *count = Some(captures.len());
+                }
+            }
+        }
+    }
+    Ok(counts)
 }
 
 pub(super) fn signature(function: &MirFunction) -> Signature {

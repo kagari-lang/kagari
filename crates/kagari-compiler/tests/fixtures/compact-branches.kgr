@@ -1,0 +1,74 @@
+use core::cmp::PartialOrd;
+
+pub fn choose(value: i32) -> i32 {
+    match value {
+        7 => 11,
+        - 2 => 22,
+        19 => 33,
+        _ => 44,
+    }
+}
+
+pub fn guarded(value: i32, allow: bool) -> i32 {
+    match value {
+        7 if allow => 11,
+        7 => 22,
+        _ => 33,
+    }
+}
+
+pub fn less(lhs: i32, rhs: i32) -> i32 {
+    if lhs < rhs {
+        1
+    } else {
+        2
+    }
+}
+
+pub fn less_small(lhs: i32) -> i32 {
+    if lhs < 7 {
+        3
+    } else {
+        4
+    }
+}
+
+pub fn counted(start: i32, limit: i32) -> i32 {
+    var index = start;
+    var total = 0;
+    loop {
+        total = total + index;
+        index = index + 1;
+        if index < limit {
+            continue;
+        }
+        break;
+    }
+    total + index
+}
+
+pub fn wide_less(lhs: i64, rhs: i64) -> bool {
+    lhs < rhs
+}
+
+pub fn counted_wide(start: i64, limit: i64) -> i64 {
+    var index = start;
+    var total = 0i64;
+    loop {
+        total = total + index;
+        index = index + 7i64;
+        if index < limit {
+            continue;
+        }
+        break;
+    }
+    total + index
+}
+
+pub fn pretested(start: i32, limit: i32) -> i32 {
+    var index = start;
+    while index < limit {
+        index = index + 1;
+    }
+    index
+}

@@ -1,0 +1,43 @@
+pub fn helper(value: i32) -> i32 {
+    value + 10
+}
+
+pub fn make(initial: i32, bias: i32) -> fn(i32) -> i32 {
+    var total = initial;
+    |delta: i32| {
+        total += delta;
+        helper(total) + bias
+    }
+}
+
+pub fn make_named() -> fn(i32) -> i32 {
+    fn adjust(value: i32) -> i32 {
+        value + 100
+    }
+    val callable = adjust;
+    callable
+}
+
+pub fn invoke(callable: fn(i32) -> i32, delta: i32) -> i32 {
+    callable(delta)
+}
+
+struct Item {
+    val value: i32
+}
+
+fn make_ref(first: Item) -> fn(Item) -> Item {
+    var held = first;
+    |next: Item| {
+        val previous = held;
+        held = next;
+        previous
+    }
+}
+
+pub fn ref_run() -> i32 {
+    val callable = make_ref(Item { value: 7 });
+    val first = callable(Item { value: 8 });
+    val second = callable(Item { value: 9 });
+    first.value * 10 + second.value
+}

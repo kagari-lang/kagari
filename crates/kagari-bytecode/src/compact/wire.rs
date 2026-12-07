@@ -12,7 +12,8 @@
 //! then identity, signature, outgoing bank sizes, async flag, ref and scalar
 //! slot types, switches (default and cases), origins, and watch locals. Slot
 //! vector lengths are the local bank totals; no parameter counts or park masks
-//! are stored. See [`super::program`] for the meaning of these records.
+//! are stored. Origin keys are word PCs, including the offset extension
+//! for a `ForLoop`'s back-edge origin. See [`super::program`] for the records.
 //!
 //! Decoding checks shape and bounds, not word grammar, instruction starts,
 //! origin coverage, call-window state or executable semantics.

@@ -1,0 +1,31 @@
+struct Label {
+    val code: i32
+}
+
+fn make_numbers() -> [i32] {
+    [3, 8]
+}
+
+fn set_number(items: [i32], index: i64, replacement: i32) {
+    items[index] = replacement;
+}
+
+fn read_number(items: [i32], index: u64) -> i32 {
+    items[index]
+}
+
+fn make_labels() -> [Label] {
+    [Label { code: 4 }, Label { code: 6 }]
+}
+
+fn read_label(items: [Label], index: u32) -> Label {
+    items[index]
+}
+
+fn main() -> i32 {
+    val numbers = make_numbers();
+    set_number(numbers, 1, 11);
+    val labels = make_labels();
+    labels[0] = read_label(labels, 1);
+    read_number(numbers, 1) + read_label(labels, 0).code
+}

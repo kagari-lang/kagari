@@ -64,7 +64,8 @@ pub enum CompactTarget {
 pub struct CompactFunction {
     /// `declaration.module()` identifies the owning module and its local tables.
     pub identity: ConcreteFunctionIdentity,
-    /// Parameters remain in source ABI order, including interleaved banks.
+    /// User parameters remain in source ABI order, including interleaved banks.
+    /// Generated closure captures are declared by the leading `Capture*` words.
     pub signature: Signature,
     /// Exact local slot types; the outgoing window starts at the vector length.
     pub refs: Vec<SlotType>,
@@ -79,8 +80,8 @@ pub struct CompactFunction {
 }
 
 impl CompactFunction {
-    /// Parameter prefix lengths `(refs, scalars)`, derived without reordering the
-    /// signature or assuming that the local slots have already been verified.
+    /// User parameter counts `(refs, scalars)`, not including captured carriers.
+    /// Generated closures place the user parameters after each bank's capture prefix.
     pub fn param_counts(&self) -> (usize, usize) {
         let refs = self
             .signature
@@ -103,6 +104,13 @@ impl SlotType {
     pub fn semantic_type(&self) -> &Ty {
         match self {
             Self::Value(ty) | Self::Cell(ty) => ty,
+        }
+    }
+
+    pub(super) fn array_element(&self) -> Option<&Ty> {
+        match self {
+            Self::Value(ty) if let TyKind::Array(element) = ty.kind() => Some(element),
+            _ => None,
         }
     }
 
@@ -142,6 +150,13 @@ pub struct TypedConstant {
 }
 
 impl TypedConstant {
+    pub(super) fn string(&self) -> Option<&str> {
+        match (&self.value, self.ty) {
+            (ConstantOperand::Str(text), BuiltinType::String) => Some(text),
+            _ => None,
+        }
+    }
+
     pub fn is_canonical(&self) -> bool {
         matches!(
             (&self.value, self.ty),
@@ -171,7 +186,8 @@ pub struct SwitchCase {
 /// No derived parking or liveness information is part of this product.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FuncDebugInfo {
-    /// Increasing word PCs. The verifier establishes coverage and boundaries.
+    /// Strictly increasing origin keys: instruction starts and `ForLoop`
+    /// offset extensions (the taken back-edge polls). Extensions are not executable.
     pub origins: Vec<PcOrigin>,
     /// Empty when watch information is not retained.
     pub locals: Vec<DebugLocal>,

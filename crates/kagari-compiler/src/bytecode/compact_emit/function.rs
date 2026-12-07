@@ -1,8 +1,14 @@
+mod arrays;
+mod closures;
+mod interfaces;
+mod result;
+
+use self::closures::CellAccess;
 use crate::bytecode::compact_emit::{
     EmitError, FunctionError,
-    assembly::{Assembly, Label},
+    assembly::{Assembled, Assembly, Label, Relative},
     check_cancel, check_limit, function_error,
-    fusion::{Fusions, Selected},
+    fusion::{CompareRhs, Fusions, Selected, TailKind},
     liveness::intervals,
     metadata::{Constants, Links, Origins, signature},
     slots::{EdgeCopy, MAX_BANK, Slot, Slots},
@@ -11,24 +17,35 @@ use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::{
     compact::{
         program::{CompactFunction, FuncDebugInfo, SlotBank, SlotType, TypedConstant},
-        word::{Opcode, Operands, ResultSlot},
+        word::{AggregateMember, Opcode, Operands, ResultSlot},
     },
     instruction::ConstantOperand,
 };
-use kagari_exec::{exec_types::ConcreteFunctionIdentity, operations::BinaryOp};
+use kagari_exec::{
+    builtin_bridges::RuntimePrimitive, exec_types::ConcreteFunctionIdentity, operations::BinaryOp,
+};
 use kagari_mir::{
     analysis::FunctionAnalysis,
     function::MirFunction,
-    instruction::{CallTarget, Constant, Instruction as MirInstruction, MirValue, Terminator},
+    ids::ModuleSlotId,
+    instruction::{
+        AggregateFieldRef, CallTarget, Constant, Instruction as MirInstruction, MirValue,
+        StructFieldInit, Terminator,
+    },
     program::ProgramFunctionRef,
 };
-use kagari_types::{integer::IntegerOp, scalar::BuiltinType, ty::TyKind};
+use kagari_types::{
+    integer::IntegerOp,
+    language::binding::result_declaration,
+    scalar::BuiltinType,
+    ty::{NominalTy, Ty, TyKind},
+};
 
 pub(super) enum Optimization<'a> {
     None,
     Reuse {
         analysis: &'a FunctionAnalysis,
-        fuse_immediates: bool,
+        fuse: bool,
     },
 }
 
@@ -46,28 +63,34 @@ pub(super) fn lower(
     if function.effects.may_suspend {
         return Err(unsupported("async function"));
     }
-    if function.instance.generated.is_some() {
-        return Err(unsupported("generated function"));
+    let count = links
+        .capture_count(module, function)
+        .ok_or_else(|| unsupported("generated function without a supported closure creator"))?;
+    let mut signature = signature(function);
+    if count > signature.params.len() {
+        return Err(unsupported("closure capture arity"));
     }
-    let signature = signature(function);
+    signature.params.drain(..count);
     if signature.result.is_never() {
         return Err(unsupported("never-returning function"));
     }
+    let cut = result::cut_impossible_projections(function, module, links, cancel)?;
+    let (function, optimization) = match &cut {
+        Some(lowered) => (lowered, Optimization::None),
+        None => (function, optimization),
+    };
     let mut fusions = Fusions::default();
     let ranges = match optimization {
         Optimization::None => None,
-        Optimization::Reuse {
-            analysis,
-            fuse_immediates,
-        } => {
-            if fuse_immediates {
+        Optimization::Reuse { analysis, fuse } => {
+            if fuse {
                 fusions = Fusions::select(function, cancel)?;
             }
             Some(intervals(function, analysis, &fusions, cancel)?)
         }
     };
     let mut slots = Slots::new(function, ranges, cancel)?;
-    for parameter in &function.params {
+    for parameter in &function.params[count..] {
         if matches!(slots.ty(slots.local(parameter.local)), SlotType::Cell(_)) {
             return Err(unsupported("cell parameter"));
         }
@@ -77,6 +100,7 @@ pub(super) fn lower(
         .map_err(|e| function_error(function, span, e))?;
     let edges = plan_edges(function, &mut slots, cancel)?;
     let mut asm = Assembly::new(function);
+    closures::emit_captures(function, &slots, &mut asm, count, cancel)?;
     let labels: Vec<_> = function.blocks.iter().map(|_| asm.label()).collect();
     let mut lower = Lowering {
         function,
@@ -86,9 +110,13 @@ pub(super) fn lower(
         slots: &slots,
         asm,
         max_out: Window::default(),
+        cancel,
     };
     for (index, block) in function.emission_order() {
         check_cancel(cancel)?;
+        if fusions.skips(index) {
+            continue;
+        }
         lower.asm.bind(labels[index]);
         if index == function.entry.index() {
             lower.asm.op(Opcode::Poll, Operands::None, span)?;
@@ -98,6 +126,9 @@ pub(super) fn lower(
             let span = block.instruction_spans.get(i).copied().unwrap_or(span);
             match instruction {
                 Selected::Mir(instruction) => lower.instruction(instruction, span)?,
+                Selected::Concat(concat) => {
+                    lower.str_concat(concat.dst, concat.array, concat.fragments, span)?
+                }
                 Selected::Immediate(immediate) => lower.asm.op(
                     immediate.opcode,
                     Operands::AluImm {
@@ -111,6 +142,7 @@ pub(super) fn lower(
         }
         lower.terminator(
             block.terminator.as_ref().expect("sealed terminator"),
+            fusions.tail(index).map(|tail| &tail.kind),
             &edges[index],
             &labels,
             block.terminator_span.unwrap_or(span),
@@ -118,7 +150,11 @@ pub(super) fn lower(
         )?;
     }
     let Lowering { asm, max_out, .. } = lower;
-    let (words, origins) = asm.finish(
+    let Assembled {
+        words,
+        origins,
+        switches,
+    } = asm.finish(
         |span| {
             origin
                 .at(span)
@@ -135,7 +171,7 @@ pub(super) fn lower(
         max_out_scalars: max_out.scalars as u16,
         is_async: false,
         words,
-        switches: vec![],
+        switches,
         debug: FuncDebugInfo {
             origins,
             locals: vec![],
@@ -205,6 +241,7 @@ struct Lowering<'a, 'p> {
     slots: &'a Slots,
     asm: Assembly<'a>,
     max_out: Window,
+    cancel: &'a CancellationToken,
 }
 
 impl Lowering<'_, '_> {
@@ -237,38 +274,92 @@ impl Lowering<'_, '_> {
             MirInstruction::Await { .. } | MirInstruction::MakeFuture { .. } => {
                 Err(self.unsupported(span, "Await/MakeFuture"))
             }
-            MirInstruction::MakeClosure { .. } => Err(self.unsupported(span, "MakeClosure")),
+            MirInstruction::MakeClosure {
+                dst,
+                function,
+                ref captures,
+            } => self.make_closure(dst, function, captures, span),
             MirInstruction::Convert { .. } => Err(self.unsupported(span, "numeric conversion")),
             MirInstruction::Numeric { .. } | MirInstruction::Unary { .. } => {
                 Err(self.unsupported(span, "unary operation"))
             }
-            MirInstruction::LoadModule { .. } | MirInstruction::StoreModule { .. } => {
-                Err(self.unsupported(span, "static load/store"))
+            MirInstruction::LoadModule { dst, slot } => {
+                // The load can run an initializer even when the destination is dead,
+                // for example before evaluating the RHS of a plain assignment.
+                self.static_access(dst, slot, false, span)
             }
+            MirInstruction::StoreModule { slot, src } => self.static_access(src, slot, true, span),
             MirInstruction::HostGetField { .. } | MirInstruction::HostSetField { .. } => {
                 Err(self.unsupported(span, "Host field access"))
             }
-            MirInstruction::MakeCell { .. }
-            | MirInstruction::ReadCell { .. }
-            | MirInstruction::WriteCell { .. } => Err(self.unsupported(span, "cell operations")),
-            MirInstruction::MakeInterface { .. } | MirInstruction::UpcastInterface { .. } => {
-                Err(self.unsupported(span, "interface conversion"))
+            MirInstruction::MakeCell { dst, value } => {
+                self.cell(CellAccess::Make, dst, value, span)
             }
-            MirInstruction::MakeTuple { .. }
-            | MirInstruction::MakeRange { .. }
-            | MirInstruction::RepeatArray { .. }
-            | MirInstruction::MakeArray { .. }
-            | MirInstruction::MakeStruct { .. }
-            | MirInstruction::MakeEnum { .. } => {
+            MirInstruction::ReadCell { dst, cell } => self.cell(CellAccess::Read, cell, dst, span),
+            MirInstruction::WriteCell { cell, value } => {
+                self.cell(CellAccess::Write, cell, value, span)
+            }
+            MirInstruction::MakeInterface {
+                dst,
+                value,
+                ref target,
+            } => self.make_interface(dst, value, target, span),
+            MirInstruction::UpcastInterface { .. } => {
+                Err(self.unsupported(span, "interface upcast"))
+            }
+            MirInstruction::MakeStruct {
+                dst,
+                ref structure,
+                ref fields,
+            } => self.make_struct(dst, structure, fields, span),
+            MirInstruction::MakeEnum {
+                dst,
+                ref enumeration,
+                variant,
+                ref fields,
+            } => self.make_enum(dst, enumeration, variant, fields, span),
+            MirInstruction::ReadAggregateField {
+                dst,
+                base,
+                ref field,
+            } => self.struct_field(false, dst, base, field, span),
+            MirInstruction::WriteAggregateField {
+                base,
+                ref field,
+                value,
+            } => self.struct_field(true, value, base, field, span),
+            MirInstruction::TestEnumVariant {
+                dst,
+                value,
+                ref enumeration,
+                variant,
+            } => self.enum_read([dst, value], enumeration, variant, None, span),
+            MirInstruction::ReadEnumPayload {
+                dst,
+                value,
+                ref enumeration,
+                variant,
+                index,
+            } => self.enum_read([dst, value], enumeration, variant, Some(index), span),
+            MirInstruction::MakeArray {
+                dst,
+                ref element,
+                ref elements,
+            } => self.make_array(dst, element, elements, span),
+            MirInstruction::ReadAggregateIndex { dst, base, index } => {
+                self.array_access(false, base, index, dst, span)
+            }
+            MirInstruction::WriteAggregateIndex { base, index, value } => {
+                self.array_access(true, base, index, value, span)
+            }
+            MirInstruction::RepeatArray {
+                dst,
+                ref element,
+                value,
+                count,
+            } => self.array_repeat(dst, element, value, count, span),
+            MirInstruction::MakeTuple { .. } | MirInstruction::MakeRange { .. } => {
                 Err(self.unsupported(span, "aggregate construction"))
-            }
-            MirInstruction::TestEnumVariant { .. }
-            | MirInstruction::ReadEnumPayload { .. }
-            | MirInstruction::ReadAggregateField { .. }
-            | MirInstruction::WriteAggregateField { .. }
-            | MirInstruction::ReadAggregateIndex { .. }
-            | MirInstruction::WriteAggregateIndex { .. } => {
-                Err(self.unsupported(span, "aggregate access"))
             }
         }
     }
@@ -309,7 +400,7 @@ impl Lowering<'_, '_> {
             Constant::F32(value) => ConstantOperand::F32(value),
             Constant::F64(value) => ConstantOperand::F64(value),
             Constant::Char(value) => ConstantOperand::Char(value),
-            Constant::Str(_) => return Err(self.unsupported(span, "string constant")),
+            Constant::Str(ref value) => ConstantOperand::Str(value.clone()),
         };
         let constant = TypedConstant { ty, value };
         if !constant.is_canonical() {
@@ -319,11 +410,54 @@ impl Lowering<'_, '_> {
             .constants
             .insert(constant)
             .map_err(|e| function_error(self.function, span, e))?;
+        let opcode = if ty == BuiltinType::String {
+            Opcode::LoadString
+        } else {
+            Opcode::LoadConst
+        };
         self.asm.op(
-            Opcode::LoadConst,
+            opcode,
             Operands::Index {
                 reg: dst.index,
                 index,
+            },
+            span,
+        )
+    }
+
+    fn static_access(
+        &mut self,
+        value: MirValue,
+        slot: ModuleSlotId,
+        store: bool,
+        span: Span,
+    ) -> Result<(), EmitError> {
+        let index = slot.index();
+        let descriptor = self.links.mir.modules()[self.module]
+            .module_slots
+            .get(index)
+            .ok_or_else(|| self.unsupported(span, "static descriptor index"))?;
+        let value = self.slots.value(value);
+        if !matches!(self.slots.ty(value), SlotType::Value(ty) if ty == &descriptor.contract.ty && !ty.is_never())
+        {
+            return Err(self.unsupported(span, "static operand exact type"));
+        }
+        if store && !descriptor.contract.mutable {
+            return Err(self.unsupported(span, "store to immutable static"));
+        }
+        check_limit(index, u16::MAX as usize, "compact static index")
+            .map_err(|error| function_error(self.function, span, error))?;
+        let opcode = match (store, value.bank) {
+            (false, SlotBank::Scalar) => Opcode::LoadStaticScalar,
+            (false, SlotBank::Ref) => Opcode::LoadStaticRef,
+            (true, SlotBank::Scalar) => Opcode::StoreStaticScalar,
+            (true, SlotBank::Ref) => Opcode::StoreStaticRef,
+        };
+        self.asm.op(
+            opcode,
+            Operands::Index {
+                reg: value.index,
+                index: index as u32,
             },
             span,
         )
@@ -367,6 +501,15 @@ impl Lowering<'_, '_> {
                     BinaryOp::Eq => (Opcode::EqI32, lhs, rhs),
                     BinaryOp::Lt => (Opcode::LtI32, lhs, rhs),
                     _ => (Opcode::LtI32, rhs, lhs),
+                }
+            }
+            (TyKind::Builtin(BuiltinType::I64), BinaryOp::Lt | BinaryOp::Gt)
+                if *output.semantic_type().kind() == TyKind::Builtin(BuiltinType::Bool) =>
+            {
+                if op == BinaryOp::Lt {
+                    (Opcode::LtI64, lhs, rhs)
+                } else {
+                    (Opcode::LtI64, rhs, lhs)
                 }
             }
             _ if input == output => {
@@ -414,10 +557,17 @@ impl Lowering<'_, '_> {
                     generated: None,
                 })
                 .expect("sealed source call target"),
-            CallTarget::Native(_) => return Err(self.unsupported(span, "native call")),
-            CallTarget::InterfaceMethod(_) => return Err(self.unsupported(span, "interface call")),
-            CallTarget::Value(_) | CallTarget::Closure { .. } => {
-                return Err(self.unsupported(span, "indirect call"));
+            CallTarget::Native(import) => return self.result_origin(dst, import, args, span),
+            CallTarget::InterfaceMethod(contract) => {
+                return self.call_interface(dst, contract, args, span);
+            }
+            CallTarget::Closure { value, .. } => return self.call_closure(dst, *value, args, span),
+            CallTarget::Value(_) => return Err(self.unsupported(span, "untyped indirect call")),
+            CallTarget::RuntimePrimitive(RuntimePrimitive::ValueDisplay) => {
+                return self.display_string(dst, args, span);
+            }
+            CallTarget::RuntimePrimitive(RuntimePrimitive::StringPartsJoin) => {
+                return self.string_parts_join(dst, args, span);
             }
             CallTarget::RuntimePrimitive(_) | CallTarget::RuntimeHelper(_) => {
                 return Err(self.unsupported(span, "runtime call"));
@@ -445,36 +595,18 @@ impl Lowering<'_, '_> {
                 SlotBank::Scalar => ResultSlot::Scalar(dst.index),
             }
         };
-        let ref_base = self.slots.refs.len() as u32;
-        let scalar_base = self.slots.scalars.len() as u32;
-        let mut window = Window::default();
-        // MIR operands already hold evaluated arguments in local slots. Nothing
-        // that can call, trap, or suspend is emitted between window writes and CallDirect.
-        for (index, &arg) in args.iter().enumerate() {
-            let src = self.slots.value(arg);
-            if self.slots.ty(src) != &SlotType::Value(callee.semantic.params[&index].clone()) {
-                return Err(self.unsupported(span, "direct call argument type"));
-            }
-            let (base, op) = match src.bank {
-                SlotBank::Ref => (ref_base, Opcode::MoveToOutRef),
-                SlotBank::Scalar => (scalar_base, Opcode::MoveToOutScalar),
-            };
-            let a = base + window.next(src.bank);
-            check_limit(
-                a as usize + 1,
-                MAX_BANK,
-                "compact bank including call window",
-            )
-            .map_err(|e| function_error(self.function, span, e))?;
-            self.asm.op(op, Operands::Ab { a, b: src.index }, span)?;
-        }
-        self.max_out.refs = self.max_out.refs.max(window.refs);
-        self.max_out.scalars = self.max_out.scalars.max(window.scalars);
+        let [ref_base, scalar_base] = self.stage(
+            args.iter()
+                .enumerate()
+                .map(|(index, &arg)| (arg, &callee.semantic.params[&index])),
+            "direct call argument type",
+            span,
+        )?;
         self.asm.op(
             Opcode::CallDirect,
             Operands::CallDirect {
-                ref_base: if window.refs == 0 { 0 } else { ref_base },
-                scalar_base: if window.scalars == 0 { 0 } else { scalar_base },
+                ref_base,
+                scalar_base,
                 result,
                 target: self
                     .links
@@ -489,14 +621,298 @@ impl Lowering<'_, '_> {
         Ok(())
     }
 
+    fn make_struct(
+        &mut self,
+        dst: MirValue,
+        nominal: &NominalTy,
+        fields: &[StructFieldInit],
+        span: Span,
+    ) -> Result<(), EmitError> {
+        let (index, layout) = self
+            .links
+            .structure(self.module, nominal)
+            .ok_or_else(|| self.unsupported(span, "exact local struct layout"))?;
+        let index = self.layout_index(index, "compact struct layout index", span)?;
+        // Expressions were already evaluated by MIR. Only the copies into the
+        // two outgoing banks are reordered to follow the declaration.
+        let mut ordered: Vec<_> = fields.iter().collect();
+        ordered.sort_unstable_by_key(|field| field.slot);
+        if ordered.len() != layout.fields.len()
+            || ordered.iter().enumerate().any(|(i, field)| field.slot != i)
+        {
+            return Err(self.unsupported(span, "complete struct initializer"));
+        }
+        let [ref_base, scalar_base] = self.stage(
+            ordered
+                .into_iter()
+                .zip(&layout.fields)
+                .map(|(input, field)| (input.value, &field.ty)),
+            "struct field exact type",
+            span,
+        )?;
+        self.asm.op(
+            Opcode::MakeStruct,
+            Operands::Construct {
+                ref_base,
+                scalar_base,
+                dst: self.slots.value(dst).index,
+                layout: index,
+                variant: None,
+            },
+            span,
+        )
+    }
+
+    fn make_enum(
+        &mut self,
+        dst: MirValue,
+        nominal: &NominalTy,
+        variant: usize,
+        fields: &[MirValue],
+        span: Span,
+    ) -> Result<(), EmitError> {
+        let (index, layout) = self
+            .links
+            .enumeration(self.module, nominal)
+            .ok_or_else(|| self.unsupported(span, "exact local enum layout"))?;
+        let index = self.layout_index(index, "compact enum layout index", span)?;
+        let target = layout
+            .variants
+            .get(variant)
+            .ok_or_else(|| self.unsupported(span, "declared enum variant"))?;
+        if target.payload.len() != fields.len() {
+            return Err(self.unsupported(span, "incomplete enum initializer"));
+        }
+        let opcode = if target.reports_failure {
+            if variant != 1 || nominal.declaration != result_declaration() {
+                return Err(self.unsupported(span, "noncanonical failure-reporting enum"));
+            }
+            Opcode::MakeResultErr
+        } else {
+            Opcode::MakeEnum
+        };
+        let variant = self.layout_index(variant, "compact enum variant index", span)?;
+        let [ref_base, scalar_base] = self.stage(
+            fields.iter().copied().zip(&target.payload),
+            "enum payload exact type",
+            span,
+        )?;
+        self.asm.op(
+            opcode,
+            Operands::Construct {
+                ref_base,
+                scalar_base,
+                dst: self.slots.value(dst).index,
+                layout: index,
+                variant: Some(variant),
+            },
+            span,
+        )
+    }
+
+    fn struct_field(
+        &mut self,
+        write: bool,
+        value: MirValue,
+        base: MirValue,
+        field: &AggregateFieldRef,
+        span: Span,
+    ) -> Result<(), EmitError> {
+        let (index, layout) = self
+            .links
+            .structure(self.module, &field.owner)
+            .ok_or_else(|| self.unsupported(span, "exact local struct layout"))?;
+        let member = layout
+            .fields
+            .get(field.slot)
+            .filter(|member| !member.ty.is_never())
+            .ok_or_else(|| self.unsupported(span, "missing or uninhabited struct field"))?;
+        if write && !member.mutable {
+            return Err(self.unsupported(span, "write to immutable struct field"));
+        }
+        let layout = self.layout_index(index, "compact struct layout index", span)?;
+        let field = self.layout_index(field.slot, "compact struct field index", span)?;
+        let receiver = self.slots.value(base).index;
+        let value = self.slots.value(value);
+        let (opcode, operands) = if write {
+            let opcode = match value.bank {
+                SlotBank::Ref => Opcode::SetStructFieldRef,
+                SlotBank::Scalar => Opcode::SetStructFieldScalar,
+            };
+            (
+                opcode,
+                Operands::StructFieldWrite {
+                    receiver,
+                    src: value.index,
+                    layout,
+                    field,
+                },
+            )
+        } else {
+            let opcode = match value.bank {
+                SlotBank::Ref => Opcode::GetStructFieldRef,
+                SlotBank::Scalar => Opcode::GetStructFieldScalar,
+            };
+            (
+                opcode,
+                Operands::AggregateRead {
+                    receiver,
+                    dst: value.index,
+                    layout,
+                    member: AggregateMember::Field(field),
+                },
+            )
+        };
+        self.asm.op(opcode, operands, span)
+    }
+
+    fn enum_read(
+        &mut self,
+        [dst, receiver]: [MirValue; 2],
+        nominal: &NominalTy,
+        variant: usize,
+        field: Option<usize>,
+        span: Span,
+    ) -> Result<(), EmitError> {
+        let (index, layout) = self
+            .links
+            .enumeration(self.module, nominal)
+            .ok_or_else(|| self.unsupported(span, "exact local enum layout"))?;
+        let index = self.layout_index(index, "compact enum layout index", span)?;
+        let target = layout
+            .variants
+            .get(variant)
+            .ok_or_else(|| self.unsupported(span, "declared enum variant"))?;
+        let variant = self.layout_index(variant, "compact enum variant index", span)?;
+        let (scalar, reference, member) = if let Some(field) = field {
+            if !target.payload.get(field).is_some_and(|ty| !ty.is_never()) {
+                return Err(self.unsupported(span, "missing or uninhabited enum payload"));
+            }
+            check_limit(field, u8::MAX as usize, "compact enum payload position")
+                .map_err(|e| function_error(self.function, span, e))?;
+            (
+                Opcode::GetEnumPayloadScalar,
+                Opcode::GetEnumPayloadRef,
+                AggregateMember::Payload {
+                    variant,
+                    field: field as u32,
+                },
+            )
+        } else {
+            (
+                Opcode::TestEnumVariant,
+                Opcode::TestEnumVariant,
+                AggregateMember::Variant(variant),
+            )
+        };
+        let dst = self.slots.value(dst);
+        let opcode = match dst.bank {
+            SlotBank::Ref => reference,
+            SlotBank::Scalar => scalar,
+        };
+        self.asm.op(
+            opcode,
+            Operands::AggregateRead {
+                receiver: self.slots.value(receiver).index,
+                dst: dst.index,
+                layout: index,
+                member,
+            },
+            span,
+        )
+    }
+
+    fn layout_index(
+        &self,
+        index: usize,
+        resource: &'static str,
+        span: Span,
+    ) -> Result<u32, EmitError> {
+        check_limit(index, u16::MAX as usize, resource)
+            .map_err(|e| function_error(self.function, span, e))?;
+        Ok(index as u32)
+    }
+
+    fn stage<'a>(
+        &mut self,
+        inputs: impl Iterator<Item = (MirValue, &'a Ty)>,
+        mismatch: &'static str,
+        span: Span,
+    ) -> Result<[u32; 2], EmitError> {
+        self.stage_carriers(
+            inputs.map(|(value, ty)| (value, SlotType::Value(ty.clone()))),
+            mismatch,
+            span,
+        )
+    }
+
+    fn stage_carriers(
+        &mut self,
+        inputs: impl Iterator<Item = (MirValue, SlotType)>,
+        mismatch: &'static str,
+        span: Span,
+    ) -> Result<[u32; 2], EmitError> {
+        let ref_base = self.slots.refs.len() as u32;
+        let scalar_base = self.slots.scalars.len() as u32;
+        let mut window = Window::default();
+        // MIR already evaluated the inputs. Emit only window copies before the consumer.
+        for (arg, expected) in inputs {
+            check_cancel(self.cancel)?;
+            if expected.semantic_type().is_never() {
+                return Err(self.unsupported(span, "uninhabited outgoing window input"));
+            }
+            let src = self.slots.value(arg);
+            if self.slots.ty(src) != &expected {
+                return Err(self.unsupported(span, mismatch));
+            }
+            let (base, op) = match src.bank {
+                SlotBank::Ref => (ref_base, Opcode::MoveToOutRef),
+                SlotBank::Scalar => (scalar_base, Opcode::MoveToOutScalar),
+            };
+            let a = base + window.next(src.bank);
+            check_limit(
+                a as usize + 1,
+                MAX_BANK,
+                "compact bank including outgoing window",
+            )
+            .map_err(|e| function_error(self.function, span, e))?;
+            self.asm.op(op, Operands::Ab { a, b: src.index }, span)?;
+        }
+        self.max_out.refs = self.max_out.refs.max(window.refs);
+        self.max_out.scalars = self.max_out.scalars.max(window.scalars);
+        Ok([
+            if window.refs == 0 { 0 } else { ref_base },
+            if window.scalars == 0 { 0 } else { scalar_base },
+        ])
+    }
+
     fn terminator(
         &mut self,
         term: &Terminator,
+        tail: Option<&TailKind>,
         edges: &Edges,
         labels: &[Label],
         span: Span,
         cancel: &CancellationToken,
     ) -> Result<(), EmitError> {
+        if let Some(TailKind::Switch {
+            selector,
+            cases,
+            default,
+        }) = tail
+        {
+            let mut targets = Vec::with_capacity(cases.len());
+            for &(choice, target) in cases {
+                check_cancel(cancel)?;
+                targets.push((choice, labels[target.index()]));
+            }
+            return self.asm.switch(
+                self.slots.value(*selector).index,
+                targets,
+                labels[default.index()],
+                span,
+            );
+        }
         match *term {
             Terminator::Jump(target) => self.edge(&edges[0], labels[target.index()], span, cancel),
             Terminator::Branch {
@@ -504,9 +920,44 @@ impl Lowering<'_, '_> {
                 then_block,
                 else_block,
             } => {
+                if let Some(TailKind::Loop {
+                    opcode,
+                    index,
+                    limit,
+                    step,
+                    head,
+                    update,
+                    back_edge,
+                }) = tail
+                {
+                    self.asm.relative(
+                        Relative::Loop {
+                            opcode: *opcode,
+                            index: self.slots.local(*index).index,
+                            limit: self.slots.local(*limit).index,
+                            step: *step,
+                            back_edge: *back_edge,
+                        },
+                        labels[head.index()],
+                        *update,
+                    )?;
+                    return self.edge(&edges[1], labels[else_block.index()], span, cancel);
+                }
                 let else_edge = self.asm.label();
-                self.asm
-                    .transfer(else_edge, Some(self.slots.value(cond).index), span);
+                if let Some(TailKind::Compare { lhs, rhs }) = tail {
+                    let lhs = self.slots.value(*lhs).index;
+                    let branch = match *rhs {
+                        CompareRhs::Value(rhs) => Relative::Compare {
+                            lhs,
+                            rhs: self.slots.value(rhs).index,
+                        },
+                        CompareRhs::Immediate(imm) => Relative::CompareImm { lhs, imm },
+                    };
+                    self.asm.relative(branch, else_edge, span)?;
+                } else {
+                    self.asm
+                        .transfer(else_edge, Some(self.slots.value(cond).index), span);
+                }
                 self.edge(&edges[0], labels[then_block.index()], span, cancel)?;
                 self.asm.bind(else_edge);
                 self.edge(&edges[1], labels[else_block.index()], span, cancel)

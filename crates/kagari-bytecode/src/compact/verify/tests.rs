@@ -1,4 +1,5 @@
 mod async_cases;
+mod tail_cases;
 
 use super::{
     Budget, VerifyError,
@@ -7,11 +8,14 @@ use super::{
 };
 use crate::{
     compact::{
+        catalog::graph::Graph,
         program::{
             CompactFunction, CompactModule, CompactProgram, DebugLocal, FuncDebugInfo, Origin,
             PcOrigin, SlotBank, SlotType, SwitchCase, SwitchTable, TypedConstant,
         },
-        word::{CompactOp, DecodedInstruction, Opcode, Operands, ResultSlot, encode},
+        word::{
+            AggregateMember, CompactOp, DecodedInstruction, Opcode, Operands, ResultSlot, encode,
+        },
     },
     instruction::ConstantOperand,
     program::ModuleRef,
@@ -33,6 +37,7 @@ use kagari_exec::{
         ConcreteFunctionIdentity,
         named::{NamedContract, NamedDeclaration},
     },
+    layout::{EnumLayout, EnumVariantLayout},
     source::{
         AuthoredDeclaration, AuthoredKind,
         manifest::{SourceDocumentAnchor, SourceManifest},
@@ -43,7 +48,8 @@ use kagari_types::{
     callable::Signature,
     declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
-    ty::Ty,
+    ty::{NominalTy, Ty},
+    variant::VariantShape,
     visibility::Visibility,
 };
 
@@ -126,8 +132,108 @@ fn check(program: &CompactProgram) -> Result<Vec<DecodedInstruction>, VerifyErro
 fn check_body(program: &CompactProgram, index: usize) -> Result<VerifiedBody, VerifyError> {
     let cancel = CancellationToken::default();
     let mut budget = Budget::new(&cancel);
-    let mut product = Product::new(program, &budget).unwrap();
-    verify_function(&mut product, &program.functions[index], &mut budget)
+    let closures = super::closures::collect(program, &cancel)?;
+    let graph = Graph::new(program, &cancel)?;
+    let mut product = Product::new(graph, &closures, &budget).unwrap();
+    verify_function(&mut product, index, &mut budget)
+}
+
+#[test]
+fn empty_construction_consumes_staged_inputs_and_enum_tag_has_exact_type() {
+    let mut program = fixture(&[BuiltinType::I32], &[BuiltinType::U32], BuiltinType::U32);
+    let module = &mut program.modules[0];
+    let declaration = DefinitionId::root(module.identity.clone())
+        .unwrap()
+        .child(DefinitionKind::Enum, "Either", 0)
+        .unwrap();
+    module.enumerations.push(EnumLayout {
+        declaration: declaration.clone(),
+        arguments: vec![],
+        variants: vec![
+            EnumVariantLayout {
+                reports_failure: false,
+                shape: VariantShape::Positional,
+                declaration: declaration
+                    .child(DefinitionKind::Variant, "Empty", 0)
+                    .unwrap(),
+                payload: vec![],
+            },
+            EnumVariantLayout {
+                reports_failure: false,
+                shape: VariantShape::Positional,
+                declaration: declaration
+                    .child(DefinitionKind::Variant, "Item", 0)
+                    .unwrap(),
+                payload: vec![Ty::builtin(BuiltinType::I32)],
+            },
+        ],
+    });
+    let body = &mut program.functions[0];
+    body.refs.push(SlotType::Value(Ty::enumeration(NominalTy {
+        declaration,
+        arguments: vec![],
+        associated_types: Default::default(),
+    })));
+    body.max_out_scalars = 1;
+    let stage = Operands::Ab { a: 2, b: 0 };
+    emit(body, Opcode::MoveToOutScalar, stage);
+    with_origin(
+        body,
+        Opcode::MakeEnum,
+        Operands::Construct {
+            ref_base: 0,
+            scalar_base: 0,
+            dst: 0,
+            layout: 0,
+            variant: Some(0),
+        },
+    );
+    let rest = body.clone();
+    let append = |body: &mut CompactFunction| {
+        with_origin(
+            body,
+            Opcode::MakeEnum,
+            Operands::Construct {
+                ref_base: 0,
+                scalar_base: 2,
+                dst: 0,
+                layout: 0,
+                variant: Some(1),
+            },
+        );
+        with_origin(
+            body,
+            Opcode::EnumTag,
+            Operands::AggregateRead {
+                receiver: 0,
+                dst: 1,
+                layout: 0,
+                member: AggregateMember::Tag,
+            },
+        );
+        with_origin(body, Opcode::ReturnScalar, Operands::A { a: 1 });
+    };
+    append(body);
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "uninitialized or mistyped aggregate input"
+        ))
+    );
+
+    let body = &mut program.functions[0];
+    *body = rest;
+    emit(body, Opcode::MoveToOutScalar, stage);
+    append(body);
+    assert!(check(&program).is_ok());
+
+    let body = &mut program.functions[0];
+    body.scalars[1] = SlotType::Value(Ty::builtin(BuiltinType::I32));
+    body.signature.result = Ty::builtin(BuiltinType::I32);
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct("local operand exact type"))
+    );
 }
 
 #[test]
@@ -351,6 +457,12 @@ fn direct_call_checks_dependency_visibility_and_sync_body_kind() {
     program.functions[1].identity.declaration = named.declaration.clone();
     provider.contract.named_declarations.push(named);
     program.modules.push(provider);
+    // Both modules are installed, but only the root can initially see the provider.
+    let mut root = program.modules[0].clone();
+    root.identity = ModuleIdentity::single_file("root");
+    root.dependencies = vec![ModuleRef::new(0), ModuleRef::new(1)];
+    program.root = ModuleRef::new(2);
+    program.modules.push(root);
     assert_eq!(
         check(&program),
         Err(VerifyError::InvalidProduct("direct call target dependency"))
@@ -543,43 +655,210 @@ fn checked_i32_immediates_require_exact_slots_and_an_origin() {
 }
 
 #[test]
+fn fused_branches_require_exact_scalar_types_and_initialized_loop_inputs() {
+    let mut program = fixture(
+        &[BuiltinType::I32, BuiltinType::I64],
+        &[BuiltinType::I32],
+        BuiltinType::Unit,
+    );
+    let body = &mut program.functions[0];
+    with_origin(body, Opcode::Poll, Operands::None);
+    let loop_pc = with_origin(
+        body,
+        Opcode::ForLoopI32,
+        Operands::ForLoop {
+            index: 0,
+            limit: 1,
+            step: -1,
+            offset: -1,
+        },
+    );
+    body.debug.origins.push(PcOrigin {
+        pc: loop_pc + 1,
+        origin: Origin::Synthetic,
+    });
+    with_origin(body, Opcode::ReturnUnit, Operands::None);
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct("local operand exact type"))
+    );
+    let body = &mut program.functions[0];
+    let words = encode(
+        Opcode::ForLoopI32,
+        Operands::ForLoop {
+            index: 0,
+            limit: 2,
+            step: -1,
+            offset: -1,
+        },
+    )
+    .unwrap();
+    body.words[loop_pc as usize..loop_pc as usize + 2].copy_from_slice(words.as_words());
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct("read of uninitialized local"))
+    );
+    let body = &mut program.functions[0];
+    body.debug.origins.retain(|origin| origin.pc != loop_pc + 1);
+    let words = encode(
+        Opcode::JumpIfLtI32,
+        Operands::CompareBranch {
+            lhs: 0,
+            rhs: 1,
+            invert: false,
+            offset: 2,
+        },
+    )
+    .unwrap();
+    body.words[loop_pc as usize..loop_pc as usize + 2].copy_from_slice(words.as_words());
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct("local operand exact type"))
+    );
+}
+
+#[test]
+fn wide_loop_requires_exactly_one_origin_at_the_non_executable_extension() {
+    let mut program = fixture(&[BuiltinType::I32; 257], &[], BuiltinType::Unit);
+    let body = &mut program.functions[0];
+    with_origin(body, Opcode::Poll, Operands::None);
+    let lp = with_origin(
+        body,
+        Opcode::ForLoopI32,
+        Operands::ForLoop {
+            index: 256,
+            limit: 0,
+            step: 1,
+            offset: -1,
+        },
+    );
+    let ext = lp + 2;
+    body.debug.origins.push(PcOrigin {
+        pc: ext,
+        origin: Origin::Synthetic,
+    });
+    let ret = with_origin(body, Opcode::ReturnUnit, Operands::None);
+    let code = check(&program).unwrap();
+    assert_eq!(code[1].for_loop_back_edge_origin_pc(), Some(ext as usize));
+    assert_eq!(code[1].next_pc, ret as usize);
+    assert!(code.iter().all(|op| op.start_pc != ext as usize));
+
+    let mut missing = program.clone();
+    missing.functions[0].debug.origins.remove(2);
+    assert_eq!(
+        check(&missing),
+        Err(VerifyError::InvalidProduct(
+            "missing required ForLoop back-edge origin"
+        ))
+    );
+
+    let mut primary = program.clone();
+    primary.functions[0].debug.origins[2].pc = lp + 1;
+    assert_eq!(
+        check(&primary),
+        Err(VerifyError::InvalidProduct(
+            "origin PC is not an increasing instruction start or ForLoop extension"
+        ))
+    );
+
+    let mut duplicate = program;
+    duplicate.functions[0].debug.origins.insert(
+        2,
+        PcOrigin {
+            pc: ext,
+            origin: Origin::Synthetic,
+        },
+    );
+    assert_eq!(
+        check(&duplicate),
+        Err(VerifyError::InvalidProduct(
+            "origin PC is not an increasing instruction start or ForLoop extension"
+        ))
+    );
+}
+
+#[test]
+fn an_origin_on_another_instruction_extension_is_not_a_back_edge_origin() {
+    let mut program = fixture(&[], &[], BuiltinType::Unit);
+    let body = &mut program.functions[0];
+    with_origin(body, Opcode::Poll, Operands::None);
+    let jump = with_origin(body, Opcode::JumpBackLong, Operands::Jump { offset: -1 });
+    with_origin(body, Opcode::ReturnUnit, Operands::None);
+    assert!(check(&program).is_ok());
+    program.functions[0].debug.origins.insert(
+        2,
+        PcOrigin {
+            pc: jump + 1,
+            origin: Origin::Synthetic,
+        },
+    );
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "origin PC is not an increasing instruction start or ForLoop extension"
+        ))
+    );
+}
+
+#[test]
+fn string_slots_alone_do_not_authorize_builtin_display() {
+    let mut program = fixture(&[BuiltinType::String], &[], BuiltinType::String);
+    let body = &mut program.functions[0];
+    body.refs.append(&mut body.scalars);
+    with_origin(body, Opcode::DisplayString, Operands::Ab { a: 0, b: 0 });
+    with_origin(body, Opcode::ReturnRef, Operands::A { a: 0 });
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct(
+            "missing checked String Display authority"
+        ))
+    );
+}
+
+#[test]
+fn i64_comparison_and_loop_do_not_accept_i32_operands() {
+    let mut program = fixture(
+        &[BuiltinType::I64, BuiltinType::I32],
+        &[BuiltinType::Bool],
+        BuiltinType::Unit,
+    );
+    let body = &mut program.functions[0];
+    with_origin(body, Opcode::Poll, Operands::None);
+    let cmp = emit(body, Opcode::LtI64, Operands::Abc { a: 2, b: 0, c: 1 });
+    with_origin(body, Opcode::ReturnUnit, Operands::None);
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct("local operand exact type"))
+    );
+    let body = &mut program.functions[0];
+    body.words.truncate(cmp as usize);
+    body.debug.origins.truncate(1);
+    with_origin(
+        body,
+        Opcode::ForLoopI64,
+        Operands::ForLoop {
+            index: 0,
+            limit: 1,
+            step: 1,
+            offset: -1,
+        },
+    );
+    with_origin(body, Opcode::ReturnUnit, Operands::None);
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct("local operand exact type"))
+    );
+}
+
+#[test]
 fn dead_code_still_requires_known_supported_words() {
     let imm = Operands::AluImm {
         dst: 0,
         lhs: 0,
         imm: 1,
     };
-    let loop_ = Operands::ForLoop {
-        index: 0,
-        limit: 0,
-        step: 1,
-        offset: -1,
-    };
     let mut program = fixture(&[], &[BuiltinType::I64], BuiltinType::Unit);
-    for (opcode, operands) in [
-        (Opcode::AddI64Imm, imm),
-        (Opcode::SubI64Imm, imm),
-        (
-            Opcode::JumpIfLtI32,
-            Operands::CompareBranch {
-                lhs: 0,
-                rhs: 0,
-                invert: false,
-                offset: 2,
-            },
-        ),
-        (
-            Opcode::JumpIfLtI32Imm,
-            Operands::CompareBranchImm {
-                lhs: 0,
-                imm: 1,
-                invert: false,
-                offset: 2,
-            },
-        ),
-        (Opcode::ForLoopI32, loop_),
-        (Opcode::ForLoopI64, loop_),
-    ] {
+    for (opcode, operands) in [(Opcode::AddI64Imm, imm), (Opcode::SubI64Imm, imm)] {
         let body = &mut program.functions[0];
         body.words.clear();
         body.debug.origins.clear();

@@ -1,0 +1,359 @@
+use std::sync::Arc;
+
+use kagari_core_source::include_foundation;
+use kagari_exec::exec_types::ConcreteFunctionIdentity;
+
+use crate::kernel::heap::error_origins::ErrorTrace;
+
+use super::{
+    Argument, CallFrame, CancellationToken, CheckedCompilation, CompactProgram, Execution,
+    ExecutionError, Fault, GcError, GcHeap, GcSlot, Limits, MirLoweringOptions, Opcode,
+    ProgramImage, Scratch, SemanticDb, SharedProgram, SourceFile, SourceSnapshot, TypedRoot, Value,
+    VerifiedCompactProgram, Vm, assert_idle, compact_emit, lower_program_to_mir, wire,
+};
+
+const RESULT: &str =
+    include_str!("../../../../../kagari-compiler/tests/fixtures/compact-result.kgr");
+const SOURCE_URI: &str = "compact-result.kgr";
+
+fn compile(source: &str, cancel: &CancellationToken) -> VerifiedCompactProgram {
+    VerifiedCompactProgram::new(compile_draft(source, cancel), cancel).unwrap()
+}
+
+fn compile_draft(source: &str, cancel: &CancellationToken) -> CompactProgram {
+    let main = Arc::new(SourceFile::new(SOURCE_URI, source));
+    let root = main.id();
+    let sources = include_foundation(SourceSnapshot::single_file(main), cancel).unwrap();
+    // Match the compact compiler fixture's real foundation dependency closure.
+    let sources = sources
+        .project_modules(
+            |file| {
+                let module = file.module_identity();
+                (file.id() == root
+                    || module.package().as_str() == "kagari-core"
+                        && matches!(module.segment(0), Some("result" | "ops" | "convert")))
+                .then(|| module.clone())
+            },
+            sources.packages().clone(),
+            cancel,
+        )
+        .unwrap();
+    let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
+    let checked = snapshot.check_program(root, cancel).unwrap();
+    let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
+    let mir = lower_program_to_mir(&input, &MirLoweringOptions::default()).unwrap();
+    let product = compact_emit::emit(&mir, cancel).unwrap();
+    let bytes = wire::encode(&product, cancel).unwrap();
+    wire::decode(&bytes, cancel).unwrap()
+}
+
+fn identity(product: &VerifiedCompactProgram, name: &str) -> ConcreteFunctionIdentity {
+    product
+        .program()
+        .functions
+        .iter()
+        .find(|body| body.identity.declaration.name() == Some(name))
+        .unwrap()
+        .identity
+        .clone()
+}
+
+fn rooted(value: Value) -> TypedRoot {
+    let Value::Ref(value) = value else {
+        panic!("expected a Result object")
+    };
+    value
+}
+
+fn trace(heap: &GcHeap, slot: GcSlot) -> Option<&Arc<ErrorTrace>> {
+    // SAFETY: test callers resolve a root or read a live verified frame slot.
+    unsafe { heap.error_trace(slot) }
+}
+
+fn run_observed(
+    vm: &mut Vm,
+    image: &Arc<ProgramImage>,
+    function: &ConcreteFunctionIdentity,
+    cancel: &CancellationToken,
+    mut observe: impl FnMut(&mut GcHeap, &mut Scratch, CallFrame, Opcode),
+) -> Result<Value, ExecutionError> {
+    let mut scratch = Scratch::default();
+    let value = Execution {
+        image,
+        scratch: &mut scratch,
+        heap: &mut vm.heap,
+        statics: &mut vm.statics,
+        limits: vm.limits,
+        cancel,
+        before_instruction: Some(&mut observe),
+    }
+    .run(
+        image.function_ref(function).unwrap(),
+        &[Argument::Scalar(1)],
+    );
+    assert_idle(&scratch);
+    value
+}
+
+fn transfer_slots(image: &ProgramImage, frame: CallFrame) -> (usize, usize, usize) {
+    let body = image.function(frame.function).unwrap();
+    let instruction = body.instruction(frame.word_pc());
+    assert!(matches!(
+        instruction.opcode,
+        Opcode::MakeErrResidual | Opcode::ForwardErrOrigin
+    ));
+    let lanes = instruction.lanes;
+    let local = |register| frame.ref_base as usize + register as usize;
+    (local(lanes.a()), local(lanes.b()), local(lanes.c()))
+}
+
+fn assert_payload(heap: &GcHeap, result: &TypedRoot, ordinal: u16, payload: u64) {
+    let slot = heap.root_slot(&result.root).unwrap();
+    // SAFETY: the supplied Result lease belongs to this heap and is live.
+    unsafe {
+        assert_eq!(heap.layout_tag(slot).unwrap(), ordinal);
+        assert_eq!(heap.scalars(slot).unwrap(), [payload]);
+    }
+}
+
+#[test]
+fn authored_try_preserves_the_original_trace_and_replacement_across_both_transfers() {
+    let cancel = CancellationToken::default();
+    let product = compile(RESULT, &cancel);
+    let propagate = identity(&product, "propagate");
+    let image = ProgramImage::link(product, &cancel).unwrap();
+    let named = image.bind_named(&propagate).unwrap();
+    let retired = Arc::downgrade(&image);
+    let shared = Arc::new(SharedProgram::new(image.clone()));
+    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut first = None::<Arc<ErrorTrace>>;
+    let mut pending = None;
+    let mut transfers = Vec::new();
+    let result = rooted(
+        run_observed(
+            &mut vm,
+            &image,
+            &propagate,
+            &cancel,
+            |heap, scratch, frame, op| {
+                if let Some((function, dst, replacement)) = pending.take() {
+                    assert_eq!(frame.function, function);
+                    assert_eq!(scratch.refs[dst], replacement);
+                    assert!(Arc::ptr_eq(
+                        trace(heap, replacement).unwrap(),
+                        first.as_ref().unwrap()
+                    ));
+                }
+                if matches!(op, Opcode::MakeErrResidual | Opcode::ForwardErrOrigin) {
+                    let (dst, original, replacement) = transfer_slots(&image, frame);
+                    let original = trace(heap, scratch.refs[original]).unwrap();
+                    let first = first.get_or_insert_with(|| original.clone());
+                    assert!(Arc::ptr_eq(first, original));
+                    let replacement = scratch.refs[replacement];
+                    assert!(!Arc::ptr_eq(first, trace(heap, replacement).unwrap()));
+                    pending = Some((frame.function, dst, replacement));
+                    transfers.push(op);
+                }
+            },
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        transfers,
+        [Opcode::MakeErrResidual, Opcode::ForwardErrOrigin]
+    );
+    assert!(pending.is_none());
+    let first = first.unwrap();
+    assert_eq!(first.omitted_frames, 0);
+    assert_eq!(first.frames.len(), 2);
+    assert!(first.frames.iter().all(|frame| !frame.tail_calls_elided));
+    let original = &first.frames[0];
+    assert_eq!(original.function.declaration.name(), Some("origin"));
+    assert_eq!(
+        first.frames[1].function.declaration.name(),
+        Some("propagate")
+    );
+    assert_eq!(original.epoch, image.epoch());
+    assert_eq!(original.image_id, image.image_id());
+    let origin_body = image
+        .function(image.function_ref(&original.function).unwrap())
+        .unwrap();
+    assert_eq!(
+        origin_body.instruction(original.pc).opcode,
+        Opcode::MakeResultErr
+    );
+    let source = original.source.as_ref().unwrap();
+    assert!(source.uri.ends_with(SOURCE_URI));
+    assert_eq!(
+        &RESULT[source.span.start as usize..source.span.end as usize],
+        "Err(42)"
+    );
+    assert_eq!(
+        source.fingerprint,
+        image
+            .source_document(match origin_body.origin(original.pc).unwrap() {
+                super::Origin::Source { file, .. } => *file,
+                super::Origin::Synthetic => panic!("authored constructor must carry source"),
+            })
+            .unwrap()
+            .fingerprint,
+    );
+    assert_payload(&vm.heap, &result, 1, 42);
+    let slot = vm.heap.root_slot(&result.root).unwrap();
+    assert!(Arc::ptr_eq(trace(&vm.heap, slot).unwrap(), &first));
+
+    let next = shared
+        .prepare(&cancel, |_| {
+            Ok(compile_draft(
+                &RESULT.replace("Err(42)", "Err(77)"),
+                &cancel,
+            ))
+        })
+        .unwrap();
+    shared.publish(next).unwrap();
+    drop(image);
+    let good = rooted(
+        vm.run_named(&named, &[Argument::Scalar(0)], &cancel)
+            .unwrap(),
+    );
+    assert_payload(&vm.heap, &good, 0, 2);
+    assert!(trace(&vm.heap, vm.heap.root_slot(&good.root).unwrap()).is_none());
+    assert!(
+        retired.upgrade().is_none(),
+        "the error trace must not retain retired code"
+    );
+    // SAFETY: execution is idle; the two external roots hold the results.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    assert_eq!(vm.heap.error_trace_count(), 1);
+    assert!(Arc::ptr_eq(trace(&vm.heap, slot).unwrap(), &first));
+    assert_eq!(
+        &RESULT[source.span.start as usize..source.span.end as usize],
+        "Err(42)"
+    );
+}
+
+#[test]
+fn transfer_checks_both_actual_ordinals_and_copies_absence_exactly() {
+    let cancel = CancellationToken::default();
+    let product = compile(RESULT, &cancel);
+    let propagate = identity(&product, "propagate");
+    let image = ProgramImage::link(product, &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.clone(), Limits::default());
+    let named = image.bind_named(&propagate).unwrap();
+    let ok = rooted(
+        vm.run_named(&named, &[Argument::Scalar(0)], &cancel)
+            .unwrap(),
+    );
+    let ok_slot = vm.heap.root_slot(&ok.root).unwrap();
+    for transfer in [Opcode::MakeErrResidual, Opcode::ForwardErrOrigin] {
+        let Err(error) = run_observed(
+            &mut vm,
+            &image,
+            &propagate,
+            &cancel,
+            |_heap, scratch, frame, op| {
+                if op == transfer {
+                    let (_, original, replacement) = transfer_slots(&image, frame);
+                    // Substitute a valid value of the same regular Result type,
+                    // not a malformed value or an impossible residual Ok(!).
+                    let regular = if op == Opcode::MakeErrResidual {
+                        original
+                    } else {
+                        replacement
+                    };
+                    scratch.refs[regular] = ok_slot;
+                }
+            },
+        ) else {
+            panic!("a same-type Ok must fail the dynamic ordinal check")
+        };
+        assert!(matches!(
+            error.fault,
+            Fault::WrongEnumVariant {
+                expected: 1,
+                actual: 0
+            }
+        ));
+        let location = error.location.unwrap();
+        let body = image.function(location.function).unwrap();
+        assert_eq!(body.instruction(location.pc).opcode, transfer);
+        assert!(trace(&vm.heap, ok_slot).is_none());
+    }
+
+    // Model a same-heap Result whose origin is unavailable. Keep it live while
+    // both authored transfers overwrite their freshly captured replacements.
+    let absent = vm.heap.alloc_leaf(1, &[42]).unwrap();
+    // SAFETY: this is the just-allocated canonical Err scalar tail.
+    let _lease = unsafe { vm.heap.root(absent) }.unwrap();
+    let result = rooted(
+        run_observed(
+            &mut vm,
+            &image,
+            &propagate,
+            &cancel,
+            |_heap, scratch, frame, op| {
+                if op == Opcode::MakeErrResidual {
+                    let (_, original, _) = transfer_slots(&image, frame);
+                    scratch.refs[original] = absent;
+                }
+            },
+        )
+        .unwrap(),
+    );
+    assert_payload(&vm.heap, &result, 1, 42);
+    assert!(trace(&vm.heap, vm.heap.root_slot(&result.root).unwrap()).is_none());
+}
+
+#[test]
+fn failed_allocation_and_failed_mark_leave_only_valid_weak_keys_for_the_next_gc() {
+    let cancel = CancellationToken::default();
+    let product = compile(RESULT, &cancel);
+    let origin = identity(&product, "origin");
+    let image = ProgramImage::link(product, &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.clone(), Limits::default());
+    let named = image.bind_named(&origin).unwrap();
+    let kept = rooted(
+        vm.run_named(&named, &[Argument::Scalar(1)], &cancel)
+            .unwrap(),
+    );
+    let orphan = rooted(
+        vm.run_named(&named, &[Argument::Scalar(1)], &cancel)
+            .unwrap(),
+    );
+    let old_slot = vm.heap.root_slot(&orphan.root).unwrap();
+    let old_trace = Arc::downgrade(trace(&vm.heap, old_slot).unwrap());
+    drop(orphan);
+
+    let Err(error) = run_observed(&mut vm, &image, &origin, &cancel, |heap, _, _, op| {
+        if op == Opcode::MakeResultErr {
+            heap.fail_object_allocation = true;
+        }
+    }) else {
+        panic!("expected construction allocation failure")
+    };
+    assert!(matches!(
+        error.fault,
+        Fault::Heap(GcError::AllocationFailure)
+    ));
+    assert_eq!(vm.heap.error_trace_count(), 2);
+
+    let kept_slot = vm.heap.root_slot(&kept.root).unwrap();
+    // SAFETY: the kept lease is still live; the carrier is supplied as a root.
+    let carrier = unsafe { vm.heap.alloc(0, &[kept_slot], &[]) }.unwrap();
+    vm.heap.fail_mark_growth = true;
+    // SAFETY: no VM stack is active; the carrier is freshly allocated here.
+    assert_eq!(
+        unsafe { vm.heap.collect(&[carrier]) },
+        Err(GcError::AllocationFailure)
+    );
+    assert!(old_trace.upgrade().is_some());
+    assert_eq!(vm.heap.error_trace_count(), 2);
+    // SAFETY: failed marking freed nothing, and the same carrier is still live.
+    unsafe { vm.heap.collect(&[carrier]) }.unwrap();
+    assert_eq!(vm.heap.error_trace_count(), 1);
+    assert!(old_trace.upgrade().is_none());
+    assert!(trace(&vm.heap, kept_slot).is_some());
+    let reused = vm.heap.alloc_leaf(1, &[99]).unwrap();
+    assert_eq!(reused, old_slot);
+    assert!(trace(&vm.heap, reused).is_none());
+}

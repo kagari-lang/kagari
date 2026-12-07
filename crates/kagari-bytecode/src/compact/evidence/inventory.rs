@@ -1,22 +1,20 @@
 use crate::compact::{
-    catalog::{check, graph::Graph, require},
+    catalog::{check, direct_script, graph::Graph, interfaces, local_callable_owner, require},
     evidence::{canonical::Context, update_error},
-    verify::VerifyError,
+    verify::{ClosureEntry, VerifyError},
     word::DecodedInstruction,
 };
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, definition::DefinitionId},
-};
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::{
+    call_contracts::construction::evidence::ConstructionSelection,
     declarations::callable::CallableImplementation,
-    exec_types::{ConcreteFunctionIdentity, GeneratedEntry, named::NamedContract},
+    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, named::NamedContract},
     ids::FunctionRef,
     native_import::NativeImport,
     source::AuthoredKind,
     updates::{
         BodyClassification, BodyRecord, CallRequirement, CurrentTarget, StaticInitializer,
-        UpdateEvidence, admission::Inventory, limits::Budget,
+        UnknownReason, UpdateEvidence, admission::Inventory, limits::Budget,
     },
 };
 use std::collections::{HashMap, HashSet};
@@ -57,11 +55,7 @@ impl<'a> Index<'a> {
                 {
                     index.sources.push(record.declaration.clone());
                 }
-                if record.declaration.depth() == 1
-                    && record.declaration.kind() == Some(DefinitionKind::Function)
-                    && let NamedContract::Function(function) = &record.contract
-                    && function.implementation == CallableImplementation::Script
-                {
+                if direct_script(record) || local_callable_owner(record).is_some() {
                     index.direct.insert(record.declaration.clone());
                 }
             }
@@ -95,6 +89,16 @@ impl<'a> Index<'a> {
                     index
                         .classifications
                         .push(BodyClassification::Resume(factory.as_ref().clone()));
+                    continue;
+                }
+                Some(GeneratedEntry::Closure {
+                    owner,
+                    kind: ClosureKind::Sync,
+                    ..
+                }) if !function.is_async => {
+                    index
+                        .classifications
+                        .push(BodyClassification::Closure(owner.as_ref().clone()));
                     continue;
                 }
                 None if !function.is_async => {}
@@ -149,10 +153,11 @@ impl<'a> Index<'a> {
         &self,
         graph: &Graph<'_>,
         decoded: &[Vec<DecodedInstruction>],
+        entries: &[Option<ClosureEntry>],
         budget: &mut Budget<'_>,
     ) -> Result<Vec<BodyRecord>, VerifyError> {
         require(
-            decoded.len() == self.bodies.len(),
+            decoded.len() == self.bodies.len() && entries.len() == self.bodies.len(),
             "decoded compact body inventory",
         )?;
         let mut context = Context::new(graph);
@@ -162,8 +167,15 @@ impl<'a> Index<'a> {
             .iter()
             .zip(decoded)
             .zip(&self.classifications)
-            .map(|((function, decoded), classification)| {
-                context.extract(function, decoded, classification.clone(), budget)
+            .zip(entries)
+            .map(|(((function, decoded), classification), entry)| {
+                context.extract(
+                    function,
+                    decoded,
+                    classification.clone(),
+                    entry.as_ref(),
+                    budget,
+                )
             })
             .collect::<Result<_, _>>()?;
         context.require_constructions(budget)?;
@@ -225,6 +237,7 @@ pub(super) fn validate_references(
     inventory: &Index<'_>,
     graph: &Graph<'_>,
     evidence: &UpdateEvidence,
+    actual: &[BodyRecord],
     budget: &mut Budget<'_>,
     cancel: &CancellationToken,
 ) -> Result<(), VerifyError> {
@@ -267,6 +280,21 @@ pub(super) fn validate_references(
                 .push((module, import));
         }
     }
+    // Only the dedicated string operations emit this coarse MIR demand in
+    // compact code. Scope it to independently extracted executable evidence.
+    let mut intrinsic_sources = HashSet::new();
+    let mut intrinsic_bodies = HashSet::new();
+    for body in actual {
+        budget.visit().map_err(update_error)?;
+        for call in &body.requirement.calls {
+            budget.visit().map_err(update_error)?;
+            if matches!(call, CallRequirement::Unknown(UnknownReason::NativeReentry)) {
+                let id = &body.requirement.origin;
+                intrinsic_bodies.insert(id);
+                intrinsic_sources.extend(id.enclosing_declaration());
+            }
+        }
+    }
     for source in &evidence.sources {
         let owner = graph.owner(source.declaration.module())?;
         graph.references(source, owner, cancel)?;
@@ -276,7 +304,10 @@ pub(super) fn validate_references(
             &source.calls,
             &natives,
             &inventory.body_keys,
-            |factory| factory.declaration == source.declaration,
+            (
+                DemandOrigin::Source(&source.declaration),
+                intrinsic_sources.contains(&source.declaration),
+            ),
             budget,
         )?;
     }
@@ -289,7 +320,10 @@ pub(super) fn validate_references(
             &body.requirement.calls,
             &natives,
             &inventory.body_keys,
-            |factory| factory == &body.requirement.origin,
+            (
+                DemandOrigin::Body(&body.requirement.origin),
+                intrinsic_bodies.contains(&body.requirement.origin),
+            ),
             budget,
         )?;
     }
@@ -299,16 +333,37 @@ pub(super) fn validate_references(
 
 type NativePlacements<'a> = HashMap<&'a ConcreteFunctionIdentity, Vec<(usize, &'a NativeImport)>>;
 
+enum DemandOrigin<'a> {
+    Source(&'a DefinitionId),
+    Body(&'a ConcreteFunctionIdentity),
+}
+
+impl DemandOrigin<'_> {
+    fn declaring_body(&self) -> Option<&DefinitionId> {
+        match self {
+            Self::Source(id) => Some(id),
+            Self::Body(body) if body.generated.is_none() => Some(&body.declaration),
+            Self::Body(_) => None,
+        }
+    }
+
+    fn owns(&self, creator: &ConcreteFunctionIdentity) -> bool {
+        match self {
+            Self::Source(id) => creator.enclosing_declaration() == Some(*id),
+            Self::Body(body) => creator == *body,
+        }
+    }
+}
+
 fn validate_preserved_calls(
     graph: &Graph<'_>,
     owner: usize,
     calls: &[CallRequirement],
     natives: &NativePlacements<'_>,
     bodies: &HashSet<&ConcreteFunctionIdentity>,
-    owns_factory: impl Fn(&ConcreteFunctionIdentity) -> bool,
+    (origin, has_string_primitive): (DemandOrigin<'_>, bool),
     budget: &mut Budget<'_>,
 ) -> Result<(), VerifyError> {
-    let accessor = &graph.program.modules[owner].identity;
     for call in calls {
         budget.visit().map_err(update_error)?;
         match call {
@@ -319,10 +374,10 @@ fn validate_preserved_calls(
                 ))?;
                 require(
                     instance.generated.is_none()
-                        && id.kind() == Some(DefinitionKind::Function)
-                        && id.depth() == 1
-                        && id.occurrence() == Some(0)
-                        && record.visibility.allows(id.module(), accessor)
+                        && (direct_script(record)
+                            || local_callable_owner(record)
+                                .is_some_and(|owner| origin.declaring_body() == Some(owner)))
+                        && graph.callable_access(record, owner)
                         && matches!(&record.contract, NamedContract::Function(function)
                         if function.implementation == CallableImplementation::Script
                             && function.signature.generic_params.len() == instance.arguments.len()),
@@ -341,19 +396,50 @@ fn validate_preserved_calls(
                 require(found, "preserved native import outside dependency scope")?;
             }
             // A preserved demand contributes no layout or construction authority.
-            CallRequirement::Layout(_) => {}
-            CallRequirement::RetainedBody(resume) => {
+            CallRequirement::Layout(_) | CallRequirement::Unknown(UnknownReason::FunctionValue) => {
+            }
+            CallRequirement::Unknown(UnknownReason::NativeReentry) if has_string_primitive => {}
+            CallRequirement::RetainedBody(target) => {
+                let creator = match target.generated.as_deref() {
+                    Some(GeneratedEntry::AsyncResume { factory }) => Some(factory),
+                    Some(GeneratedEntry::Closure {
+                        owner,
+                        kind: ClosureKind::Sync,
+                        ..
+                    }) => Some(owner),
+                    _ => None,
+                };
                 require(
-                    bodies.contains(resume)
-                        && matches!(resume.generated.as_deref(), Some(GeneratedEntry::AsyncResume { factory })
-                            if owns_factory(factory)),
-                    "preserved compact resume ownership",
+                    bodies.contains(target) && creator.is_some_and(|creator| origin.owns(creator)),
+                    "preserved compact retained body ownership",
                 )?;
             }
-            CallRequirement::Interface(_)
-            | CallRequirement::Operation(_)
-            | CallRequirement::Construction(_)
-            | CallRequirement::Unknown(_) => {
+            CallRequirement::Interface(call) => {
+                interfaces::call_trait(graph, owner, call)?;
+            }
+            CallRequirement::Construction(witness) => {
+                let ConstructionSelection::Declared { implementation, .. } = &witness.selection
+                else {
+                    return Err(VerifyError::InvalidProduct(
+                        "unsupported compact construction selection",
+                    ));
+                };
+                let abi = interfaces::applied_abi(graph, owner, implementation)?;
+                require(
+                    &interfaces::construction(implementation, abi)? == witness.as_ref(),
+                    "compact construction differs from its checked table",
+                )?;
+                let mut installed = false;
+                for table in &graph.program.modules[owner].vtables {
+                    budget.visit().map_err(update_error)?;
+                    if &table.application == implementation {
+                        installed = true;
+                        break;
+                    }
+                }
+                require(installed, "compact construction has no executable table")?;
+            }
+            CallRequirement::Operation(_) | CallRequirement::Unknown(_) => {
                 return Err(VerifyError::InvalidProduct(
                     "preserved call capability unsupported in Slice 1",
                 ));

@@ -1,10 +1,12 @@
 use self::Lane::{Data, Register, Zero};
 use super::{
-    CompactOp, DecodeError, EncodeError, EncodedInstruction, Opcode, Operands, ResultSlot,
+    AggregateMember, CompactOp, DecodeError, EncodeError, EncodedInstruction, Opcode, Operands,
+    ResultSlot,
+    read::{
+        Extension, FUNCTION_FLAGS_SHIFT, INTERFACE_CONTRACT_SHIFT, Lanes, MAX_INDEX24,
+        MAX_INTERFACE_CONTRACT, REF_RESULT_FLAG, RESULT_KIND_SHIFT, result_slot,
+    },
 };
-
-const MAX_INDEX24: u32 = 0x00ff_ffff;
-const REF_RESULT_FLAG: u8 = 2;
 
 #[derive(Clone, Copy)]
 pub(super) enum Form {
@@ -22,11 +24,20 @@ pub(super) enum Form {
     Branch16,
     Branch32,
     Call,
+    CallClosure,
+    CallInterface,
+    MakeInterface,
     CompareBranch,
     CompareBranchImm,
     Loop,
     Await,
     Field,
+    Construct,
+    AggregateRead,
+    StructFieldWrite,
+    Array,
+    Concat,
+    ResultOrigin,
 }
 
 #[derive(Clone, Copy)]
@@ -42,14 +53,24 @@ impl Form {
             Self::Prefix | Self::NoOperands | Self::Jump32 => [Zero, Zero, Zero],
             Self::Jump16 => [Zero, Data, Data],
             Self::A | Self::Index24 | Self::Branch32 => [Register, Zero, Zero],
-            Self::Ab | Self::Field => [Register, Register, Zero],
-            Self::Abc | Self::Call => [Register, Register, Register],
+            Self::Ab | Self::Field | Self::Array | Self::MakeInterface | Self::StructFieldWrite => {
+                [Register, Register, Zero]
+            }
+            Self::Abc
+            | Self::Call
+            | Self::CallClosure
+            | Self::CallInterface
+            | Self::Construct
+            | Self::Concat
+            | Self::ResultOrigin => [Register, Register, Register],
             Self::Index16 | Self::Imm16 | Self::Branch16 | Self::CompareBranchImm => {
                 [Register, Data, Data]
             }
-            Self::AluImm8 | Self::CompareBranch | Self::Loop | Self::Await => {
-                [Register, Register, Data]
-            }
+            Self::AluImm8
+            | Self::CompareBranch
+            | Self::Loop
+            | Self::Await
+            | Self::AggregateRead => [Register, Register, Data],
         }
     }
 
@@ -60,10 +81,19 @@ impl Form {
                 | Self::Jump32
                 | Self::Branch32
                 | Self::Call
+                | Self::CallClosure
+                | Self::CallInterface
+                | Self::MakeInterface
                 | Self::CompareBranch
                 | Self::CompareBranchImm
                 | Self::Loop
                 | Self::Field
+                | Self::Construct
+                | Self::AggregateRead
+                | Self::StructFieldWrite
+                | Self::Array
+                | Self::Concat
+                | Self::ResultOrigin
         )
     }
 
@@ -133,9 +163,47 @@ impl Form {
                 Ok(([dst, lhs, byte], 0))
             }
             (Self::Index16, Operands::Index { reg, index }) => {
-                let index = u16::try_from(index)
-                    .map_err(|_| limit_error("compact switch table index", 0, u16::MAX as usize))?;
+                let index = u16::try_from(index).map_err(|_| {
+                    let resource = if opcode.is_static_access() {
+                        "compact static index"
+                    } else {
+                        "compact switch table index"
+                    };
+                    limit_error(resource, 0, u16::MAX as usize)
+                })?;
                 Ok((split_bx(reg, index), 0))
+            }
+            (
+                Self::ResultOrigin,
+                Operands::ResultOrigin {
+                    dst,
+                    original,
+                    replacement,
+                    import,
+                },
+            ) => {
+                let import = unsigned(
+                    "compact Result origin import index",
+                    import,
+                    u32::from(u16::MAX),
+                )?;
+                Ok(([dst, original, replacement], import))
+            }
+            (
+                Self::Concat,
+                Operands::StrConcatN {
+                    dst,
+                    base,
+                    array,
+                    count,
+                },
+            ) => {
+                let count = unsigned("compact string fragment count", count, u32::from(u16::MAX))?;
+                Ok(([dst, base, array], count))
+            }
+            (Self::Array, Operands::MakeArray { dst, base, count }) => {
+                let count = unsigned("compact array element count", count, u32::from(u16::MAX))?;
+                Ok(([dst, base, 0], count))
             }
             (Self::Index24, Operands::Index { reg, index }) => {
                 let index = unsigned("compact constant index", index, MAX_INDEX24)?;
@@ -163,7 +231,10 @@ impl Form {
             ) if opcode == Opcode::CallDirect => {
                 let (flags, ret) = result_fields(result);
                 let target = unsigned("compact direct call target", target, MAX_INDEX24)?;
-                Ok(([ref_base, scalar_base, ret], flags << 24 | target))
+                Ok((
+                    [ref_base, scalar_base, ret],
+                    flags << FUNCTION_FLAGS_SHIFT | target,
+                ))
             }
             (
                 Self::Call,
@@ -177,7 +248,68 @@ impl Form {
                 let target = unsigned("compact future resume target", target, MAX_INDEX24)?;
                 Ok((
                     [ref_base, scalar_base, dst],
-                    u32::from(REF_RESULT_FLAG) << 24 | target,
+                    u32::from(REF_RESULT_FLAG) << FUNCTION_FLAGS_SHIFT | target,
+                ))
+            }
+            (
+                Self::Call,
+                Operands::MakeClosure {
+                    ref_base,
+                    scalar_base,
+                    dst,
+                    target,
+                },
+            ) if opcode == Opcode::MakeClosure => {
+                let target = unsigned("compact closure target", target, MAX_INDEX24)?;
+                Ok(([ref_base, scalar_base, dst], target))
+            }
+            (
+                Self::CallClosure,
+                Operands::CallClosure {
+                    receiver,
+                    ref_base,
+                    scalar_base,
+                    result,
+                },
+            ) => {
+                let (kind, dst) = result_fields(result);
+                let dst = unsigned("compact register index", dst, u32::from(u16::MAX))?;
+                Ok((
+                    [receiver, ref_base, scalar_base],
+                    kind << RESULT_KIND_SHIFT | dst,
+                ))
+            }
+            (
+                Self::MakeInterface,
+                Operands::MakeInterface {
+                    dst,
+                    receiver,
+                    table,
+                },
+            ) => {
+                let table = unsigned("compact vtable index", table, u32::from(u16::MAX))?;
+                Ok(([dst, receiver, 0], table))
+            }
+            (
+                Self::CallInterface,
+                Operands::CallInterface {
+                    receiver,
+                    ref_base,
+                    scalar_base,
+                    result,
+                    contract,
+                },
+            ) => {
+                let contract = unsigned(
+                    "compact interface call contract index",
+                    contract,
+                    MAX_INTERFACE_CONTRACT,
+                )?;
+                let (kind, dst) = result_fields(result);
+                let dst = unsigned("compact register index", dst, u32::from(u16::MAX))?;
+                Ok((
+                    [receiver, ref_base, scalar_base],
+                    contract << INTERFACE_CONTRACT_SHIFT | kind << RESULT_KIND_SHIFT | dst,
                 ))
             }
             (
@@ -228,6 +360,61 @@ impl Form {
                 let field = unsigned("compact host field table index", field, u32::from(u16::MAX))?;
                 Ok(([receiver, value, 0], field))
             }
+            (
+                Self::Construct,
+                Operands::Construct {
+                    ref_base,
+                    scalar_base,
+                    dst,
+                    layout,
+                    variant,
+                },
+            ) if matches!(
+                (opcode, variant),
+                (Opcode::MakeStruct, None) | (Opcode::MakeEnum | Opcode::MakeResultErr, Some(_))
+            ) =>
+            {
+                let extension = aggregate_word(layout, variant.unwrap_or(0))?;
+                Ok(([ref_base, scalar_base, dst], extension))
+            }
+            (
+                Self::StructFieldWrite,
+                Operands::StructFieldWrite {
+                    receiver,
+                    src,
+                    layout,
+                    field,
+                },
+            ) => Ok(([receiver, src, 0], aggregate_word(layout, field)?)),
+            (
+                Self::AggregateRead,
+                Operands::AggregateRead {
+                    receiver,
+                    dst,
+                    layout,
+                    member,
+                },
+            ) => {
+                let (selector, position) = match (opcode, member) {
+                    (
+                        Opcode::GetStructFieldScalar | Opcode::GetStructFieldRef,
+                        AggregateMember::Field(field),
+                    ) => (field, 0),
+                    (
+                        Opcode::GetEnumPayloadScalar | Opcode::GetEnumPayloadRef,
+                        AggregateMember::Payload { variant, field },
+                    ) => (variant, field),
+                    (Opcode::EnumTag, AggregateMember::Tag) => (0, 0),
+                    (Opcode::TestEnumVariant, AggregateMember::Variant(variant)) => (variant, 0),
+                    _ => return Err(EncodeError::OperandMismatch { opcode }),
+                };
+                let position = unsigned(
+                    "compact enum payload position",
+                    position,
+                    u32::from(u8::MAX),
+                )?;
+                Ok(([receiver, dst, position], aggregate_word(layout, selector)?))
+            }
             _ => Err(EncodeError::OperandMismatch { opcode }),
         }
     }
@@ -235,16 +422,14 @@ impl Form {
     pub(super) fn decode(
         self,
         opcode: Opcode,
-        primary: CompactOp,
-        prefix: Option<CompactOp>,
-        extension: u32,
+        lanes: Lanes,
+        wide: bool,
+        extension: Extension,
     ) -> Result<Operands, DecodeError> {
-        let [_, lo_a, lo_b, lo_c] = primary.to_le_bytes();
-        let hi = prefix.map(CompactOp::to_le_bytes).unwrap_or_default();
-        let mut values = [0; 3];
+        let [_, lo_a, lo_b, lo_c] = lanes.low;
         for (i, (lane, lo)) in self.lanes().into_iter().zip([lo_a, lo_b, lo_c]).enumerate() {
             let name = ['A', 'B', 'C'][i];
-            let high = hi[i + 1];
+            let high = lanes.high[i + 1];
             if high != 0 && !matches!(lane, Lane::Register) {
                 return Err(DecodeError::DirtyLane {
                     lane: name,
@@ -257,16 +442,12 @@ impl Form {
                     wide: false,
                 });
             }
-            values[i] = u32::from(u16::from_le_bytes([lo, high]));
         }
-        if prefix.is_some() && hi[1..] == [0, 0, 0] {
+        if wide && lanes.high[1..] == [0, 0, 0] {
             return Err(DecodeError::RedundantWide);
         }
-        let [a, b, c] = values;
-        let extended_offset = || i64::from(i32::from_le_bytes(extension.to_le_bytes()));
-        let signed_bx = || i16::from_le_bytes([lo_b, lo_c]);
-        let signed_b = || i32::from(i8::from_le_bytes([lo_b]));
-        let signed_c = || i32::from(i8::from_le_bytes([lo_c]));
+        let [a, b, c] = [lanes.a(), lanes.b(), lanes.c()];
+        let bits = extension.bits();
         let operands = match self {
             Self::Prefix => return Err(DecodeError::ChainedWide),
             Self::NoOperands => Operands::None,
@@ -275,48 +456,90 @@ impl Form {
             Self::Abc => Operands::Abc { a, b, c },
             Self::Imm16 => Operands::Imm {
                 dst: a,
-                imm: i32::from(signed_bx()),
+                imm: i32::from(lanes.signed_bx()),
             },
             Self::AluImm8 => Operands::AluImm {
                 dst: a,
                 lhs: b,
-                imm: signed_c(),
+                imm: lanes.signed_c(),
             },
             Self::Index16 => Operands::Index {
                 reg: a,
-                index: u32::from(u16::from_le_bytes([lo_b, lo_c])),
+                index: u32::from(lanes.bx()),
             },
+            Self::Concat => {
+                if bits >> 16 != 0 {
+                    return Err(DecodeError::ReservedExtensionBits { opcode });
+                }
+                Operands::StrConcatN {
+                    dst: a,
+                    base: b,
+                    array: c,
+                    count: bits,
+                }
+            }
+            Self::ResultOrigin => {
+                if bits > u32::from(u16::MAX) {
+                    return Err(DecodeError::ReservedExtensionBits { opcode });
+                }
+                Operands::ResultOrigin {
+                    dst: a,
+                    original: b,
+                    replacement: c,
+                    import: bits,
+                }
+            }
+            Self::Array => {
+                if bits > u32::from(u16::MAX) {
+                    return Err(DecodeError::ReservedExtensionBits { opcode });
+                }
+                Operands::MakeArray {
+                    dst: a,
+                    base: b,
+                    count: bits,
+                }
+            }
             Self::Index24 => {
-                if extension > MAX_INDEX24 {
+                if bits > MAX_INDEX24 {
                     return Err(DecodeError::ReservedExtensionBits { opcode });
                 }
                 Operands::Index {
                     reg: a,
-                    index: extension,
+                    index: bits,
                 }
             }
             Self::Jump16 => Operands::Jump {
-                offset: i64::from(signed_bx()),
+                offset: i64::from(lanes.signed_bx()),
             },
             Self::Jump32 => Operands::Jump {
-                offset: extended_offset(),
+                offset: extension.signed_offset(),
             },
             Self::Branch16 => Operands::Branch {
                 condition: a,
-                offset: i64::from(signed_bx()),
+                offset: i64::from(lanes.signed_bx()),
             },
             Self::Branch32 => Operands::Branch {
                 condition: a,
-                offset: extended_offset(),
+                offset: extension.signed_offset(),
             },
             Self::Call => {
-                let flags = extension.to_le_bytes()[3];
-                let target = extension & MAX_INDEX24;
+                let flags = extension.function_flags();
+                let target = extension.function_target();
                 if opcode == Opcode::MakeFuture {
                     if flags != REF_RESULT_FLAG {
                         return Err(DecodeError::InvalidFlags { opcode, flags });
                     }
                     Operands::MakeFuture {
+                        ref_base: a,
+                        scalar_base: b,
+                        dst: c,
+                        target,
+                    }
+                } else if opcode == Opcode::MakeClosure {
+                    if flags != 0 {
+                        return Err(DecodeError::ReservedExtensionBits { opcode });
+                    }
+                    Operands::MakeClosure {
                         ref_base: a,
                         scalar_base: b,
                         dst: c,
@@ -331,41 +554,145 @@ impl Form {
                     }
                 }
             }
+            Self::CallClosure => {
+                let flags = extension.closure_flags();
+                let dst = extension.result_register();
+                if extension.function_flags() != 0 || (flags == 0 && dst != 0) {
+                    return Err(DecodeError::ReservedExtensionBits { opcode });
+                }
+                Operands::CallClosure {
+                    receiver: a,
+                    ref_base: b,
+                    scalar_base: c,
+                    result: decode_result(opcode, flags, dst, 'A')?,
+                }
+            }
+            Self::MakeInterface => {
+                if bits >> 16 != 0 {
+                    return Err(DecodeError::ReservedExtensionBits { opcode });
+                }
+                Operands::MakeInterface {
+                    dst: a,
+                    receiver: b,
+                    table: bits,
+                }
+            }
+            Self::CallInterface => {
+                let dst = extension.result_register();
+                let kind = extension.interface_flags();
+                if kind == 0 && dst != 0 {
+                    return Err(DecodeError::ReservedExtensionBits { opcode });
+                }
+                Operands::CallInterface {
+                    receiver: a,
+                    ref_base: b,
+                    scalar_base: c,
+                    result: decode_result(opcode, kind, dst, 'A')?,
+                    contract: extension.interface_contract(),
+                }
+            }
             Self::CompareBranch => Operands::CompareBranch {
                 lhs: a,
                 rhs: b,
-                invert: compare_flags(opcode, lo_c)?,
-                offset: extended_offset(),
+                invert: compare_flags(opcode, lanes.flags_c())?,
+                offset: extension.signed_offset(),
             },
             Self::CompareBranchImm => Operands::CompareBranchImm {
                 lhs: a,
-                imm: signed_b(),
-                invert: compare_flags(opcode, lo_c)?,
-                offset: extended_offset(),
+                imm: lanes.signed_b(),
+                invert: compare_flags(opcode, lanes.flags_c())?,
+                offset: extension.signed_offset(),
             },
             Self::Loop => Operands::ForLoop {
                 index: a,
                 limit: b,
-                step: signed_c(),
-                offset: extended_offset(),
+                step: lanes.signed_c(),
+                offset: extension.signed_offset(),
             },
             Self::Await => Operands::Await {
                 future: a,
                 result: decode_result(opcode, lo_c, b, 'B')?,
             },
             Self::Field => {
-                if extension > u32::from(u16::MAX) {
+                if bits > u32::from(u16::MAX) {
                     return Err(DecodeError::ReservedExtensionBits { opcode });
                 }
                 Operands::Field {
                     receiver: a,
                     value: b,
-                    field: extension,
+                    field: bits,
+                }
+            }
+            Self::Construct => {
+                let (layout, selector) = aggregate_indices(bits);
+                if opcode == Opcode::MakeStruct && selector != 0 {
+                    return Err(DecodeError::ReservedExtensionBits { opcode });
+                }
+                Operands::Construct {
+                    ref_base: a,
+                    scalar_base: b,
+                    dst: c,
+                    layout,
+                    variant: (opcode != Opcode::MakeStruct).then_some(selector),
+                }
+            }
+            Self::StructFieldWrite => {
+                let (layout, field) = aggregate_indices(bits);
+                Operands::StructFieldWrite {
+                    receiver: a,
+                    src: b,
+                    layout,
+                    field,
+                }
+            }
+            Self::AggregateRead => {
+                let (layout, selector) = aggregate_indices(bits);
+                if c != 0
+                    && !matches!(
+                        opcode,
+                        Opcode::GetEnumPayloadScalar | Opcode::GetEnumPayloadRef
+                    )
+                {
+                    return Err(DecodeError::DirtyLane {
+                        lane: 'C',
+                        wide: false,
+                    });
+                }
+                let member = match opcode {
+                    Opcode::GetStructFieldScalar | Opcode::GetStructFieldRef => {
+                        AggregateMember::Field(selector)
+                    }
+                    Opcode::GetEnumPayloadScalar | Opcode::GetEnumPayloadRef => {
+                        AggregateMember::Payload {
+                            variant: selector,
+                            field: c,
+                        }
+                    }
+                    Opcode::TestEnumVariant => AggregateMember::Variant(selector),
+                    Opcode::EnumTag if selector == 0 => AggregateMember::Tag,
+                    _ => return Err(DecodeError::ReservedExtensionBits { opcode }),
+                };
+                Operands::AggregateRead {
+                    receiver: a,
+                    dst: b,
+                    layout,
+                    member,
                 }
             }
         };
         Ok(operands)
     }
+}
+
+fn aggregate_word(layout: u32, selector: u32) -> Result<u32, EncodeError> {
+    let max = u32::from(u16::MAX);
+    let layout = unsigned("compact aggregate layout index", layout, max)?;
+    let selector = unsigned("compact aggregate field or variant index", selector, max)?;
+    Ok(selector << 16 | layout)
+}
+
+fn aggregate_indices(word: u32) -> (u32, u32) {
+    (word & u32::from(u16::MAX), word >> 16)
 }
 
 fn limit_error(resource: &'static str, min: i64, limit: usize) -> EncodeError {
@@ -426,16 +753,13 @@ fn decode_result(
     reg: u32,
     lane: char,
 ) -> Result<ResultSlot, DecodeError> {
-    match flags {
-        0 if reg != 0 => Err(DecodeError::DirtyLane {
+    if flags == 0 && reg != 0 {
+        return Err(DecodeError::DirtyLane {
             lane,
             wide: reg > u32::from(u8::MAX),
-        }),
-        0 => Ok(ResultSlot::Unit),
-        1 => Ok(ResultSlot::Scalar(reg)),
-        REF_RESULT_FLAG => Ok(ResultSlot::Ref(reg)),
-        _ => Err(DecodeError::InvalidFlags { opcode, flags }),
+        });
     }
+    result_slot(flags, reg).ok_or(DecodeError::InvalidFlags { opcode, flags })
 }
 
 fn compare_flags(opcode: Opcode, flags: u8) -> Result<bool, DecodeError> {

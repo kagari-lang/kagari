@@ -31,16 +31,39 @@ impl<'a> Origins<'a> {
         required: bool,
         budget: &mut Budget<'_>,
     ) -> Result<(), VerifyError> {
-        let pc = decoded.start_pc;
+        self.at(
+            decoded.start_pc,
+            required,
+            "missing required instruction origin",
+            budget,
+        )?;
+        if let Some(pc) = decoded.for_loop_back_edge_origin_pc() {
+            self.at(
+                pc,
+                true,
+                "missing required ForLoop back-edge origin",
+                budget,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn at(
+        &mut self,
+        pc: usize,
+        required: bool,
+        missing: &'static str,
+        budget: &mut Budget<'_>,
+    ) -> Result<(), VerifyError> {
         match self.entries.peek() {
             Some(entry) if (entry.pc as usize) < pc => Err(VerifyError::InvalidProduct(
-                "origin PC is not an increasing instruction start",
+                "origin PC is not an increasing instruction start or ForLoop extension",
             )),
             Some(entry) if (entry.pc as usize) == pc => {
                 let entry = self.entries.next().unwrap();
                 self.origin(&entry.origin, required, budget)
             }
-            _ => require(!required, "missing required instruction origin"),
+            _ => require(!required, missing),
         }
     }
 
@@ -83,7 +106,7 @@ impl<'a> Origins<'a> {
     pub(super) fn finish(self) -> Result<(), VerifyError> {
         require(
             self.entries.len() == 0,
-            "origin PC is not an increasing instruction start",
+            "origin PC is not an increasing instruction start or ForLoop extension",
         )
     }
 }

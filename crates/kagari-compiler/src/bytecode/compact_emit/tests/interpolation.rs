@@ -1,0 +1,348 @@
+use super::source::{function_index, replace};
+use crate::{
+    bytecode::compact_emit::{
+        EmitError, FunctionError, emit, emit_with_level,
+        fusion::{Fusions, Selected},
+    },
+    source::{
+        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
+        program::lower_program_to_mir,
+    },
+};
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_bytecode::compact::{
+    program::{CompactProgram, Origin},
+    verify::{VerifiedCompactProgram, VerifyError},
+    wire,
+    word::{DecodedInstruction, Opcode, Operands},
+};
+use kagari_core_source::include_foundation;
+use kagari_exec::{
+    exec_types::PublicItem,
+    ids::FunctionRef,
+    updates::{CallRequirement, CanonicalOperand},
+};
+use kagari_mir::{
+    instruction::{Constant, Instruction},
+    passes::OptLevel,
+    program::VerifiedMirProgram,
+};
+use kagari_sema::db::SemanticDb;
+use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
+use kagari_types::{
+    language::{Protocol, constructors::NativeTypeConstructor},
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+use std::{collections::HashMap, sync::Arc};
+
+const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-interpolation.kgr");
+
+fn authored_mir(text: &str, cancel: &CancellationToken) -> VerifiedMirProgram {
+    let file = Arc::new(SourceFile::new("compact-interpolation.kgr", text));
+    let root = file.id();
+    let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
+    let sources = sources
+        .project_modules(
+            |file| {
+                let module = file.module_identity();
+                (file.id() == root
+                    || module.package().as_str() == "kagari-core"
+                        && matches!(
+                            module.segment(0),
+                            Some("fmt" | "option" | "default" | "ops")
+                        )
+                    || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))
+                .then(|| module.clone())
+            },
+            sources.packages().clone(),
+            cancel,
+        )
+        .unwrap();
+    let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
+    let checked = snapshot.check_program(root, cancel).unwrap();
+    let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
+    let mut options = MirLoweringOptions::default();
+    options.optimization.level = OptLevel::None;
+    lower_program_to_mir(&input, &options).unwrap()
+}
+
+#[test]
+fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
+    let cancel = CancellationToken::default();
+    let mir = authored_mir(SOURCE, &cancel);
+    let ordinary = roundtrip(&emit(&mir, &cancel).unwrap(), &cancel);
+    let optimized = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
+    let fused = roundtrip(&optimized, &cancel);
+    let render = FunctionRef::new(function_index(&optimized.functions, "render"));
+    let baseline = ordinary.instructions(render).unwrap();
+    let array = instruction(baseline, Opcode::MakeArray);
+    let Operands::MakeArray {
+        dst: baseline_array,
+        base,
+        count,
+    } = array.operands
+    else {
+        unreachable!()
+    };
+    let join = instruction(baseline, Opcode::StringPartsJoin);
+    let Operands::Abc {
+        b: parts,
+        c: separator,
+        ..
+    } = join.operands
+    else {
+        unreachable!()
+    };
+    assert_eq!(parts, baseline_array);
+    let separator_load = baseline
+        .iter()
+        .find(|op| op.start_pc == array.next_pc)
+        .unwrap();
+    let Operands::Index { reg, index } = separator_load.operands else {
+        unreachable!()
+    };
+    assert_eq!(reg, separator);
+    assert_eq!(ordinary.string_literal(render, index), Some(""));
+    assert_eq!(separator_load.next_pc, join.start_pc);
+    assert_eq!(
+        source(&ordinary, render, array.start_pc),
+        source(&ordinary, render, join.start_pc)
+    );
+
+    let code = fused.instructions(render).unwrap();
+    let concat = instruction(code, Opcode::StrConcatN);
+    let Operands::StrConcatN {
+        dst,
+        base: fused_base,
+        array: temp,
+        count: fused_count,
+    } = concat.operands
+    else {
+        unreachable!()
+    };
+    assert_eq!(fused_count, count);
+    assert_eq!(
+        fused.array_element_type(render, temp),
+        Some(&Ty::builtin(BuiltinType::String))
+    );
+    assert_ne!(dst, temp);
+    assert_eq!(
+        source(&fused, render, concat.start_pc),
+        source(&ordinary, render, join.start_pc)
+    );
+    assert!(
+        !code
+            .iter()
+            .any(|op| matches!(op.opcode, Opcode::MakeArray | Opcode::StringPartsJoin))
+    );
+    let expected = ["«", "{left}", "|", "{right}", "|", "{left}", "»"];
+    assert_eq!(
+        staged_fragments(&ordinary, render, array, base, count),
+        expected
+    );
+    assert_eq!(
+        staged_fragments(&fused, render, concat, fused_base, fused_count),
+        expected
+    );
+
+    let string = NativeTypeConstructor::String.declaration();
+    let alloc = optimized
+        .modules
+        .iter()
+        .find(|module| &module.identity == string.module())
+        .unwrap();
+    assert!(alloc.vtables.is_empty());
+    assert!(alloc.contract.public_items.iter().any(|item| matches!(item, PublicItem::InterfaceTable(table) if matches!(table.trait_type.kind(), TyKind::Trait(interface) if interface.declaration.name() == Some("Default")))));
+    let evidence = optimized
+        .update_evidence
+        .bodies
+        .iter()
+        .find(|body| body.requirement.origin == optimized.functions[render.index()].identity)
+        .unwrap();
+    let display = Protocol::Display
+        .definition()
+        .child(DefinitionKind::Method, "display", 0)
+        .unwrap();
+    for site in evidence
+        .actual_instructions
+        .iter()
+        .filter(|site| site.opcode == Opcode::DisplayString as u32)
+    {
+        assert_eq!(
+            site.operands.last(),
+            Some(&CanonicalOperand::Declaration(display.clone()))
+        );
+    }
+    assert!(
+        evidence
+            .requirement
+            .calls
+            .iter()
+            .all(|edge| !matches!(edge, CallRequirement::Native(_)))
+    );
+
+    let mut wrong_temp = optimized.clone();
+    replace(
+        &mut wrong_temp.functions[render.index()],
+        concat,
+        Operands::StrConcatN {
+            dst,
+            base: fused_base,
+            array: dst,
+            count,
+        },
+    );
+    assert_eq!(
+        VerifiedCompactProgram::new(wrong_temp, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("array operand requires exact array value")
+    );
+    let mut wrong_count = optimized;
+    replace(
+        &mut wrong_count.functions[render.index()],
+        concat,
+        Operands::StrConcatN {
+            dst,
+            base: fused_base,
+            array: temp,
+            count: count + 1,
+        },
+    );
+    assert_eq!(
+        VerifiedCompactProgram::new(wrong_count, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("outgoing window range")
+    );
+}
+
+#[test]
+fn real_debug_and_non_string_display_are_not_admitted() {
+    let cancel = CancellationToken::default();
+    for (text, expected) in [
+        (SOURCE.replace("{right}", "{right:?}"), "runtime call"),
+        (
+            SOURCE.replace("right: String", "right: i32"),
+            "only builtin Display(String) is supported",
+        ),
+    ] {
+        let mir = authored_mir(&text, &cancel);
+        assert!(
+            matches!(emit(&mir, &cancel), Err(EmitError::Function { problem: FunctionError::Unsupported(reason), .. }) if reason == expected)
+        );
+    }
+}
+
+#[test]
+fn concat_selection_requires_empty_separator_and_common_origin() {
+    let cancel = CancellationToken::default();
+    let mir = authored_mir(SOURCE, &cancel);
+    let source = mir
+        .modules()
+        .iter()
+        .flat_map(|module| &module.functions)
+        .find(|function| function.instance.declaration.name() == Some("render"))
+        .unwrap();
+    for change_separator in [true, false] {
+        let mut body = source.clone();
+        let (index, start) = body
+            .blocks
+            .iter()
+            .enumerate()
+            .find_map(|(index, block)| {
+                block
+                    .instructions
+                    .iter()
+                    .position(|op| matches!(op, Instruction::MakeArray { .. }))
+                    .map(|start| (index, start))
+            })
+            .unwrap();
+        let block = &mut body.blocks[index];
+        if change_separator {
+            let Instruction::LoadConst {
+                constant: Constant::Str(separator),
+                ..
+            } = &mut block.instructions[start + 1]
+            else {
+                unreachable!()
+            };
+            assert!(separator.is_empty());
+            separator.push('·');
+        } else {
+            block.instruction_spans[start].start += 1;
+        }
+        let plan = Fusions::select(&body, &cancel).unwrap();
+        assert!(
+            !plan
+                .instructions(index, &body.blocks[index])
+                .any(|(_, op)| matches!(op, Selected::Concat(_)))
+        );
+    }
+}
+
+fn staged_fragments<'a>(
+    program: &'a VerifiedCompactProgram,
+    function: FunctionRef,
+    consumer: &DecodedInstruction,
+    base: u32,
+    count: u32,
+) -> Vec<&'a str> {
+    let code = program.instructions(function).unwrap();
+    let position = code
+        .iter()
+        .position(|op| op.start_pc == consumer.start_pc)
+        .unwrap();
+    let staging = position - count as usize;
+    let mut fragments = HashMap::new();
+    for op in &code[..staging] {
+        match (op.opcode, op.operands) {
+            (Opcode::LoadString | Opcode::LoadStringWide, Operands::Index { reg, index }) => {
+                fragments.insert(reg, program.string_literal(function, index).unwrap());
+            }
+            (Opcode::DisplayString, Operands::Ab { a, .. }) => {
+                fragments.insert(a, source(program, function, op.start_pc));
+            }
+            (Opcode::MoveRef, Operands::Ab { a, b }) => {
+                if let Some(fragment) = fragments.get(&b).copied() {
+                    fragments.insert(a, fragment);
+                } else {
+                    fragments.remove(&a);
+                }
+            }
+            _ => {}
+        }
+    }
+    code[staging..position]
+        .iter()
+        .enumerate()
+        .map(|(offset, op)| {
+            let (Opcode::MoveToOutRef, Operands::Ab { a, b }) = (op.opcode, op.operands) else {
+                panic!("missing staged String fragment")
+            };
+            assert_eq!(a, base + offset as u32);
+            fragments[&b]
+        })
+        .collect()
+}
+
+fn source(program: &VerifiedCompactProgram, function: FunctionRef, pc: usize) -> &'static str {
+    let origin = program
+        .function(function)
+        .unwrap()
+        .debug
+        .origins
+        .iter()
+        .find(|origin| origin.pc as usize == pc)
+        .unwrap();
+    let Origin::Source { span, .. } = &origin.origin else {
+        panic!("missing authored origin")
+    };
+    &SOURCE[span.start as usize..span.end as usize]
+}
+
+fn roundtrip(product: &CompactProgram, cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let bytes = wire::encode(product, cancel).unwrap();
+    VerifiedCompactProgram::new(wire::decode(&bytes, cancel).unwrap(), cancel).unwrap()
+}
+
+fn instruction(code: &[DecodedInstruction], opcode: Opcode) -> &DecodedInstruction {
+    code.iter().find(|op| op.opcode == opcode).unwrap()
+}

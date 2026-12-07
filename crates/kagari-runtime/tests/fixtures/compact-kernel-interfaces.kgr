@@ -1,0 +1,55 @@
+pub struct Counter {
+    val value: i32
+}
+
+pub trait Read {
+    fn read(self, add: i32, other: Counter) -> i32;
+
+    fn snapshot(self, other: Counter) -> Counter;
+}
+
+pub trait Other {
+    fn read(self, add: i32, other: Counter) -> i32;
+}
+
+impl Read for Counter {
+    fn snapshot(self, other: Counter) -> Counter {
+        counter(other.value + self.value * 2)
+    }
+
+    fn read(self, add: i32, other: Counter) -> i32 {
+        self.value * 10 + other.value + add
+    }
+}
+
+impl Other for Counter {
+    fn read(self, add: i32, other: Counter) -> i32 {
+        self.value + other.value + add
+    }
+}
+
+pub fn counter(value: i32) -> Counter {
+    Counter { value: value }
+}
+
+pub fn make(value: i32) -> Read {
+    val view: Read = counter(value);
+    view
+}
+
+pub fn make_other(value: i32) -> Other {
+    val view: Other = counter(value);
+    view
+}
+
+pub fn invoke(view: Read, add: i32, other: Counter) -> i32 {
+    view.read(add, other) + view.snapshot(other).value
+}
+
+pub fn bind(view: Read) -> fn(i32, Counter) -> i32 {
+    |add: i32, other: Counter| view.read(add, other) + view.snapshot(other).value
+}
+
+pub fn invoke_bound(bound: fn(i32, Counter) -> i32, add: i32, other: Counter) -> i32 {
+    bound(add, other)
+}

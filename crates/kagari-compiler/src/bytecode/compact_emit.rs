@@ -64,9 +64,9 @@ pub fn emit(
 }
 
 /// Emit the same synchronous subset as [`emit`], without rerunning MIR passes.
-/// `None` uses fresh slots without fusion; `Debug` reuses exact-typed SSA slots;
-/// `Release` also fuses adjacent single-use i32 constants into checked arithmetic.
-/// Mutable locals keep dedicated slots at every level.
+/// `None` uses fresh slots without fusion; `Debug` reuses exact-typed SSA slots.
+/// `Release` also selects checked i32 immediates, literal switches, and verified
+/// compare-branch and induction-tail patterns. Mutable locals keep dedicated slots.
 ///
 /// Returns the same errors as [`emit`]. Independently verify the result before
 /// execution.
@@ -88,7 +88,7 @@ pub fn emit_with_level(
                 OptLevel::None => Optimization::None,
                 OptLevel::Debug | OptLevel::Release => Optimization::Reuse {
                     analysis: module.analysis(function.id).expect("sealed liveness"),
-                    fuse_immediates: level == OptLevel::Release,
+                    fuse: level == OptLevel::Release,
                 },
             };
             functions.push(function::lower(

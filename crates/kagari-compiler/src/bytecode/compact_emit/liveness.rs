@@ -34,6 +34,9 @@ pub(super) fn intervals(
     };
     for (index, block) in function.emission_order() {
         check_cancel(cancel)?;
+        if fusions.skips(index) {
+            continue;
+        }
         let facts = analysis.block(BlockId::new(index)).expect("sealed block");
         let head = facts.start_offset();
         let tail = facts.terminator();
@@ -65,18 +68,39 @@ pub(super) fn intervals(
                         touch(value.temp, point);
                     }
                 }
+                Selected::Concat(concat) => {
+                    for value in concat
+                        .fragments
+                        .iter()
+                        .copied()
+                        .chain([concat.array, concat.dst])
+                    {
+                        check_cancel(cancel)?;
+                        touch(value.temp, point);
+                    }
+                }
                 Selected::Immediate(immediate) => {
                     touch(immediate.lhs.temp, point);
                     touch(immediate.dst.temp, point);
                 }
             }
         }
-        for value in block
-            .terminator
-            .as_ref()
-            .expect("sealed terminator")
-            .input()
+        let inputs = fusions.tail(index).map_or_else(
+            || {
+                [
+                    block
+                        .terminator
+                        .as_ref()
+                        .expect("sealed terminator")
+                        .input(),
+                    None,
+                ]
+            },
+            |tail| tail.inputs(),
+        );
+        for value in inputs
             .into_iter()
+            .flatten()
             .chain(block.edge_arguments.iter().flatten().copied())
         {
             check_cancel(cancel)?;

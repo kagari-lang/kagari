@@ -1,22 +1,26 @@
 //! Portable instruction identity: local slots and instruction ordinals, never wire indices.
 
 use crate::compact::{
-    catalog::{graph::Graph, require},
+    catalog::{
+        direct_script, graph::Graph, interfaces, local_callable_owner, require,
+        result::origin_import, strings::display_member,
+    },
     evidence::update_error,
     program::{CompactFunction, CompactModule, SlotType, TypedConstant},
-    verify::VerifyError,
-    word::{DecodedInstruction, Opcode, Operands, ResultSlot},
+    verify::{ClosureEntry, VerifyError},
+    word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
 };
 use bincode::{DefaultOptions, Options};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::{
-    declarations::callable::CallableImplementation,
-    exec_types::{GeneratedEntry, named::NamedContract},
+    exec_types::{ClosureKind, GeneratedEntry},
     updates::{
         BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
-        CanonicalOperand,
+        CanonicalOperand, UnknownReason,
         limits::{Budget, MAX_NESTED},
     },
 };
+use kagari_types::ty::{NominalTy, Ty};
 use std::collections::{HashMap, HashSet};
 
 const FORMAT: u32 = 0x4b424302;
@@ -52,6 +56,18 @@ impl<'a, 'g> Context<'a, 'g> {
                 !function.is_async || self.constructed.contains(&index),
                 "compact async resume has no MakeFuture construction",
             )?;
+            if matches!(
+                function.identity.generated.as_deref(),
+                Some(GeneratedEntry::Closure {
+                    kind: ClosureKind::Sync,
+                    ..
+                })
+            ) {
+                require(
+                    self.constructed.contains(&index),
+                    "compact generated closure has no MakeClosure construction",
+                )?;
+            }
         }
         Ok(())
     }
@@ -61,6 +77,7 @@ impl<'a, 'g> Context<'a, 'g> {
         function: &CompactFunction,
         decoded: &[DecodedInstruction],
         classification: BodyClassification,
+        entry: Option<&ClosureEntry>,
         budget: &mut Budget<'_>,
     ) -> Result<BodyRecord, VerifyError> {
         let owner = self.graph.owner(function.identity.module())?;
@@ -87,8 +104,7 @@ impl<'a, 'g> Context<'a, 'g> {
             "compact evidence word coverage",
         )?;
         let mut instructions = Vec::new();
-        let mut calls = Vec::new();
-        let mut seen_calls = HashSet::new();
+        let mut edges = Edges::default();
         emit(
             &mut instructions,
             HEADER,
@@ -124,16 +140,23 @@ impl<'a, 'g> Context<'a, 'g> {
             starts,
         };
         for instruction in decoded {
-            self.instruction(
-                &block,
-                instruction,
-                &mut instructions,
-                &mut calls,
-                &mut seen_calls,
-                budget,
-            )?;
+            self.instruction(&block, instruction, &mut instructions, &mut edges, budget)?;
         }
-        let captures = if matches!(classification, BodyClassification::Resume(_)) {
+        let mut signature = function.signature.clone();
+        let captures = if let Some(entry) = entry {
+            budget
+                .records(entry.captures().len())
+                .map_err(update_error)?;
+            let captures = entry
+                .captures()
+                .iter()
+                .map(|slot| slot.semantic_type().clone())
+                .collect::<Vec<_>>();
+            // The preserved MIR evidence uses the complete capture-first signature.
+            // Compact code exposes only the user signature and derives this prefix.
+            signature.params.splice(..0, captures.iter().cloned());
+            captures
+        } else if matches!(classification, BodyClassification::Resume(_)) {
             // Local verification proves the staged captures have these exact types.
             budget
                 .records(function.signature.params.len())
@@ -145,10 +168,10 @@ impl<'a, 'g> Context<'a, 'g> {
         Ok(BodyRecord {
             requirement: BodyRequirement {
                 origin: function.identity.clone(),
-                calls,
+                calls: edges.calls,
             },
             classification,
-            signature: function.signature.clone(),
+            signature,
             captures,
             format: FORMAT,
             instructions: Vec::new(),
@@ -162,16 +185,33 @@ impl<'a, 'g> Context<'a, 'g> {
         body: &Body<'_>,
         instruction: &DecodedInstruction,
         out: &mut Vec<CanonicalInstruction>,
-        calls: &mut Vec<CallRequirement>,
-        seen_calls: &mut HashSet<u32>,
+        edges: &mut Edges,
         budget: &mut Budget<'_>,
     ) -> Result<(), VerifyError> {
         budget.visit().map_err(update_error)?;
         let mut opcode = instruction.opcode;
         let branch = |offset| body.branch(instruction.start_pc, offset);
+        if matches!(
+            opcode,
+            Opcode::StringPartsJoin | Opcode::DisplayString | Opcode::StrConcatN
+        ) && !edges.string_primitive
+        {
+            // MIR uses a coarse primitive demand. The instruction, and for
+            // display its checked declaration, determine the actual authority.
+            budget.records(1).map_err(update_error)?;
+            edges.string_primitive = true;
+            edges
+                .calls
+                .push(CallRequirement::Unknown(UnknownReason::NativeReentry));
+        }
         let operands = match instruction.operands {
             Operands::None => Vec::new(),
             Operands::A { a } => vec![Operand::Local(a)],
+            Operands::Ab { a, b } if opcode == Opcode::DisplayString => vec![
+                Operand::Local(a),
+                Operand::Local(b),
+                Operand::Declaration(display_member(self.graph, body.owner)?),
+            ],
             Operands::Ab { a, b } => vec![Operand::Local(a), Operand::Local(b)],
             Operands::Abc { a, b, c } => {
                 vec![Operand::Local(a), Operand::Local(b), Operand::Local(c)]
@@ -221,13 +261,34 @@ impl<'a, 'g> Context<'a, 'g> {
                 return Ok(());
             }
             Operands::Index { reg, index }
-                if matches!(opcode, Opcode::LoadConst | Opcode::LoadConstWide) =>
+                if matches!(
+                    opcode,
+                    Opcode::LoadConst
+                        | Opcode::LoadConstWide
+                        | Opcode::LoadString
+                        | Opcode::LoadStringWide
+                ) =>
             {
-                opcode = Opcode::LoadConst;
+                opcode = match opcode {
+                    Opcode::LoadConstWide => Opcode::LoadConst,
+                    Opcode::LoadStringWide => Opcode::LoadString,
+                    _ => opcode,
+                };
                 let value = body.module.constants.get(index as usize).ok_or(
                     VerifyError::InvalidProduct("compact evidence constant index"),
                 )?;
                 vec![Operand::Local(reg), constant(value, budget)?]
+            }
+            Operands::Index { reg, index } if opcode.is_static_access() => {
+                let slot = body
+                    .module
+                    .statics
+                    .get(index as usize)
+                    .ok_or(VerifyError::InvalidProduct("compact evidence static index"))?;
+                vec![
+                    Operand::Local(reg),
+                    Operand::Declaration(slot.contract.declaration.clone()),
+                ]
             }
             Operands::Jump { offset } => {
                 opcode = match opcode {
@@ -252,13 +313,119 @@ impl<'a, 'g> Context<'a, 'g> {
                 target,
             } => {
                 let callee = self.callee(body, target)?;
-                if seen_calls.insert(target) {
+                if edges.targets.insert(target) {
                     budget.records(1).map_err(update_error)?;
-                    calls.push(CallRequirement::Direct(callee.identity.clone()));
+                    edges
+                        .calls
+                        .push(CallRequirement::Direct(callee.identity.clone()));
                 }
                 let mut operands = vec![Operand::Local(ref_base), Operand::Local(scalar_base)];
                 result_operands(&mut operands, result);
                 operands.push(Operand::Application(callee.identity.clone()));
+                operands
+            }
+            Operands::MakeInterface {
+                dst,
+                receiver,
+                table,
+            } => {
+                let entry =
+                    body.module
+                        .vtables
+                        .get(table as usize)
+                        .ok_or(VerifyError::InvalidProduct(
+                            "compact interface vtable index",
+                        ))?;
+                let app = &entry.application;
+                if edges.constructions.insert(table) {
+                    budget.records(1).map_err(update_error)?;
+                    let abi = interfaces::applied_abi(self.graph, body.owner, app)?;
+                    edges.calls.push(CallRequirement::Construction(Box::new(
+                        interfaces::construction(app, abi)?,
+                    )));
+                }
+                vec![
+                    Operand::Local(dst),
+                    Operand::Local(receiver),
+                    Operand::Table(app.clone()),
+                ]
+            }
+            Operands::CallInterface {
+                receiver,
+                ref_base,
+                scalar_base,
+                result,
+                contract,
+            } => {
+                let (call, _, method) =
+                    interfaces::call(self.graph, body.owner, &body.function.identity, contract)?;
+                if edges.interfaces.insert(contract) {
+                    budget.records(1).map_err(update_error)?;
+                    edges
+                        .calls
+                        .push(CallRequirement::Interface(Box::new(call.clone())));
+                }
+                let member = call
+                    .interface
+                    .declaration
+                    .child(DefinitionKind::Method, &method.signature.name, 0)
+                    .map_err(|_| {
+                        VerifyError::InvalidProduct("compact interface member identity")
+                    })?;
+                let mut operands = vec![
+                    Operand::Local(receiver),
+                    Operand::Local(ref_base),
+                    Operand::Local(scalar_base),
+                ];
+                result_operands(&mut operands, result);
+                operands.extend([
+                    Operand::Type(Ty::interface(call.interface.clone())),
+                    Operand::Declaration(member),
+                ]);
+                operands
+            }
+            Operands::MakeClosure {
+                ref_base,
+                scalar_base,
+                dst,
+                target,
+            } => {
+                let (callee, retained) = self.callable_creation(body, target)?;
+                if edges.targets.insert(target) {
+                    budget.records(1).map_err(update_error)?;
+                    let key = callee.identity.clone();
+                    edges.calls.push(if retained {
+                        CallRequirement::RetainedBody(key)
+                    } else {
+                        CallRequirement::Direct(key)
+                    });
+                }
+                vec![
+                    Operand::Local(ref_base),
+                    Operand::Local(scalar_base),
+                    Operand::Local(dst),
+                    Operand::Application(callee.identity.clone()),
+                ]
+            }
+            Operands::CallClosure {
+                receiver,
+                ref_base,
+                scalar_base,
+                result,
+            } => {
+                if !edges.dynamic_function {
+                    budget.records(1).map_err(update_error)?;
+                    edges.dynamic_function = true;
+                    edges
+                        .calls
+                        .push(CallRequirement::Unknown(UnknownReason::FunctionValue));
+                }
+                let mut operands = vec![
+                    Operand::Local(receiver),
+                    Operand::Local(ref_base),
+                    Operand::Local(scalar_base),
+                ];
+                result_operands(&mut operands, result);
                 operands
             }
             Operands::MakeFuture {
@@ -268,9 +435,11 @@ impl<'a, 'g> Context<'a, 'g> {
                 target,
             } => {
                 let resume = self.resume(body, target)?;
-                if seen_calls.insert(target) {
+                if edges.targets.insert(target) {
                     budget.records(1).map_err(update_error)?;
-                    calls.push(CallRequirement::RetainedBody(resume.identity.clone()));
+                    edges
+                        .calls
+                        .push(CallRequirement::RetainedBody(resume.identity.clone()));
                 }
                 vec![
                     Operand::Local(ref_base),
@@ -300,17 +469,169 @@ impl<'a, 'g> Context<'a, 'g> {
                     Operand::Declaration(reference.field().clone()),
                 ]
             }
-            Operands::Index { .. }
-            | Operands::CompareBranch { .. }
-            | Operands::CompareBranchImm { .. }
-            | Operands::ForLoop { .. }
-            | Operands::AluImm { .. } => {
+            Operands::ResultOrigin {
+                dst,
+                original,
+                replacement,
+                import,
+            } => {
+                let native = origin_import(body.module, opcode, import)?;
+                if edges.natives.insert(import) {
+                    budget.records(1).map_err(update_error)?;
+                    edges
+                        .calls
+                        .push(CallRequirement::Native(Box::new(native.clone())));
+                }
+                vec![
+                    Operand::Local(dst),
+                    Operand::Local(original),
+                    Operand::Local(replacement),
+                    Operand::Application(native.instance.clone()),
+                    Operand::Declaration(native.binding.clone()),
+                ]
+            }
+            Operands::StrConcatN {
+                dst,
+                base,
+                array,
+                count,
+            } => vec![
+                Operand::Local(dst),
+                Operand::Local(base),
+                Operand::Local(array),
+                unsigned(count),
+            ],
+            Operands::MakeArray { dst, base, count } => {
+                vec![Operand::Local(dst), Operand::Local(base), unsigned(count)]
+            }
+            Operands::Construct {
+                ref_base,
+                scalar_base,
+                dst,
+                layout,
+                variant,
+            } => {
+                let mut operands = vec![
+                    Operand::Local(ref_base),
+                    Operand::Local(scalar_base),
+                    Operand::Local(dst),
+                ];
+                let ty = if let Some(variant) = variant {
+                    body.enum_operands(
+                        layout,
+                        AggregateMember::Variant(variant),
+                        &mut operands,
+                        budget,
+                    )?
+                } else {
+                    body.struct_operands(layout, None, &mut operands, budget)?
+                };
+                edges.layout(ty, budget)?;
+                operands
+            }
+            Operands::StructFieldWrite {
+                receiver,
+                src,
+                layout,
+                field,
+            } => {
+                let mut operands = vec![Operand::Local(receiver), Operand::Local(src)];
+                let ty = body.struct_operands(layout, Some(field), &mut operands, budget)?;
+                edges.layout(ty, budget)?;
+                operands
+            }
+            Operands::AggregateRead {
+                receiver,
+                dst,
+                layout,
+                member,
+            } => {
+                let mut operands = vec![Operand::Local(receiver), Operand::Local(dst)];
+                let ty = match member {
+                    AggregateMember::Field(field) => {
+                        body.struct_operands(layout, Some(field), &mut operands, budget)?
+                    }
+                    _ => body.enum_operands(layout, member, &mut operands, budget)?,
+                };
+                edges.layout(ty, budget)?;
+                operands
+            }
+            Operands::CompareBranch {
+                lhs,
+                rhs,
+                invert,
+                offset,
+            } => vec![
+                Operand::Local(lhs),
+                Operand::Local(rhs),
+                unsigned(u32::from(invert)),
+                branch(offset)?,
+            ],
+            Operands::CompareBranchImm {
+                lhs,
+                imm,
+                invert,
+                offset,
+            } => vec![
+                Operand::Local(lhs),
+                Operand::Signed(i64::from(imm)),
+                unsigned(u32::from(invert)),
+                branch(offset)?,
+            ],
+            Operands::ForLoop {
+                index,
+                limit,
+                step,
+                offset,
+            } => vec![
+                Operand::Local(index),
+                Operand::Local(limit),
+                Operand::Signed(i64::from(step)),
+                branch(offset)?,
+            ],
+            Operands::Index { .. } | Operands::AluImm { .. } => {
                 return Err(VerifyError::InvalidProduct(
                     "unsupported compact evidence opcode",
                 ));
             }
         };
         emit(out, opcode as u32, operands, budget)
+    }
+
+    fn callable_creation(
+        &mut self,
+        body: &Body<'_>,
+        index: u32,
+    ) -> Result<(&'a CompactFunction, bool), VerifyError> {
+        let target =
+            self.graph
+                .program
+                .functions
+                .get(index as usize)
+                .ok_or(VerifyError::InvalidProduct(
+                    "compact MakeClosure target index",
+                ))?;
+        if target.identity.generated.is_none() {
+            let owner = self
+                .graph
+                .named(&target.identity.declaration)
+                .and_then(local_callable_owner);
+            require(
+                !target.is_async
+                    && target.identity.arguments.is_empty()
+                    && body.function.identity.generated.is_none()
+                    && owner == Some(&body.function.identity.declaration),
+                "compact MakeClosure named target outside its declaring body",
+            )?;
+            return Ok((target, false));
+        }
+        require(
+            !target.is_async
+                && matches!(target.identity.generated.as_deref(), Some(GeneratedEntry::Closure { owner, kind: ClosureKind::Sync, .. }) if owner.as_ref() == &body.function.identity),
+            "compact MakeClosure target owner or role",
+        )?;
+        self.constructed.insert(index as usize);
+        Ok((target, true))
     }
 
     fn resume(&mut self, body: &Body<'_>, target: u32) -> Result<&'a CompactFunction, VerifyError> {
@@ -335,22 +656,40 @@ impl<'a, 'g> Context<'a, 'g> {
             VerifyError::InvalidProduct("compact direct call target index"),
         )?;
         let id = &target.identity.declaration;
-        let owner = self.graph.owner(id.module())?;
         let record = self.graph.named(id).ok_or(VerifyError::InvalidProduct(
             "compact direct call target declaration",
         ))?;
         require(
-            self.graph.scope(body.owner).contains(&owner)
-                && record.visibility.allows(id.module(), &body.module.identity)
+            self.graph.callable_access(record, body.owner)
                 && target.identity.generated.is_none()
                 && !target.is_async
-                && id.depth() == 1
-                && id.occurrence() == Some(0)
-                && target.identity.named_declaration().is_some()
-                && matches!(&record.contract, NamedContract::Function(function) if function.implementation == CallableImplementation::Script),
+                && direct_script(record)
+                && target.identity.named_declaration().is_some(),
             "compact direct call target access or role",
         )?;
         Ok(target)
+    }
+}
+
+#[derive(Default)]
+struct Edges {
+    calls: Vec<CallRequirement>,
+    targets: HashSet<u32>,
+    natives: HashSet<u32>,
+    constructions: HashSet<u32>,
+    interfaces: HashSet<u32>,
+    layouts: HashSet<Ty>,
+    dynamic_function: bool,
+    string_primitive: bool,
+}
+
+impl Edges {
+    fn layout(&mut self, ty: Ty, budget: &mut Budget<'_>) -> Result<(), VerifyError> {
+        if self.layouts.insert(ty.clone()) {
+            budget.records(1).map_err(update_error)?;
+            self.calls.push(CallRequirement::Layout(ty));
+        }
+        Ok(())
     }
 }
 
@@ -362,6 +701,81 @@ struct Body<'a> {
 }
 
 impl Body<'_> {
+    fn struct_operands(
+        &self,
+        index: u32,
+        field: Option<u32>,
+        operands: &mut Vec<Operand>,
+        budget: &mut Budget<'_>,
+    ) -> Result<Ty, VerifyError> {
+        let layout =
+            self.module
+                .structures
+                .get(index as usize)
+                .ok_or(VerifyError::InvalidProduct(
+                    "compact evidence struct layout index",
+                ))?;
+        budget
+            .records(layout.arguments.len())
+            .map_err(update_error)?;
+        let ty = Ty::structure(nominal(&layout.declaration, &layout.arguments));
+        operands.push(Operand::Type(ty.clone()));
+        if let Some(field) = field {
+            let field = layout
+                .fields
+                .get(field as usize)
+                .ok_or(VerifyError::InvalidProduct(
+                    "compact evidence struct field index",
+                ))?;
+            operands.push(Operand::Declaration(field.declaration.clone()));
+        }
+        Ok(ty)
+    }
+
+    fn enum_operands(
+        &self,
+        index: u32,
+        member: AggregateMember,
+        operands: &mut Vec<Operand>,
+        budget: &mut Budget<'_>,
+    ) -> Result<Ty, VerifyError> {
+        let layout =
+            self.module
+                .enumerations
+                .get(index as usize)
+                .ok_or(VerifyError::InvalidProduct(
+                    "compact evidence enum layout index",
+                ))?;
+        budget
+            .records(layout.arguments.len())
+            .map_err(update_error)?;
+        let ty = Ty::enumeration(nominal(&layout.declaration, &layout.arguments));
+        operands.push(Operand::Type(ty.clone()));
+        let (variant, field) = match member {
+            AggregateMember::Tag => return Ok(ty),
+            AggregateMember::Variant(variant) => (variant, None),
+            AggregateMember::Payload { variant, field } => (variant, Some(field)),
+            AggregateMember::Field(_) => {
+                return Err(VerifyError::InvalidProduct("compact evidence enum member"));
+            }
+        };
+        let variant = layout
+            .variants
+            .get(variant as usize)
+            .ok_or(VerifyError::InvalidProduct(
+                "compact evidence enum variant index",
+            ))?;
+        operands.push(Operand::Declaration(variant.declaration.clone()));
+        if let Some(field) = field {
+            require(
+                (field as usize) < variant.payload.len(),
+                "compact evidence enum payload index",
+            )?;
+            operands.push(unsigned(field));
+        }
+        Ok(ty)
+    }
+
     fn branch(&self, base: usize, offset: i64) -> Result<Operand, VerifyError> {
         let pc = i64::try_from(base)
             .ok()
@@ -373,6 +787,14 @@ impl Body<'_> {
             .ok_or(VerifyError::InvalidProduct(
                 "compact evidence branch boundary",
             ))
+    }
+}
+
+fn nominal(declaration: &DefinitionId, arguments: &[Ty]) -> NominalTy {
+    NominalTy {
+        declaration: declaration.clone(),
+        arguments: arguments.to_vec(),
+        associated_types: Default::default(),
     }
 }
 

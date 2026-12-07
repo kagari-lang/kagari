@@ -5,6 +5,16 @@ use kagari_bytecode::compact::{
     word::{Opcode, Operands, decode_at},
 };
 
+mod arrays;
+mod branches;
+mod closures;
+mod field_writes;
+mod interfaces;
+mod interpolation;
+mod result;
+mod statics;
+mod tail;
+
 mod source {
     use crate::{
         bytecode::compact_emit::{
@@ -19,14 +29,18 @@ mod source {
         },
     };
     use kagari_base::cancellation::CancellationToken;
-    use kagari_bytecode::compact::{
-        program::{Origin, SlotType},
-        verify::VerifiedCompactProgram,
-        wire,
-        word::{Opcode, Operands, ResultSlot},
+    use kagari_bytecode::{
+        compact::{
+            program::{CompactFunction, Origin, SlotType},
+            verify::{VerifiedCompactProgram, VerifyError},
+            wire,
+            word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot, encode},
+        },
+        instruction::ConstantOperand,
     };
     use kagari_exec::{
         abi::representation::builtin_representation, ids::FunctionRef, operations::BinaryOp,
+        updates::CallRequirement,
     };
     use kagari_mir::{
         function::{BasicBlock, MirTemp, MirTy},
@@ -38,17 +52,21 @@ mod source {
     };
     use kagari_sema::db::SemanticDb;
     use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
-    use kagari_types::{scalar::BuiltinType, ty::Ty};
+    use kagari_types::{
+        scalar::BuiltinType,
+        ty::{Ty, TyKind},
+    };
     use std::{collections::HashMap, sync::Arc};
 
     const SCALARS: &str = include_str!("../../../tests/fixtures/compact-scalar.kgr");
     const SLICE_2: &str = include_str!("../../../tests/fixtures/compact-slice2.kgr");
+    const AGGREGATES: &str = include_str!("../../../tests/fixtures/compact-aggregates.kgr");
 
     pub(super) fn mir(source: &str) -> VerifiedMirProgram {
         mir_with_level(source, OptLevel::Release)
     }
 
-    fn mir_with_level(source: &str, level: OptLevel) -> VerifiedMirProgram {
+    pub(super) fn mir_with_level(source: &str, level: OptLevel) -> VerifiedMirProgram {
         let cancel = CancellationToken::default();
         let file = Arc::new(SourceFile::new("compact.kgr", source));
         let root = file.id();
@@ -60,6 +78,287 @@ mod source {
         let mut options = MirLoweringOptions::default();
         options.optimization.level = level;
         lower_program_to_mir(&input, &options).unwrap()
+    }
+
+    #[test]
+    fn source_free_aggregates_have_exact_local_layouts_and_ordered_windows() {
+        let cancel = CancellationToken::default();
+        let mir = mir_with_level(AGGREGATES, OptLevel::None);
+        for level in [OptLevel::None, OptLevel::Release] {
+            let program = emit_with_level(&mir, level, &cancel).unwrap();
+            let bytes = wire::encode(&program, &cancel).unwrap();
+            let verified =
+                VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel)
+                    .unwrap();
+            let bodies = &verified.program().functions;
+            let main = FunctionRef::new(function_index(bodies, "main"));
+            let read = FunctionRef::new(function_index(bodies, "read"));
+            let code = verified.instructions(main).unwrap();
+            let (pair_site, ref_base, scalar_base) = code
+                .iter()
+                .enumerate()
+                .find_map(|(i, instruction)| match instruction.operands {
+                    Operands::Construct {
+                        ref_base,
+                        scalar_base,
+                        layout,
+                        variant: None,
+                        ..
+                    } if verified.struct_layout(main, layout).unwrap().name() == Some("Pair") => {
+                        Some((i, ref_base, scalar_base))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let stages = &code[pair_site - 3..pair_site];
+            assert_eq!(
+                stages.iter().map(|op| op.opcode).collect::<Vec<_>>(),
+                [
+                    Opcode::MoveToOutScalar,
+                    Opcode::MoveToOutRef,
+                    Opcode::MoveToOutScalar
+                ]
+            );
+            let scalar_sources = [0, 2].map(|i| {
+                let Operands::Ab { a, b } = stages[i].operands else {
+                    panic!("scalar staging move")
+                };
+                assert_eq!(a, scalar_base + i as u32 / 2);
+                b
+            });
+            let program = verified.program();
+            let constants = &program.modules[program.root.index()].constants;
+            for (src, expected) in scalar_sources.into_iter().zip([4, 2]) {
+                let value =
+                    code[..pair_site]
+                        .iter()
+                        .rev()
+                        .find_map(|op| match (op.opcode, op.operands) {
+                            (
+                                Opcode::LoadConst | Opcode::LoadConstWide,
+                                Operands::Index { reg, index },
+                            ) if reg == src => match constants[index as usize].value {
+                                ConstantOperand::I32(value) => Some(value),
+                                _ => None,
+                            },
+                            _ => None,
+                        });
+                assert_eq!(value, Some(expected), "stage fields in declaration order");
+            }
+            assert!(matches!(stages[1].operands, Operands::Ab { a, .. } if a == ref_base));
+
+            let mut constructions = code
+                .iter()
+                .filter_map(|instruction| match instruction.operands {
+                    Operands::Construct {
+                        layout,
+                        variant: Some(variant),
+                        ..
+                    } => {
+                        let enumeration = verified.enum_layout(main, layout).unwrap();
+                        assert_eq!(enumeration.declaration.name(), Some("Packet"));
+                        enumeration.variants[variant as usize].declaration.name()
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            constructions.sort_unstable();
+            assert_eq!(constructions, ["Data", "Empty"]);
+            let code = verified.instructions(read).unwrap();
+            for opcode in [
+                Opcode::TestEnumVariant,
+                Opcode::GetEnumPayloadRef,
+                Opcode::GetEnumPayloadScalar,
+                Opcode::GetStructFieldRef,
+                Opcode::GetStructFieldScalar,
+            ] {
+                assert!(
+                    code.iter().any(|op| op.opcode == opcode),
+                    "missing {opcode}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn aggregate_admission_proves_types_and_uses_member_identity_not_wire_indices() {
+        let cancel = CancellationToken::default();
+        let mir = mir_with_level(AGGREGATES, OptLevel::None);
+        let program = emit(&mir, &cancel).unwrap();
+        let verified = VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
+        let root = program.root.index();
+        let mut relocated = program.clone();
+        assert_eq!(relocated.modules[root].structures.len(), 2);
+        relocated.modules[root].structures.swap(0, 1);
+        for (i, body) in relocated.functions.iter_mut().enumerate() {
+            for op in verified.instructions(FunctionRef::new(i)).unwrap() {
+                let operands = match op.operands {
+                    Operands::Construct {
+                        ref_base,
+                        scalar_base,
+                        dst,
+                        layout,
+                        variant: None,
+                    } => Operands::Construct {
+                        ref_base,
+                        scalar_base,
+                        dst,
+                        layout: 1 - layout,
+                        variant: None,
+                    },
+                    Operands::AggregateRead {
+                        receiver,
+                        dst,
+                        layout,
+                        member: AggregateMember::Field(field),
+                    } => Operands::AggregateRead {
+                        receiver,
+                        dst,
+                        layout: 1 - layout,
+                        member: AggregateMember::Field(field),
+                    },
+                    _ => continue,
+                };
+                replace(body, op, operands);
+            }
+        }
+        VerifiedCompactProgram::new(relocated, &cancel)
+            .expect("layout relocation leaves canonical evidence intact");
+
+        let pair = program.modules[root]
+            .structures
+            .iter()
+            .position(|layout| layout.name() == Some("Pair"))
+            .unwrap() as u32;
+        let read = function_index(&program.functions, "read");
+        let access = verified.instructions(FunctionRef::new(read)).unwrap().iter().find(|op| matches!(op.operands, Operands::AggregateRead { layout, member: AggregateMember::Field(0), .. } if layout == pair)).unwrap();
+        let Operands::AggregateRead { receiver, dst, .. } = access.operands else {
+            unreachable!()
+        };
+        let mut wrong_owner = program.clone();
+        replace(
+            &mut wrong_owner.functions[read],
+            access,
+            Operands::AggregateRead {
+                receiver,
+                dst,
+                layout: 1 - pair,
+                member: AggregateMember::Field(0),
+            },
+        );
+        assert_eq!(
+            VerifiedCompactProgram::new(wrong_owner, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct("aggregate operand exact layout type")
+        );
+
+        let mut other_field = program.clone();
+        replace(
+            &mut other_field.functions[read],
+            access,
+            Operands::AggregateRead {
+                receiver,
+                dst,
+                layout: pair,
+                member: AggregateMember::Field(2),
+            },
+        );
+        assert_eq!(
+            VerifiedCompactProgram::new(other_field, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct("compact update evidence")
+        );
+
+        let mut missing_demand = program.clone();
+        let read_identity = &program.functions[read].identity;
+        let calls = &mut missing_demand
+            .update_evidence
+            .bodies
+            .iter_mut()
+            .find(|record| &record.requirement.origin == read_identity)
+            .unwrap()
+            .requirement
+            .calls;
+        let len = calls.len();
+        calls.retain(|edge| {
+            !matches!(edge, CallRequirement::Layout(ty)
+            if matches!(ty.kind(), TyKind::Struct(ty) if ty.declaration.name() == Some("Pair")))
+        });
+        assert_eq!(calls.len(), len - 1);
+        assert_eq!(
+            VerifiedCompactProgram::new(missing_demand, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct("compact update evidence")
+        );
+
+        let main = function_index(&program.functions, "main");
+        let code = verified.instructions(FunctionRef::new(main)).unwrap();
+        let construct = code
+            .iter()
+            .find(|op| {
+                matches!(
+                    op.operands,
+                    Operands::Construct {
+                        variant: Some(0),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let Operands::Construct {
+            ref_base,
+            scalar_base,
+            dst,
+            layout,
+            ..
+        } = construct.operands
+        else {
+            unreachable!()
+        };
+        let mut other_variant = program.clone();
+        replace(
+            &mut other_variant.functions[main],
+            construct,
+            Operands::Construct {
+                ref_base,
+                scalar_base,
+                dst,
+                layout,
+                variant: Some(1),
+            },
+        );
+        assert_eq!(
+            VerifiedCompactProgram::new(other_variant, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct("compact update evidence")
+        );
+
+        let op = code
+            .iter()
+            .find(|op| op.opcode == Opcode::MoveToOutScalar)
+            .unwrap();
+        let Operands::Ab { a, .. } = op.operands else {
+            unreachable!()
+        };
+        let mut wrong_input = program;
+        // `main`'s first scalar slot is its initialized bool parameter, not i32.
+        replace(
+            &mut wrong_input.functions[main],
+            op,
+            Operands::Ab { a, b: 0 },
+        );
+        assert_eq!(
+            VerifiedCompactProgram::new(wrong_input, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct("uninitialized or mistyped aggregate input")
+        );
+    }
+
+    pub(super) fn function_index(bodies: &[CompactFunction], name: &str) -> usize {
+        bodies
+            .iter()
+            .position(|body| body.identity.declaration.name() == Some(name))
+            .unwrap()
+    }
+
+    pub(super) fn replace(body: &mut CompactFunction, op: &DecodedInstruction, operands: Operands) {
+        let encoded = encode(op.opcode, operands).unwrap();
+        body.words[op.start_pc..op.next_pc].copy_from_slice(encoded.as_words());
     }
 
     #[test]
@@ -600,7 +899,7 @@ fn relaxation_promotes_cascading_wide_branch_and_keeps_prefix_origin() {
     }
     asm.bind(far);
     asm.transfer(head, None, Span::default());
-    let (words, origins) = asm
+    let super::assembly::Assembled { words, origins, .. } = asm
         .finish(
             |span| {
                 Ok(Origin::Source {

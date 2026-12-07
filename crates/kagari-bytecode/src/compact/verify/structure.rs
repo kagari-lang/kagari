@@ -1,18 +1,29 @@
+mod arrays;
+mod closures;
+mod interfaces;
+
 use super::{
-    Budget, ParkLiveness, VerifyError,
+    Budget, ClosureEntry, ParkLiveness, SelfTailCall, VerifyError,
     flow::{self, Control, Effect, Step, Window},
     liveness,
     origins::{Origins, Watches},
     product::Product,
-    require,
+    require, tail,
 };
 use crate::compact::{
+    catalog::result::origin_import,
     program::{CompactFunction, SlotBank, SlotType},
-    word::{DecodedInstruction, MAX_FUNCTION_WORDS, Opcode, Operands, ResultSlot, decode_at},
+    word::{
+        AggregateMember, DecodedInstruction, MAX_FUNCTION_WORDS, Opcode, Operands, ResultSlot,
+        decode_at,
+    },
 };
-use kagari_exec::{decode_limits::MAX_TABLE_RECORDS, exec_types::GeneratedEntry};
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_exec::{
+    decode_limits::MAX_TABLE_RECORDS, exec_types::GeneratedEntry, layout::StructFieldLayout,
+};
 use kagari_types::{
-    language::binding::future_declaration,
+    language::binding::{future_declaration, result_declaration},
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -21,11 +32,14 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 const NOT_START: u32 = u32::MAX;
 const MAX_BANK: usize = u16::MAX as usize;
 
-pub(super) struct Starts(Vec<u32>);
+pub(super) struct Starts {
+    pcs: Vec<u32>,
+    entry_pc: usize,
+}
 
 impl Starts {
     fn instruction(&self, pc: usize) -> Option<usize> {
-        self.0
+        self.pcs
             .get(pc)
             .copied()
             .filter(|&index| index != NOT_START)
@@ -39,6 +53,7 @@ impl Starts {
     fn target(&self, pc: usize, offset: i64) -> Result<usize, VerifyError> {
         usize::try_from(pc as i64 + offset)
             .ok()
+            .filter(|&pc| pc >= self.entry_pc)
             .and_then(|pc| self.instruction(pc))
             .ok_or(VerifyError::InvalidProduct(
                 "branch target is not an instruction start",
@@ -49,14 +64,18 @@ impl Starts {
 #[derive(Debug)]
 pub(super) struct VerifiedBody {
     pub decoded: Vec<DecodedInstruction>,
+    pub owner: usize,
     pub park_liveness: Option<Box<[ParkLiveness]>>,
+    pub self_tail_calls: Box<[SelfTailCall]>,
 }
 
 pub(super) fn verify_function<'a>(
     product: &mut Product<'a>,
-    function: &'a CompactFunction,
+    index: usize,
     budget: &mut Budget<'_>,
 ) -> Result<VerifiedBody, VerifyError> {
+    let function = &product.program().functions[index];
+    let entry = product.closure(index);
     require(
         function.is_async
             == matches!(
@@ -66,10 +85,12 @@ pub(super) fn verify_function<'a>(
         "compact suspension role must match async resume identity",
     )?;
     let layout = Layout { function };
-    let params = layout.verify_banks(budget)?;
+    let (refs, scalars) = entry.map_or((0, 0), ClosureEntry::capture_counts);
+    let params = layout.verify_banks([refs, scalars], budget)?;
     let owner = product.module_index(function.identity.module())?;
     let mut origins = Origins::new(product, function);
-    let (decoded, starts) = scan(function, budget)?;
+    let entry_pc = entry.map_or(0, ClosureEntry::entry_pc);
+    let (decoded, starts) = scan(function, entry_pc, budget)?;
     switch_tables(function, budget)?;
     let watches = Watches::new(function, &starts, budget)?;
     let mut checker = Checker {
@@ -111,14 +132,18 @@ pub(super) fn verify_function<'a>(
         .is_async
         .then(|| liveness::derive(ref_count, &decoded, &steps, &flow, &watches, budget))
         .transpose()?;
+    let self_tail_calls = tail::collect(function, index, &decoded, &flow, budget)?;
     Ok(VerifiedBody {
         decoded,
+        owner,
         park_liveness,
+        self_tail_calls,
     })
 }
 
 fn scan(
     function: &CompactFunction,
+    entry_pc: usize,
     budget: &mut Budget<'_>,
 ) -> Result<(Vec<DecodedInstruction>, Starts), VerifyError> {
     let words = &function.words;
@@ -138,7 +163,13 @@ fn scan(
         pc = instruction.next_pc;
         decoded.push(instruction);
     }
-    Ok((decoded, Starts(starts)))
+    Ok((
+        decoded,
+        Starts {
+            pcs: starts,
+            entry_pc,
+        },
+    ))
 }
 
 fn switch_tables(function: &CompactFunction, budget: &mut Budget<'_>) -> Result<(), VerifyError> {
@@ -168,7 +199,11 @@ struct Layout<'a> {
 }
 
 impl<'a> Layout<'a> {
-    fn verify_banks(self, budget: &mut Budget<'_>) -> Result<[usize; 2], VerifyError> {
+    fn verify_banks(
+        self,
+        mut counts: [usize; 2],
+        budget: &mut Budget<'_>,
+    ) -> Result<[usize; 2], VerifyError> {
         for bank in [SlotBank::Ref, SlotBank::Scalar] {
             let (slots, window) = self.bank(bank);
             if slots.len() > MAX_BANK - window {
@@ -182,7 +217,6 @@ impl<'a> Layout<'a> {
                 )?;
             }
         }
-        let mut counts = [0; 2];
         for ty in &self.function.signature.params {
             budget.work(1)?;
             let bank = SlotBank::for_value(ty);
@@ -229,6 +263,30 @@ impl<'a> Layout<'a> {
         Ok(local)
     }
 
+    fn aggregate(
+        self,
+        register: u32,
+        declaration: &DefinitionId,
+        arguments: &[Ty],
+    ) -> Result<u32, VerifyError> {
+        let (local, slot) = self.local(SlotBank::Ref, register)?;
+        let matches = if let SlotType::Value(ty) = slot {
+            match (ty.kind(), declaration.kind()) {
+                (TyKind::Struct(nominal), Some(DefinitionKind::Struct))
+                | (TyKind::Enum(nominal), Some(DefinitionKind::Enum)) => {
+                    &nominal.declaration == declaration
+                        && nominal.arguments == arguments
+                        && nominal.associated_types.is_empty()
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        require(matches, "aggregate operand exact layout type")?;
+        Ok(local)
+    }
+
     fn scalar(self, register: u32, ty: BuiltinType) -> Result<u32, VerifyError> {
         self.value(SlotBank::Scalar, register, &Ty::builtin(ty))
     }
@@ -270,7 +328,7 @@ impl Checker<'_, '_> {
             AddI32, AddI32Imm, AddI64, Await, CallDirect, EqI32, HostGetFieldRef,
             HostGetFieldScalar, HostSetFieldRef, HostSetFieldScalar, Jump, JumpBack, JumpBackLong,
             JumpIfFalse, JumpIfFalseLong, JumpIfTrue, JumpIfTrueLong, JumpLong, LoadConst,
-            LoadConstWide, LoadImmI, LtI32, MakeFuture, MoveRef, MoveScalar, MoveToOutRef,
+            LoadConstWide, LoadImmI, LtI32, LtI64, MakeFuture, MoveRef, MoveScalar, MoveToOutRef,
             MoveToOutScalar, MulI32, MulI32Imm, Poll, ReturnRef, ReturnScalar, ReturnUnit, SubI32,
             SubI32Imm, SubI64, Switch, Trap,
         };
@@ -299,6 +357,51 @@ impl Checker<'_, '_> {
                 require(value.is_canonical(), "typed constant payload")?;
                 effect.write = Some(layout.scalar(reg, value.ty)?);
             }
+            (Opcode::LoadString | Opcode::LoadStringWide, Operands::Index { reg, index }) => {
+                effect.write = Some(self.load_string(reg, index)?);
+            }
+            (Opcode::MakeArray, Operands::MakeArray { dst, base, count }) => {
+                effect = self.make_array(dst, base, count as usize, budget)?;
+                origin = true;
+            }
+            (Opcode::ArrayRepeat, Operands::Abc { a, b, c }) => {
+                effect = self.array_repeat(a, b, c)?;
+                origin = true;
+            }
+            (Opcode::DisplayString, Operands::Ab { a, b }) => {
+                effect = self.display_string(a, b)?;
+                origin = true;
+            }
+            (
+                Opcode::StrConcatN,
+                Operands::StrConcatN {
+                    dst,
+                    base,
+                    array,
+                    count,
+                },
+            ) => {
+                effect = self.str_concat(dst, base, array, count as usize, budget)?;
+                origin = true;
+            }
+            (Opcode::StringPartsJoin, Operands::Abc { a, b, c }) => {
+                effect = self.string_parts_join(a, b, c)?;
+                origin = true;
+            }
+            (
+                Opcode::ArrayGetScalar
+                | Opcode::ArrayGetRef
+                | Opcode::ArraySetScalar
+                | Opcode::ArraySetRef,
+                Operands::Abc { a, b, c },
+            ) => {
+                effect = self.array_access(opcode, a, b, c)?;
+                origin = true;
+            }
+            (opcode, Operands::Index { reg, index }) if opcode.is_static_access() => {
+                effect = self.static_access(opcode, reg, index)?;
+                origin = true;
+            }
             (MoveRef | MoveScalar | MoveToOutRef | MoveToOutScalar, Operands::Ab { a, b }) => {
                 let bank = if matches!(opcode, MoveRef | MoveToOutRef) {
                     SlotBank::Ref
@@ -319,15 +422,15 @@ impl Checker<'_, '_> {
                 }
             }
             (
-                AddI32 | SubI32 | MulI32 | AddI64 | SubI64 | EqI32 | LtI32,
+                AddI32 | SubI32 | MulI32 | AddI64 | SubI64 | EqI32 | LtI32 | LtI64,
                 Operands::Abc { a, b, c },
             ) => {
-                let input = if matches!(opcode, AddI64 | SubI64) {
+                let input = if matches!(opcode, AddI64 | SubI64 | LtI64) {
                     BuiltinType::I64
                 } else {
                     BuiltinType::I32
                 };
-                let output = if matches!(opcode, EqI32 | LtI32) {
+                let output = if matches!(opcode, EqI32 | LtI32 | LtI64) {
                     BuiltinType::Bool
                 } else {
                     input
@@ -335,9 +438,10 @@ impl Checker<'_, '_> {
                 effect.reads = [
                     Some(layout.scalar(b, input)?),
                     Some(layout.scalar(c, input)?),
+                    None,
                 ];
                 effect.write = Some(layout.scalar(a, output)?);
-                origin = !matches!(opcode, EqI32 | LtI32);
+                origin = !matches!(opcode, EqI32 | LtI32 | LtI64);
             }
             (AddI32Imm | SubI32Imm | MulI32Imm, Operands::AluImm { dst, lhs, .. }) => {
                 effect.reads[0] = Some(layout.scalar(lhs, BuiltinType::I32)?);
@@ -360,6 +464,46 @@ impl Checker<'_, '_> {
                 effect.reads[0] = Some(layout.scalar(condition, BuiltinType::Bool)?);
                 control = Control::Branch(self.forward_target(pc, offset)?);
             }
+            (
+                Opcode::JumpIfLtI32,
+                Operands::CompareBranch {
+                    lhs, rhs, offset, ..
+                },
+            ) => {
+                effect.reads[0] = Some(layout.scalar(lhs, BuiltinType::I32)?);
+                effect.reads[1] = Some(layout.scalar(rhs, BuiltinType::I32)?);
+                control = Control::Branch(self.forward_target(pc, offset)?);
+            }
+            (Opcode::JumpIfLtI32Imm, Operands::CompareBranchImm { lhs, offset, .. }) => {
+                effect.reads[0] = Some(layout.scalar(lhs, BuiltinType::I32)?);
+                control = Control::Branch(self.forward_target(pc, offset)?);
+            }
+            (
+                Opcode::ForLoopI32 | Opcode::ForLoopI64,
+                Operands::ForLoop {
+                    index,
+                    limit,
+                    offset,
+                    ..
+                },
+            ) => {
+                require(
+                    !layout.function.is_async && index != limit,
+                    "ForLoop requires distinct synchronous index and limit slots",
+                )?;
+                require(offset < 0, "ForLoop requires a backward target")?;
+                let ty = if opcode == Opcode::ForLoopI32 {
+                    BuiltinType::I32
+                } else {
+                    BuiltinType::I64
+                };
+                let index = layout.scalar(index, ty)?;
+                effect.reads[0] = Some(index);
+                effect.reads[1] = Some(layout.scalar(limit, ty)?);
+                effect.write = Some(index);
+                control = Control::Branch(self.starts.target(pc, offset)?);
+                origin = true;
+            }
             (Switch, Operands::Index { reg, index }) => {
                 let (selector, targets) = self.switch(pc, reg, index, budget)?;
                 effect.reads[0] = Some(selector);
@@ -374,14 +518,20 @@ impl Checker<'_, '_> {
                     target,
                 },
             ) => {
-                let callee = self.product.callee(self.owner, target, budget)?;
+                let callee = self.product.callee(self.owner, target)?;
                 effect.write = layout.result_slot(
                     &callee.signature.result,
                     result,
                     "call result does not match signature",
                 )?;
-                effect.window =
-                    Window::Call(self.arguments(callee, [ref_base, scalar_base], budget)?);
+                effect.window = Window::Consume {
+                    inputs: self.window_inputs(
+                        callee.signature.params.iter(),
+                        [ref_base, scalar_base],
+                        budget,
+                    )?,
+                    mismatch: "uninitialized or mistyped call argument",
+                };
                 origin = true;
             }
             (
@@ -400,8 +550,52 @@ impl Checker<'_, '_> {
                     "MakeFuture destination must be exact Future of resume result",
                 )?;
                 effect.write = Some(local);
-                effect.window =
-                    Window::Call(self.arguments(resume, [ref_base, scalar_base], budget)?);
+                effect.window = Window::Consume {
+                    inputs: self.window_inputs(
+                        resume.signature.params.iter(),
+                        [ref_base, scalar_base],
+                        budget,
+                    )?,
+                    mismatch: "uninitialized or mistyped call argument",
+                };
+                origin = true;
+            }
+            (Opcode::CaptureRef | Opcode::CaptureScalar, Operands::A { .. })
+                if pc < self.starts.entry_pc => {}
+            (
+                Opcode::MakeClosure,
+                Operands::MakeClosure {
+                    ref_base,
+                    scalar_base,
+                    dst,
+                    target,
+                },
+            ) => {
+                effect = self.make_closure(dst, target, [ref_base, scalar_base], budget)?;
+                origin = true;
+            }
+            (
+                Opcode::CallClosure,
+                Operands::CallClosure {
+                    receiver,
+                    ref_base,
+                    scalar_base,
+                    result,
+                },
+            ) => {
+                effect = self.call_closure(receiver, result, [ref_base, scalar_base], budget)?;
+                origin = true;
+            }
+            (
+                Opcode::MakeCellScalar
+                | Opcode::MakeCellRef
+                | Opcode::ReadCellScalar
+                | Opcode::ReadCellRef
+                | Opcode::WriteCellScalar
+                | Opcode::WriteCellRef,
+                Operands::Ab { a, b },
+            ) => {
+                effect = self.cell_access(opcode, a, b)?;
                 origin = true;
             }
             (Await, Operands::Await { future, result }) => {
@@ -457,6 +651,110 @@ impl Checker<'_, '_> {
                 } else {
                     effect.write = Some(value);
                 }
+                origin = true;
+            }
+            (
+                Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeResultErr,
+                Operands::Construct {
+                    ref_base,
+                    scalar_base,
+                    dst,
+                    layout,
+                    variant,
+                },
+            ) => {
+                require(
+                    !self.layout.function.is_async,
+                    "aggregate operation outside synchronous body",
+                )?;
+                effect = self.construct(
+                    opcode,
+                    dst,
+                    layout,
+                    variant,
+                    [ref_base, scalar_base],
+                    budget,
+                )?;
+                origin = true;
+            }
+            (
+                Opcode::MakeErrResidual | Opcode::ForwardErrOrigin,
+                Operands::ResultOrigin {
+                    dst,
+                    original,
+                    replacement,
+                    import,
+                },
+            ) => {
+                require(
+                    !layout.function.is_async,
+                    "Result origin transfer outside synchronous body",
+                )?;
+                let native = origin_import(self.product.module(self.owner), opcode, import)?;
+                let [from, to] = native.signature.params.as_slice() else {
+                    return Err(VerifyError::InvalidProduct("Result origin signature arity"));
+                };
+                effect.reads[0] = Some(layout.value(SlotBank::Ref, original, from)?);
+                effect.reads[1] = Some(layout.value(SlotBank::Ref, replacement, to)?);
+                effect.write = Some(layout.value(SlotBank::Ref, dst, &native.signature.result)?);
+                origin = true;
+            }
+            (
+                Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef,
+                Operands::StructFieldWrite {
+                    receiver,
+                    src,
+                    layout,
+                    field,
+                },
+            ) => {
+                effect = self.struct_field_write(opcode, receiver, src, layout, field)?;
+                origin = true;
+            }
+            (
+                _,
+                Operands::AggregateRead {
+                    receiver,
+                    dst,
+                    layout,
+                    member,
+                },
+            ) => {
+                require(
+                    !self.layout.function.is_async,
+                    "aggregate operation outside synchronous body",
+                )?;
+                effect = self.aggregate_read(opcode, receiver, dst, layout, member)?;
+                origin = true;
+            }
+            (
+                Opcode::MakeInterface,
+                Operands::MakeInterface {
+                    dst,
+                    receiver,
+                    table,
+                },
+            ) => {
+                effect = self.make_interface(dst, receiver, table)?;
+                origin = true;
+            }
+            (
+                Opcode::CallInterface,
+                Operands::CallInterface {
+                    receiver,
+                    ref_base,
+                    scalar_base,
+                    result,
+                    contract,
+                },
+            ) => {
+                effect = self.call_interface(
+                    receiver,
+                    [ref_base, scalar_base],
+                    result,
+                    contract,
+                    budget,
+                )?;
                 origin = true;
             }
             (ReturnUnit, Operands::None) => {
@@ -537,25 +835,268 @@ impl Checker<'_, '_> {
         Ok((selector, targets.into_boxed_slice()))
     }
 
-    fn arguments(
+    fn static_access(&self, opcode: Opcode, reg: u32, index: u32) -> Result<Effect, VerifyError> {
+        require(
+            !self.layout.function.is_async,
+            "static access outside synchronous body",
+        )?;
+        let slot = self
+            .product
+            .module(self.owner)
+            .statics
+            .get(index as usize)
+            .ok_or(VerifyError::InvalidProduct("static descriptor index"))?;
+        let bank = if matches!(opcode, Opcode::LoadStaticRef | Opcode::StoreStaticRef) {
+            SlotBank::Ref
+        } else {
+            SlotBank::Scalar
+        };
+        let local = self.layout.value(bank, reg, &slot.contract.ty)?;
+        let mut effect = Effect {
+            window: Window::StaticAccess,
+            ..Effect::default()
+        };
+        if matches!(opcode, Opcode::StoreStaticScalar | Opcode::StoreStaticRef) {
+            require(slot.contract.mutable, "store to immutable static")?;
+            effect.reads[0] = Some(local);
+        } else {
+            effect.write = Some(local);
+        }
+        Ok(effect)
+    }
+
+    fn construct(
         &mut self,
-        callee: &CompactFunction,
+        opcode: Opcode,
+        dst: u32,
+        index: u32,
+        variant: Option<u32>,
+        bases: [u32; 2],
+        budget: &mut Budget<'_>,
+    ) -> Result<Effect, VerifyError> {
+        let module = self.product.module(self.owner);
+        let (local, inputs) = if let Some(variant) = variant {
+            let enumeration = module
+                .enumerations
+                .get(index as usize)
+                .ok_or(VerifyError::InvalidProduct("enum layout index"))?;
+            let member = enumeration
+                .variants
+                .get(variant as usize)
+                .ok_or(VerifyError::InvalidProduct("enum variant index"))?;
+            let capture = opcode == Opcode::MakeResultErr;
+            require(
+                member.reports_failure == capture
+                    && (!capture
+                        || variant == 1 && enumeration.declaration == result_declaration()),
+                "Result Err constructor requires canonical reporting variant and explicit origin capture",
+            )?;
+            (
+                self.layout
+                    .aggregate(dst, &enumeration.declaration, &enumeration.arguments)?,
+                self.window_inputs(member.payload.iter(), bases, budget)?,
+            )
+        } else {
+            let structure = module
+                .structures
+                .get(index as usize)
+                .ok_or(VerifyError::InvalidProduct("struct layout index"))?;
+            budget.work(structure.fields.len())?;
+            require(
+                structure.fields.iter().all(|field| {
+                    field
+                        .visibility
+                        .allows(structure.declaration.module(), &module.identity)
+                }),
+                "struct field construction access",
+            )?;
+            (
+                self.layout
+                    .aggregate(dst, &structure.declaration, &structure.arguments)?,
+                self.window_inputs(
+                    structure.fields.iter().map(|field| &field.ty),
+                    bases,
+                    budget,
+                )?,
+            )
+        };
+        Ok(Effect {
+            write: Some(local),
+            window: Window::Consume {
+                inputs,
+                mismatch: "uninitialized or mistyped aggregate input",
+            },
+            ..Effect::default()
+        })
+    }
+
+    fn aggregate_read(
+        &self,
+        opcode: Opcode,
+        receiver: u32,
+        dst: u32,
+        index: u32,
+        member: AggregateMember,
+    ) -> Result<Effect, VerifyError> {
+        let module = self.product.module(self.owner);
+        let layout = self.layout;
+        let (source, ty) = match member {
+            AggregateMember::Field(field) => {
+                let (receiver, field) = self.struct_member(receiver, index, field, false)?;
+                (receiver, field.ty.clone())
+            }
+            _ => {
+                let enumeration = module
+                    .enumerations
+                    .get(index as usize)
+                    .ok_or(VerifyError::InvalidProduct("enum layout index"))?;
+                let variant = |index: u32| {
+                    enumeration
+                        .variants
+                        .get(index as usize)
+                        .ok_or(VerifyError::InvalidProduct("enum variant index"))
+                };
+                let ty = match member {
+                    AggregateMember::Tag => Ty::builtin(BuiltinType::U32),
+                    AggregateMember::Variant(index) => {
+                        variant(index)?;
+                        Ty::builtin(BuiltinType::Bool)
+                    }
+                    AggregateMember::Payload {
+                        variant: index,
+                        field,
+                    } => variant(index)?
+                        .payload
+                        .get(field as usize)
+                        .ok_or(VerifyError::InvalidProduct("enum payload index"))?
+                        .clone(),
+                    AggregateMember::Field(_) => {
+                        return Err(VerifyError::InvalidProduct("enum member kind"));
+                    }
+                };
+                (
+                    layout.aggregate(receiver, &enumeration.declaration, &enumeration.arguments)?,
+                    ty,
+                )
+            }
+        };
+        let bank = if matches!(
+            opcode,
+            Opcode::GetStructFieldRef | Opcode::GetEnumPayloadRef
+        ) {
+            SlotBank::Ref
+        } else {
+            SlotBank::Scalar
+        };
+        require(
+            !ty.is_never() && SlotBank::for_value(&ty) == bank,
+            "aggregate read result bank or uninhabited type",
+        )?;
+        Ok(Effect {
+            reads: [Some(source), None, None],
+            write: Some(layout.value(bank, dst, &ty)?),
+            ..Effect::default()
+        })
+    }
+
+    fn struct_member(
+        &self,
+        receiver: u32,
+        index: u32,
+        field: u32,
+        write: bool,
+    ) -> Result<(u32, &StructFieldLayout), VerifyError> {
+        let module = self.product.module(self.owner);
+        let structure = module
+            .structures
+            .get(index as usize)
+            .ok_or(VerifyError::InvalidProduct("struct layout index"))?;
+        let field = structure
+            .fields
+            .get(field as usize)
+            .ok_or(VerifyError::InvalidProduct("struct field index"))?;
+        require(
+            field
+                .visibility
+                .allows(structure.declaration.module(), &module.identity),
+            if write {
+                "struct field write access"
+            } else {
+                "struct field read access"
+            },
+        )?;
+        let local =
+            self.layout
+                .aggregate(receiver, &structure.declaration, &structure.arguments)?;
+        Ok((local, field))
+    }
+
+    fn struct_field_write(
+        &self,
+        opcode: Opcode,
+        receiver: u32,
+        src: u32,
+        index: u32,
+        field: u32,
+    ) -> Result<Effect, VerifyError> {
+        require(
+            !self.layout.function.is_async,
+            "aggregate operation outside synchronous body",
+        )?;
+        let (receiver, member) = self.struct_member(receiver, index, field, true)?;
+        require(member.mutable, "write to immutable struct field")?;
+        let bank = if opcode == Opcode::SetStructFieldRef {
+            SlotBank::Ref
+        } else {
+            SlotBank::Scalar
+        };
+        require(
+            !member.ty.is_never() && SlotBank::for_value(&member.ty) == bank,
+            "struct field write source bank or uninhabited type",
+        )?;
+        Ok(Effect {
+            reads: [
+                Some(receiver),
+                Some(self.layout.value(bank, src, &member.ty)?),
+                None,
+            ],
+            ..Effect::default()
+        })
+    }
+
+    fn window_inputs<'a>(
+        &mut self,
+        params: impl ExactSizeIterator<Item = &'a Ty> + Clone,
         bases: [u32; 2],
         budget: &mut Budget<'_>,
     ) -> Result<Box<[(u32, u32)]>, VerifyError> {
-        let params = &callee.signature.params;
-        budget.operands(params.len())?;
-        budget.work(params.len())?;
-        let (refs, scalars) = callee.param_counts();
+        self.window_carriers(params.cloned().map(SlotType::Value), bases, budget)
+    }
+
+    fn window_carriers(
+        &mut self,
+        carriers: impl ExactSizeIterator<Item = SlotType> + Clone,
+        bases: [u32; 2],
+        budget: &mut Budget<'_>,
+    ) -> Result<Box<[(u32, u32)]>, VerifyError> {
+        budget.operands(carriers.len())?;
+        budget.work(carriers.len())?;
+        let mut counts = [0; 2];
+        for ty in carriers.clone() {
+            require(
+                !ty.semantic_type().is_never(),
+                "uninhabited outgoing window input",
+            )?;
+            counts[bank_index(ty.bank())] += 1;
+        }
         let mut slots = [
-            self.layout.window(SlotBank::Ref, bases[0], refs)?,
-            self.layout.window(SlotBank::Scalar, bases[1], scalars)?,
+            self.layout.window(SlotBank::Ref, bases[0], counts[0])?,
+            self.layout.window(SlotBank::Scalar, bases[1], counts[1])?,
         ];
-        Ok(params
-            .iter()
+        Ok(carriers
             .map(|ty| {
-                let slot = &mut slots[bank_index(SlotBank::for_value(ty))];
-                let entry = (*slot, self.type_id(SlotType::Value(ty.clone())));
+                let slot = &mut slots[bank_index(ty.bank())];
+                let entry = (*slot, self.type_id(ty));
                 *slot += 1;
                 entry
             })

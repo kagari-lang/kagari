@@ -1,0 +1,63 @@
+struct Item {
+    val key: i32,
+    var count: i32,
+    var spare: i32
+}
+
+struct Holder {
+    val saved: Item,
+    var current: Item
+}
+
+fn item(count: i32) -> Item {
+    Item { key: 40, count: count, spare: 90 }
+}
+
+fn holder(original: Item) -> Holder {
+    Holder { saved: original, current: original }
+}
+
+fn replace(boxed: Holder, next: Item) -> i32 {
+    boxed.current = next;
+    2
+}
+
+fn compound(boxed: Holder, next: Item) -> i32 {
+    boxed.current.count += replace(boxed, next);
+    boxed.current.count
+}
+
+fn current(boxed: Holder) -> i32 {
+    boxed.current.count
+}
+
+fn saved(boxed: Holder) -> i32 {
+    boxed.saved.count
+}
+
+fn inspect(value: Item) -> i32 {
+    value.key + value.spare
+}
+
+fn count(value: Item) -> i32 {
+    value.count
+}
+
+fn record_value(log: Item) -> i32 {
+    log.count = log.count * 10 + 1;
+    -7
+}
+
+fn record_count(log: Item, count: u64) -> u64 {
+    log.count = log.count * 10 + 2;
+    count
+}
+
+fn repeat_numbers(log: Item, length: u64) -> [i32] {
+    [record_value(log); record_count(log, length)]
+}
+
+fn repeat_words(length: u64, index: u64) {
+    val words = ["κ🦀"; length];
+    words[index] = "changed";
+}

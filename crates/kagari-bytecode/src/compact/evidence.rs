@@ -10,7 +10,7 @@ use self::inventory::Index;
 use crate::compact::{
     catalog::{check, evidence_graph, evidence_proofs, require},
     program::CompactProgram,
-    verify::VerifyError,
+    verify::{ClosureEntry, VerifyError, closures},
     word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -63,7 +63,8 @@ pub fn project_evidence(
     // Preserve the producer's source and pre-optimization records. Targets use
     // compact global placement, regardless of the producer's numbering.
     let evidence = &program.update_evidence;
-    let bodies = inventory.actual(&graph, &decoded, &mut budget)?;
+    let entries = closures::collect(program, cancel)?;
+    let bodies = inventory.actual(&graph, &decoded, &entries, &mut budget)?;
     let declared = inventory.declared(evidence, &mut budget)?;
     inventory.validate_owners(evidence, &mut budget)?;
     let mut projected = UpdateEvidence {
@@ -120,6 +121,7 @@ pub fn project_evidence(
 pub(super) fn verify_evidence(
     program: &CompactProgram,
     decoded: &[Vec<DecodedInstruction>],
+    entries: &[Option<ClosureEntry>],
     cancel: &CancellationToken,
 ) -> Result<(), VerifyError> {
     let graph = evidence_graph(program, cancel)?;
@@ -129,9 +131,10 @@ pub(super) fn verify_evidence(
     admission::validate_inventory(evidence, &inventory.borrowed(), &mut budget)
         .map_err(update_error)?;
     inventory.validate_owners(evidence, &mut budget)?;
-    inventory::validate_references(&inventory, &graph, evidence, &mut budget, cancel)?;
+    let actual = inventory.actual(&graph, decoded, entries, &mut budget)?;
+    inventory::validate_references(&inventory, &graph, evidence, &actual, &mut budget, cancel)?;
     let declared = inventory.declared(evidence, &mut budget)?;
-    for actual in inventory.actual(&graph, decoded, &mut budget)? {
+    for actual in actual {
         let previous = declared
             .get(&actual.requirement.origin)
             .ok_or(VerifyError::InvalidProduct("missing compact body evidence"))?;

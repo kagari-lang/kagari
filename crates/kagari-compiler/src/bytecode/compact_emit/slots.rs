@@ -225,7 +225,7 @@ impl Slots {
     }
 }
 
-fn slot_type(ty: MirTy<'_>) -> SlotType {
+pub(super) fn slot_type(ty: MirTy<'_>) -> SlotType {
     match ty {
         MirTy::Value(ty) => SlotType::Value(ty.clone()),
         MirTy::Cell(ty) => SlotType::Cell(ty.clone()),

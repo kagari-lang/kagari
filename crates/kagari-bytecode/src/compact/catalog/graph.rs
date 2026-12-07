@@ -1,5 +1,5 @@
 use crate::compact::{
-    catalog::{check, layout_error, reference_error, require},
+    catalog::{check, interfaces, layout_error, reference_error, require},
     program::CompactProgram,
     verify::VerifyError,
 };
@@ -13,10 +13,17 @@ use kagari_base::{
     },
 };
 use kagari_exec::{
-    declarations::{TraitDef, TypeDef},
+    declarations::{FnDecl, TraitDef, TypeDef},
     decode_limits::{MAX_FUNCTIONS, MAX_MODULES, MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
-    exec_types::{PublicItem, identity::AbiDeclarations, named::NamedDeclaration, verify},
+    exec_types::{
+        ConcreteFunctionIdentity, InterfaceTable, PublicItem,
+        identity::AbiDeclarations,
+        named::{NamedContract, NamedDeclaration},
+        verify,
+    },
+    updates::BodyRecord,
 };
+use kagari_types::{ty::TyKind, visibility::Visibility};
 use std::collections::{HashMap, HashSet, btree_set::BTreeSet};
 
 pub(in crate::compact) struct Graph<'a> {
@@ -28,12 +35,21 @@ pub(in crate::compact) struct Graph<'a> {
     public_types: HashMap<DefinitionId, &'a PublicItem>,
     private_types: HashMap<&'a DefinitionId, &'a TypeDef>,
     traits: HashMap<DefinitionId, TraitBinding<'a>>,
+    methods: HashMap<DefinitionId, MethodBinding<'a>>,
+    interface_abis: HashMap<&'a DefinitionId, &'a InterfaceTable>,
+    body_records: HashMap<&'a ConcreteFunctionIdentity, usize>,
+}
+
+struct MethodBinding<'a> {
+    member: &'a FnDecl,
+    interface: Option<&'a DefinitionId>,
 }
 
 struct TraitBinding<'a> {
     owner: usize,
     abi: &'a TraitDef,
     public: bool,
+    closed_interface: bool,
 }
 
 impl<'a> Graph<'a> {
@@ -52,6 +68,8 @@ impl<'a> Graph<'a> {
         let mut public_types = HashMap::new();
         let mut private_types = HashMap::new();
         let mut traits = HashMap::new();
+        let mut methods = HashMap::new();
+        let mut interface_abis = HashMap::new();
         let mut work = Work::new(cancel);
         let mut remaining = MAX_PORTABLE_IDENTITY_RECORDS;
         for (index, module) in program.modules.iter().enumerate() {
@@ -147,8 +165,37 @@ impl<'a> Graph<'a> {
                                 owner: index,
                                 abi,
                                 public: true,
+                                closed_interface: interfaces::closed_trait(abi, &mut work)?,
                             },
                         );
+                    }
+                    PublicItem::InterfaceTable(table) => {
+                        if let (Some(implementation), TyKind::Trait(interface)) =
+                            (table.key.authored(), table.trait_type.kind())
+                        {
+                            require(
+                                interface_abis
+                                    .insert(implementation, table.as_ref())
+                                    .is_none(),
+                                "duplicate interface ABI",
+                            )?;
+                            add_methods(
+                                &mut methods,
+                                implementation,
+                                &table.methods,
+                                Some(&interface.declaration),
+                                &mut work,
+                            )?;
+                        }
+                    }
+                    PublicItem::InherentTable(table) => {
+                        add_methods(
+                            &mut methods,
+                            &table.declaration,
+                            &table.methods,
+                            None,
+                            &mut work,
+                        )?;
                     }
                     _ => {}
                 }
@@ -163,6 +210,7 @@ impl<'a> Graph<'a> {
                                 owner: index,
                                 abi: &record.abi,
                                 public: false,
+                                closed_interface: interfaces::closed_trait(&record.abi, &mut work)?,
                             },
                         )
                         .is_none(),
@@ -211,6 +259,21 @@ impl<'a> Graph<'a> {
             scopes[program.root.index()].len() == program.modules.len(),
             "unreachable compact module",
         )?;
+        let mut body_records = HashMap::new();
+        require(
+            program.update_evidence.bodies.len() <= program.functions.len(),
+            "compact body evidence count",
+        )?;
+        for (index, record) in program.update_evidence.bodies.iter().enumerate() {
+            work.charge(1)?;
+            require(
+                record.requirement.origin.within_wire_limits()
+                    && body_records
+                        .insert(&record.requirement.origin, index)
+                        .is_none(),
+                "invalid compact body evidence identity",
+            )?;
+        }
         Ok(Self {
             program,
             owners,
@@ -220,6 +283,9 @@ impl<'a> Graph<'a> {
             public_types,
             private_types,
             traits,
+            methods,
+            interface_abis,
+            body_records,
         })
     }
 
@@ -236,6 +302,90 @@ impl<'a> Graph<'a> {
 
     pub(in crate::compact) fn named(&self, id: &DefinitionId) -> Option<&'a NamedDeclaration> {
         self.named.get(id).copied()
+    }
+
+    pub(in crate::compact) fn body_record_index(
+        &self,
+        identity: &ConcreteFunctionIdentity,
+    ) -> Option<usize> {
+        self.body_records.get(identity).copied()
+    }
+
+    pub(in crate::compact) fn body_record(
+        &self,
+        identity: &ConcreteFunctionIdentity,
+    ) -> Option<&'a BodyRecord> {
+        self.program
+            .update_evidence
+            .bodies
+            .get(self.body_record_index(identity)?)
+    }
+
+    pub(super) fn interface_abi(
+        &self,
+        implementation: &DefinitionId,
+    ) -> Option<&'a InterfaceTable> {
+        self.interface_abis.get(implementation).copied()
+    }
+
+    pub(super) fn local_closed_interface(
+        &self,
+        id: &DefinitionId,
+        owner: usize,
+    ) -> Option<&'a TraitDef> {
+        self.traits
+            .get(id)
+            .filter(|record| record.owner == owner && record.closed_interface)
+            .map(|record| record.abi)
+    }
+
+    pub(super) fn method_member(&self, id: &DefinitionId) -> Option<&'a FnDecl> {
+        self.methods.get(id).map(|binding| binding.member)
+    }
+
+    /// Trait implementations use the checked trait's access, not the synthetic
+    /// private visibility of the implementation's member declaration.
+    pub(in crate::compact) fn callable_access(
+        &self,
+        record: &NamedDeclaration,
+        accessor: usize,
+    ) -> bool {
+        let id = &record.declaration;
+        let Ok(owner) = self.owner(id.module()) else {
+            return false;
+        };
+        if !self.scope(accessor).contains(&owner) {
+            return false;
+        }
+        let visible = record
+            .visibility
+            .allows(id.module(), &self.program.modules[accessor].identity);
+        if id.kind() != Some(DefinitionKind::Method) {
+            return visible;
+        }
+        let Some(NamedContract::Implementation(header)) = id
+            .parent()
+            .and_then(|parent| self.named(parent))
+            .map(|parent| &parent.contract)
+        else {
+            return false;
+        };
+        let member = self.methods.get(id);
+        if let Some(TyKind::Trait(interface)) = header.trait_type.as_ref().map(|ty| ty.kind()) {
+            return member.is_some_and(|member| member.interface == Some(&interface.declaration))
+                && self
+                    .scoped_trait(&interface.declaration, accessor)
+                    .is_some_and(|binding| binding.public || binding.owner == accessor);
+        }
+        visible
+            && (record.visibility != Visibility::Public
+                || member.is_some_and(|member| member.interface.is_none()))
+    }
+
+    pub(super) fn public_trait(&self, id: &DefinitionId, accessor: usize) -> Option<&'a TraitDef> {
+        self.scoped_trait(id, accessor)
+            .filter(|binding| binding.public)
+            .map(|binding| binding.abi)
     }
 
     pub(super) fn public_type(&self, id: &DefinitionId, accessor: usize) -> Option<&'a PublicItem> {
@@ -345,6 +495,28 @@ impl<'a> VisibleTraits<'_, 'a> {
         (binding.public || binding.owner == self.accessor || self.imported.contains(id))
             .then_some(binding.abi)
     }
+}
+
+fn add_methods<'a>(
+    index: &mut HashMap<DefinitionId, MethodBinding<'a>>,
+    implementation: &DefinitionId,
+    methods: &'a [FnDecl],
+    interface: Option<&'a DefinitionId>,
+    work: &mut Work<'_>,
+) -> Result<(), VerifyError> {
+    for member in methods {
+        work.charge(1)?;
+        let id = implementation
+            .child(DefinitionKind::Method, &member.signature.name, 0)
+            .map_err(|_| VerifyError::InvalidProduct("script method table identity"))?;
+        require(
+            index
+                .insert(id, MethodBinding { member, interface })
+                .is_none(),
+            "duplicate script method table member",
+        )?;
+    }
+    Ok(())
 }
 
 fn closure(

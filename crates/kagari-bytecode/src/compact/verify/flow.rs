@@ -10,8 +10,10 @@ const MAX_STATE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Effect {
-    pub reads: [Option<u32>; 2],
+    pub reads: [Option<u32>; 3],
     pub write: Option<u32>,
+    /// A fused operation may retain an independently typed intermediate result.
+    pub temporary_write: Option<u32>,
     pub window: Window,
 }
 
@@ -23,8 +25,12 @@ pub(super) enum Window {
         slot: u32,
         ty: u32,
     },
-    Call(Box<[(u32, u32)]>),
+    Consume {
+        inputs: Box<[(u32, u32)]>,
+        mismatch: &'static str,
+    },
     Await,
+    StaticAccess,
 }
 
 pub(super) enum Control {
@@ -93,20 +99,21 @@ impl State {
                 self.window[*slot as usize] = *ty;
                 self.window_may_be_dirty = true;
             }
-            Window::Call(args) => {
-                budget.work(args.len() + self.window.len())?;
-                for &(slot, ty) in args {
-                    require(
-                        self.window[slot as usize] == ty,
-                        "uninitialized or mistyped call argument",
-                    )?;
+            Window::Consume { inputs, mismatch } => {
+                budget.work(inputs.len() + self.window.len())?;
+                for &(slot, ty) in inputs {
+                    require(self.window[slot as usize] == ty, mismatch)?;
                 }
                 self.window.fill(0);
                 self.window_may_be_dirty = false;
             }
             Window::Await => require(!self.window_may_be_dirty, "dirty outgoing window at Await")?,
+            Window::StaticAccess => require(
+                !self.window_may_be_dirty,
+                "dirty outgoing window at static access",
+            )?,
         }
-        if let Some(local) = effect.write {
+        for local in [effect.write, effect.temporary_write].into_iter().flatten() {
             self.initialize(local);
         }
         Ok(())

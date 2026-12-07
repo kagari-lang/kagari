@@ -128,7 +128,11 @@ fn visit_block(
         let watched = watches.words(step.watch);
         budget.work(1 + watched.len())?;
         let effect = &step.effect;
-        if let Some(slot) = effect.write.filter(|slot| (*slot as usize) < ref_count) {
+        for slot in [effect.write, effect.temporary_write]
+            .into_iter()
+            .flatten()
+            .filter(|&slot| (slot as usize) < ref_count)
+        {
             set(live, slot, false);
         }
         // The write kills the old value needed only after the instruction.

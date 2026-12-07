@@ -94,6 +94,7 @@ pub mod host_scope;
 #[cfg(test)]
 mod interpreter_tests;
 pub mod jit_abi;
+mod kernel;
 pub mod metadata;
 pub mod module;
 pub mod native;

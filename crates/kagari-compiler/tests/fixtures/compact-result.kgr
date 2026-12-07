@@ -1,0 +1,14 @@
+use core::result::{Result, Ok, Err};
+
+fn origin(fail: bool) -> Result<i32, i32> {
+    if fail {
+        Err(42)
+    } else {
+        Ok(1)
+    }
+}
+
+pub fn propagate(fail: bool) -> Result<i32, i32> {
+    val value = origin(fail)?;
+    Ok(value + 1)
+}

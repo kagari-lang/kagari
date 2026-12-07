@@ -1,0 +1,856 @@
+//! Synchronous execution on the verified compact product, without legacy fallback.
+
+mod aggregate;
+mod arrays;
+mod call;
+mod closures;
+mod control;
+mod interfaces;
+pub(super) mod publication;
+mod result;
+mod scratch;
+mod statics;
+mod strings;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::compact::{
+    program::{Origin, SlotBank},
+    word::{
+        Opcode::{
+            self, AddI32, AddI32Imm, AddI64, CallDirect, EqI32, Jump, JumpBack, JumpBackLong,
+            JumpIfFalse, JumpIfFalseLong, JumpIfTrue, JumpIfTrueLong, JumpLong, LoadConst,
+            LoadConstWide, LoadImmI, LtI32, LtI64, MoveRef, MoveScalar, MoveToOutRef,
+            MoveToOutScalar, MulI32, MulI32Imm, Poll, ReturnRef, ReturnScalar, ReturnUnit, SubI32,
+            SubI32Imm, SubI64, Trap,
+        },
+        ResultSlot,
+    },
+};
+use kagari_exec::{decode_limits::MAX_INSTRUCTIONS, ids::FunctionRef};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+use thiserror::Error;
+
+use self::{
+    publication::{SharedProgram, Subscription},
+    result::capture_source,
+    scratch::{Loan, Scratch},
+    statics::{StaticCells, StaticFailure, abandoned_initializer, initializer_failure},
+};
+use super::{
+    code::{NamedEntry, PreparedFunc, ProgramImage, aggregate::AggregateSite},
+    heap::{GcError, GcHeap, GcSlot, error_origins::ErrorSource, roots::Root},
+};
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Limits {
+    pub(super) frames: usize,
+    pub(super) bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            frames: 4096,
+            bytes: 8 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub(super) enum Fault {
+    #[error("compact execution cancelled")]
+    Cancelled,
+
+    #[error("compact stack budget exceeded")]
+    StackOverflow,
+
+    #[error("compact stack allocation failed")]
+    AllocationFailure,
+
+    #[error("integer overflow")]
+    Overflow,
+
+    #[error("compact trap")]
+    Trap,
+
+    #[error("enum payload expected variant {expected}, found {actual}")]
+    WrongEnumVariant { expected: u16, actual: u16 },
+
+    #[error("object does not match the linked aggregate layout")]
+    InvalidAggregateLayout,
+
+    #[error("array index out of bounds")]
+    ArrayIndexOutOfBounds,
+
+    #[error("repeated array length exceeds the compact layout limit")]
+    ArrayTooLong,
+
+    #[error("joined UTF-8 length exceeds the string layout limit")]
+    StringTooLong,
+
+    #[error("String display exceeds the one MiB formatting limit")]
+    StringFormatLimit,
+
+    #[error("invalid compact entry or arguments")]
+    InvalidEntry,
+
+    #[error("invalid callable or closure signature")]
+    InvalidCallable,
+
+    #[error("interface box does not match the linked call contract")]
+    InvalidInterface,
+
+    #[error(transparent)]
+    Heap(#[from] GcError),
+
+    #[error("compact image does not match the publication base")]
+    StaleImage,
+
+    #[error("initialization cycle at static slot {0}")]
+    StaticCycle(u32),
+
+    #[error("static slot {slot} failed initialization: {failure}")]
+    StaticFailed {
+        slot: u32,
+        failure: Arc<StaticFailure>,
+    },
+
+    #[error("invalid value for static slot {0}")]
+    InvalidStaticValue(u32),
+}
+
+#[derive(Debug)]
+pub(super) struct ExecutionError {
+    pub(super) fault: Fault,
+    pub(super) location: Option<Location>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Location {
+    pub(super) image_id: u64,
+    pub(super) function: FunctionRef,
+    pub(super) pc: usize,
+    pub(super) tail_calls_elided: bool,
+    pub(super) origin: Option<Origin>,
+    pub(super) source: Option<ErrorSource>,
+}
+
+impl From<Fault> for ExecutionError {
+    fn from(fault: Fault) -> Self {
+        Self {
+            fault,
+            location: None,
+        }
+    }
+}
+
+/// A reference may cross the entry boundary only through a root minted by
+/// this VM after validating the object's semantic type.
+pub(super) struct TypedRoot {
+    ty: Ty,
+    root: Root,
+}
+
+pub(super) enum Argument<'a> {
+    Scalar(u64),
+    Ref(&'a TypedRoot),
+}
+
+pub(super) enum Value {
+    Unit,
+    Scalar(u64),
+    Ref(TypedRoot),
+}
+
+pub(super) struct Vm {
+    // The heap can contain immutable literals leased by the active lineage.
+    heap: GcHeap,
+    active: Arc<ProgramImage>,
+    subscription: Option<Subscription>,
+    statics: StaticCells,
+    dedicated: Option<Box<Scratch>>,
+    limits: Limits,
+}
+
+impl Vm {
+    pub(super) fn actor(shared: Arc<SharedProgram>, limits: Limits) -> Self {
+        let (active, subscription) = shared.subscribe();
+        Self {
+            active,
+            subscription: Some(subscription),
+            statics: StaticCells::default(),
+            dedicated: None,
+            heap: GcHeap::new(),
+            limits,
+        }
+    }
+
+    pub(super) fn dedicated(image: Arc<ProgramImage>, limits: Limits) -> Self {
+        Self {
+            active: image,
+            subscription: None,
+            statics: StaticCells::default(),
+            dedicated: Some(Box::default()),
+            heap: GcHeap::new(),
+            limits,
+        }
+    }
+
+    pub(super) fn run_named(
+        &mut self,
+        entry: &NamedEntry,
+        arguments: &[Argument<'_>],
+        cancel: &CancellationToken,
+    ) -> Result<Value, ExecutionError> {
+        self.adopt()?;
+        let function = self
+            .active
+            .resolve_named(entry)
+            .ok_or(Fault::InvalidEntry)?;
+        self.run_current(function, arguments, cancel)
+    }
+
+    #[cfg(test)]
+    fn run(
+        &mut self,
+        function: FunctionRef,
+        arguments: &[Argument<'_>],
+        cancel: &CancellationToken,
+    ) -> Result<Value, ExecutionError> {
+        assert!(
+            self.subscription.is_none(),
+            "bare slots require an exact dedicated image"
+        );
+        self.adopt()?;
+        self.run_current(function, arguments, cancel)
+    }
+
+    fn adopt(&mut self) -> Result<(), Fault> {
+        self.statics.install_initial(&mut self.heap, &self.active)?;
+        if let Some(subscription) = &mut self.subscription {
+            self.active = subscription.advance(&mut self.statics, &mut self.heap)?;
+        }
+        Ok(())
+    }
+
+    fn run_current(
+        &mut self,
+        function: FunctionRef,
+        arguments: &[Argument<'_>],
+        cancel: &CancellationToken,
+    ) -> Result<Value, ExecutionError> {
+        let body = self.active.function(function).ok_or(Fault::InvalidEntry)?;
+        let banks = [
+            body.total_refs + body.max_out_refs,
+            body.total_scalars + body.max_out_scalars,
+        ];
+        let mut loan;
+        let scratch = if let Some(scratch) = &mut self.dedicated {
+            if !scratch.fits_entry(self.limits.bytes, banks) {
+                **scratch = Scratch::default();
+            }
+            scratch
+        } else {
+            loan = Loan::take(self.limits.bytes, banks);
+            loan.scratch()
+        };
+        let mut execution = Execution {
+            image: &self.active,
+            scratch,
+            heap: &mut self.heap,
+            statics: &mut self.statics,
+            limits: self.limits,
+            cancel,
+            #[cfg(test)]
+            before_instruction: None,
+        };
+        execution.run(function, arguments)
+    }
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+struct CallFrame {
+    function: FunctionRef,
+    pc: u32,
+    ref_base: u32,
+    scalar_base: u32,
+    image: u32,
+    destination: u32,
+}
+
+const _: () = assert!(size_of::<CallFrame>() == 24);
+
+// Set only on a terminating fused back-edge fault. A frame with this bit set
+// is inspected for diagnostics and unwound, never dispatched again.
+const BACK_EDGE_FAULT: u32 = 1 << 31;
+const _: () = assert!(MAX_INSTRUCTIONS < BACK_EDGE_FAULT as usize);
+
+const DESTINATION_BITS: u32 = 30;
+const DESTINATION_MASK: u32 = (1 << DESTINATION_BITS) - 1;
+// Caller result registers are wire u16. Static slots have their own tag and
+// use the full payload; they cannot be the destination of a reused frame.
+const TAIL_ELIDED_BIT: u32 = 1 << 29;
+
+#[derive(Clone, Copy)]
+enum ReturnTo {
+    Caller(ResultSlot),
+    Static(u32),
+}
+
+impl CallFrame {
+    fn new(
+        function: FunctionRef,
+        entry_pc: u32,
+        image: u32,
+        [refs, scalars]: [usize; 2],
+        destination: ReturnTo,
+    ) -> Result<Self, Fault> {
+        let (tag, slot) = match destination {
+            ReturnTo::Caller(ResultSlot::Unit) => (0, 0),
+            ReturnTo::Caller(ResultSlot::Scalar(slot)) => (1, slot),
+            ReturnTo::Caller(ResultSlot::Ref(slot)) => (2, slot),
+            ReturnTo::Static(slot) => (3, slot),
+        };
+        assert!(
+            slot <= DESTINATION_MASK && (tag == 3 || slot < TAIL_ELIDED_BIT),
+            "linked return destination"
+        );
+        Ok(Self {
+            function,
+            pc: entry_pc,
+            ref_base: u32::try_from(refs).map_err(|_| Fault::StackOverflow)?,
+            scalar_base: u32::try_from(scalars).map_err(|_| Fault::StackOverflow)?,
+            image,
+            destination: (tag << DESTINATION_BITS) | slot,
+        })
+    }
+
+    fn word_pc(self) -> usize {
+        (self.pc & !BACK_EDGE_FAULT) as usize
+    }
+
+    fn destination(self) -> ReturnTo {
+        let slot = self.destination & DESTINATION_MASK;
+        match self.destination >> DESTINATION_BITS {
+            0 => ReturnTo::Caller(ResultSlot::Unit),
+            1 => ReturnTo::Caller(ResultSlot::Scalar(slot & !TAIL_ELIDED_BIT)),
+            2 => ReturnTo::Caller(ResultSlot::Ref(slot & !TAIL_ELIDED_BIT)),
+            3 => ReturnTo::Static(slot),
+            _ => unreachable!("packed return destination"),
+        }
+    }
+
+    fn tail_calls_elided(self) -> bool {
+        self.destination >> DESTINATION_BITS != 3 && self.destination & TAIL_ELIDED_BIT != 0
+    }
+
+    fn bank_ends(self, body: &PreparedFunc) -> Result<[usize; 2], Fault> {
+        let end = |base: u32, locals: usize, outgoing: usize| {
+            (base as usize)
+                .checked_add(locals)
+                .and_then(|end| end.checked_add(outgoing))
+                .ok_or(Fault::StackOverflow)
+        };
+        Ok([
+            end(self.ref_base, body.total_refs, body.max_out_refs)?,
+            end(self.scalar_base, body.total_scalars, body.max_out_scalars)?,
+        ])
+    }
+}
+
+#[cfg(test)]
+type InstructionObserver<'a> = dyn FnMut(&mut GcHeap, &mut Scratch, CallFrame, Opcode) + 'a;
+
+struct Execution<'a> {
+    image: &'a Arc<ProgramImage>,
+    scratch: &'a mut Scratch,
+    heap: &'a mut GcHeap,
+    statics: &'a mut StaticCells,
+    limits: Limits,
+    cancel: &'a CancellationToken,
+    #[cfg(test)]
+    before_instruction: Option<&'a mut InstructionObserver<'a>>,
+}
+
+impl<'a> Execution<'a> {
+    fn run(
+        &mut self,
+        function: FunctionRef,
+        arguments: &[Argument<'_>],
+    ) -> Result<Value, ExecutionError> {
+        let result = self
+            .enter(function, arguments)
+            .and_then(|()| self.run_loop());
+        let result = result.map_err(|fault| {
+            let location = self.location();
+            self.fail_initializers(|| initializer_failure(&fault, location.clone()));
+            ExecutionError { fault, location }
+        });
+        // There are no script handlers in this slice: every exit releases both
+        // top-level banks, after capturing the fault location or rooting the result.
+        self.scratch.clear();
+        result
+    }
+
+    fn enter(&mut self, function: FunctionRef, arguments: &[Argument<'_>]) -> Result<(), Fault> {
+        debug_assert!(self.scratch.frames.is_empty());
+        debug_assert!(self.scratch.refs.is_empty() && self.scratch.scalars.is_empty());
+        let body = self.image.function(function).ok_or(Fault::InvalidEntry)?;
+        if body.identity.named_declaration().is_none() {
+            return Err(Fault::InvalidEntry);
+        }
+        if arguments.len() != body.signature.params.len() {
+            return Err(Fault::InvalidEntry);
+        }
+        let frame = CallFrame::new(
+            function,
+            body.entry_pc,
+            0,
+            [0, 0],
+            ReturnTo::Caller(ResultSlot::Unit),
+        )?;
+        let [refs, scalars] = frame.bank_ends(body)?;
+        self.scratch.reserve(refs, scalars, false, self.limits)?;
+        self.scratch.refs.resize(refs, GcSlot::NULL);
+        self.scratch.scalars.resize(scalars, 0);
+        let (mut r, mut s) = (0, 0);
+        for (arg, ty) in arguments.iter().zip(&body.signature.params) {
+            match arg {
+                Argument::Ref(value)
+                    if SlotBank::for_value(ty) == SlotBank::Ref && value.ty == *ty =>
+                {
+                    self.scratch.refs[r] = self.heap.root_slot(&value.root)?;
+                    r += 1;
+                }
+                Argument::Scalar(bits) if valid_scalar(ty, *bits) => {
+                    self.scratch.scalars[s] = *bits;
+                    s += 1;
+                }
+                _ => return Err(Fault::InvalidEntry),
+            }
+        }
+        debug_assert_eq!((r, s), (body.ref_param_count, body.scalar_param_count));
+        self.scratch.frames.push(frame);
+        self.poll()
+    }
+
+    fn run_loop(&mut self) -> Result<Value, Fault> {
+        loop {
+            let frame = *self.scratch.frames.last().expect("active compact frame");
+            let instruction = self.body(frame).instruction(frame.pc as usize);
+            let op = instruction.opcode;
+            #[cfg(test)]
+            if let Some(observe) = &mut self.before_instruction {
+                observe(self.heap, self.scratch, frame, op);
+            }
+            let s = |slot: u32| frame.scalar_base as usize + slot as usize;
+            let r = |slot: u32| frame.ref_base as usize + slot as usize;
+            let lanes = instruction.lanes;
+            let ext = instruction.extension();
+            match op {
+                LoadImmI => self.scratch.scalars[s(lanes.a())] = lanes.signed_bx() as u64,
+                LoadConst | LoadConstWide => {
+                    self.scratch.scalars[s(lanes.a())] = self
+                        .body(frame)
+                        .constant_bits(instruction.index())
+                        .expect("verified scalar constant");
+                }
+                Opcode::LoadString | Opcode::LoadStringWide => {
+                    self.scratch.refs[r(lanes.a())] =
+                        self.body(frame).literal_slot(instruction.index());
+                }
+                Opcode::MakeArray => {
+                    let dst = lanes.a();
+                    let bank = self.body(frame).array_bank(dst);
+                    self.make_array(frame, dst, lanes.b(), ext.bits(), bank)?;
+                }
+                Opcode::ArrayRepeat => {
+                    let dst = lanes.a();
+                    let bank = self.body(frame).array_bank(dst);
+                    self.repeat_array(frame, dst, lanes.b(), lanes.c(), bank)?;
+                }
+                Opcode::ArrayGetScalar
+                | Opcode::ArrayGetRef
+                | Opcode::ArraySetScalar
+                | Opcode::ArraySetRef => {
+                    self.array_access(frame, op, lanes.a(), lanes.b(), lanes.c())?
+                }
+                Opcode::DisplayString => self.display_string(frame, lanes.a(), lanes.b())?,
+                Opcode::StringPartsJoin => {
+                    self.join_strings(frame, lanes.a(), lanes.b(), lanes.c())?
+                }
+                Opcode::StrConcatN => {
+                    self.concat_strings(frame, lanes.a(), lanes.b(), lanes.c(), ext.bits())?;
+                }
+                Opcode::LoadStaticScalar
+                | Opcode::LoadStaticRef
+                | Opcode::StoreStaticScalar
+                | Opcode::StoreStaticRef => {
+                    if !self.access_static(frame, op, instruction.index(), lanes.a())? {
+                        continue;
+                    }
+                }
+                Opcode::MakeClosure => {
+                    self.make_closure(
+                        frame,
+                        lanes.c(),
+                        [lanes.a(), lanes.b()],
+                        FunctionRef::new(ext.function_target() as usize),
+                    )?;
+                }
+                Opcode::CallClosure => {
+                    self.poll()?;
+                    self.call_closure(
+                        frame,
+                        lanes.a(),
+                        [lanes.b(), lanes.c()],
+                        ext.closure_result().expect("verified closure result"),
+                    )?;
+                    continue;
+                }
+                Opcode::MakeInterface => {
+                    self.make_interface(frame, lanes.a(), lanes.b(), ext.bits())?
+                }
+                Opcode::CallInterface => {
+                    self.poll()?;
+                    self.call_interface(
+                        frame,
+                        lanes.a(),
+                        ext.interface_contract(),
+                        [lanes.b(), lanes.c()],
+                        ext.interface_result().expect("verified interface result"),
+                    )?;
+                    continue;
+                }
+                Opcode::MakeCellRef
+                | Opcode::MakeCellScalar
+                | Opcode::ReadCellRef
+                | Opcode::ReadCellScalar
+                | Opcode::WriteCellRef
+                | Opcode::WriteCellScalar => self.cell(frame, op, lanes.a(), lanes.b())?,
+                MoveScalar | MoveToOutScalar => {
+                    self.scratch.scalars[s(lanes.a())] = self.scratch.scalars[s(lanes.b())];
+                }
+                MoveRef | MoveToOutRef => {
+                    self.scratch.refs[r(lanes.a())] = self.scratch.refs[r(lanes.b())];
+                }
+                AddI32 | SubI32 | MulI32 | AddI64 | SubI64 | EqI32 | LtI32 | LtI64 => {
+                    self.scratch.scalars[s(lanes.a())] = arithmetic(
+                        op,
+                        self.scratch.scalars[s(lanes.b())],
+                        self.scratch.scalars[s(lanes.c())],
+                    )?;
+                }
+                AddI32Imm | SubI32Imm | MulI32Imm => {
+                    self.scratch.scalars[s(lanes.a())] = arithmetic(
+                        op,
+                        self.scratch.scalars[s(lanes.b())],
+                        lanes.signed_c() as u64,
+                    )?;
+                }
+                Jump | JumpLong | JumpBack | JumpBackLong => {
+                    let offset = instruction.relative_offset();
+                    if offset < 0 {
+                        self.poll()?;
+                    }
+                    self.jump(frame, offset);
+                    continue;
+                }
+                JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong => {
+                    let when = matches!(op, JumpIfTrue | JumpIfTrueLong);
+                    if (self.scratch.scalars[s(lanes.a())] != 0) == when {
+                        self.jump(frame, instruction.relative_offset());
+                        continue;
+                    }
+                }
+                Opcode::JumpIfLtI32 | Opcode::JumpIfLtI32Imm => {
+                    let rhs = if op == Opcode::JumpIfLtI32 {
+                        self.scratch.scalars[s(lanes.b())] as i32
+                    } else {
+                        lanes.signed_b()
+                    };
+                    let invert = lanes.flags_c() != 0;
+                    if ((self.scratch.scalars[s(lanes.a())] as i32) < rhs) != invert {
+                        self.jump(frame, ext.signed_offset());
+                        continue;
+                    }
+                }
+                Opcode::ForLoopI32 | Opcode::ForLoopI64 => {
+                    if self.for_loop(op, s(lanes.a()), s(lanes.b()), lanes.signed_c())? {
+                        if let Err(fault) = self.poll() {
+                            self.scratch
+                                .frames
+                                .last_mut()
+                                .expect("active compact frame")
+                                .pc |= BACK_EDGE_FAULT;
+                            return Err(fault);
+                        }
+                        self.jump(frame, ext.signed_offset());
+                        continue;
+                    }
+                }
+                Opcode::Switch => {
+                    let offset = self
+                        .body(frame)
+                        .switch_offset(instruction.index(), self.scratch.scalars[s(lanes.a())]);
+                    self.jump(frame, offset);
+                    continue;
+                }
+                CallDirect => {
+                    self.poll()?;
+                    self.call(
+                        frame,
+                        FunctionRef::new(ext.function_target() as usize),
+                        [lanes.a(), lanes.b()],
+                        ext.direct_result(lanes).expect("verified direct result"),
+                    )?;
+                    continue;
+                }
+                ReturnUnit | ReturnScalar | ReturnRef => {
+                    self.poll()?;
+                    let returned = match op {
+                        ReturnUnit => Returned::Unit,
+                        ReturnScalar => Returned::Scalar(self.scratch.scalars[s(lanes.a())]),
+                        ReturnRef => Returned::Ref(self.scratch.refs[r(lanes.a())]),
+                        _ => unreachable!("verified return"),
+                    };
+                    if self.scratch.frames.len() == 1 {
+                        return self.finish(frame, returned);
+                    }
+                    self.return_to_caller(frame, returned)?;
+                    continue;
+                }
+                Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeResultErr => {
+                    let AggregateSite::Construct { tag, counts } =
+                        self.body(frame).aggregate_site(ext.bits())
+                    else {
+                        unreachable!("linked construction site");
+                    };
+                    let bases = [lanes.a(), lanes.b()];
+                    if op == Opcode::MakeResultErr {
+                        self.make_result_err(frame, lanes.c(), bases, tag, counts)?;
+                    } else {
+                        self.construct_tail(frame, lanes.c(), bases, tag, counts)?;
+                    }
+                }
+                Opcode::MakeErrResidual | Opcode::ForwardErrOrigin => {
+                    // The sealed site has already authenticated the reserved
+                    // import and exact types. This does not dispatch a native.
+                    self.forward_error_trace(
+                        r(lanes.a()),
+                        self.scratch.refs[r(lanes.b())],
+                        self.scratch.refs[r(lanes.c())],
+                    )?;
+                }
+                Opcode::GetStructFieldScalar
+                | Opcode::GetStructFieldRef
+                | Opcode::GetEnumPayloadScalar
+                | Opcode::GetEnumPayloadRef
+                | Opcode::EnumTag
+                | Opcode::TestEnumVariant => {
+                    let site = self.body(frame).aggregate_site(ext.bits());
+                    self.read_aggregate(frame, lanes.a(), lanes.b(), site)?;
+                }
+                Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef => {
+                    let site = self.body(frame).aggregate_site(ext.bits());
+                    self.write_struct_field(frame, lanes.a(), lanes.b(), site)?;
+                }
+                Poll => self.poll()?,
+                Trap => return Err(Fault::Trap),
+                _ => unreachable!("unsupported opcode rejected at compact link"),
+            }
+            self.advance(instruction.next_pc);
+        }
+    }
+
+    fn frame_image(&self, frame: CallFrame) -> &Arc<ProgramImage> {
+        if frame.image == 0 {
+            self.image
+        } else {
+            &self.scratch.images[frame.image as usize - 1]
+        }
+    }
+
+    fn body(&self, frame: CallFrame) -> &PreparedFunc {
+        self.frame_image(frame)
+            .function(frame.function)
+            .expect("linked body slot")
+    }
+
+    fn jump(&mut self, frame: CallFrame, offset: i64) {
+        // The verifier proves that this sum is a logical start in this body.
+        self.advance((i64::from(frame.pc) + offset) as usize);
+    }
+
+    fn advance(&mut self, pc: usize) {
+        // Each linked body is bounded by the verified MAX_INSTRUCTIONS word budget.
+        debug_assert!(pc < MAX_INSTRUCTIONS);
+        self.scratch
+            .frames
+            .last_mut()
+            .expect("active compact frame")
+            .pc = pc as u32;
+    }
+
+    fn return_to_caller(&mut self, frame: CallFrame, returned: Returned) -> Result<(), Fault> {
+        let destination = frame.destination();
+        if let ReturnTo::Static(slot) = destination {
+            self.finish_static(slot, returned)?;
+        }
+        self.scratch.frames.pop();
+        if frame.image != 0 {
+            debug_assert_eq!(frame.image as usize, self.scratch.images.len());
+            self.scratch.images.pop();
+        }
+        let caller = *self
+            .scratch
+            .frames
+            .last()
+            .expect("surviving compact caller");
+        let body = self.body(caller);
+        let [refs, scalars] = caller.bank_ends(body).expect("reserved caller bank ends");
+        let out = caller.ref_base as usize + body.total_refs;
+        // A callee can shorten either bank; the original reservation survives.
+        debug_assert!(refs <= self.scratch.refs.capacity());
+        debug_assert!(scalars <= self.scratch.scalars.capacity());
+        self.scratch.refs.resize(refs, GcSlot::NULL);
+        self.scratch.refs[out..].fill(GcSlot::NULL);
+        self.scratch.scalars.resize(scalars, 0);
+        let ReturnTo::Caller(result) = destination else {
+            // Retry only the static instruction, with caller locals intact.
+            return Ok(());
+        };
+        match (returned, result) {
+            (Returned::Unit, ResultSlot::Unit) => {}
+            (Returned::Scalar(bits), ResultSlot::Scalar(slot)) => {
+                self.scratch.scalars[caller.scalar_base as usize + slot as usize] = bits
+            }
+            (Returned::Ref(value), ResultSlot::Ref(slot)) => {
+                self.scratch.refs[caller.ref_base as usize + slot as usize] = value
+            }
+            _ => unreachable!("verified return bank"),
+        }
+        // Keep the caller at the call for faults and error traces until return.
+        self.advance(self.body(caller).instruction(caller.word_pc()).next_pc);
+        Ok(())
+    }
+
+    fn finish(&mut self, frame: CallFrame, returned: Returned) -> Result<Value, Fault> {
+        match returned {
+            Returned::Unit => Ok(Value::Unit),
+            Returned::Scalar(bits) => Ok(Value::Scalar(bits)),
+            Returned::Ref(slot) => {
+                let ty = self.body(frame).signature.result.clone();
+                // SAFETY: the return is live in the bank or leased by the
+                // active lineage. There is no safepoint before registration.
+                let root = unsafe { self.heap.root(slot) }?;
+                Ok(Value::Ref(TypedRoot { ty, root }))
+            }
+        }
+    }
+
+    fn poll(&mut self) -> Result<(), Fault> {
+        // SAFETY: ingress resolves same-heap roots. The active banks contain
+        // only live refs, including staged values and lineage-leased literals.
+        unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel) }
+    }
+
+    fn location(&self) -> Option<Location> {
+        let frame = *self.scratch.frames.last()?;
+        let image = self.frame_image(frame);
+        let body = self.body(frame);
+        let pc = frame.word_pc();
+        let origin_pc = if frame.pc & BACK_EDGE_FAULT == 0 {
+            pc
+        } else {
+            // Verified ForLoop offsets are not executable; their word PC
+            // identifies only the original JumpBack poll's source origin.
+            body.instruction(pc).next_pc - 1
+        };
+        let origin = body.origin(origin_pc);
+        Some(Location {
+            image_id: image.image_id(),
+            function: frame.function,
+            pc,
+            tail_calls_elided: frame.tail_calls_elided(),
+            origin: origin.cloned(),
+            source: capture_source(image, origin),
+        })
+    }
+}
+
+impl Drop for Execution<'_> {
+    fn drop(&mut self) {
+        self.fail_initializers(abandoned_initializer);
+        self.scratch.clear();
+    }
+}
+
+/// # Safety
+/// `roots` must cover all live execution edges and satisfy the heap's
+/// collection contract at this safepoint.
+unsafe fn poll_heap(
+    heap: &mut GcHeap,
+    roots: &[GcSlot],
+    cancel: &CancellationToken,
+) -> Result<(), Fault> {
+    cancel.check().map_err(|_| Fault::Cancelled)?;
+    if heap.collection_due() {
+        // SAFETY: the caller established that this is a valid safepoint.
+        unsafe { heap.collect(roots) }?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Returned {
+    Unit,
+    Scalar(u64),
+    Ref(GcSlot),
+}
+
+fn valid_scalar(ty: &Ty, bits: u64) -> bool {
+    match ty.kind() {
+        TyKind::Builtin(BuiltinType::Unit) => bits == 0,
+        TyKind::Builtin(BuiltinType::Bool) => bits <= 1,
+        TyKind::Builtin(BuiltinType::Char) => {
+            u32::try_from(bits).ok().and_then(char::from_u32).is_some()
+        }
+        TyKind::Builtin(BuiltinType::F32) => u32::try_from(bits).is_ok(),
+        TyKind::Builtin(BuiltinType::F64) => true,
+        TyKind::Builtin(builtin) => builtin.integer_bounds().is_some_and(|(min, max)| {
+            let value = if min < 0 {
+                i128::from(bits as i64)
+            } else {
+                i128::from(bits)
+            };
+            (min..=max).contains(&value)
+        }),
+        _ => false,
+    }
+}
+
+fn arithmetic(op: Opcode, a: u64, b: u64) -> Result<u64, Fault> {
+    let (x, y) = (a as i32, b as i32);
+    let value = match op {
+        AddI32 | AddI32Imm => x.checked_add(y).map(|value| value as u64),
+        SubI32 | SubI32Imm => x.checked_sub(y).map(|value| value as u64),
+        MulI32 | MulI32Imm => x.checked_mul(y).map(|value| value as u64),
+        AddI64 => (a as i64).checked_add(b as i64).map(|value| value as u64),
+        SubI64 => (a as i64).checked_sub(b as i64).map(|value| value as u64),
+        EqI32 => Some(u64::from(x == y)),
+        LtI32 => Some(u64::from(x < y)),
+        LtI64 => Some(u64::from((a as i64) < (b as i64))),
+        _ => unreachable!("verified arithmetic opcode"),
+    };
+    value.ok_or(Fault::Overflow)
+}
